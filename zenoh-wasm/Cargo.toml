@@ -1,0 +1,350 @@
+#
+# Copyright (c) 2026 ZettaScale Technology
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+# which is available at https://www.apache.org/licenses/LICENSE-2.0.
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Workspace root for the zenoh-wasm project.
+#
+# The upstream/zenoh/ submodule is intentionally NOT a member of this
+# workspace: it is pinned at tag 1.9.0 and its own rust-toolchain.toml
+# (1.93.0) overrides ours whenever cargo runs from inside that directory.
+# Our own crates live in crates/ and use the outer default toolchain
+# (currently Rust 1.97.1 stable).
+#
+# Milestone 1b scope: five placeholder crates only. Real content lands in
+# later milestones per docs/wasm-portability-audit.md sec 5.
+
+[workspace]
+resolver = "2"
+members = [
+  "crates/zenoh-wasm",
+  "crates/zenoh-wasm-runtime",
+  "crates/zenoh-wasm-link",
+  "crates/zenoh-wasm-link-memory",
+  "crates/zenoh-wasm-link-wasi-tcp",
+  "crates/zenoh-wasm-link-ws-browser",
+  "crates/zenoh-wasm-test",
+]
+# `crates/zenoh-native-link-adapter`, `crates/zenoh-wasm-link-external`,
+# and `crates/zenoh-wasm-m4a-demo` are intentionally NOT members of this
+# workspace. Their native `[dependencies]` on upstream Zenoh crates
+# (path deps whose Cargo.toml uses `.workspace = true` fields) hit a
+# Cargo 1.97.1 bug when resolved from a different workspace root — see
+# each crate's Cargo.toml header and docs/wasm-portability-audit.md §12.
+# Check them standalone via
+# `cargo check --manifest-path crates/zenoh-native-link-adapter/Cargo.toml`,
+# `cargo check --manifest-path crates/zenoh-wasm-link-external/Cargo.toml`,
+# `cargo check --manifest-path crates/zenoh-wasm-m4a-demo/Cargo.toml`.
+exclude = [
+  "crates/zenoh-native-link-adapter",
+  "crates/zenoh-wasm-link-external",
+  "crates/zenoh-wasm-m4a-demo",
+  # M4b — wasip2 demo binary, standalone workspace for the same
+  # rust-lang/cargo#14645 reason (upstream `zenoh` / `zenoh-link-external`
+  # path deps with `.workspace = true` fields; see the crate's Cargo.toml
+  # header). Check it standalone via:
+  #   cargo check --manifest-path crates/zenoh-wasm-m4b-demo/Cargo.toml \
+  #       --target wasm32-wasip2 --no-default-features --features link-memory
+  "crates/zenoh-wasm-m4b-demo",
+  # M4c — browser demo cdylib, standalone workspace for the same
+  # rust-lang/cargo#14645 reason (upstream `zenoh` / `zenoh-link-external`
+  # path deps with `.workspace = true` fields; see the crate's Cargo.toml
+  # header). Check it standalone via:
+  #   cargo check --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
+  #       --target wasm32-unknown-unknown --no-default-features --features link-memory
+  "crates/zenoh-wasm-m4c-demo",
+  # M5 Phase 1 — WIT round-trip component + native host. Both crates are
+  # standalone workspaces (`[workspace]` table in their own Cargo.toml).
+  # The component crate is driven by cargo-component (its own build
+  # tooling and wasm32-wasip2 target); the host crate depends on wasmtime
+  # (a heavy dep the outer workspace's portable-only crates shouldn't pull
+  # transitively). Check them via:
+  #   cargo component build --release --manifest-path \
+  #     crates/zenoh-wasm-link-component/Cargo.toml
+  #   cargo run --release --manifest-path \
+  #     crates/zenoh-wasm-m5p1-host/Cargo.toml
+  "crates/zenoh-wasm-link-component",
+  "crates/zenoh-wasm-m5p1-host",
+  # M5 Phase 2a — three parallel WIT components + their round-trip
+  # hosts. All six are standalone workspaces for the same reasons as
+  # Phase 1: components use cargo-component tooling and target
+  # wasm32-wasip2; hosts pull wasmtime. Each component + host pair is
+  # independent so parallel development is friction-free. Check via:
+  #   cargo component build --release --manifest-path \
+  #     crates/zenoh-runtime-clock-component/Cargo.toml
+  #   cargo run --release --manifest-path \
+  #     crates/zenoh-wasm-m5p2a-clock-host/Cargo.toml
+  # (and analogous invocations for random / wasi-tcp).
+  "crates/zenoh-runtime-clock-component",
+  "crates/zenoh-runtime-random-component",
+  "crates/zenoh-wasm-link-wasi-tcp-component",
+  "crates/zenoh-wasm-m5p2a-clock-host",
+  "crates/zenoh-wasm-m5p2a-random-host",
+  "crates/zenoh-wasm-m5p2a-wasi-tcp-host",
+  # M5 Phase 2b-ws — browser WebSocket link component, transpiled by
+  # jco and driven from a Firefox-headless harness rather than a
+  # wasmtime host. Same standalone-workspace shape as the Phase 2a
+  # components (its own `[workspace]` table + cargo-component tooling).
+  # Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-link-ws-browser-component/Cargo.toml
+  # Round-trip via:
+  #   scripts/m5p2b-ws-e2e.sh
+  "crates/zenoh-wasm-link-ws-browser-component",
+  # M5 Phase 4 — session component, its WIT-link adapter, and its
+  # wasmtime driver. Same standalone-workspace shape as the earlier
+  # phases (their own `[workspace]` tables). See each crate's Cargo.toml
+  # header for the rust-lang/cargo#14645 rationale. Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-session-component/Cargo.toml
+  #   cargo check --manifest-path crates/zenoh-wasm-wit-link-adapter/Cargo.toml
+  #   cargo check --manifest-path crates/zenoh-wasm-m5p4-session-host/Cargo.toml
+  # Round-trip via:
+  #   scripts/m5p4-session-e2e.sh
+  "crates/zenoh-wasm-session-component",
+  "crates/zenoh-wasm-wit-link-adapter",
+  "crates/zenoh-wasm-m5p4-session-host",
+  # M5 Phase 5 — browser session round-trip demo. NOT a Rust crate at
+  # all (no Cargo.toml): just a JS harness + host-impl copy + jco
+  # transpile output directory. Listed here for discoverability only —
+  # cargo's workspace scan doesn't reach it because the "members" list
+  # above is explicit and there is no manifest to pick up transitively.
+  # Contents:
+  #   * host-impl/websocket.js — JSPI-aware impl of zenoh:host/websocket
+  #     (Phase 4 forewarning (c) resolution — the Phase 2b-ws host-impl
+  #     returns sync `None`, which upstream Zenoh reads as a transport
+  #     failure; this impl returns a Promise that suspends the wasm
+  #     via WebAssembly.Suspending until data arrives).
+  #   * harness/{index.html, driver.js, orchestrator.mjs, vendor/} —
+  #     the Firefox-headless test harness that drives the composed
+  #     session ↔ ws-browser artifact through a full pub/sub round-trip
+  #     against a live zenohd on a ws/ locator.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m5p5-browser-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m5p5-browser-session-e2e.sh
+  # See docs/milestone-5-p5-browser-session.md for the landing record.
+  "crates/zenoh-wasm-m5p5-browser-session-demo",
+  # M6 — Node.js host session round-trip demo. Same shape as M5 P5
+  # (not a Rust crate, no Cargo.toml): a JS host-impl SYMLINK back into
+  # the M5 P5 crate's host-impl/websocket.js (byte-identical — proves
+  # the same JSPI-aware host-impl works across browser and Node), a
+  # Node ES-module driver replacing the Firefox/geckodriver harness,
+  # and the jco --async-mode jspi transpile output. Listed here for
+  # discoverability only. Contents:
+  #   * host-impl/websocket.js — symlink to
+  #     ../zenoh-wasm-m5p5-browser-session-demo/host-impl/websocket.js.
+  #   * driver/main.mjs — Node driver (no HTML, no geckodriver, no
+  #     Firefox). Uses Node 22+ global WebSocket (undici-backed).
+  #   * package.json — declares type:module and engines.node ≥ 22.4.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m6-node-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m6-node-session-e2e.sh
+  # See docs/milestone-6-node-session.md for the landing record.
+  "crates/zenoh-wasm-m6-node-session-demo",
+  # M7 — Deno host session round-trip demo. Same shape as M5 P5 and M6
+  # (not a Rust crate, no Cargo.toml): a JS host-impl SYMLINK back into
+  # the M5 P5 crate's host-impl/websocket.js AND a driver SYMLINK back
+  # into the M6 crate's driver/main.mjs (byte-identical — proves the
+  # same JSPI-aware host-impl AND the same driver code work across
+  # browser, Node, and Deno with zero delta). deno.json declares an
+  # imports map that resolves jco's '@bytecodealliance/preview2-shim/*'
+  # bare specifiers via Deno's built-in npm cache (no node_modules/).
+  # Listed here for discoverability only. Contents:
+  #   * host-impl/websocket.js — symlink to
+  #     ../zenoh-wasm-m5p5-browser-session-demo/host-impl/websocket.js.
+  #   * driver/main.mjs — symlink to
+  #     ../zenoh-wasm-m6-node-session-demo/driver/main.mjs.
+  #   * deno.json — imports map for jco's WASI-shim subpaths + a
+  #     nodeModulesDir=none pin so the crate stays free of a local
+  #     node_modules/ tree.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m7-deno-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m7-deno-session-e2e.sh
+  # See docs/milestone-7-deno-session.md for the landing record.
+  "crates/zenoh-wasm-m7-deno-session-demo",
+  # M7 — @tegmentum/zenoh-wasm npm package. NOT a Rust crate (no
+  # Cargo.toml): a publishable TypeScript package that wraps the M5 P4
+  # session component + M5 P2b ws-browser link component behind a
+  # friendly Session/Subscription/Sample surface. Ships the M6 jco
+  # transpile output (~7 MiB wasm + 193 KiB JS glue) baked into the
+  # package (Option A per the M7 design doc) — consumers do not need
+  # cargo, wasm-tools, jco, or the Rust toolchain at install time.
+  # Contents:
+  #   * package.json — @tegmentum/zenoh-wasm publish manifest.
+  #   * src/*.ts — Session, Subscription, Sample, Config, errors,
+  #     host-impl bindings.
+  #   * runtime/wasm/ — pre-transpiled jco bundle (session.js +
+  #     session.core*.wasm + interfaces/*.d.ts). Regenerate via
+  #     `scripts/regen-runtime.sh` inside the package.
+  #   * runtime/host-impl/websocket.js — vendored JSPI-aware
+  #     zenoh:host/websocket impl (adaptation of the M5 P5 host-impl).
+  #   * examples/{node-hello.mjs, browser-hello.html} — copy-paste
+  #     starters.
+  #   * tests/{browser-test.html, browser-test.mjs, orchestrator.mjs}
+  #     — headless-Firefox regression harness for the package's
+  #     public API.
+  #   * dist/ — TypeScript build output (gitignored, regenerated by
+  #     `npm run build`).
+  # Round-trip via:
+  #   scripts/m7-npm-package-e2e.sh
+  # See docs/milestone-7-npm-package.md for the landing record.
+  "crates/zenoh-wasm-npm-package",
+  # M7 — browser WebRTC link component. Same standalone-workspace
+  # shape as the other cargo-component crates (its own `[workspace]`
+  # table + cargo-component tooling). Third concrete link impl after
+  # wasi-tcp and ws-browser, and the second bespoke-host-import one.
+  # Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-link-webrtc-component/Cargo.toml
+  "crates/zenoh-wasm-link-webrtc-component",
+  # M7 — browser WebRTC link round-trip demo. NOT a Rust crate at all
+  # (no Cargo.toml): just a JS harness + host-impl + jco transpile
+  # output directory. Listed here for discoverability only. Contents:
+  #   * host-impl/webrtc.js — JSPI-aware impl of zenoh:host/webrtc,
+  #     shape-identical to M5 P5's websocket.js (Promise-returning
+  #     recv, preconnect-by-token contract).
+  #   * harness/{index.html, driver.js, orchestrator.mjs} — Firefox-
+  #     headless test harness that pairs TWO in-browser RTCPeer-
+  #     Connections directly (no signalling server — SDP + ICE cross
+  #     via JS calls in the same window), establishes an RTCDataChannel
+  #     between them, and runs a link-level write/read echo through
+  #     the transpiled guest.
+  #   * harness/vendor/preview2-shim/ — jco browser preview2-shim
+  #     vendor copy.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m7-webrtc-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m7-webrtc-session-e2e.sh
+  # See docs/milestone-7-webrtc-transport.md for the landing record
+  # (including the retro on why the initial two-browser + signalling
+  # design was replaced with the one-browser pairing).
+  "crates/zenoh-wasm-m7-webrtc-demo",
+  # M8 — browser WebRTC two-browser round-trip demo. NOT a Rust
+  # crate at all (no Cargo.toml): a signalling server + harness +
+  # host-impl SYMLINK back into the M7 crate's host-impl/webrtc.js
+  # (proving the same JSPI-aware host-impl works for both the one-
+  # browser M7 setup and the real two-browser M8 setup, verbatim).
+  # Runs two Chromium headless windows via CDP (no chromedriver —
+  # see docs/milestone-8-webrtc-two-browser.md §5 on the macOS 15
+  # AMFI blocker). Contents:
+  #   * host-impl/webrtc.js — symlink to
+  #     ../zenoh-wasm-m7-webrtc-demo/host-impl/webrtc.js.
+  #   * harness/{index.html, driver.js, orchestrator.mjs,
+  #     signalling-server.mjs, vendor/preview2-shim/} — the two-
+  #     browser test harness. Driver runs in either role A or B
+  #     via ?role= query param; orchestrator spawns two Chrome
+  #     instances via --remote-debugging-port and CDP.
+  #   * js-out/ — jco --async-mode jspi output (gitignored,
+  #     regenerated by scripts/m8-webrtc-two-browser-e2e.sh).
+  # Round-trip via:
+  #   scripts/m8-webrtc-two-browser-e2e.sh
+  # See docs/milestone-8-webrtc-two-browser.md for the landing
+  # record — including the bisection outcome (Chromium AND Firefox
+  # both received messages fine, M7's suppression bug did not
+  # reproduce), the signalling-protocol spec, and the wasm-peer-
+  # mode blocker for session-level two-browser.
+  "crates/zenoh-wasm-m8-webrtc-two-browser-demo",
+  # M19 — N-browser mesh WebRTC demo. NOT a Rust crate: JS-only
+  # signalling server + harness + host-impl symlink into M7's webrtc.js.
+  # Demonstrates N=3 browsers each with N-1=2 pairwise Zenoh sessions
+  # (JS-layer fan-out; native Zenoh multi-link routing deferred to
+  # M20 via upstream orchestrator.rs patches). See
+  # docs/milestone-19-webrtc-scale.md for the landing record and
+  # STUN/TURN configuration guide.
+  # Round-trip via:
+  #   scripts/m19-webrtc-mesh-e2e.sh
+  "crates/zenoh-wasm-m19-webrtc-mesh-demo",
+  # M9 — realistic demo consumer application built on top of the shipped
+  # @tegmentum/zenoh-wasm npm package. NOT a Rust crate at all (no
+  # Cargo.toml): a JS-only Node + browser presence-board demo whose sole
+  # purpose is to exercise the wrapper's public surface as an EXTERNAL
+  # consumer would, and to record the friction that surfaces. Contents:
+  #   * package.json — file: dep on ../zenoh-wasm-npm-package.
+  #   * server/publisher.mjs — one simulated user per Node process
+  #     (session.open + subscribe + declareQueryable + put heartbeat).
+  #   * server/orchestrator.mjs — turnkey `node orchestrator.mjs` starts
+  #     zenohd + N publishers + a static file server that mounts the
+  #     wrapper's runtime/dist directories under /vendor/.
+  #   * public/{index.html, app.js} — browser page (subscribe + get +
+  #     tile-grid render + reconnect indicator).
+  #   * README.md — consumer walkthrough.
+  # Round-trip via:
+  #   scripts/m9-demo-app-e2e.sh
+  # See docs/milestone-9-demo-app.md for the friction record — that's
+  # the actual deliverable of this milestone.
+  "crates/zenoh-wasm-demo-consumer-app",
+  # M14-verify — standalone reproducer crate for the "wasip2 has no
+  # cross-thread unpark" H6 hypothesis from
+  # docs/milestone-13-stall-investigation.md §H6. Depends only on bare
+  # tokio (no upstream/zenoh path deps), so the rust-lang/cargo#14645
+  # workaround does not strictly apply — but the crate is kept as a
+  # standalone workspace so the outer workspace's dependency graph is
+  # not disturbed by the reproducer's tokio pin. See
+  # docs/milestone-14-verify-unpark.md for the results. Build via:
+  #   cargo build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/m14-verify-reproducer/Cargo.toml \
+  #     --bin variant1
+  "crates/m14-verify-reproducer",
+  # M15-verify-h8 — standalone reproducer crate for the JSPI-suspending
+  # host-import × tokio scheduler hypothesis (M13 doc §H8, elevated to
+  # load-bearing by M14 per docs/milestone-14-net-zruntime-pump.md
+  # §"Rationale reframe: H8 confirmed as the blocker"). Depends only on
+  # bare tokio + wit-bindgen (for a fake:host/blocking-io import that
+  # jco transpiles into a WebAssembly.Suspending wrapper on the JS
+  # side). See docs/milestone-15-verify-h8.md for the results. Build via:
+  #   cargo build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/m15-verify-h8-reproducer/Cargo.toml \
+  #     --bin variant-h8
+  # End-to-end via:
+  #   ./crates/m15-verify-h8-reproducer/scripts/m15-verify-h8-e2e.sh
+  "crates/m15-verify-h8-reproducer",
+]
+
+[workspace.package]
+# Match upstream Zenoh 1.9.0's declared MSRV so that once we start
+# depending on upstream/zenoh crates we do not accidentally require a
+# newer compiler than upstream itself does.
+rust-version = "1.75.0"
+edition = "2021"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+# ---------------------------------------------------------------------------
+# getrandom cargo-feature unification (audit sec 5 step 1, Bucket H)
+# ---------------------------------------------------------------------------
+#
+# The rustflag in .cargo/config.toml (--cfg getrandom_backend="wasm_js") is
+# necessary but NOT sufficient. getrandom also requires a cargo feature to
+# be active on the crate itself:
+#   - getrandom 0.3 needs the "wasm_js" feature
+#   - getrandom 0.2 needs the "js" feature
+#
+# Our five stub crates do not (yet) depend on getrandom, so nothing here
+# needs unifying right now. Once we start pulling in zenoh-* crates from
+# upstream/zenoh/, ahash / rand / rand_core will transitively pull in
+# getrandom and we will need to force those features on globally. Two
+# common tactics:
+#
+#   (1) [patch.crates-io] to a fork that turns the feature on by default;
+#   (2) a direct workspace dep like
+#         getrandom = { version = "0.3", default-features = false, features = ["wasm_js"] }
+#         getrandom = { version = "0.2", default-features = false, features = ["js"] }
+#       so cargo's feature unifier merges them into every consumer.
+#
+# Preferred: try (2) first; fall back to (1) if the additive feature
+# resolution does not reach all sites. Location is preserved here so the
+# fix lands in one obvious place.
+[patch.crates-io]
+# TODO(milestone-1c): add getrandom feature-unification patches or direct
+# workspace dependencies here once we depend on zenoh-* crates that pull
+# ahash / rand transitively. See comment block above.

@@ -1,0 +1,134 @@
+diff --git a/io/zenoh-transport/src/manager.rs b/io/zenoh-transport/src/manager.rs
+index e21370847..ac73bfa3d 100644
+--- a/io/zenoh-transport/src/manager.rs
++++ b/io/zenoh-transport/src/manager.rs
+@@ -553,22 +553,33 @@ impl TransportManager {
+ 
+         // @TODO: this should be moved into the unicast module
+         let cancellation_token = this.task_controller.get_cancellation_token();
+-        this.task_controller
+-            .spawn_with_rt(zenoh_runtime::ZRuntime::Net, {
+-                let this = this.clone();
+-                async move {
+-                    loop {
+-                        tokio::select! {
+-                                res = new_unicast_link_receiver.recv_async() => {
+-                                    if let Ok(new_link) = res {
+-                                        this.handle_new_link_unicast(new_link).await;
+-                                    }
++        // Patch 0024 (wasm Path 2 / M13): explicit Application on wasm.
++        // The accept-fanout loop is bypassed on wasm by patch 0021's
++        // `accept_external_endpoints` (an inline `accept_link` call at
++        // manager.rs:1050+ that does not go through this channel), so
++        // this spawn is dead code on the client-mode wasm hot path.
++        // Kept in the cfg-split for consistency with the other four
++        // sites and to avoid a lingering "spawn onto TX/RX/Net" call
++        // that would surface in an audit as a possible-hazard site.
++        #[cfg(not(target_family = "wasm"))]
++        let spawn_rt = zenoh_runtime::ZRuntime::Net;
++        #[cfg(target_family = "wasm")]
++        let spawn_rt = zenoh_runtime::ZRuntime::Application;
++        this.task_controller.spawn_with_rt(spawn_rt, {
++            let this = this.clone();
++            async move {
++                loop {
++                    tokio::select! {
++                            res = new_unicast_link_receiver.recv_async() => {
++                                if let Ok(new_link) = res {
++                                    this.handle_new_link_unicast(new_link).await;
+                                 }
+-                                _ = cancellation_token.cancelled() => { break; }
+-                        }
++                            }
++                            _ = cancellation_token.cancelled() => { break; }
+                     }
+                 }
+-            });
++            }
++        });
+ 
+         this
+     }
+diff --git a/io/zenoh-transport/src/unicast/universal/link.rs b/io/zenoh-transport/src/unicast/universal/link.rs
+index cdabeae4b..0185ff1e9 100644
+--- a/io/zenoh-transport/src/unicast/universal/link.rs
++++ b/io/zenoh-transport/src/unicast/universal/link.rs
+@@ -180,8 +180,23 @@ impl TransportLinkUnicastUniversal {
+                     .spawn(async move { transport.del_link(tx.inner.link()).await });
+             }
+         };
++        // Patch 0024 (wasm Path 2 / M13): explicitly spawn tx_task on
++        // `ZRuntime::Application` on wasm. Native keeps `ZRuntime::TX`. See
++        // `docs/milestone-13-path2-*.md` for the empirical motivation —
++        // although patch 0022 rewires `ZRuntime::TX`'s handle to Application
++        // via the built-in handover, M12's live-run evidence shows only
++        // 1/25 samples delivered under the handover-only path. Path 2
++        // spawns EXPLICITLY on Application so the `wasm_default_handover`
++        // step is bypassed on the sample-delivery hot path — same
++        // observable end-state on wasm, but rules out any latent bug in
++        // the handover mechanism itself for the sustained-throughput
++        // stall investigation.
++        #[cfg(not(target_family = "wasm"))]
+         self.task_controller
+             .spawn_with_rt(zenoh_runtime::ZRuntime::TX, task);
++        #[cfg(target_family = "wasm")]
++        self.task_controller
++            .spawn_with_rt(zenoh_runtime::ZRuntime::Application, task);
+     }
+ 
+     pub(super) fn start_rx(&mut self, transport: TransportUnicastUniversal, lease: Duration) {
+@@ -229,8 +244,19 @@ impl TransportLinkUnicastUniversal {
+             }
+         };
+         // WARN: If this is on ZRuntime::TX, a deadlock would occur.
++        // Patch 0024 (wasm Path 2 / M13): explicitly spawn rx_task on
++        // `ZRuntime::Application` on wasm, mirror-imaging the tx_task
++        // change above. See the tx-side comment in `start_tx` for the
++        // rationale — and the WARN above is native-only: the TX/RX
++        // deadlock class only applies to multi-threaded runtimes, which
++        // wasm doesn't have (see M10 investigation §4.2 for the full
++        // argument).
++        #[cfg(not(target_family = "wasm"))]
+         self.task_controller
+             .spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);
++        #[cfg(target_family = "wasm")]
++        self.task_controller
++            .spawn_with_rt(zenoh_runtime::ZRuntime::Application, task);
+     }
+ 
+     pub(super) async fn close(self) -> ZResult<()> {
+@@ -260,7 +286,17 @@ async fn tx_task(
+             let keep_alive_tracker = keep_alive_tracker.clone();
+             #[cfg(feature = "stats")]
+             let stats = stats.clone();
+-            zenoh_runtime::ZRuntime::TX.spawn(async move {
++            // Patch 0024 (wasm Path 2 / M13): per-priority write_loop spawns
++            // land on Application on wasm (native keeps TX). See `start_tx`
++            // comment above. Priority-capable links (TCP/QUIC on wasip2)
++            // reach this branch; ext/webrtc / ext/websocket links do NOT
++            // support priorities, so this fanout is dead code on the
++            // browser demo path.
++            #[cfg(not(target_family = "wasm"))]
++            let spawn_rt = zenoh_runtime::ZRuntime::TX;
++            #[cfg(target_family = "wasm")]
++            let spawn_rt = zenoh_runtime::ZRuntime::Application;
++            spawn_rt.spawn(async move {
+                 write_loop(
+                     Some(pipeline.priority()),
+                     pipeline,
+@@ -404,7 +440,14 @@ async fn rx_task(
+             #[cfg(feature = "stats")]
+             let stats = stats.clone();
+             let pool = pool.clone();
+-            zenoh_runtime::ZRuntime::RX.spawn(async move {
++            // Patch 0024 (wasm Path 2 / M13): per-priority read_loop spawns
++            // land on Application on wasm (native keeps RX). See `start_tx`
++            // comment above for the full rationale.
++            #[cfg(not(target_family = "wasm"))]
++            let spawn_rt = zenoh_runtime::ZRuntime::RX;
++            #[cfg(target_family = "wasm")]
++            let spawn_rt = zenoh_runtime::ZRuntime::Application;
++            spawn_rt.spawn(async move {
+                 cancellation_token
+                     .run_until_cancelled(read_loop(
+                         Some(Priority::try_from(prio).unwrap()),

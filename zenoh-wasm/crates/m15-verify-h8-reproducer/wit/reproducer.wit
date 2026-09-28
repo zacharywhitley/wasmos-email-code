@@ -1,0 +1,56 @@
+// Milestone 15-verify-h8 — WIT surface for the JSPI-suspending-import ×
+// tokio-scheduler reproducer.
+//
+// We define a SINGLE import: `blocking-io.recv(delay-ms)`. Under jco's
+// `--async-mode jspi --async-imports 'fake:host/blocking-io@0.1.0#recv'`,
+// this import is wrapped in `WebAssembly.Suspending`, so the JS-side
+// impl's returned Promise causes the wasm task stack to JSPI-suspend
+// until it resolves. This is the same mechanism upstream Zenoh's
+// `read_loop::recv` (via `zenoh:host/websocket#[method]socket.recv`) hits
+// on the real cross-session pub/sub path.
+//
+// No other imports are declared. WASI imports (needed for tokio's own
+// clocks/poll) are provided by rustc's wasm32-wasip2 target adapter
+// as-usual, so this WIT is purely additive.
+
+package fake:host@0.1.0;
+
+interface blocking-io {
+    /// Host-side impl awaits `setTimeout(delay-ms)`, then returns 42.
+    ///
+    /// From the guest's Rust view this is a plain synchronous
+    /// `fn recv(u32) -> u32`. Under JSPI the wasm task stack is
+    /// suspended for the duration of the JS Promise. Under asyncify
+    /// the same happens via checkpointed stack unwind.
+    recv: func(delay-ms: u32) -> u32;
+}
+
+/// M15-verify-wake extension: adds the "wake injection" import shape.
+///
+/// The wake-injection fix candidate (docs/milestone-15-verify-h8.md
+/// §"Fix candidates" option 3) says: JS host periodically resolves a
+/// short Promise as a "wake sentinel" so the guest re-enters the
+/// scheduler mid-wait, giving tokio's wheel CPU time to poll pending
+/// timers. Guest discards the sentinel and re-awaits.
+interface waking-io {
+    /// Returns u32 sentinel/payload:
+    ///   0     — wake sentinel; guest should discard and re-call
+    ///   N > 0 — real message payload (host impl uses 42)
+    ///
+    /// The JS impl posts sentinels at ~WAKE_INTERVAL_MS intervals
+    /// while the real deadline (delay-ms after the FIRST call) has
+    /// not yet elapsed. First call after a real message resets the
+    /// deadline.
+    recv-with-wake: func(delay-ms: u32) -> u32;
+}
+
+world reproducer {
+    import blocking-io;
+}
+
+/// Separate world for the wake-injection variant. Keeping it separate
+/// from `reproducer` means `variant-h8.rs` (the baseline) does not need
+/// to satisfy the waking-io import and stays untouched as a control.
+world reproducer-wake {
+    import waking-io;
+}

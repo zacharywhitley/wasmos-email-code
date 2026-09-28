@@ -1,0 +1,229 @@
+Patch 0033 — wasm peer-mode accept/connect interleave (M24 Chord
+unblock).
+
+## Problem
+
+Patch 0021 introduced the wasm-only `Runtime::start_peer` as a
+sequential two-phase pipeline: first drain listen endpoints via
+`TransportManager::accept_external_endpoints` (patch 0028 made those
+per-endpoint futures parallel via `join_all`), THEN start `connect_
+peers` for the filtered connect list. Patch 0028's landing (docs/
+milestone-23-mesh.md §"M24 followup") diagnosed that ordering as the
+blocker for Chord's sparse-role assignment:
+
+>   Peers whose Chord chord-role assignment produces a mix of
+>   `connect` and `listen` entries for DIFFERENT endpoint sets (not
+>   the same set — that's the full-mesh shape which works) hang inside
+>   `TransportManager::accept_external_endpoints` awaiting an InitSyn
+>   that another hung peer never sends because IT'S also stuck in the
+>   same accept path.
+
+The 3-cycle example that reproduces this at N=3 with three ext/
+endpoints AB, BC, CA:
+
+    A: listen=[ext/AB], connect=[ext/CA]
+    B: listen=[ext/BC], connect=[ext/AB]
+    C: listen=[ext/CA], connect=[ext/BC]
+
+With sequential accept-then-connect on every peer:
+  - A waits in accept for InitSyn on ext/AB (needs B's connect).
+  - B waits in accept for InitSyn on ext/BC (needs C's connect).
+  - C waits in accept for InitSyn on ext/CA (needs A's connect).
+  - No peer ever reaches its connect phase → deadlock → per-endpoint
+    `accept_timeout` (10s) triggers on all three, session hangs at
+    the outer `session.open` for 60s.
+
+Full-mesh at N ≥ 3 does not hit this because the InitSyn ordering
+happens to align — every peer's listen/connect key sets overlap 1:1
+on the pair boundaries, and patch 0028's `join_all` on the accept
+side gives every accept future a poll window while the wire-level
+InitSyns are still in flight.
+
+## Fix
+
+Drive the accept and connect halves of `start_peer` CONCURRENTLY on
+this peer's caller runtime, via `futures::future::join`. No new
+spawn, no new `ZRuntime` — the accept side keeps running its per-
+endpoint futures under `join_all` (patch 0028), the connect side
+keeps invoking `connect_peers_single_link` (patch 0028's fix to that
+routine still stands), and the outer `join` interleaves the two
+halves at the future-poll level. In the 3-cycle above, A's connect
+for ext/CA runs concurrently with A's accept for ext/AB, so C's
+accept for ext/CA receives InitSyn and unblocks C's connect for
+ext/BC, which unblocks B's accept for ext/BC → B's connect for
+ext/AB → A's accept for ext/AB. All three handshakes drain.
+
+The `match (has_accept, has_connect)` shape:
+
+  * (true, true)  — Chord's mixed-role peers, and every non-pure
+                    responder / non-pure initiator in general.
+                    Interleave via `future::join`.
+  * (true, false) — pure accept-side responder (Chord's smallest-
+                    hash peer under some assignments; the pure
+                    answerer in a two-browser demo). No connect
+                    work; the accept-side `join_all` alone.
+  * (false, true) — pure connect-side initiator (Chord's largest-
+                    hash peer under some assignments; the pure
+                    offerer in a two-browser demo). No accept
+                    work; `connect_peers` alone.
+  * (false, false) — misconfigured session (no listen, no connect,
+                     no multicast on wasm). Bail with the same
+                     message the pre-0033 branch had.
+
+The multicast-scouting warning is emitted iff there ARE peers to
+connect AND scouting is enabled — preserving pre-0033 semantics for
+that log line (only the empty-connect + scouting case bails, so the
+warn's role of "we ignored your scouting request because we're going
+to connect explicitly" is unchanged).
+
+## Semantics preserved
+
+  * Native builds: `start_peer` on native is a wholly separate impl
+    branch (see `#[cfg(not(target_family = "wasm"))]` sibling further
+    below in the file). Untouched.
+  * Accept-side per-endpoint `accept_timeout` (10s default): unchanged.
+  * `accept_external_endpoints`'s DoS gate (`accept_pending`): unchanged
+    — patch 0028's join_all semantics still apply.
+  * `connect_peers` outer timeout (`get_global_connect_timeout`):
+    unchanged.
+  * Connect-side filter that removes ext/ endpoints already in
+    `listeners`: unchanged (moved earlier in the function so it can be
+    referenced from the branch match; the filter comment is updated
+    from "were consumed" to "will be consumed" since the accept side
+    hasn't started yet when the filter runs).
+
+## Landing check
+
+  * Native `cargo check -p zenoh --features unstable`: clean.
+  * Wasm `cargo check -p zenoh-wasm-session-component --target
+    wasm32-wasip2`: clean.
+  * `scripts/m23-mesh-chord-e2e.sh`: unblocked (was 0/3, now 3/3 —
+    see docs/milestone-24-mesh-unblock.md).
+  * `scripts/m23-mesh-n5-e2e.sh` (N=5 full-mesh baseline): 3/3
+    preserved.
+  * `scripts/m19-webrtc-mesh-e2e.sh` (N=3 default baseline): 10/10
+    preserved.
+
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -424,16 +424,8 @@ impl Runtime {
+                 unwrap_or_default!(guard.scouting().multicast().enabled()),
+             )
+         };
+-        // Accept-side: drain any ext/ listener endpoints from the
+-        // external registry and route them into `accept_link` via
+-        // the manager's wasm-only helper. Missing registrations
+-        // warn and skip; non-ext/ listeners warn (no bind on wasm)
+-        // and skip.
+-        if !listeners.is_empty() {
+-            self.manager().accept_external_endpoints(&listeners).await;
+-        }
+         // Filter connect endpoints whose canonical key matches an
+-        // already-drained listener — those links were consumed by
++        // already-drained listener — those links will be consumed by
+         // the accept side and connect_peers would only produce a
+         // spurious "no external link registered for ..." warning.
+         let listener_keys: std::collections::HashSet<String> = listeners
+@@ -452,30 +444,79 @@ impl Runtime {
+             })
+             .cloned()
+             .collect();
+-        if !peers_to_connect.is_empty() {
+-            if scouting {
+-                tracing::warn!(
+-                    "Multicast scouting is not available on wasm targets; \
+-                     falling back to explicit peer endpoints"
+-                );
++        // Patch 0033 (M24 Chord unblock): interleave accept + connect.
++        //
++        // Prior to 0033 this method awaited `accept_external_endpoints`
++        // to completion before starting `connect_peers`. For the full-
++        // mesh topology under patch 0028 that ordering is benign — every
++        // peer's accept futures run concurrently under `join_all`, and
++        // by the time this peer's accept phase completes every remote
++        // peer has already flushed its InitSyn to the wire (they had no
++        // other work to do first). Wire-order:
++        //   * Peer P's start_peer: accept phase → connect phase.
++        //   * Remote Q's start_peer runs in parallel: Q's accept and Q's
++        //     connect can each drive P's accept forward.
++        //
++        // Chord's sparse-role topology breaks that assumption. In the
++        // 3-cycle (A: accept ext/AB + connect ext/AC; B: connect ext/AB
++        // + accept ext/BC; C: accept ext/AC + connect ext/BC) every
++        // peer's accept phase blocks on the NEXT peer's connect phase,
++        // and no peer ever reaches its connect phase. Deadlock — all
++        // three time out at 10s per pair (see `accept_timeout`).
++        //
++        // The fix is architectural: drive the accept and connect halves
++        // of THIS peer's start_peer concurrently via `futures::future::
++        // join`, on the caller's runtime (same as the pre-0033 halves).
++        // No new spawn, no new runtime — the accept side already runs
++        // its per-endpoint futures under `join_all` (patch 0028), and
++        // `connect_peers_single_link` is itself an async function that
++        // drives sequential `peer_connector(endpoint).await` calls; the
++        // outer `join` interleaves the two halves at the future-poll
++        // level. In the 3-cycle above, A's connect for ext/AC runs
++        // concurrently with A's accept for ext/AB, so C's accept for
++        // ext/AC receives InitSyn and unblocks C's connect for ext/BC,
++        // which unblocks B's accept for ext/BC → B's connect for
++        // ext/AB → A's accept for ext/AB. All handshakes drain.
++        //
++        // Full-mesh (patch 0028) is unaffected: interleaving cannot
++        // slow a case where accept-then-connect already succeeded, and
++        // the per-endpoint `accept_timeout` bound is unchanged.
++        let has_accept = !listeners.is_empty();
++        let has_connect = !peers_to_connect.is_empty();
++        if has_connect && scouting {
++            tracing::warn!(
++                "Multicast scouting is not available on wasm targets; \
++                 falling back to explicit peer endpoints"
++            );
++        }
++        match (has_accept, has_connect) {
++            (true, true) => {
++                let accept_fut = self.manager().accept_external_endpoints(&listeners);
++                let connect_fut = self.connect_peers(&peers_to_connect, true);
++                let (_, connect_res) =
++                    futures::future::join(accept_fut, connect_fut).await;
++                connect_res
++            }
++            (true, false) => {
++                // Pure accept-side responder: no connect work to do.
++                self.manager().accept_external_endpoints(&listeners).await;
++                Ok(())
++            }
++            (false, true) => self.connect_peers(&peers_to_connect, true).await,
++            (false, false) => {
++                if scouting {
++                    bail!(
++                        "Multicast scouting is not available on wasm targets and no \
++                         explicit peer endpoint specified in `connect.endpoints.peer` \
++                         or `listen.endpoints.peer`"
++                    )
++                } else {
++                    bail!(
++                        "No peer endpoint specified in `connect.endpoints.peer` or \
++                         `listen.endpoints.peer` and multicast scouting deactivated!"
++                    )
++                }
+             }
+-            self.connect_peers(&peers_to_connect, true).await
+-        } else if !listeners.is_empty() {
+-            // Pure accept-side responder: no connect work to do; the
+-            // accept-side inline await above already completed (or
+-            // timed out) synchronously.
+-            Ok(())
+-        } else if scouting {
+-            bail!(
+-                "Multicast scouting is not available on wasm targets and no \
+-                 explicit peer endpoint specified in `connect.endpoints.peer` \
+-                 or `listen.endpoints.peer`"
+-            )
+-        } else {
+-            bail!(
+-                "No peer endpoint specified in `connect.endpoints.peer` or \
+-                 `listen.endpoints.peer` and multicast scouting deactivated!"
+-            )
+         }
+     }
+ 

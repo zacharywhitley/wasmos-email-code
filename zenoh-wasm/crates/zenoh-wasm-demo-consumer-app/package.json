@@ -1,0 +1,20 @@
+{
+    "name": "zenoh-wasm-demo-consumer-app",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Milestone 9 — realistic consumer application demo built ON TOP OF the @tegmentum/zenoh-wasm npm package. A multi-user presence board: simulated users each open a Zenoh client session, declare a queryable exposing their profile, and heartbeat every 3 s; a browser page enumerates online users via query + tracks liveness via subscribe. The point of this crate is to exercise the wrapper's public surface as an EXTERNAL consumer would — see docs/milestone-9-demo-app.md for the friction record produced by building it.",
+    "type": "module",
+    "engines": {
+        "node": ">=22.4.0"
+    },
+    "scripts": {
+        "start": "node server/orchestrator.mjs",
+        "publisher": "node server/publisher.mjs",
+        "start-distributed": "node server/orchestrator-distributed.mjs",
+        "publisher-distributed": "node server/publisher-distributed.mjs",
+        "probe-distributed-sub": "node server/probe-distributed-sub.mjs"
+    },
+    "dependencies": {
+        "@tegmentum/zenoh-wasm": "file:../zenoh-wasm-npm-package"
+    }
+}

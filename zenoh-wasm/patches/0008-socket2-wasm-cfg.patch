@@ -1,0 +1,105 @@
+diff --git a/io/zenoh-link-commons/Cargo.toml b/io/zenoh-link-commons/Cargo.toml
+index b937a7499..4d14cf1ff 100644
+--- a/io/zenoh-link-commons/Cargo.toml
++++ b/io/zenoh-link-commons/Cargo.toml
+@@ -58,7 +58,6 @@ rustls-pki-types = { workspace = true, optional = true }
+ rustls-webpki = { workspace = true, optional = true }
+ secrecy = { workspace = true, optional = true }
+ serde = { workspace = true, features = ["default"] }
+-socket2 = { workspace = true }
+ time = { workspace = true }
+ tokio-util = { workspace = true, features = ["rt"] }
+ tracing = { workspace = true }
+@@ -73,9 +72,15 @@ zenoh-result = { workspace = true }
+ zenoh-runtime = { workspace = true }
+ zenoh-util = { workspace = true }
+ 
+-# Native targets keep the full tokio featureset zenoh-link-commons needs for
+-# OS sockets and filesystem-backed link setup.
++# Native-only dependencies:
++#   * `socket2` wraps OS sockets and has no wasm backend. The only call
++#     site (`set_dscp` in src/dscp.rs) is cfg-gated to native, and the
++#     `tcp` module (which pulls socket2 transitively) is likewise
++#     cfg-gated in src/lib.rs.
++#   * tokio's full featureset for OS sockets and filesystem-backed link
++#     setup.
+ [target.'cfg(not(target_family = "wasm"))'.dependencies]
++socket2 = { workspace = true }
+ tokio = { workspace = true, features = [
+   "fs",
+   "io-util",
+diff --git a/io/zenoh-link-commons/src/dscp.rs b/io/zenoh-link-commons/src/dscp.rs
+index 3e26a6406..16bf60ef9 100644
+--- a/io/zenoh-link-commons/src/dscp.rs
++++ b/io/zenoh-link-commons/src/dscp.rs
+@@ -11,8 +11,11 @@
+ // Contributors:
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
+-use std::{net::SocketAddr, num::ParseIntError};
++use std::num::ParseIntError;
+ 
++#[cfg(not(target_family = "wasm"))]
++use std::net::SocketAddr;
++#[cfg(not(target_family = "wasm"))]
+ use tracing::warn;
+ use zenoh_protocol::core::Config;
+ use zenoh_result::{zerror, ZResult};
+@@ -50,6 +53,13 @@ pub fn parse_dscp(config: &Config) -> ZResult<Option<u32>> {
+ ///
+ /// If the target doesn't support it, a warning is emitted.
+ /// IPv4 uses IP_TOS, while IPv6 uses IPV6_TCLASS
++///
++/// Native-only: uses `socket2::SockRef`, which has no wasm backend.
++/// Wasm builds excise TCP/UDP/QUIC transports entirely (via
++/// `--no-default-features`), and DSCP has no meaning on wasm's
++/// `wasi:sockets` or on the browser's Web APIs, so this function is
++/// unreachable on wasm targets.
++#[cfg(not(target_family = "wasm"))]
+ pub fn set_dscp<'a>(
+     socket: impl Into<socket2::SockRef<'a>>,
+     addr: SocketAddr,
+diff --git a/io/zenoh-link-commons/src/lib.rs b/io/zenoh-link-commons/src/lib.rs
+index f658ec575..0b88582ea 100644
+--- a/io/zenoh-link-commons/src/lib.rs
++++ b/io/zenoh-link-commons/src/lib.rs
+@@ -24,6 +24,12 @@ mod listener;
+ mod multicast;
+ #[cfg(feature = "quic")]
+ pub mod quic;
++// `tcp` provides shared TCP socket-config helpers consumed only by the
++// `transport_tcp` / `transport_tls` links (both feature-gated crates
++// downstream). It uses `tokio::net::{TcpListener, TcpSocket, TcpStream}`,
++// `socket2`, and `zenoh_util::net::set_bind_to_device_tcp_socket` — none
++// of which are available on wasm targets. Gate the module out on wasm.
++#[cfg(not(target_family = "wasm"))]
+ pub mod tcp;
+ #[cfg(feature = "tls")]
+ pub mod tls;
+diff --git a/zenoh/Cargo.toml b/zenoh/Cargo.toml
+index 6593f7ee6..6943906c1 100644
+--- a/zenoh/Cargo.toml
++++ b/zenoh/Cargo.toml
+@@ -103,7 +103,6 @@ phf = { workspace = true }
+ rand = { workspace = true, features = ["default"] }
+ serde = { workspace = true, features = ["default"] }
+ serde_json = { workspace = true }
+-socket2 = { workspace = true }
+ tokio = { workspace = true, features = ["macros", "rt", "time"] }
+ tokio-util = { workspace = true }
+ tracing = { workspace = true }
+@@ -129,6 +128,14 @@ zenoh-task = { workspace = true }
+ zenoh-transport = { workspace = true }
+ zenoh-util = { workspace = true }
+ 
++# Native-only: `socket2` wraps OS sockets and has no wasm backend. The
++# only call site (`use socket2::{Domain, Socket, Type}` in
++# `zenoh/src/net/runtime/orchestrator.rs`) is in the UDP multicast
++# scouting / listener-binding paths. Full source-level cfg-gating of
++# the scouting path is patch 0010 (see docs/milestone-3-plan.md sec 5.4).
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++socket2 = { workspace = true }
++
+ [dev-dependencies]
+ libc = { workspace = true }
+ predicates = { workspace = true }

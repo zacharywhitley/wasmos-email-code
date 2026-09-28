@@ -1,0 +1,18 @@
+{
+    "name": "zenoh-wasm-esbuild-example",
+    "private": true,
+    "version": "0.0.0",
+    "type": "module",
+    "description": "esbuild consumer for @tegmentum/zenoh-wasm — session.open + put + subscribe.",
+    "scripts": {
+        "build": "node esbuild.config.mjs",
+        "serve": "node esbuild.config.mjs --serve"
+    },
+    "dependencies": {
+        "@tegmentum/zenoh-wasm": "file:../../.."
+    },
+    "devDependencies": {
+        "esbuild": "^0.24.0",
+        "typescript": "^5.6.0"
+    }
+}

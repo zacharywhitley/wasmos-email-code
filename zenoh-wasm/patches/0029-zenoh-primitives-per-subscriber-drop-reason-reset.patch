@@ -1,0 +1,505 @@
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 593c69ff5..341a3403b 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1027,6 +1027,70 @@ impl Session {
+         Ok(primitives.rebroadcast_drop_count())
+     }
+ 
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// snapshot the per-destination push-drop counter map. Each pair
++    /// is `(destination-face-zid, drop-count)` — a subscriber that
++    /// has never seen a drop is elided, so the return size scales
++    /// with the fanout width that actually experienced congestion,
++    /// not the whole peer set.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. Snapshotted under the source face's read-lock and
++    /// materialized into a `Vec<(zid, u64)>` before the primitive
++    /// lock is released, so the caller iterates without holding any
++    /// upstream lock. Sum-of-counts across all pairs equals
++    /// `push_drop_count()` at the snapshot moment (concurrent
++    /// increments may race — the M18/M19 counters use Relaxed
++    /// ordering, and this map is bumped at the same site).
++    ///
++    /// See docs/milestone-20-upstream-per-subscriber-drops.md for
++    /// the full accounting.
++    pub fn drops_by_subscriber(&self) -> ZResult<Vec<(ZenohIdProto, u64)>> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.drops_by_subscriber())
++    }
++
++    /// Patch 0029 (M20-upstream — drop-reason enum): snapshot the
++    /// per-reason push-drop counter array. Array position matches
++    /// the `DropReason` discriminant: `[0]` is `QueueFull`, `[1]`
++    /// is `FaceClosed`, `[2]` is `UnknownSubscriber`, `[3]` is
++    /// `Timeout`, `[4]` is `Other`. See
++    /// `net::primitives::DropReason` for the per-variant story.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. Today only `QueueFull` bumps from the current
++    /// `route_data` increment site (the sole detectable variant
++    /// from the `bool` return of `dst_face.primitives.send_push`);
++    /// the other slots are reserved for future patches.
++    pub fn drops_by_reason(
++        &self,
++    ) -> ZResult<[u64; crate::net::primitives::DropReason::COUNT]> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.drops_by_reason())
++    }
++
++    /// Patch 0029 (M20-upstream — reset semantics): zero every
++    /// M18 / M19 / M20 push-drop counter on this session's source
++    /// face — the flat `push_drops` / `rebroadcast_drops` aggregates,
++    /// the per-reason counter array, and the per-subscriber
++    /// breakdown map.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. The reset is NOT atomic vs. a concurrent
++    /// `route_data` fan-out — see the
++    /// `Primitives::reset_put_stats` doc-comment for the race
++    /// semantics. Consumers that need atomic "snapshot + reset"
++    /// implement it on the wrapper side by capturing the counters
++    /// BEFORE calling reset and subtracting on the next read.
++    pub fn reset_put_stats(&self) -> ZResult<()> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        primitives.reset_put_stats();
++        Ok(())
++    }
++
+     /// Close the zenoh [`Session`](Session).
+     ///
+     /// Every subscriber and queryable declared will stop receiving data, and further attempts to
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index 4a636c250..f6673a142 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -19,12 +19,66 @@ use std::any::Any;
+ pub use demux::*;
+ pub use mux::*;
+ use zenoh_protocol::{
+-    core::Reliability,
++    core::{Reliability, ZenohIdProto},
+     network::{interest::Interest, Declare, Push, Request, Response, ResponseFinal},
+ };
+ 
+ use super::routing::RoutingContext;
+ 
++/// Patch 0029 (M20-upstream — drop-reason enum): classifies the cause
++/// of a Push message drop bumped by the router-side counters. Kept as
++/// a `#[repr(u8)]` C-style enum with a fixed `COUNT` so downstream
++/// impls can back the per-reason breakdown with a plain
++/// `[AtomicU64; DropReason::COUNT]` and index by `reason as usize`.
++///
++/// Today, the pubsub router-side `route_data` increment sites only
++/// distinguish `QueueFull` (the sole detectable variant from the bool
++/// return of `dst_face.primitives.send_push` — see M18-upstream patch
++/// 0026). The other variants are reserved for future patches that
++/// plumb a richer signal out of the transport pipeline:
++///
++/// * `FaceClosed` — the dst face's state indicates it is closing /
++///   closed at the moment of send. Detecting this requires either a
++///   `FaceState.state` inspection at the increment site or a new
++///   `send_push` return variant.
++/// * `UnknownSubscriber` — the resolved route was empty (no matching
++///   subscribers). Bumped by an `route.is_empty()` branch that
++///   `route_data` currently short-circuits with a `return;`.
++/// * `Timeout` — the send-side deadline expired before the pipeline
++///   could accept the message. Not applicable to the current
++///   fire-and-forget `send_push` shape — a future ack-aware or
++///   deadline-parameterised send API would source this.
++/// * `Other` — catch-all for future variants without a wire-level
++///   equivalent, so the array size + serialization shape stays stable.
++///
++/// Serialization order (WIT `drops-by-reason` record field order):
++/// exactly matches the discriminant so `[reason as usize]` indexing
++/// on the `AtomicU64` array is the same order consumers see on the
++/// wrapper side.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[repr(u8)]
++#[allow(dead_code)] // Reserved variants are populated by future patches.
++pub enum DropReason {
++    QueueFull = 0,
++    FaceClosed = 1,
++    UnknownSubscriber = 2,
++    Timeout = 3,
++    Other = 4,
++}
++
++impl DropReason {
++    /// Number of variants — sized so `[AtomicU64; DropReason::COUNT]`
++    /// on the face state indexes 1:1 by `reason as usize`.
++    pub const COUNT: usize = 5;
++
++    /// Discriminant as an array index. Safe because the enum is
++    /// `#[repr(u8)]` with contiguous values 0..COUNT.
++    #[inline(always)]
++    pub const fn as_index(self) -> usize {
++        self as usize
++    }
++}
++
+ pub trait Primitives: Send + Sync {
+     fn send_interest(&self, msg: &mut Interest);
+ 
+@@ -79,6 +133,53 @@ pub trait Primitives: Send + Sync {
+         0
+     }
+ 
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// snapshot of the per-destination push-drop counter map kept on
++    /// the source face. Returned as `Vec<(ZenohIdProto, u64)>` (rather
++    /// than borrowing the underlying map) so the caller can drop the
++    /// primitive lock immediately and iterate without holding a lock
++    /// over the wire-format conversion. Default returns an empty vec —
++    /// only `Face` overrides. Subscribers with zero drops are elided
++    /// so the return size scales with the number of subscribers a
++    /// drop was actually attributed to, not the whole peer set.
++    /// Monotonic per (source-face, dst-face) pair; the same reset
++    /// semantics as the aggregate counters (see `reset_put_stats`
++    /// below).
++    #[inline(always)]
++    fn drops_by_subscriber(&self) -> Vec<(ZenohIdProto, u64)> {
++        Vec::new()
++    }
++
++    /// Patch 0029 (M20-upstream — drop-reason enum): snapshot of the
++    /// per-reason push-drop counter array kept on the source face.
++    /// Array position matches the `DropReason` discriminant, so
++    /// `snapshot[DropReason::QueueFull as usize]` is the queue-full
++    /// count. Default returns a zeroed array — only `Face` overrides.
++    /// Monotonic per source face; reset with `reset_put_stats`.
++    #[inline(always)]
++    fn drops_by_reason(&self) -> [u64; DropReason::COUNT] {
++        [0; DropReason::COUNT]
++    }
++
++    /// Patch 0029 (M20-upstream — reset semantics): zero every M18 /
++    /// M19 / M20 push-drop counter on the source face (`push_drops`,
++    /// `rebroadcast_drops`, `drops_by_reason` array, and the
++    /// per-subscriber breakdown map). Default is a no-op — only
++    /// `Face` overrides. Callers use this to carve counter timeseries
++    /// into observability windows without diffing snapshots across
++    /// their own timer.
++    ///
++    /// Reset is NOT epoch-tagged: a `reset_put_stats()` call issued
++    /// concurrently with a live `route_data` fan-out may race with
++    /// increments so a subsequent read can be very slightly non-zero
++    /// even immediately after reset. This is deliberate — the counter
++    /// is a monotonic observability primitive, not a correctness
++    /// invariant. Consumers that need atomic "snapshot + reset"
++    /// semantics implement it on the wrapper side by capturing the
++    /// counters BEFORE calling reset and subtracting on the next read.
++    #[inline(always)]
++    fn reset_put_stats(&self) {}
++
+     #[allow(dead_code)]
+     fn as_any(&self) -> &dyn Any;
+ }
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index e6ca8cac6..e6e92fc92 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -17,7 +17,7 @@ use std::{
+     fmt::{self, Debug},
+     sync::{
+         atomic::{AtomicU64, Ordering},
+-        Arc, Weak,
++        Arc, RwLock, Weak,
+     },
+     time::Duration,
+ };
+@@ -43,7 +43,7 @@ use super::{
+     super::gateway::*, interests::PendingCurrentInterest, resource::*, tables::TablesLock,
+ };
+ use crate::net::{
+-    primitives::{EPrimitives, McastMux, Mux, Primitives},
++    primitives::{DropReason, EPrimitives, McastMux, Mux, Primitives},
+     routing::{
+         dispatcher::{
+             interests::{finalize_pending_interests, RemoteInterest},
+@@ -173,6 +173,39 @@ pub struct FaceState {
+     /// `Arc<AtomicU64>` for the same ownership + lock-free-read reason
+     /// as `push_drops` above.
+     pub(crate) rebroadcast_drops: Arc<AtomicU64>,
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// per-destination push-drop counter, keyed by the DST face's
++    /// `ZenohIdProto`. Bumped at the same site as `push_drops` in
++    /// `route_data` — every downstream drop event bumps both the flat
++    /// `push_drops` aggregate and this per-subscriber map. Existing
++    /// entries are updated under a shared read-lock (uncontended,
++    /// `AtomicU64::fetch_add` is lock-free); new subscribers cause a
++    /// brief write-lock acquisition on their first drop. The map is
++    /// unbounded in the general case — a future revision may need an
++    /// LRU eviction policy for pathological subscriber sets. See the
++    /// M19-upstream doc's "What's still missing → Per-subscriber
++    /// granularity" section for the policy trade-off.
++    ///
++    /// Surfaced to the wasm session's `putStats().dropsBySubscriber`
++    /// map via `Primitives::drops_by_subscriber` on the owning `Face`.
++    /// `Arc<RwLock<...>>` because the map has to be read from
++    /// `Primitives::drops_by_subscriber` (which takes `&self`) while
++    /// being mutated from the `route_data` fan-out closure that only
++    /// has a `&FaceState`.
++    pub(crate) push_drops_by_subscriber: Arc<RwLock<HashMap<ZenohIdProto, Arc<AtomicU64>>>>,
++    /// Patch 0029 (M20-upstream — drop-reason enum): per-reason
++    /// push-drop counter. Array position matches the `DropReason`
++    /// discriminant (see `primitives::DropReason`). Today only
++    /// `QueueFull` is bumped from `route_data` (the sole detectable
++    /// variant from the `bool` return of
++    /// `dst_face.primitives.send_push`); the other slots are reserved
++    /// for future patches that plumb a richer signal out of the
++    /// transport pipeline (see the DropReason doc-comment for the
++    /// per-variant story). Kept as an `Arc<[AtomicU64; COUNT]>` so
++    /// individual reasons can be bumped lock-free and the whole array
++    /// snapshotted through `Primitives::drops_by_reason` without a
++    /// second allocation.
++    pub(crate) drops_by_reason: Arc<[AtomicU64; DropReason::COUNT]>,
+ }
+ 
+ pub(crate) struct FaceStateBuilder(FaceState);
+@@ -209,6 +242,13 @@ impl FaceStateBuilder {
+             stats: None,
+             push_drops: Arc::new(AtomicU64::new(0)),
+             rebroadcast_drops: Arc::new(AtomicU64::new(0)),
++            push_drops_by_subscriber: Arc::new(RwLock::new(HashMap::new())),
++            // Explicit AtomicU64::new(0) per slot rather than
++            // `[Default::default(); N]` — AtomicU64 is !Copy so the
++            // copy-init syntax doesn't compile; a `from_fn` closure
++            // makes the intent explicit and avoids the const-eval
++            // gymnastics required for a `const` initializer.
++            drops_by_reason: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
+         })
+     }
+ 
+@@ -373,6 +413,86 @@ impl FaceState {
+                 .store(interceptor.into());
+         }
+     }
++
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// bump the per-destination push-drop counter for `dst_zid` under
++    /// the shared read-lock (fast path), promoting to a write-lock
++    /// only on first-drop-for-this-subscriber to insert the atomic.
++    /// Also bumps the per-reason counter for the given `reason`.
++    ///
++    /// Called from the M18 / M19 increment sites in
++    /// `net::routing::dispatcher::pubsub::route_data` in ADDITION to
++    /// the flat `push_drops` / `rebroadcast_drops` bumps — the
++    /// aggregate counters keep their M18/M19 semantics unchanged;
++    /// this method layers the M20 breakdowns on top.
++    ///
++    /// Ordering: `AtomicU64::fetch_add(1, Relaxed)` — same relaxed
++    /// ordering as M18/M19 counters. The breakdowns are observability
++    /// primitives, not synchronization; no read-side needs a
++    /// happens-before with the increment.
++    pub(crate) fn bump_push_drop_by_subscriber(
++        &self,
++        dst_zid: &ZenohIdProto,
++        reason: DropReason,
++    ) {
++        // Per-reason counter — plain array indexing on the arc'd
++        // atomic array. `reason.as_index()` is a const-fn cast of the
++        // #[repr(u8)] discriminant, so this compiles to a direct
++        // offset into the pinned array.
++        self.drops_by_reason[reason.as_index()].fetch_add(1, Ordering::Relaxed);
++
++        // Per-subscriber counter — read-lock fast path for the
++        // already-present case (the common case once a subscriber
++        // has dropped once). Promote to write-lock only on first
++        // sight of a new dst_zid.
++        {
++            let map = self
++                .push_drops_by_subscriber
++                .read()
++                .expect("push_drops_by_subscriber RwLock poisoned");
++            if let Some(counter) = map.get(dst_zid) {
++                counter.fetch_add(1, Ordering::Relaxed);
++                return;
++            }
++        }
++        // Slow path: promote to write-lock and re-check (another
++        // concurrent bump may have inserted while we were between
++        // locks). The read-then-write pattern is safe because
++        // subsequent readers see the inserted atomic via the
++        // RwLock's release-on-drop; the atomic counter is
++        // independently synchronized on `fetch_add`.
++        let mut map = self
++            .push_drops_by_subscriber
++            .write()
++            .expect("push_drops_by_subscriber RwLock poisoned");
++        map.entry(*dst_zid)
++            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
++            .fetch_add(1, Ordering::Relaxed);
++    }
++
++    /// Patch 0029 (M20-upstream — reset semantics): zero every
++    /// M18 / M19 / M20 push-drop counter on this face — the flat
++    /// `push_drops` and `rebroadcast_drops` aggregates, the per-reason
++    /// counter array, and the per-subscriber breakdown map. See the
++    /// `Primitives::reset_put_stats` doc-comment for the race semantics
++    /// note.
++    pub(crate) fn reset_push_drop_counters(&self) {
++        self.push_drops.store(0, Ordering::Relaxed);
++        self.rebroadcast_drops.store(0, Ordering::Relaxed);
++        for slot in self.drops_by_reason.iter() {
++            slot.store(0, Ordering::Relaxed);
++        }
++        // Clear the per-subscriber map wholesale rather than iterating
++        // and zeroing individual atomics — a subsequent drop
++        // re-inserts on demand, and the write-lock is briefly-held.
++        // Consumers reading `drops_by_subscriber()` during the reset
++        // window may see either the pre-reset snapshot or an empty
++        // map; both are valid observability-primitive views.
++        self.push_drops_by_subscriber
++            .write()
++            .expect("push_drops_by_subscriber RwLock poisoned")
++            .clear();
++    }
+ }
+ 
+ impl fmt::Display for FaceState {
+@@ -750,6 +870,47 @@ impl Primitives for Face {
+         self.state.rebroadcast_drops.load(Ordering::Relaxed)
+     }
+ 
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// snapshot the per-destination push-drop counter map. Takes a
++    /// brief shared read-lock on the source face's map, materializes
++    /// each `(ZenohIdProto, u64)` pair, and releases before returning
++    /// — the caller can iterate freely without holding a lock over
++    /// the wire-format conversion. See the field doc on
++    /// `FaceState.push_drops_by_subscriber` for the ownership /
++    /// concurrency model.
++    fn drops_by_subscriber(&self) -> Vec<(ZenohIdProto, u64)> {
++        let map = self
++            .state
++            .push_drops_by_subscriber
++            .read()
++            .expect("push_drops_by_subscriber RwLock poisoned");
++        map.iter()
++            .map(|(zid, counter)| (*zid, counter.load(Ordering::Relaxed)))
++            .collect()
++    }
++
++    /// Patch 0029 (M20-upstream — drop-reason enum): snapshot the
++    /// per-reason push-drop counter array. Fixed-size, lock-free —
++    /// each slot is an `AtomicU64::load(Relaxed)`. See the field
++    /// doc on `FaceState.drops_by_reason` and the `DropReason`
++    /// enum doc for the per-variant semantics.
++    fn drops_by_reason(&self) -> [u64; DropReason::COUNT] {
++        let mut out = [0u64; DropReason::COUNT];
++        for (i, slot) in self.state.drops_by_reason.iter().enumerate() {
++            out[i] = slot.load(Ordering::Relaxed);
++        }
++        out
++    }
++
++    /// Patch 0029 (M20-upstream — reset semantics): forward to the
++    /// FaceState's `reset_push_drop_counters` helper. See the
++    /// `Primitives::reset_put_stats` doc-comment for the race
++    /// semantics note (the reset is a best-effort observability
++    /// primitive; concurrent `route_data` fan-outs may race).
++    fn reset_put_stats(&self) {
++        self.state.reset_push_drop_counters();
++    }
++
+     #[tracing::instrument(level = "debug", skip(self), fields(src = %self), ret)]
+     fn send_close(&self) {
+         let mut state = self.state.clone();
+diff --git a/zenoh/src/net/routing/dispatcher/pubsub.rs b/zenoh/src/net/routing/dispatcher/pubsub.rs
+index 05ebef243..0dd28ab1e 100644
+--- a/zenoh/src/net/routing/dispatcher/pubsub.rs
++++ b/zenoh/src/net/routing/dispatcher/pubsub.rs
+@@ -26,14 +26,17 @@ use super::{
+     resource::Resource,
+     tables::{NodeId, Route, RoutingExpr, Tables, TablesLock},
+ };
+-use crate::net::routing::{
+-    dispatcher::{
+-        face::Face,
+-        local_resources::{LocalResourceInfoTrait, LocalResources},
+-        tables::InterRegionFilter,
++use crate::net::{
++    primitives::DropReason,
++    routing::{
++        dispatcher::{
++            face::Face,
++            local_resources::{LocalResourceInfoTrait, LocalResources},
++            tables::InterRegionFilter,
++        },
++        gateway::{get_or_set_route, node_id_as_source, Direction, RouteBuilder},
++        hat::{DispatcherContext, SendDeclare},
+     },
+-    gateway::{get_or_set_route, node_id_as_source, Direction, RouteBuilder},
+-    hat::{DispatcherContext, SendDeclare},
+ };
+ 
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+@@ -301,6 +304,19 @@ pub fn route_data(
+             src_face
+                 .push_drops
+                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            // Patch 0029 (M20-upstream — per-subscriber drop
++            // breakdown + drop-reason enum): bump the M20 breakdowns
++            // in ADDITION to the M18 flat counter. `dst_face.zid` is
++            // the destination face's `ZenohIdProto` — same value the
++            // wasm wrapper surfaces as the map key of
++            // `putStats().dropsBySubscriber`. `DropReason::QueueFull`
++            // is the only variant detectable from the current bool
++            // return of `dst_face.primitives.send_push` (queue full /
++            // congestion drop in `TransmissionPipelineProducer::
++            // push_network_message`); other variants are reserved
++            // for future patches that plumb a richer refusal signal
++            // out of the transport pipeline.
++            src_face.bump_push_drop_by_subscriber(&dst_face.zid, DropReason::QueueFull);
+             false
+         }
+     };
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index e1092b321..f5c102eda 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -27,7 +27,7 @@ use zenoh_protocol::{
+ };
+ 
+ use super::dispatcher::face::Face;
+-use crate::net::primitives::{EPrimitives, Primitives};
++use crate::net::primitives::{DropReason, EPrimitives, Primitives};
+ 
+ pub(crate) struct Namespace {
+     namespace: OwnedNonWildKeyExpr,
+@@ -140,6 +140,30 @@ impl Primitives for Namespace {
+         self.primitives.rebroadcast_drop_count()
+     }
+ 
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
++    /// same forwarding shape as `push_drop_count` above — a
++    /// Namespace-wrapped session must still surface the underlying
++    /// Face's per-destination push-drop counter map to
++    /// `putStats().dropsBySubscriber`.
++    fn drops_by_subscriber(&self) -> Vec<(zenoh_protocol::core::ZenohIdProto, u64)> {
++        self.primitives.drops_by_subscriber()
++    }
++
++    /// Patch 0029 (M20-upstream — drop-reason enum): forward to the
++    /// underlying Face so a Namespace-wrapped session sees the same
++    /// per-reason breakdown as the raw Face impl.
++    fn drops_by_reason(&self) -> [u64; DropReason::COUNT] {
++        self.primitives.drops_by_reason()
++    }
++
++    /// Patch 0029 (M20-upstream — reset semantics): forward the
++    /// counter reset to the wrapped Face. Same idempotent no-race
++    /// semantics as calling reset on the Face directly (see the
++    /// `Primitives::reset_put_stats` doc-comment for the race note).
++    fn reset_put_stats(&self) {
++        self.primitives.reset_put_stats();
++    }
++
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }

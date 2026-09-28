@@ -1,0 +1,20 @@
+# Crate-local cargo config. Wires `cargo test --target wasm32-wasip2`
+# up to wasmtime with the WASI capability grants needed by the tests
+# in src/wasi_impl.rs. See docs/milestone-2d-wasi-tcp-link.md sec 5
+# for why these flags in particular.
+#
+#   -S inherit-network — grants the guest access to the host network
+#     namespace. Required for wasi:sockets to see loopback at all.
+#   -S tcp             — enables wasi:sockets/tcp (default off in
+#                        strict wasmtime runs).
+#
+# UDP and DNS are not needed — the tests bind and connect to a
+# numeric loopback address only.
+#
+# This config is opt-in: it only takes effect for the wasm32-wasip2
+# target, which is not a default `cargo test` target. Native
+# `cargo test` inside this crate remains a no-op (nothing to test on
+# non-wasip2, per the empty non-wasi lib).
+
+[target.wasm32-wasip2]
+runner = ["wasmtime", "run", "-S", "inherit-network", "-S", "tcp", "--"]

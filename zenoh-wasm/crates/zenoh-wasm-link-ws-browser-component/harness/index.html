@@ -1,0 +1,55 @@
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 5 Phase 2b-ws — browser test harness.
+
+    Firefox headless loads this page. The inline module (a) sets up an
+    importmap so the jco-transpiled bindings can resolve
+    @bytecodealliance/preview2-shim/* to local files copied under
+    vendor/, then (b) delegates to driver.js for the actual round-trip
+    and result-reporting. Two separate <script> tags because Firefox
+    needs the importmap to appear BEFORE the module script that
+    consumes it (spec-mandated ordering — one of the surprises
+    documented in the design doc §5).
+-->
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>zenoh-wasm-link-ws-browser-component roundtrip</title>
+    <script type="importmap">
+    {
+      "imports": {
+        "@bytecodealliance/preview2-shim/cli": "./vendor/preview2-shim/cli.js",
+        "@bytecodealliance/preview2-shim/filesystem": "./vendor/preview2-shim/filesystem.js",
+        "@bytecodealliance/preview2-shim/io": "./vendor/preview2-shim/io.js"
+      }
+    }
+    </script>
+</head>
+<body>
+    <h1>ws-browser link roundtrip</h1>
+    <pre id="log">initialising...</pre>
+    <pre id="errors"></pre>
+    <script>
+        // Global error / unhandled rejection sink. driver.js is loaded
+        // as a module (below), and module-parse errors do NOT surface
+        // via the module's own try/catch — they fire window.error before
+        // driver.js's script runs. So we capture here as a safety net,
+        // and the orchestrator can execute-sync to snarf the text.
+        window.__errors = [];
+        window.addEventListener('error', (e) => {
+            const msg = `error: ${e.message}\n  at ${e.filename}:${e.lineno}:${e.colno}`;
+            window.__errors.push(msg);
+            document.getElementById('errors').textContent = window.__errors.join('\n\n');
+        });
+        window.addEventListener('unhandledrejection', (e) => {
+            const reason = e.reason && e.reason.stack ? e.reason.stack : String(e.reason);
+            const msg = `unhandledrejection: ${reason}`;
+            window.__errors.push(msg);
+            document.getElementById('errors').textContent = window.__errors.join('\n\n');
+        });
+    </script>
+    <script type="module" src="./driver.js"></script>
+</body>
+</html>

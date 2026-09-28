@@ -1,0 +1,44 @@
+diff --git a/io/zenoh-link-commons/Cargo.toml b/io/zenoh-link-commons/Cargo.toml
+index 17a3d2ecb..b937a7499 100644
+--- a/io/zenoh-link-commons/Cargo.toml
++++ b/io/zenoh-link-commons/Cargo.toml
+@@ -60,13 +60,6 @@ secrecy = { workspace = true, optional = true }
+ serde = { workspace = true, features = ["default"] }
+ socket2 = { workspace = true }
+ time = { workspace = true }
+-tokio = { workspace = true, features = [
+-  "fs",
+-  "io-util",
+-  "net",
+-  "sync",
+-  "time",
+-] }
+ tokio-util = { workspace = true, features = ["rt"] }
+ tracing = { workspace = true }
+ webpki-roots = { workspace = true, optional = true }
+@@ -80,5 +73,25 @@ zenoh-result = { workspace = true }
+ zenoh-runtime = { workspace = true }
+ zenoh-util = { workspace = true }
+ 
++# Native targets keep the full tokio featureset zenoh-link-commons needs for
++# OS sockets and filesystem-backed link setup.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++tokio = { workspace = true, features = [
++  "fs",
++  "io-util",
++  "net",
++  "sync",
++  "time",
++] }
++
++# Wasm targets drop `fs` and `net` (both refused by tokio's compile_error at
++# tokio/src/lib.rs) and keep only io-util/sync/time which wasm supports.
++[target.'cfg(target_family = "wasm")'.dependencies]
++tokio = { workspace = true, features = [
++  "io-util",
++  "sync",
++  "time",
++] }
++
+ [package.metadata.cargo-machete]
+ ignored = ["rustls-webpki"]

@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000046 Mon Sep 17 00:00:00 2001
+From: m30 <m30@local>
+Date: Sun, 2 Aug 2026 12:00:00 -0400
+Subject: [PATCH] feat(m30-wit-observability): expose per-face
+ push_drops_by_subscriber cap on Primitives + Session
+
+M30-followup for M29-wrapper-update-config (see
+docs/milestone-29-wrapper-update-config.md §M30-followup): the M29
+probe verified the `update_config(observability/drops_by_subscriber_cap
+= N)` PATH end-to-end but couldn't observe the effective cap from JS
+because the only visible signal (`putStats().dropsBySubscriberEvicted`)
+only rises on real overflows, and a benign probe workload will never
+trigger one. The M28 Rust integration test reads
+`TablesData::push_drops_by_subscriber_cap` directly, but that field
+is crate-private.
+
+This patch is the additive plumbing that lets a probe read the live
+cap:
+
+  1. Add `Primitives::push_drops_by_subscriber_cap() -> u64` to the
+     trait, defaulting to `0` (every non-Face impl inherits the
+     default and reports "no cap exposed"). Additive so
+     `DummyPrimitives`, `AdminSpace`, `WeakSession`, and the
+     test-only recording impls keep their pre-M30 shape byte-
+     identically.
+
+  2. Override on `Face` (the source-face impl in
+     `net::routing::dispatcher::face`) to return
+     `cap_per_shard * SHARDS` — the same rounded total the
+     `BoundedDropsBySubscriber` container tracks after
+     `with_cap` or `resize_cap` normalises the caller-supplied
+     value via `cap.div_ceil(SHARDS)`. Lock-free (reads a single
+     Relaxed atomic through `cap_per_shard()`).
+
+  3. Forward on `Namespace` — mirrors the forwarding shape of
+     every other M18/M19/M20/M23 observability accessor.
+
+  4. Add a public `Session::push_drops_by_subscriber_cap() ->
+     ZResult<u64>` accessor that delegates to the source-face's
+     `Primitives` handle. Returns `Err(SessionClosedError)` on a
+     closed session; matches the calling shape of every other
+     M18+ counter accessor on `Session`.
+
+Rationale for exposing via `Primitives` vs. a `Session`-only
+accessor: symmetry with the other drop-related observability
+accessors (`push_drop_count`, `drops_by_reason`, etc.) that already
+funnel through `Primitives` -> `Face`. A Session-only accessor
+would have needed a private cross-crate path into
+`TablesData::push_drops_by_subscriber_cap`, which is deliberately
+crate-private to `net::routing::dispatcher::tables`.
+
+The value is surfaced through the wasm wrapper's
+`PutStats.dropsBySubscriberCap` field (added in the same M30
+milestone). See `wit/session.wit` `put-stats.drops-by-subscriber-cap`
+and `docs/milestone-30-wit-observability.md` for the wrapper story.
+
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 057bbf0fc..9c780fd8a 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1092,6 +1092,24 @@ impl Session {
+         Ok(primitives.drops_by_subscriber_evicted())
+     }
+ 
++    /// M30-wit-observability — the current effective TOTAL cap on
++    /// this session's source-face `push_drops_by_subscriber` LRU
++    /// container. Delegates to the source-face's
++    /// `Primitives::push_drops_by_subscriber_cap` — see that method's
++    /// doc for the `cap_per_shard * SHARDS` rounding note.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. Lock-free once inside the trait impl. Consumers
++    /// surface this through the wasm wrapper's
++    /// `PutStats.dropsBySubscriberCap` so a live-config probe can
++    /// assert the cap moved to the value it just PUT without
++    /// having to trigger a real eviction storm.
++    pub fn push_drops_by_subscriber_cap(&self) -> ZResult<u64> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.push_drops_by_subscriber_cap())
++    }
++
+     /// Patch 0029 (M20-upstream — reset semantics): zero every
+     /// M18 / M19 / M20 push-drop counter on this session's source
+     /// face — the flat `push_drops` / `rebroadcast_drops` aggregates,
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index 62d42e204..eac6d0bf6 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -274,6 +274,28 @@ pub trait Primitives: Send + Sync {
+         0
+     }
+ 
++    /// M30-wit-observability — total cap on the source face's
++    /// `push_drops_by_subscriber` LRU container, in absolute entries
++    /// (i.e. `cap_per_shard * BoundedDropsBySubscriber::SHARDS`).
++    /// Default returns `0` — only `Face` overrides (the raw wrapper
++    /// around the `BoundedDropsBySubscriber` cap); `Namespace`
++    /// forwards. Consumers use this to observe the live cap after an
++    /// `update_config(observability/drops_by_subscriber_cap = N)`
++    /// call without needing to trigger an actual eviction storm to
++    /// see the change.
++    ///
++    /// Distinct from `drops_by_subscriber_evicted` (which only rises
++    /// on real overflows) — this accessor lets a benign probe read
++    /// the effective cap directly. Note the value is the rounded-up
++    /// total (`cap.div_ceil(SHARDS) * SHARDS`) so a
++    /// `update_config(500)` reports back as `512` (16 * 32); see
++    /// the `BoundedDropsBySubscriber` type-level doc for the
++    /// rounding rationale.
++    #[inline(always)]
++    fn push_drops_by_subscriber_cap(&self) -> u64 {
++        0
++    }
++
+     #[allow(dead_code)]
+     fn as_any(&self) -> &dyn Any;
+ }
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 3d0b6c6c7..9cc39956e 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -1471,6 +1471,20 @@ impl Primitives for Face {
+         self.state.reset_epoch.load(Ordering::Relaxed)
+     }
+ 
++    /// M30-wit-observability — return the effective TOTAL cap on
++    /// this face's `push_drops_by_subscriber` container. Computed as
++    /// `cap_per_shard * SHARDS` — the same rounded total the
++    /// container tracks after `BoundedDropsBySubscriber::with_cap`
++    /// or `resize_cap` normalises the caller-supplied cap via
++    /// `cap.div_ceil(SHARDS)`. Lock-free — reads a single Relaxed
++    /// atomic through `cap_per_shard()`. Surfaced to the wasm
++    /// wrapper via `PutStats.dropsBySubscriberCap` so probes can
++    /// assert the live cap post-`update_config` without needing an
++    /// actual eviction storm.
++    fn push_drops_by_subscriber_cap(&self) -> u64 {
++        (self.state.push_drops_by_subscriber.cap_per_shard() * SHARDS) as u64
++    }
++
+     #[tracing::instrument(level = "debug", skip(self), fields(src = %self), ret)]
+     fn send_close(&self) {
+         let mut state = self.state.clone();
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index 1b076f190..6f6d9740d 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -192,6 +192,14 @@ impl Primitives for Namespace {
+         self.primitives.reset_epoch()
+     }
+ 
++    /// M30-wit-observability — forward to the wrapped Face so a
++    /// Namespace-wrapped session sees the same effective cap the
++    /// raw Face impl would return. Mirrors the forwarding shape of
++    /// every other observability accessor above.
++    fn push_drops_by_subscriber_cap(&self) -> u64 {
++        self.primitives.push_drops_by_subscriber_cap()
++    }
++
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }

@@ -1,0 +1,169 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 4c — browser end-to-end demo.
+#
+# The browser-target symmetric closeout of M4a (native) and M4b (wasip2).
+# A `wasm32-unknown-unknown` crate that, when polled by a browser executor:
+#
+#   1. Opens a real `web_sys::WebSocket` to a native `zenohd` (default
+#      features include `transport_ws`, so a plain `cargo build -p zenohd`
+#      is enough; listen with `-l ws/host:port`) via
+#      `zenoh_wasm_link_ws_browser::connect(url)`.
+#   2. Wraps the resulting portable `Link` as an upstream `LinkUnicastTrait`
+#      via `zenoh_wasm_link_external::PortableLink` (M3-outer reverse
+#      adapter — same crate M4b uses).
+#   3. Registers the wrapped link with
+#      `zenoh_link_external::ExternalLinkRegistry::shared()` under the
+#      canonical key of `ext/zenohd-browser-ws` via `register_endpoint`
+#      (patch 0013's canonical_key helper).
+#   4. Constructs `zenoh::Config` (client mode, connect endpoint =
+#      `ext/zenohd-browser-ws`) and calls `zenoh::open(config).await`.
+#   5. Declares a subscriber on `demo/m4c/**`, puts on `demo/m4c/echo`,
+#      awaits the echo, asserts payload equality, reports success or a
+#      diagnostic through the console.
+#
+# The top-level future is driven by `wasm_bindgen_futures::spawn_local`
+# (via a `#[wasm_bindgen_test]` runner or a `#[wasm_bindgen(start)]`
+# entry when embedded in a page). Unlike M4b there is NO
+# `futures_executor::block_on` — on browser we cannot block; the browser
+# executor is entirely cooperative.
+#
+# Compile target: `wasm32-unknown-unknown`. Run under `wasm-bindgen-test-
+# runner` with `GECKODRIVER` or `CHROMEDRIVER` on PATH; the per-crate
+# `.cargo/config.toml` wires the runner in.
+#
+# ---------------------------------------------------------------------------
+# Cargo 1.97.1 workspace-inheritance bug (rust-lang/cargo#14645) workaround
+# ---------------------------------------------------------------------------
+# Same shape M2c / M3-outer / M4b all land on: `optional = true` upstream
+# path deps under a plain `[dependencies]` block, gated on a default
+# `browser` feature. The naive per-target-cfg spelling fails to resolve
+# `{ workspace = true }` fields inherited from `upstream/zenoh/Cargo.toml`
+# under Cargo 1.97.1 when this crate is a standalone workspace root. The
+# outer workspace at `../../Cargo.toml` must add this crate to
+# `workspace.exclude`.
+#
+# Check standalone via:
+#   cargo check --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
+#       --target wasm32-unknown-unknown --no-default-features \
+#       --features link-memory
+#
+# See `docs/wasm-portability-audit.md` §12 for the bug analysis.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m4c-demo"
+version = "0.0.0"
+description = "Milestone 4c — browser end-to-end demo opening a Zenoh session over web_sys::WebSocket"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+# Both crate types: `cdylib` for `wasm-bindgen` to emit a browser-loadable
+# module (the `#[wasm_bindgen(start)]` entry point in `src/lib.rs`), and
+# `rlib` so the integration test in `tests/browser_e2e.rs` can link
+# against the same body.
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[features]
+# `browser` (default on) — pulls the upstream `zenoh` /
+# `zenoh-link-external` path deps and our portable-link crates into the
+# graph. Every heavy dep listed below is `optional = true` and only
+# reachable through this feature; the feature is default-on because
+# there is no non-browser shape of this crate that does anything useful.
+#
+# `link-memory` is a name-alias for `browser`, matching upstream `zenoh`'s
+# own feature nomenclature and mirroring what M4b did for `wasip2`.
+default = ["browser"]
+browser = [
+    "dep:zenoh",
+    "dep:zenoh-link-commons",
+    "dep:zenoh-link-external",
+    "dep:zenoh-protocol",
+    "dep:zenoh-wasm-link",
+    "dep:zenoh-wasm-link-external",
+    "dep:zenoh-wasm-link-ws-browser",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+    "dep:js-sys",
+    "dep:console_error_panic_hook",
+]
+link-memory = ["browser"]
+
+[dependencies]
+# All optional; enabled only through the `browser` feature above so cargo's
+# workspace-inheritance bug (rust-lang/cargo#14645) never fires unless we
+# intentionally opt in.
+#
+# Portable link trait, the browser WS impl, and the shared reverse adapter.
+# `send` is on throughout so the async_trait-produced futures satisfy the
+# Send bound required by upstream's `LinkUnicastTrait`. The BrowserWsLink
+# doc (crate `zenoh-wasm-link-ws-browser`) is explicit that its impl is
+# Send + Sync under the default `send` feature — everything `!Send` lives
+# behind a `spawn_local` wall.
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false, features = ["send"], optional = true }
+zenoh-wasm-link-external = { path = "../zenoh-wasm-link-external", default-features = false, features = ["native", "send"], optional = true }
+zenoh-wasm-link-ws-browser = { path = "../zenoh-wasm-link-ws-browser", default-features = false, features = ["send"], optional = true }
+
+# Upstream (patched) crates. `zenoh` at the top-level (session/publisher/
+# subscriber surface), `zenoh-link-external` for the ExternalLinkRegistry
+# and canonical_key helper (patch 0013), `zenoh-link-commons` because
+# `browser_main.rs` names `LinkUnicastTrait` directly in the
+# `Arc<dyn LinkUnicastTrait>` coercion. `zenoh-protocol` for `EndPoint`.
+zenoh = { path = "../../upstream/zenoh/zenoh", default-features = false, features = ["link-memory"], optional = true }
+zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
+zenoh-link-external = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-external", optional = true }
+zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
+
+# Browser wasm-bindgen surface. `wasm-bindgen` gives us JS<->Rust interop
+# (the `#[wasm_bindgen(start)]` entry point) and `wasm-bindgen-futures`
+# lets us `spawn_local` our async demo body.
+#
+# `console_error_panic_hook` routes Rust panic messages into the browser
+# console rather than an opaque wasm trap — invaluable for triage when
+# something inside zenoh's Session::new panics.
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["console"] }
+
+# getrandom cargo-feature unification. Upstream `zenoh` depends on
+# getrandom 0.2 transitively via ahash / rand; our runtime uses 0.3
+# via zenoh-wasm-runtime. On `wasm32-unknown-unknown`, both need
+# their wasm-js backend feature enabled (cargo unifies features across
+# all consumers of the same crate). Adding direct deps here forces
+# those features on. See `docs/wasm-portability-audit.md` §5 step 1
+# (Bucket H) for the two-part recipe — the other half is the
+# `--cfg getrandom_backend="wasm_js"` rustflag in
+# `.cargo/config.toml`.
+#
+# Target-cfg'd so native + wasip2 workspace builds don't pull the
+# wasm-bindgen glue crates that the `wasm_js` / `js` features chain
+# in. Both getrandom versions are always in the graph (transitively)
+# so we always need both feature-enable stanzas — the target-cfg here
+# just decides whether the flags are attached.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2", default-features = false, features = ["js"] }
+getrandom_03 = { package = "getrandom", version = "0.3", default-features = false, features = ["wasm_js"] }
+
+# Dev-deps for the wasm-bindgen-test integration test. The runner recipe
+# lives in `.cargo/config.toml` in this crate (chooses `wasm-bindgen-
+# test-runner`); actually executing the test needs `GECKODRIVER` or
+# `CHROMEDRIVER` in the environment (see `docs/milestone-4c-browser-
+# websocket-run.md` for the recipe).
+#
+# `console_error_panic_hook` also lives here so the test can install
+# the same panic hook the JS `start()` entry point uses, without
+# forcing the dep on non-wasm builds.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+console_error_panic_hook = "0.1"

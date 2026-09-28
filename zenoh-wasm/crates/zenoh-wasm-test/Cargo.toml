@@ -1,0 +1,20 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Placeholder crate for shared wasm test scaffolding (session harnesses,
+# in-memory fabrics, wasm-bindgen-test helpers). Real content lands in
+# a later milestone.
+
+[package]
+name = "zenoh-wasm-test"
+version = "0.0.0"
+description = "Shared test scaffolding for zenoh-wasm (placeholder)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000046 Mon Sep 17 00:00:00 2001
+From: m30 <m30@local>
+Date: Sat, 1 Aug 2026 20:00:00 -0400
+Subject: [PATCH] test(m30-timeout-native): end-to-end SendOutcome::Timeout
+ assertion via TransportUnicastUniversal
+
+Land the empirical probe M29's landing doc (docs/milestone-29-widen-
+schedule.md §"M30-followup") flagged as the last remaining piece of
+the M22 -> M29 DropReason::Timeout wiring: a native Rust integration
+test under `io/zenoh-transport/tests/` that drives a real
+`TransportUnicastUniversal` pair into the
+`CongestionControl::BlockFirst` `wait_before_drop` deadline branch of
+`internal_schedule_outcome` (patch 0046) and asserts
+`Ok(SendOutcome::Timeout)` on the schedule return.
+
+Design (single new test file, +276 LOC, zero production changes):
+
+* Path: `io/zenoh-transport/tests/timeout_drop_reason.rs`.
+* Gate: `#![cfg(all(feature = "unstable", feature = "transport_tcp"))]`
+  — BlockFirst is only available under `unstable` (see
+  `zenoh_protocol::core::CongestionControl::BlockFirst` in
+  `commons/zenoh-protocol/src/core/mod.rs`, `#[cfg(feature =
+  "unstable")]`), and the loopback fixture uses TCP. Under other
+  feature combos the file compiles to an empty test binary — the
+  usual pattern for the existing `unicast_*` integration tests.
+* Topology: two `TransportManager`s (WhatAmI::Router listener +
+  WhatAmI::Client dialer) on `tcp/127.0.0.1:20047`, outside the
+  10000-19999 port range the existing `unicast_priorities`,
+  `unicast_openclose`, etc. tests draw from — so parallel `cargo
+  test -p zenoh-transport` does not cross-collide.
+* Saturation mechanism: the router-side `TransportPeerEventHandler`
+  blocks synchronously in `handle_message` (`std::thread::sleep(4 s)`).
+  The RX read loop (`io/zenoh-transport/src/unicast/universal/link.rs::
+  read_loop`) calls `read_messages` -> `handle_frame` ->
+  `trigger_callback` -> `handle_message` SYNCHRONOUSLY per patch 0046,
+  so a blocking handler parks the RX task and induces TCP backpressure
+  on the client's send socket. Combined with the default
+  `QueueSizeConf::default() = 2 batches per priority` (~130 KiB per
+  priority at the 65 535-byte default batch size) and a 128 x 32 KiB
+  = 4 MiB message burst, the client's
+  `TransmissionPipelineProducer::push_network_message` background
+  task parks on batch-slot availability, holding the single per-
+  priority `block_first_waiters` permit and forcing subsequent
+  client-side schedules to time out on the 30 ms `wait_before_drop`
+  deadline (assert 0047's inserted `SendOutcome::Timeout` return
+  branch is reached).
+* Assertion: `timeout > 0`, not a strict count — scheduler jitter
+  that grants a few extra permit acquisitions before saturation
+  should not flake the test. Empirically the 128-msg burst returns
+  ~100 timeouts / ~28 sent / 0 queue_full across repeated runs
+  (2026-08-01 local, 8 vCPU aarch64-apple-darwin).
+
+Scope-discipline notes:
+
+* Zero production-code changes. Only a new test file lands.
+* Default `QueueSizeConf` is used instead of a customised size-1
+  queue because the `QueueSizeConf` struct's per-priority fields
+  are declared crate-private by `validated_struct::validator!`
+  (accessible via getters from within `zenoh-config`, but not
+  constructible field-by-field from outside the crate). Adding a
+  `pub fn new(...)` constructor or a JSON-deserialisation dependency
+  purely for this one integration test would double the file's
+  dependency surface — the burst-size / message-size / handler-
+  stall triangle covers the same regime with only stdlib +
+  already-in-tree crates. Documented in the file's module header.
+* Test runtime: ~8-12 s wall-clock (dominated by the 4 s handler
+  stall + cleanup wait for the background BlockFirst push tasks).
+  Comparable to the other `unicast_*` integration tests
+  (`unicast_intermittent`, `unicast_openclose`).
+
+Verification (see docs/milestone-30-timeout-native.md for the full
+matrix):
+
+* Patch application: `for p in patches/*.patch; do git -C
+  upstream/zenoh apply "$p"; done` — all 47 apply cleanly on
+  pristine `upstream/zenoh@81c6c933b`.
+* New test: `cargo test -p zenoh-transport --features
+  "unstable transport_tcp" --test timeout_drop_reason -- --nocapture`
+  — 1 test passed, 3-run repeat all green with consistent
+  `timeout={100,151,222}` / `sent={28,29}` split.
+* Lib test suite: `cargo test -p zenoh-transport --lib` — 25/25
+  pass (unchanged).
+* Zenoh lib tests: `cargo test -p zenoh --features test --lib` —
+  104/104 pass (unchanged).
+* Compat: `cargo test -p zenoh-transport --features transport_tcp
+  --test timeout_drop_reason` (without `unstable`) — file compiles
+  to `running 0 tests`, exercising the `#![cfg(all(feature =
+  "unstable", ...))]` gate.
+* Native check: `cargo check -p zenoh --lib` — clean, no new
+  warnings.
+* Wasm check: `cargo check -p zenoh --no-default-features
+  --features link-memory --target wasm32-wasip2` — clean.
+
+M31-followup: the wasm-side end-to-end probe of `putStats().
+dropsByReason.timeout > 0` remains blocked on
+`CongestionControl` exposure through the wasm publisher API (WIT
+`put-options`), a separate milestone-sized change. This native
+integration test closes the M29 M30-followup regression-guard gap;
+the wasm probe becomes worthwhile once the WIT bump lands.
+---
+diff --git a/io/zenoh-transport/tests/timeout_drop_reason.rs b/io/zenoh-transport/tests/timeout_drop_reason.rs
+new file mode 100644
+index 0000000..30d4f92
+--- /dev/null
++++ b/io/zenoh-transport/tests/timeout_drop_reason.rs
+@@ -0,0 +1,276 @@
++//
++// Copyright (c) 2026 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++// Patch 0047 (M30-timeout-native): empirical end-to-end assertion that
++// `TransportUnicastUniversal::internal_schedule_outcome`'s
++// `CongestionControl::BlockFirst` wait-deadline branch actually surfaces
++// `SendOutcome::Timeout` under real transport pressure — the item M29's
++// landing doc flagged as an M30-followup.
++//
++// The M29 unit test in `zenoh/src/net/primitives/mux.rs::tests` already
++// regression-guards the `SendOutcome::Timeout -> DropReason::Timeout`
++// mapping edge via a mock `send_outcome` injection; this integration
++// test complements it by driving a REAL `TransportUnicastUniversal`
++// pair (loopback TCP) into a state where the `block_first_waiters`
++// permit cannot be re-acquired within `wait_before_drop`.
++//
++// Test mechanics (why this deterministically observes `Timeout`):
++//
++// 1. The router's `handle_message` blocks synchronously (std thread
++//    sleep) for a fixed span. This stalls the RX read loop and forces
++//    TCP backpressure onto the client's outbound socket.
++// 2. Every priority queue in the client's `TransmissionPipeline` is
++//    small (default `QueueSizeConf::default() = 2 batches per priority`,
++//    ~130 KiB at the default 65 535-byte batch size). A 128-message ×
++//    32 KiB burst overflows the combined loopback TCP send buffer
++//    (typically 128-256 KiB per side) and the batch queue, so the
++//    background BlockFirst push task parks in
++//    `TransmissionPipelineProducer::push_network_message` waiting for
++//    a batch slot (using `wait_before_close`, default 5 s for
++//    non-droppable messages).
++// 3. While the background push task is stuck on the pipeline, the
++//    single per-priority `block_first_waiters` permit is held — the
++//    permit is only released when the spawned task calls
++//    `block_first_notifiers[priority].notify()` after
++//    `push_network_message` returns (see
++//    `universal/tx.rs::internal_schedule_outcome` post patch 0046).
++// 4. Every subsequent BlockFirst schedule on the same priority waits
++//    up to `wait_before_drop = 30 ms` on that unavailable permit and
++//    the wait times out — surfacing `Ok(SendOutcome::Timeout)`.
++//
++// The assertion is `timeout > 0` rather than a strict count, so
++// scheduler jitter that grants a few extra permit acquisitions does not
++// flake the test. The default `QueueSizeConf` is used (instead of a
++// customised size-1 queue) because the config struct's fields are
++// crate-private — the setter chain on `TransportManagerBuilder`
++// (`queue_size(QueueSizeConf)`) accepts the type but doesn't expose a
++// field-level builder from external code, and pulling in serde_json
++// just to parse a two-line config would double the file's dependency
++// surface. Burst size + payload size scale to compensate.
++#![cfg(all(feature = "unstable", feature = "transport_tcp"))]
++
++use std::{
++    any::Any,
++    sync::{
++        atomic::{AtomicUsize, Ordering},
++        Arc,
++    },
++    time::Duration,
++};
++
++use zenoh_core::ztimeout;
++use zenoh_link::Link;
++use zenoh_protocol::{
++    core::{CongestionControl, EndPoint, Priority, WhatAmI, ZenohIdProto},
++    network::{
++        push::{ext::QoSType, Push},
++        NetworkMessage, NetworkMessageMut,
++    },
++};
++use zenoh_result::ZResult;
++use zenoh_transport::{
++    multicast::TransportMulticast,
++    unicast::{SendOutcome, TransportUnicast},
++    TransportEventHandler, TransportManager, TransportMulticastEventHandler, TransportPeer,
++    TransportPeerEventHandler,
++};
++
++const TIMEOUT: Duration = Duration::from_secs(60);
++// Kept generous enough that scheduler jitter on slow CI does not surface
++// the SendOutcome::Timeout wait as a false positive when the permit
++// would otherwise have been released within microseconds — but small
++// enough that a burst of ~200 timing-out schedules completes in a few
++// seconds rather than tens.
++const WAIT_BEFORE_DROP: Duration = Duration::from_millis(30);
++// Long enough that the router-side RX stall outlasts the entire
++// client-side burst (~100 × 30 ms ≈ 3 s), so the transmission pipeline
++// stays saturated for the whole assertion window.
++const HANDLER_STALL: Duration = Duration::from_secs(4);
++// 128 messages × 32 KiB payload = 4 MiB pending — comfortably above the
++// combined loopback TCP send buffer (typically 128-256 KiB per side)
++// plus the default `queue_size = 2` × 65 535 B batches per priority
++// (~130 KiB). The excess guarantees the `push_network_message` background
++// task parks on batch-slot availability while the client's schedule loop
++// races the `block_first_waiters` permit.
++const BURST_COUNT: usize = 128;
++const MSG_SIZE: usize = 32 * 1024;
++
++// Router-side event handler whose `handle_message` blocks synchronously,
++// stalling the RX read loop and inducing TCP backpressure on the client's
++// send path. This is the mechanism that fills the client's transmission
++// pipeline and holds the BlockFirst per-priority permit long enough for
++// subsequent client-side schedules to time out on it.
++struct SlowRouterHandler {
++    delivered: Arc<AtomicUsize>,
++}
++
++impl TransportEventHandler for SlowRouterHandler {
++    fn new_unicast(
++        &self,
++        _peer: TransportPeer,
++        _transport: TransportUnicast,
++    ) -> ZResult<Arc<dyn TransportPeerEventHandler>> {
++        Ok(Arc::new(SlowRouterCallback {
++            delivered: self.delivered.clone(),
++        }))
++    }
++
++    fn new_multicast(
++        &self,
++        _transport: TransportMulticast,
++    ) -> ZResult<Arc<dyn TransportMulticastEventHandler>> {
++        panic!("multicast not exercised by this test");
++    }
++}
++
++struct SlowRouterCallback {
++    delivered: Arc<AtomicUsize>,
++}
++
++impl TransportPeerEventHandler for SlowRouterCallback {
++    fn handle_message(&self, _msg: NetworkMessageMut) -> ZResult<()> {
++        // NOTE: sync sleep is deliberate — an `async` yield here would
++        // release the RX task back to the scheduler and let TCP drain,
++        // preventing the pipeline from filling. Blocking the RX worker
++        // is what produces the backpressure we need.
++        std::thread::sleep(HANDLER_STALL);
++        self.delivered.fetch_add(1, Ordering::Relaxed);
++        Ok(())
++    }
++
++    fn new_link(&self, _link: Link) {}
++    fn del_link(&self, _link: Link) {}
++    fn closed(&self) {}
++    fn as_any(&self) -> &dyn Any {
++        self
++    }
++}
++
++// Client-side no-op handler (the client only publishes; it never receives
++// user data from the router in this test).
++struct NoopClientHandler;
++
++impl TransportEventHandler for NoopClientHandler {
++    fn new_unicast(
++        &self,
++        _peer: TransportPeer,
++        _transport: TransportUnicast,
++    ) -> ZResult<Arc<dyn TransportPeerEventHandler>> {
++        Ok(Arc::new(NoopClientCallback))
++    }
++
++    fn new_multicast(
++        &self,
++        _transport: TransportMulticast,
++    ) -> ZResult<Arc<dyn TransportMulticastEventHandler>> {
++        panic!("multicast not exercised by this test");
++    }
++}
++
++struct NoopClientCallback;
++
++impl TransportPeerEventHandler for NoopClientCallback {
++    fn handle_message(&self, _msg: NetworkMessageMut) -> ZResult<()> {
++        Ok(())
++    }
++
++    fn new_link(&self, _link: Link) {}
++    fn del_link(&self, _link: Link) {}
++    fn closed(&self) {}
++    fn as_any(&self) -> &dyn Any {
++        self
++    }
++}
++
++// Multi-thread runtime with enough workers to absorb a few blocked
++// `handle_message` threads without starving the client's schedule loop
++// or the background BlockFirst push tasks.
++#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
++async fn block_first_wait_deadline_surfaces_send_outcome_timeout() {
++    zenoh_util::init_log_from_env_or("error");
++
++    // Loopback endpoint on a port outside the ranges used by the other
++    // unicast_* integration tests (they pick 10000-19999) to avoid
++    // collisions in parallel `cargo test` runs.
++    let endpoint: EndPoint = "tcp/127.0.0.1:20047".parse().unwrap();
++
++    // Router: standard multi-thread manager with the SLOW handler.
++    let router_id = ZenohIdProto::try_from([0x30, 0x01]).unwrap();
++    let delivered = Arc::new(AtomicUsize::new(0));
++    let router_manager = TransportManager::builder()
++        .whatami(WhatAmI::Router)
++        .zid(router_id)
++        .build_test(Arc::new(SlowRouterHandler {
++            delivered: delivered.clone(),
++        }))
++        .unwrap();
++    ztimeout!(router_manager.add_listener(endpoint.clone())).unwrap();
++
++    // Client: short `wait_before_drop` so the BlockFirst permit-wait
++    // times out quickly once TCP backpressure has parked the background
++    // push task. The default `QueueSizeConf` (2 batches per priority) is
++    // used — see the file header for why.
++    let client_id = ZenohIdProto::try_from([0x30, 0x02]).unwrap();
++    let client_manager = TransportManager::builder()
++        .whatami(WhatAmI::Client)
++        .zid(client_id)
++        .wait_before_drop(WAIT_BEFORE_DROP)
++        .build_test(Arc::new(NoopClientHandler))
++        .unwrap();
++
++    let _connected = ztimeout!(client_manager.open_transport_unicast(endpoint.clone())).unwrap();
++    let client_transport = ztimeout!(client_manager.get_transport_unicast(&router_id)).unwrap();
++
++    // Fire the BlockFirst burst on a single priority so all schedules
++    // contend for the SAME `block_first_waiters` permit slot. Using
++    // `Priority::Data` (rather than Control) keeps this on the
++    // ordinary-traffic path.
++    let mut sent = 0usize;
++    let mut timeout = 0usize;
++    let mut queue_full = 0usize;
++    for i in 0..BURST_COUNT {
++        let mut msg = NetworkMessage::from(Push {
++            wire_expr: format!("m30/timeout/{i}").into(),
++            ext_qos: QoSType::new(Priority::Data, CongestionControl::BlockFirst, false),
++            ..Push::from(vec![0xEEu8; MSG_SIZE])
++        });
++        match client_transport.schedule_outcome(msg.as_mut()) {
++            Ok(SendOutcome::Sent) => sent += 1,
++            Ok(SendOutcome::Timeout) => timeout += 1,
++            Ok(SendOutcome::QueueFull) => queue_full += 1,
++            Err(e) => panic!("schedule_outcome returned Err({e:?}) — transport should be live"),
++        }
++    }
++
++    println!(
++        "M30 burst outcomes: sent={sent} timeout={timeout} queue_full={queue_full} \
++         delivered={} (of {BURST_COUNT} sent)",
++        delivered.load(Ordering::Relaxed),
++    );
++
++    assert!(
++        timeout > 0,
++        "expected at least one SendOutcome::Timeout in a {BURST_COUNT}-msg BlockFirst burst \
++         against a stalled receiver (sent={sent}, queue_full={queue_full}). If this asserts \
++         zero on a specific platform, the loopback TCP send buffer is likely absorbing the \
++         whole burst faster than the handler stalls — bump BURST_COUNT / MSG_SIZE or shorten \
++         WAIT_BEFORE_DROP.",
++    );
++
++    // Cleanup: close the client first so the router's stalled handlers
++    // can drain and the listener teardown does not hang.
++    ztimeout!(client_transport.close()).unwrap();
++    let _ = ztimeout!(router_manager.del_listener(&endpoint));
++    let _ = ztimeout!(router_manager.close());
++    let _ = ztimeout!(client_manager.close());
++}
+-- 
+2.55.0

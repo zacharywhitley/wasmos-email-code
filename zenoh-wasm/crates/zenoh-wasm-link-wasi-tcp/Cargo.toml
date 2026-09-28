@@ -1,0 +1,58 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# WASI Preview 2 TCP-backed Link implementation for zenoh-wasm.
+# See docs/milestone-2d-wasi-tcp-link.md for the decision record and
+# docs/milestone-2-link-abstraction.md sec 5.2 for the "future milestone"
+# note this crate implements.
+#
+# On wasm32-wasip2 the crate exposes `WasiTcpLink` / `WasiTcpListener`.
+# On every other target the crate is deliberately empty so a native
+# `cargo check --workspace` still succeeds once the parent workspace
+# adds this crate to `[workspace.members]`. See sec 4 of the design
+# doc for why an empty native shim is preferable to gating the whole
+# crate out of the workspace.
+
+[package]
+name = "zenoh-wasm-link-wasi-tcp"
+version = "0.0.0"
+description = "WASI Preview 2 TCP Link implementation for Zenoh (wasi:sockets/tcp backed)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Default-on. Propagates the Send-ness of the async_trait-generated
+# futures through to zenoh-wasm-link. On wasip2 the implementation
+# does not exercise Send today (the wasip2 executor is single-threaded)
+# but the feature must match whichever configuration downstream picks
+# to keep the trait object shapes compatible.
+default = ["send"]
+send = ["zenoh-wasm-link/send"]
+
+# The Link trait is target-independent, so pull it in unconditionally
+# even on non-wasip2 targets. That keeps the crate's dep graph honest
+# and lets the trait's own compile-time invariants (object-safety,
+# Send-ness) be checked by every `cargo check` invocation, regardless
+# of target — even when the wasip2-only impl code is cfg-gated out.
+[dependencies]
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+
+# async_trait and async_lock are only referenced from the wasip2 impl
+# module. Keeping them target-scoped means non-wasip2 builds don't pull
+# them into the dep graph, and don't have to compile them.
+[target.'cfg(all(target_family = "wasm", target_os = "wasi"))'.dependencies]
+async-trait = "0.1"
+async-lock = "3"
+
+# futures-executor is used by the wasip2-gated tests to drive the async
+# fn bodies from a #[test] function. Same reasoning: the tests only
+# exist on wasip2, so the dep only exists on wasip2.
+[target.'cfg(all(target_family = "wasm", target_os = "wasi"))'.dev-dependencies]
+futures-executor = "0.3"

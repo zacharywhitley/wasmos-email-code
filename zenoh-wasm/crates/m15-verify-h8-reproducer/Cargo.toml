@@ -1,0 +1,53 @@
+#
+# Milestone 15-verify-h8 — targeted reproducer for the JSPI-suspending
+# import × tokio scheduler hypothesis (M13/M14 doc §H8).
+#
+# Standalone workspace root — same rust-lang/cargo#14645 rationale as the
+# neighbouring m14-verify-reproducer crate. Depends only on bare `tokio`
+# (matching the session component's featureset: `rt`, `time`, `macros`,
+# `sync`) plus `wit-bindgen` for the fake:host/blocking-io import
+# bindings. Add the crate to the outer workspace's `workspace.exclude`
+# list to keep discovery quiet.
+#
+# Build (wasm32-wasip2):
+#   cargo build --release --target wasm32-wasip2 \
+#     --manifest-path crates/m15-verify-h8-reproducer/Cargo.toml \
+#     --bin variant-h8
+#
+# End-to-end (build + jco transpile + Node run):
+#   ./crates/m15-verify-h8-reproducer/scripts/m15-verify-h8-e2e.sh
+#
+# Native control (no wasm; native cfg-gated stub for the import):
+#   cargo run --release \
+#     --manifest-path crates/m15-verify-h8-reproducer/Cargo.toml \
+#     --bin variant-h8
+
+[workspace]
+
+[package]
+name = "m15-verify-h8-reproducer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "variant-h8"
+path = "src/bin/variant-h8.rs"
+
+# M15-verify-wake — extended reproducer for the "wake injection" fix
+# candidate (docs/milestone-15-verify-h8.md §"Fix candidates" option 3).
+# Same shape as variant-h8 but calls waking-io.recv-with-wake in a loop,
+# discarding sentinel returns until the real payload arrives.
+[[bin]]
+name = "variant-h8-wake"
+path = "src/bin/variant-h8-wake.rs"
+
+[dependencies]
+# Match the session-component featureset exactly (see the M14-verify
+# reproducer's Cargo.toml).
+tokio = { version = "=1.51.0", default-features = false, features = ["rt", "time", "macros", "sync"] }
+
+# wit-bindgen for the fake:host/blocking-io import. Only pulled in when
+# building for wasm32-wasip2; native builds use a cfg-gated stub.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.30"

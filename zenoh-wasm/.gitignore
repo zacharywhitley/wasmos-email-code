@@ -1,0 +1,11 @@
+/target/
+# Standalone workspaces (e.g. crates/zenoh-native-link-adapter) have
+# their own target/ dirs that /target/ alone doesn't match.
+**/target/
+**/*.rs.bk
+Cargo.lock
+.DS_Store
+.idea/
+.vscode/
+*.swp
+/audit/

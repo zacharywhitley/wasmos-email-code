@@ -1,0 +1,152 @@
+// Copyright (c) 2026 ZettaScale Technology
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// zenoh:runtime@0.1.0 — the WIT surface for zenoh-wasm's capability
+// boundary. See docs/milestone-5-plan.md §3 for the design rationale and
+// docs/milestone-5-p1-link-wit-round-trip.md for the Phase 1 landing
+// shape. This file is the canonical package-doc carrier: sibling files
+// (clock.wit, random.wit, link-network.wit, link-memory.wit) hold their
+// own interfaces but only this file carries the top-of-file doc-comment
+// block, because wit-parser (as of wasm-tools 1.254) treats any line
+// comment immediately preceding a `package` declaration as a doc
+// comment attached to the package, and two files each attaching
+// doc comments to the same package is a parse error.
+//
+// ## Phase 2b link-interface split (see
+// docs/milestone-5-p2b-wit-split.md)
+//
+// Phase 2a's landing surfaced the anti-pattern the Phase 1 record §7
+// open question 2 anticipated: a merged `interface link` that named
+// both `connect(address)` and `create-pair()` forced every backing
+// component to include a stub for the factory it did NOT support. The
+// wasi-tcp component had to *trap* on `create-pair` because the
+// `tuple<link, link>` return has no error channel; the memory
+// component had to return `link-error::other` from `connect(...)`
+// because memory links have no address grammar.
+//
+// The split adopted here matches option (b) from the Phase 1 §7 open
+// question 2: three interfaces (one shared type surface + two
+// transport-shaped factories) and two composite worlds (one per
+// factory shape). A concrete link component now picks the world its
+// backing transport actually implements, and does not have to declare
+// (much less stub) the other factory:
+//
+//   * `interface link` — the shared surface: `link-error`, `reliability`,
+//     `framing`, and `resource link` with its per-endpoint methods
+//     (`mtu`, `read`, `write`, `close`, ...). Every link component
+//     exports this so consumers of "any link" get one type.
+//   * `interface link-network` — the address-based factory. Exports
+//     `connect(address: string) -> result<link, link-error>`. Uses
+//     the `link` type from `interface link` via `use link.{link,
+//     link-error}` so the resource is the same across components.
+//     Network-style transports (wasi-tcp, browser-ws) export this.
+//   * `interface link-memory` — the in-process pair factory. Exports
+//     `create-pair() -> tuple<link, link>`. Uses `link` from
+//     `interface link`. In-process transports (memory) export this.
+//   * `world link-network-component` — exports `link` + `link-network`.
+//   * `world link-memory-component` — exports `link` + `link-memory`.
+//
+// The `interface link-network` and `interface link-memory` bodies plus
+// their worlds live in the sibling files `wit/link-network.wit` and
+// `wit/link-memory.wit`. Keeping them separate mirrors the
+// clock.wit / random.wit convention already in this package and keeps
+// this file's byte-diff against the Phase 1 landing minimal.
+//
+// ## Deferred to Phase 3+
+//
+// clock, random, and session (§3.2–§3.4) — session is deferred, clock
+// and random are Phase 2a components already living in their own
+// sibling .wit files in this same directory.
+
+package zenoh:runtime@0.1.0;
+
+/// The shared link type surface. Every backing link component — memory
+/// (Phase 1), wasi-tcp (Phase 2a), browser-ws (future) — exports this
+/// interface, so a consumer that speaks "any link" gets the same
+/// resource type and method set across implementations. Phase-neutral
+/// factories live in sibling interfaces (`link-network` for address-
+/// dial transports, `link-memory` for in-process pair mint transports)
+/// and re-use this interface's `link` and `link-error` types via WIT
+/// `use link.{...}` so the resource is genuinely the same across
+/// components at the ABI level.
+interface link {
+    /// Errors reported by a link operation. Mirrors
+    /// `zenoh_wasm_link::LinkError` in structure and semantics.
+    variant link-error {
+        /// Peer closed the link, or this side closed and the peer's
+        /// buffered bytes drained. Distinct from `io` so callers can
+        /// treat end-of-stream as non-fatal.
+        closed,
+        /// Socket-level or transport-level I/O failure. String payload
+        /// mirrors the Rust trait's `LinkError::Io(String)` — a
+        /// human-readable description, not an actionable code.
+        io(string),
+        /// Anything else: protocol-shim errors, memory-impl invariant
+        /// violations. Mirrors `LinkError::Other(String)`.
+        other(string),
+    }
+
+    /// Reliability advertisement (mirrors `Link::is_reliable`).
+    enum reliability {
+        reliable,
+        best-effort,
+    }
+
+    /// Framing advertisement (mirrors `Link::is_streamed`, inverted for
+    /// clarity: `streamed` means byte boundaries MAY split or merge on
+    /// the receive side; `preserved` means they are 1:1 with the peer's
+    /// writes).
+    enum framing {
+        streamed,
+        preserved,
+    }
+
+    /// A bidirectional byte-pipe link between two Zenoh endpoints. One
+    /// resource represents one direction-agnostic link handle; dropping
+    /// the resource closes the link. See the Phase 1 design record for
+    /// the resource-lifetime landing decision (§9 open question 1).
+    resource link {
+        /// Maximum useful chunk size for a single `write`, matching
+        /// upstream's `BatchSize` (a `u16`). Larger writes should be split
+        /// across multiple calls; the link is not obliged to honour writes
+        /// larger than this. Phase 1 memory link advertises `u16::MAX`.
+        mtu: func() -> u16;
+
+        /// Opaque, impl-defined local address. Callers must not parse it.
+        /// Mirrors `Link::local_addr`.
+        local-address: func() -> string;
+
+        /// Opaque, impl-defined remote address. Callers must not parse it.
+        /// Mirrors `Link::remote_addr`.
+        remote-address: func() -> string;
+
+        /// Reliability advertisement.
+        reliability: func() -> reliability;
+
+        /// Framing advertisement.
+        framing: func() -> framing;
+
+        /// Write `payload` in a single call. Returns the number of bytes
+        /// accepted (≤ payload length). Mirrors `Link::write`.
+        ///
+        /// Divergence from plan-doc §3.1: this replaces the
+        /// `writable: func() -> result<output-stream, link-error>`
+        /// stream-acquisition shape for Phase 1 simplicity. See the
+        /// Phase 1 record for why.
+        write: func(payload: list<u8>) -> result<u32, link-error>;
+
+        /// Read up to `max-bytes`. Returns whatever is available (≥ 1
+        /// byte, ≤ `max-bytes`) or `link-error::closed` if the peer has
+        /// closed and no data remains. Mirrors `Link::read`.
+        ///
+        /// Divergence from plan-doc §3.1: this replaces the
+        /// `readable: func() -> result<input-stream, link-error>`
+        /// stream-acquisition shape for Phase 1 simplicity.
+        read: func(max-bytes: u32) -> result<list<u8>, link-error>;
+
+        /// Explicit close. Idempotent. Dropping the resource without
+        /// calling `close` still closes; `close` is here for callers that
+        /// want to observe close-time errors without waiting for the drop.
+        close: func() -> result<_, link-error>;
+    }
+}

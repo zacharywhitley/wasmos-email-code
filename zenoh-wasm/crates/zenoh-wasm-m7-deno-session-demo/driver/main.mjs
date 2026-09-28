@@ -1,0 +1,1 @@
+../../zenoh-wasm-m6-node-session-demo/driver/main.mjs

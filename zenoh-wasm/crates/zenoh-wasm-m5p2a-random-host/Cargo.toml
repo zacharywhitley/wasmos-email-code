@@ -1,0 +1,39 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2a — round-trip host that drives the random component.
+#
+# Loads target/wasm32-wasip1/release/zenoh_runtime_random_component.wasm
+# and exercises the exported `zenoh:runtime@0.1.0/random` interface via
+# `wasmtime::component::bindgen!` generated bindings. On success it prints
+# "random roundtrip OK" and exits 0.
+#
+# NOT a workspace member (empty `[workspace]` below): the outer workspace
+# is portable-only and shouldn't pull in wasmtime. Same isolation pattern
+# as `crates/zenoh-wasm-m5p1-host/Cargo.toml`.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m5p2a-random-host"
+version = "0.0.0"
+description = "Milestone 5 Phase 2a — wasmtime host that round-trips the zenoh:runtime/random component"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[[bin]]
+name = "zenoh-wasm-m5p2a-random-host"
+path = "src/main.rs"
+
+[dependencies]
+# The `component-model` and `runtime` features enable the component-model
+# APIs we use (`Component::from_file`, `Linker::new`, `bindgen!`). The
+# random component imports `wasi:random/random` plus a handful of
+# incidental `wasi:cli`/`wasi:io`/`wasi:filesystem` interfaces pulled in
+# by Rust `std` — all of those come from `wasmtime-wasi`'s host set.
+wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "47"

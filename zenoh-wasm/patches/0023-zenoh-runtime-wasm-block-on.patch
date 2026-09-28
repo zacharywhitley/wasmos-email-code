@@ -1,0 +1,124 @@
+diff --git a/commons/zenoh-runtime/src/lib.rs b/commons/zenoh-runtime/src/lib.rs
+index 62bebdcb5..9e08a1a75 100644
+--- a/commons/zenoh-runtime/src/lib.rs
++++ b/commons/zenoh-runtime/src/lib.rs
+@@ -207,7 +207,23 @@ impl ZRuntime {
+     // `rt-multi-thread` because there is no worker-thread pool to yield the
+     // current worker back to). The wasm build uses a current-thread runtime
+     // whose `block_on` already provides the semantics callers rely on in a
+-    // single-threaded context, so delegate to it directly.
++    // single-threaded context, so delegate to it directly — EXCEPT when we
++    // are already inside a runtime context. In that case `Handle::block_on`
++    // panics with "Cannot start a runtime from within a runtime" (tokio's
++    // reentrancy guard). Patch 0023 covers that case: poll the future
++    // in-place using a noop waker until it returns Ready. Every currently-
++    // wasm-reachable `block_in_place` caller wraps a self-contained future
++    // (`tokio::sync::Mutex::try_lock`-shaped accessors installed by patch
++    // 0016; short sync computation shells behind `async`; no `.await` on
++    // foreign tasks that need scheduler progress), so a single poll — or
++    // at most a spin of polls that each return Ready quickly — is
++    // sufficient. If a caller's future is Pending on first poll we spin
++    // with `std::hint::spin_loop`; the outer `Runtime::block_on` scheduler
++    // is blocked during this spin, so any dependency requiring scheduler
++    // progress would deadlock — same failure class as native
++    // `block_in_place` under a single-thread runtime, and one every
++    // wasm-reachable caller today avoids by construction (see
++    // `docs/milestone-4b-nested-block-on-audit.md` for the full audit).
+     #[cfg(target_family = "wasm")]
+     pub fn block_in_place<F, R>(&self, f: F) -> R
+     where
+@@ -216,10 +232,41 @@ impl ZRuntime {
+         #[cfg(feature = "tracing-instrument")]
+         let f = tracing::Instrument::instrument(f, tracing::Span::current());
+ 
+-        self.block_on(f)
++        // Fast path: no outer runtime → normal `Handle::block_on` works
++        // and drives its own scheduler for the duration of `f`. Matches
++        // pre-patch-0023 semantics exactly on this path.
++        if Handle::try_current().is_err() {
++            return self.block_on(f);
++        }
++        // Nested path: manual reentry-safe poll (patch 0023).
++        let mut f = std::pin::pin!(f);
++        let waker = wasm_noop_waker();
++        let mut cx = std::task::Context::from_waker(&waker);
++        loop {
++            match f.as_mut().poll(&mut cx) {
++                std::task::Poll::Ready(v) => return v,
++                std::task::Poll::Pending => std::hint::spin_loop(),
++            }
++        }
+     }
+ }
+ 
++// Wasm-only noop waker for the reentry-safe `block_in_place` path.
++// The outer `Runtime::block_on`'s scheduler is blocked while the inner
++// poll runs, so the waker being a noop is fine — no other task will
++// make progress until the caller of `block_in_place` returns anyway.
++#[cfg(target_family = "wasm")]
++fn wasm_noop_waker() -> std::task::Waker {
++    use std::task::{RawWaker, RawWakerVTable, Waker};
++    const VTABLE: RawWakerVTable = RawWakerVTable::new(
++        |_| RawWaker::new(std::ptr::null(), &VTABLE),
++        |_| {},
++        |_| {},
++        |_| {},
++    );
++    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
++}
++
+ impl Deref for ZRuntime {
+     type Target = Handle;
+     fn deref(&self) -> &Self::Target {
+@@ -320,6 +367,51 @@ impl ZRuntimePool {
+             })
+             .handle()
+     }
++
++    // Patch 0023 (wasm): drive the scheduler from a WIT-export boundary.
++    //
++    // On wasm every ZRuntime is a `new_current_thread` tokio runtime.
++    // `Handle::block_on(fut)` on such a runtime does NOT poll queued
++    // tasks — it just parks the current thread waiting for `fut`'s
++    // waker to fire (see `docs/milestone-11-net-zruntime-fix.md` §"Root
++    // cause"). Only `Runtime::block_on(fut)` enters the scheduler's
++    // core and polls both the outer future AND the tasks queued via
++    // `Handle::spawn`.
++    //
++    // This method exposes exactly that primitive: given a `ZRuntime`
++    // (honouring the same env-var handover + wasm-default handover
++    // precedence as `get`), look up the concrete `&Runtime` and call
++    // `Runtime::block_on(fut)`. Callers running in a WIT export use
++    // this to give the previously-stranded per-link `write_loop` /
++    // `read_loop` tasks (spawned onto TX/RX, handed over to
++    // Application by patch 0022) actual poll time between WIT calls.
++    //
++    // Wasm-only because native ZRuntimes are multi-thread runtimes
++    // whose worker pools poll queued tasks continuously; native
++    // callers should keep using `Handle::spawn(...)` and get
++    // implicit polling. The method exists solely to bridge the
++    // single-threaded wasm scheduler gap.
++    #[cfg(target_family = "wasm")]
++    pub fn block_on<F, R>(&self, zrt: &ZRuntime, fut: F) -> R
++    where
++        F: std::future::Future<Output = R>,
++    {
++        let param: &RuntimeParam = zrt.borrow();
++        let target = match param.handover {
++            Some(handover) => handover,
++            None => wasm_default_handover(*zrt),
++        };
++
++        self.0
++            .get(&target)
++            .unwrap_or_else(|| panic!("The hashmap should contains {target} after initialization"))
++            .get_or_init(|| {
++                target
++                    .init()
++                    .unwrap_or_else(|_| panic!("Failed to init {target}"))
++            })
++            .block_on(fut)
++    }
+ }
+ 
+ // If there are any blocking tasks spawned by ZRuntimes, the function will block until they return.

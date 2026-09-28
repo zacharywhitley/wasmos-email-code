@@ -1,0 +1,262 @@
+diff --git a/DEFAULT_CONFIG.json5 b/DEFAULT_CONFIG.json5
+index 64c96a23d..30beac537 100644
+--- a/DEFAULT_CONFIG.json5
++++ b/DEFAULT_CONFIG.json5
+@@ -212,6 +212,19 @@
+     drop_future_timestamp: false,
+   },
+ 
++  /// Observability knobs for per-face routing statistics.
++  /// Every field defaults to null — leave this whole section commented
++  /// out for the built-in defaults; uncomment individual fields to
++  /// override.
++  // observability: {
++  //   /// Cap on the per-source-face drops_by_subscriber LRU map.
++  //   /// Default 256. Increase for high-cardinality subscriber
++  //   /// workloads (many short-lived mobile/browser/IoT sessions
++  //   /// with unique ZIDs). Total cap across all 16 shards; the
++  //   /// effective cap-per-shard is cap.div_ceil(16).
++  //   drops_by_subscriber_cap: 1024,
++  // },
++
+   /// The default timeout to apply to queries in milliseconds.
+   queries_default_timeout: 10000,
+ 
+diff --git a/commons/zenoh-config/src/lib.rs b/commons/zenoh-config/src/lib.rs
+index b87e469c6..3f638f1bc 100644
+--- a/commons/zenoh-config/src/lib.rs
++++ b/commons/zenoh-config/src/lib.rs
+@@ -608,6 +608,30 @@ validated_struct::validator! {
+             drop_future_timestamp: Option<bool>,
+         },
+ 
++        /// Patch 0035 (M25-shard-cap-config): observability knobs for
++        /// per-face routing statistics. Non-load-bearing tuning
++        /// primitives — every field defaults to `None`, meaning the
++        /// runtime uses the built-in defaults documented on the
++        /// producing type.
++        pub observability: #[derive(Default)]
++        ObservabilityConf {
++            /// Cap on the per-source-face `drops_by_subscriber` LRU
++            /// map. `None` uses the built-in default (256, per
++            /// `zenoh::net::routing::dispatcher::face::DEFAULT_CAP`).
++            /// Increase for high-cardinality subscriber workloads
++            /// (many short-lived mobile/browser/IoT sessions with
++            /// unique ZIDs) where the operator sees a rising
++            /// `dropsBySubscriberEvicted` counter and wants to widen
++            /// the observability window before entries roll out of
++            /// the LRU. The value is a TOTAL cap across all 16
++            /// shards; the effective cap-per-shard is
++            /// `cap.div_ceil(16)` — see the `BoundedDropsBySubscriber`
++            /// type-level doc for the rounding rationale. Applied to
++            /// every face constructed by the runtime after this
++            /// config is loaded; existing faces keep their prior cap.
++            drops_by_subscriber_cap: Option<usize>,
++        },
++
+         /// The default timeout to apply to queries in milliseconds.
+         queries_default_timeout: Option<u64>,
+ 
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index c3416b359..a5fe65fda 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -680,13 +680,15 @@ impl FaceStateBuilder {
+     /// `BoundedDropsBySubscriber` type-level doc for the
+     /// rounding rationale.
+     ///
+-    /// Not currently plumbed from a top-level config knob (the
+-    /// M24 MVP surfaces the API on the builder; the plumbing
+-    /// through `zenoh::Config` or the wasm session-open path is
+-    /// an M25 followup). Existing call sites in
+-    /// `net::routing::gateway` skip this method and get the
+-    /// default cap, preserving backward-compat.
+-    #[allow(dead_code)]
++    /// Wired through `zenoh::Config::observability::drops_by_subscriber_cap`
++    /// by patch 0035 (M25-shard-cap-config): every
++    /// `FaceStateBuilder::new(...)` chain in `gateway.rs` appends
++    /// `.drops_by_subscriber_cap(tables.data.push_drops_by_subscriber_cap)`
++    /// so an operator-supplied cap in the top-level Zenoh config
++    /// applies uniformly to every face the runtime constructs.
++    /// Passing `None` here keeps `DEFAULT_CAP` (256); callers that
++    /// want to override without touching the runtime config can
++    /// still pass `Some(N)` directly.
+     pub(crate) fn drops_by_subscriber_cap(mut self, cap: Option<usize>) -> Self {
+         if let Some(cap) = cap {
+             self.0.push_drops_by_subscriber = Arc::new(BoundedDropsBySubscriber::with_cap(cap));
+@@ -1802,4 +1804,48 @@ mod tests {
+         assert_eq!(m.shard_len(0), 1);
+         assert_eq!(m.evicted_count(), 2);
+     }
++
++    // Patch 0035 (M25-shard-cap-config): verify the
++    // `FaceStateBuilder::drops_by_subscriber_cap(Option<usize>)`
++    // builder method plumbs an operator-supplied total cap into the
++    // resulting `FaceState.push_drops_by_subscriber` container. The
++    // M24 tests above exercise the container directly; these tests
++    // exercise the container-cap invariant that the builder relies
++    // on when gateway.rs reads
++    // `TablesData::push_drops_by_subscriber_cap`.
++    //
++    // We cannot construct a full `FaceState` here without a working
++    // hats / primitives context (both are `Send + Sync` trait
++    // objects the runtime supplies), so the tests drive the
++    // container-cap invariant via the same `with_cap` constructor
++    // the builder wraps. See the M25 e2e probe for the full
++    // Config -> Runtime -> Face round-trip.
++
++    #[test]
++    fn m25_builder_cap_none_keeps_default() {
++        // Sanity check: constructor with no override matches the
++        // shipped default. Guards against a future refactor that
++        // silently changes `DEFAULT_CAP`.
++        let m = BoundedDropsBySubscriber::new();
++        assert_eq!(m.cap_per_shard(), DEFAULT_CAP.div_ceil(SHARDS));
++    }
++
++    #[test]
++    fn m25_builder_cap_some_widens() {
++        // Config value 1024 → cap_per_shard = 64. This is the
++        // observation the M25 probe / e2e depends on: a wider cap
++        // configured via `zenoh::Config` produces a wider LRU per
++        // shard.
++        let m = BoundedDropsBySubscriber::with_cap(1024);
++        assert_eq!(m.cap_per_shard(), 64);
++    }
++
++    #[test]
++    fn m25_builder_cap_some_shrinks() {
++        // Config value 64 → cap_per_shard = 4. Also confirms the
++        // `div_ceil` rounding: 64 / 16 = 4 exactly, no over-
++        // provisioning here.
++        let m = BoundedDropsBySubscriber::with_cap(64);
++        assert_eq!(m.cap_per_shard(), 4);
++    }
+ }
+diff --git a/zenoh/src/net/routing/dispatcher/tables.rs b/zenoh/src/net/routing/dispatcher/tables.rs
+index 12fe09ea4..dadb60cdb 100644
+--- a/zenoh/src/net/routing/dispatcher/tables.rs
++++ b/zenoh/src/net/routing/dispatcher/tables.rs
+@@ -145,6 +145,15 @@ pub(crate) struct TablesData {
+ 
+     pub(crate) hats: RegionMap<HatTablesData>,
+     pub(crate) routes_version: RoutesVersion,
++
++    /// Patch 0035 (M25-shard-cap-config): cap on the per-source-face
++    /// `drops_by_subscriber` LRU map. Read once from
++    /// `config.observability().drops_by_subscriber_cap()` at
++    /// `TablesData::new` time and threaded to every
++    /// `FaceStateBuilder::new(...)` chain in `gateway.rs` via
++    /// `.drops_by_subscriber_cap(cap)`. `None` keeps the built-in
++    /// default (`face::DEFAULT_CAP`, 256).
++    pub(crate) push_drops_by_subscriber_cap: Option<usize>,
+ }
+ 
+ impl Debug for TablesData {
+@@ -184,6 +193,12 @@ impl TablesData {
+             Duration::from_millis(unwrap_or_default!(config.queries_default_timeout()));
+         let interests_timeout =
+             Duration::from_millis(unwrap_or_default!(config.routing().interests().timeout()));
++        // Patch 0035 (M25-shard-cap-config): read the operator-
++        // supplied cap once here and thread it to every face built
++        // by the gateway; see the field doc on
++        // `TablesData::push_drops_by_subscriber_cap` and the M25
++        // landing doc.
++        let push_drops_by_subscriber_cap = *config.observability().drops_by_subscriber_cap();
+         #[cfg(feature = "stats")]
+         let mut stats_keys = zenoh_stats::StatsKeysTree::default();
+         #[cfg(feature = "stats")]
+@@ -210,6 +225,7 @@ impl TablesData {
+             #[cfg(feature = "stats")]
+             stats,
+             routes_version: 0,
++            push_drops_by_subscriber_cap,
+         })
+     }
+ 
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+index ad8639862..2648c6b6e 100644
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -222,6 +222,13 @@ impl Gateway {
+         let mut wtables = zwrite!(self.tables.tables);
+         let tables = &mut *wtables;
+ 
++        // Patch 0035 (M25-shard-cap-config): thread the operator-
++        // supplied `drops_by_subscriber` LRU cap from
++        // `zenoh::Config::observability` into every face the
++        // gateway constructs. `None` (the default) leaves the
++        // built-in DEFAULT_CAP (256) in place — see the field doc
++        // on `TablesData::push_drops_by_subscriber_cap`.
++        let drops_cap = tables.data.push_drops_by_subscriber_cap;
+         let newface = Arc::new(
+             FaceStateBuilder::new(
+                 tables.data.new_face_id(),
+@@ -233,6 +240,7 @@ impl Gateway {
+             )
+             .whatami(WhatAmI::Client)
+             .local(true)
++            .drops_by_subscriber_cap(drops_cap)
+             .build(),
+         );
+         tables.data.faces.insert(newface.id, newface.clone());
+@@ -279,6 +287,9 @@ impl Gateway {
+         let ingress = Arc::new(ArcSwapOption::new(InterceptorsChain::empty().into()));
+         let mux = Arc::new(Mux::new(transport.clone(), InterceptorsChain::empty()));
+ 
++        // Patch 0035 (M25-shard-cap-config): see the same-milestone
++        // comment on `new_session` above for the drop-cap plumbing.
++        let drops_cap = tables.data.push_drops_by_subscriber_cap;
+         let newface = tables
+             .data
+             .faces
+@@ -293,7 +304,8 @@ impl Gateway {
+                     tables.hats.map_ref(|hat| hat.new_face()),
+                 )
+                 .whatami(whatami)
+-                .ingress_interceptors(ingress.clone());
++                .ingress_interceptors(ingress.clone())
++                .drops_by_subscriber_cap(drops_cap);
+ 
+                 Arc::new(builder.build())
+             })
+@@ -357,6 +369,9 @@ impl Gateway {
+         #[cfg(feature = "stats")]
+         let stats = transport.get_stats().ok();
+ 
++        // Patch 0035 (M25-shard-cap-config): see the same-milestone
++        // comment on `new_session` above for the drop-cap plumbing.
++        let drops_cap = tables.data.push_drops_by_subscriber_cap;
+         let builder = FaceStateBuilder::new(
+             fid,
+             ZenohIdProto::from_str("1").unwrap(),
+@@ -365,7 +380,8 @@ impl Gateway {
+             mux.clone(),
+             tables.hats.map_ref(|hat| hat.new_face()),
+         )
+-        .multicast_group(transport);
++        .multicast_group(transport)
++        .drops_by_subscriber_cap(drops_cap);
+ 
+         #[cfg(feature = "stats")]
+         let builder = {
+@@ -412,6 +428,9 @@ impl Gateway {
+         #[cfg(feature = "stats")]
+         let stats = transport.get_stats().ok();
+ 
++        // Patch 0035 (M25-shard-cap-config): see the same-milestone
++        // comment on `new_session` above for the drop-cap plumbing.
++        let drops_cap = tables.data.push_drops_by_subscriber_cap;
+         let builder = FaceStateBuilder::new(
+             fid,
+             peer.zid,
+@@ -421,7 +440,8 @@ impl Gateway {
+             tables.hats.map_ref(|hat| hat.new_face()),
+         )
+         .multicast_group(transport)
+-        .ingress_interceptors(interceptor.clone());
++        .ingress_interceptors(interceptor.clone())
++        .drops_by_subscriber_cap(drops_cap);
+ 
+         #[cfg(feature = "stats")]
+         let builder = {

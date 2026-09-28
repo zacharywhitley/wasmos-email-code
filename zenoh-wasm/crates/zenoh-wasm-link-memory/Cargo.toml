@@ -1,0 +1,39 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# In-memory paired-channel reference implementation of zenoh-wasm-link::Link.
+# See docs/milestone-2-link-abstraction.md sec 5.1.
+#
+# Compiles on native, wasm32-wasip2, and wasm32-unknown-unknown. Uses
+# `async-channel` for the paired transport and `async-lock` for guarding
+# the receive-side state (both are pure-Rust with no OS deps).
+
+[package]
+name = "zenoh-wasm-link-memory"
+version = "0.0.0"
+description = "In-memory paired-channel Link implementation for zenoh-wasm tests and intra-component fabric"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = ["send"]
+# Propagates the `send` feature through to zenoh-wasm-link.
+send = ["zenoh-wasm-link/send"]
+
+[dependencies]
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+async-trait = "0.1"
+async-channel = "2"
+async-lock = "3"
+
+[dev-dependencies]
+# Small futures executor for the in-crate tests. No tokio; keeps the test
+# harness portable in principle to wasm targets too.
+futures-executor = "0.3"

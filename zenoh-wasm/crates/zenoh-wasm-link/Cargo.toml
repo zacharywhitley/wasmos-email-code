@@ -1,0 +1,37 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Portable link trait for zenoh-wasm (audit sec 3 Bucket A, sec 5 step 4).
+# See docs/milestone-2-link-abstraction.md for the decision record.
+#
+# Design constraint: this crate must compile on native, wasm32-wasip2, and
+# wasm32-unknown-unknown. It therefore depends only on `async-trait`.
+# No tokio, no sockets, no OS bindings.
+
+[package]
+name = "zenoh-wasm-link"
+version = "0.0.0"
+description = "Portable link trait for Zenoh (wasm-shaped byte-pipe abstraction)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Default-on. Governs whether the async_trait-produced futures are Send.
+# Native tokio multi-thread runtimes require Send; browser wasm executors do
+# not. Disable with --no-default-features on single-threaded targets.
+# See docs/milestone-2-link-abstraction.md sec 3.3.
+default = ["send"]
+send = []
+
+[dependencies]
+# async_trait produces object-safe async fn in trait methods
+# (Pin<Box<dyn Future + 'async_trait>>). The `send` Cargo feature above
+# toggles between the plain form (Send-required) and the ?Send form.
+async-trait = "0.1"

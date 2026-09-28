@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# M77-act-probe-workflow — GitHub Actions workflow driving the M70
+# full-surface Node.js integration probe.
+#
+# The probe (`scripts/m70-full-surface-e2e.sh` +
+# `crates/zenoh-wasm-npm-package/examples/m70-full-surface-probe.mjs`)
+# exercises 14 phases (A-N) covering the Zenoh 1.9.0 wasm-target
+# public API shipped M44-M68: session lifecycle, put/delete/sample-
+# kind, Publisher + builder options, matching status + streamed
+# listener, subscribe-with-options, Queryable + Query.reply variants,
+# Querier, Liveliness, get-with-options, timestamp round-trip,
+# KeyExpr helpers, version + AdminKe. See
+# `docs/milestone-70-integration-probe.md` for the full phase table.
+#
+# Trigger model — every push / PR / manual dispatch:
+#   * The probe is the widest wasm-runtime surface guard we have; a
+#     regression in any of M44-M68's TypeScript wrapper, wasm bundle,
+#     or upstream patch interaction lands here first. Running it on
+#     every event pays for itself the first time it catches one.
+#   * Cost is dominated by the zenohd release build (~10-15 min cold,
+#     ~5 min warm rust-cache). The probe itself is ~5s.
+#
+# Runnable BOTH via GitHub Actions (when repo goes public) AND via
+# `scripts/act-local.sh -W m70-probe.yml` (or the M77 `--probe`
+# shortcut) locally through nektos/act. Zero act-specific special-
+# casing — the workflow is a normal ubuntu-latest job.
+#
+# Patch application strategy — the M41 4-way state check per patch,
+# cloned from `throttled-stress.yml` / `ci.yml`. Distinguishes:
+#   1. `git apply --check` clean → apply.
+#   2. `git apply --reverse --check` clean → already applied, skip.
+#   3. neither clean → fail loudly (rc=1) — do not silently skip.
+# See docs/milestone-41-throttle-canary-fix.md for the pre-M41
+# silent-skip failure mode this replaces.
+#
+# Timeout — 30 min: covers a cold-cache zenohd build (~25 min worst
+# case) + npm install (~30s) + probe (~5s) + jitter. Warm cache runs
+# land in ~6-8 min.
+
+name: m70-probe
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_dispatch:
+
+concurrency:
+    group: m70-probe-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    m70-probe:
+        name: M70 full-surface Node.js integration probe (14 phases)
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        env:
+            RUST_LOG: info,zenoh_transport=warn
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # M41-throttle-canary-fix / M42-workflow-canary-sweep:
+              # 4-way state check per patch. See ci.yml + throttled-
+              # stress.yml for the identical shape and the pre-M41
+              # silent-skip failure this replaces.
+              #
+              # Submodule reset first — on real GitHub Actions the
+              # checkout is already clean, so `submodule update
+              # --force` is a fast no-op. On act (nektos/act) the
+              # checkout step bind-mounts the host worktree into the
+              # container as-is; if the maintainer's local
+              # upstream/zenoh has patches partially applied, both
+              # forward-apply and reverse-apply checks fail and the
+              # 4-way check errors out. Forcing the submodule back
+              # to its pinned commit makes the patch loop's starting
+              # state deterministic regardless of runner.
+              run: |
+                  set -e
+                  # Reset tracked files + purge untracked. `submodule
+                  # update --force` alone leaves files that earlier
+                  # patches CREATED (e.g. patch 0007 adds
+                  # io/zenoh-links/zenoh-link-external/) — the second
+                  # run's forward-apply fails with "already exists in
+                  # working directory". `git clean -fdx` inside the
+                  # submodule removes them.
+                  git submodule update --init --force --recursive upstream/zenoh
+                  git -C upstream/zenoh clean -fdx
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 24
+              # M70 probe requires Node >= 24. The wasm bundle uses
+              # JSPI's `WebAssembly.Suspending` / `WebAssembly.promising`
+              # globals, which reached the stable API surface in
+              # Node 24 (LTS Krypton). Node 22 has JSPI under
+              # --experimental-wasm-jspi but with the older
+              # WebAssembly.Function-based API that the bundle does
+              # not target. The local dev env runs Node 26.
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "24"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  # Cache key includes the patch set so a patch
+                  # change busts the zenohd cache (otherwise a stale
+                  # build could hide a patch regression) — mirrors
+                  # ci.yml and throttled-stress.yml.
+                  key: m70-probe-zenohd-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Build zenohd (release)
+              # Cold cache: ~10-15 min on ubuntu-latest. Warm cache
+              # (rust-cache hit): ~30s. The M70 script honours
+              # `M70_ZENOHD_BIN` and would re-build if missing; we
+              # build here so it lives in the rust-cache key above.
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Install npm-package deps
+              working-directory: crates/zenoh-wasm-npm-package
+              # Uses `npm install` (not `npm ci`) to match the M70
+              # script's own step 2 — the script re-runs
+              # `npm install` inside the wrapper; doing it here first
+              # populates the npm cache and node_modules so the
+              # wrapper's own install is a no-op. `ws` is a devDep
+              # added in M70 and picked up automatically.
+              run: npm install --no-audit --no-fund
+
+            - name: Run M70 full-surface e2e probe (14 phases)
+              # The script prints `[HH:MM:SS.mmm] m70-full-surface
+              # OK: 14 phases passed` on success. Any phase failure
+              # exits 1 with the failing phase name and last 30
+              # lines of the probe log — surfaces cleanly in the
+              # step log without needing a separate log-upload step.
+              # `M70_ZENOHD_BIN` points at the release build above;
+              # skips the script's own would-be `cargo build`.
+              run: |
+                  M70_ZENOHD_BIN="$(pwd)/upstream/zenoh/target/release/zenohd"
+                  export M70_ZENOHD_BIN
+                  test -x "$M70_ZENOHD_BIN"
+                  bash scripts/m70-full-surface-e2e.sh
+
+            - name: Upload probe logs on failure
+              # Only on failure — success path is <5s of probe log
+              # and not worth the artifact storage. On failure the
+              # log dir has probe.log (the mjs probe output) and
+              # zenohd.log (router-side lifecycle) — the two
+              # transcripts a maintainer needs to diagnose a red
+              # run.
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m70-probe-logs
+                  path: /tmp/m70-full-surface-e2e-*/
+                  if-no-files-found: ignore
+                  retention-days: 14

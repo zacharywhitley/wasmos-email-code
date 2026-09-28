@@ -1,0 +1,74 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2a — WASI TCP-backed link component.
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/link` interface, backed by
+# `zenoh-wasm-link-wasi-tcp::WasiTcpLink` (i.e. the WASI Preview 2
+# `wasi:sockets/tcp` surface reached through `std::net::TcpStream`).
+# See docs/milestone-5-p2a-wasi-tcp-component.md for the design record
+# and docs/milestone-5-p1-link-wit-round-trip.md for the memory-backed
+# template this mirrors one-for-one.
+#
+# NOT a workspace member: cargo-component drives its own build; keeping
+# it out of the outer workspace matches the same pattern the Phase 1
+# memory-backed component uses (see crates/zenoh-wasm-link-component/
+# Cargo.toml for the same rationale). Empty `[workspace]` below claims
+# this manifest as its own workspace root.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-link-wasi-tcp-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/link, backed by WasiTcpLink (Milestone 5 Phase 2a)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# The portable Rust trait and its wasip2 TCP-backed impl. The impl only
+# exists on wasm32-wasip2 (see the wasi-tcp crate's `cfg` gate) which is
+# fine because this component is built exclusively for that target.
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+zenoh-wasm-link-wasi-tcp = { path = "../zenoh-wasm-link-wasi-tcp", default-features = false }
+# Component-model bindings runtime. cargo-component emits code against this.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# Poll-and-block executor. Matches Phase 1's memory component. The
+# underlying WasiTcpLink `async fn` bodies resolve on first poll — the
+# actual syscalls are synchronous std::net calls wrapped in an async
+# envelope (see docs/milestone-4b-wasip2-tcp-interop.md §3.2 and the
+# wasi-tcp crate's src/wasi_impl.rs sync-vs-async trade-off note) — so
+# a single-thread block_on driver is sufficient. No reactor to poll,
+# no waker to register.
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+
+[package.metadata.component]
+# The `world` we implement. `link-network-component` is defined in
+# ../../wit/link-network.wit and exports the shared `interface link`
+# plus the address-based factory `interface link-network`. See
+# docs/milestone-5-p2b-wit-split.md for why memory and network are
+# split into distinct factory interfaces (and distinct worlds); the
+# short version is that the merged Phase-1 world forced this crate to
+# trap on `create-pair` for lack of an error channel, which the split
+# eliminates. A future browser-ws component would target this same
+# world unchanged — that portability is the whole reason
+# `interface link-network` is its own interface.
+package = "zenoh:runtime"
+
+[package.metadata.component.target]
+# Point at the workspace-root WIT package. Every downstream component
+# consuming zenoh:runtime — memory, wasi-tcp (this crate),
+# clock / random / session in later phases — resolves against the same
+# directory. The package spans multiple .wit files; cargo-component
+# picks the world named below out of the combined package view.
+path = "../../wit"
+world = "link-network-component"

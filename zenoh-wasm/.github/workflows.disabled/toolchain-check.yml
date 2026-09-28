@@ -1,0 +1,840 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Weekly wasm-toolchain drift check (M26-toolchain-check +
+# M27-issue-dedupe + M28-auto-close).
+#
+# M25-regen-canary (see docs/milestone-25-regen-canary.md +
+# scripts/regen-canary.sh) fingerprints only the maintainer-controlled
+# trigger set — patches/*.patch and wit/session.wit — so the fast lane
+# stays toolchain-free (~10 s, no cargo, no submodule). That leaves a
+# real drift class UNGUARDED: a version bump to `cargo-component`, `wac`,
+# `jco`, `wasm-strip` (wabt) or `wasm-opt` (binaryen) can regenerate
+# different bytes from byte-identical patch + WIT input, and neither the
+# fast canary nor any e2e job catches it. The M25 landing doc flagged
+# this as an M26 follow-up.
+#
+# M26-toolchain-check closes that gap with two jobs:
+#
+#   * `toolchain-drift` — warm-cache full regen + byte-compare of the
+#     whole `runtime/wasm/` tree. Uses Swatinem/rust-cache so subsequent
+#     weekly fires are ~10 min rather than ~30. Catches drift when the
+#     toolchain-version change actually invalidates cargo's fingerprint
+#     (rustc bump, cargo-component bump when its output shape moves).
+#
+#   * `cold-regen-drift` (M27-issue-dedupe) — no rust-cache, forces
+#     `regen-runtime.sh --clean`, byte-compares session.core*.wasm
+#     specifically. Catches the residual class M26-canary-cache guards
+#     against locally: cargo's incremental cache holding a stale
+#     intermediate .rlib across a toolchain bump, producing
+#     byte-identical output that a warm-cache job would rubber-stamp.
+#     Truly cold every fire.
+#
+# On top of both, `report-drift` (M27-issue-dedupe) opens a single
+# tracking issue when two consecutive scheduled runs fire red — subsequent
+# fires append a comment to the still-open issue rather than duplicating.
+# Escape hatch: closing the issue manually acknowledges the drift; the
+# next two-week-consecutive red opens a fresh tracking issue. Requires
+# `issues: write`, scoped to that one job.
+#
+# `auto-close-drift` (M28-auto-close) is the mirror image: when BOTH
+# detection jobs go green AND the previous scheduled run was also all
+# green, an open tracking issue gets a resolution comment and is closed.
+# Same two-consecutive-weeks gate as the open-side to avoid closing on
+# a single-week transient (e.g. a fresh toolchain that later re-drifts).
+# Escape hatch: adding the `toolchain-drift-noclose` label to the issue
+# tells this job to leave it open (maintainer wants to keep the ticket
+# for context beyond the two-green window). Reuses the same
+# `issues: write` grant, scoped to just this one job.
+#
+# M29-followup extends `auto-close-drift` with a recurrence comment on
+# the "single-week transient green" branch — the case where this run is
+# green but the previous scheduled run was red, so the two-green close
+# gate has not fired yet. Before M29 the job silently logged and
+# returned, leaving the tracking issue with no visible signal that the
+# drift may be resolving. Now the job posts a "GREEN — one more green
+# will trigger auto-close" comment so triage can see the tentative
+# recovery inline. Symmetric to `report-drift`'s recurrence comment on
+# the open side.
+#
+# Cadence: weekly + manual dispatch. Toolchain drift is measured in
+# months, not commits; running per-PR would burn ~15 min of CI for
+# information that changes at most a few times per quarter (see the
+# M25 doc's "false negatives" discussion). Monday 06:00 UTC lands the
+# result in inbox reach for the maintainer's Monday morning triage, so
+# a genuine drift gets attention the same week it's detected.
+#
+# Runner: `ubuntu-latest` — matches every other workflow in this repo
+# (ci.yml, publish.yml, cross-browser.yml) and is the OS where the
+# ubuntu-package wabt / binaryen builds are validated. Reproducing
+# with macOS runners would introduce a per-OS Homebrew version to pin
+# with no upside — the shipped runtime targets no particular host OS.
+
+name: Toolchain drift check
+
+on:
+    schedule:
+        # Monday 06:00 UTC (weekly). Chosen so a drift lands in front
+        # of the maintainer at the start of the working week rather
+        # than in a Friday-evening pile-up.
+        - cron: "0 6 * * 1"
+    workflow_dispatch:
+
+concurrency:
+    # Only one drift check at a time. Two schedule fires overlapping
+    # would waste a runner; a manual dispatch on top of a scheduled
+    # run should preempt (the manual one is the maintainer's ask).
+    group: toolchain-check-${{ github.workflow }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    toolchain-drift:
+        name: Warm-cache regen + byte-compare runtime/wasm/
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        env:
+            RUST_LOG: info
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows. The regen script's preflight checks
+              # that patch 0019 landed, so a skipped apply here would
+              # surface there as a hard fail rather than a silent stale
+              # regen — but the M42 fix moves the assertion up-stream so
+              # a real unclean-apply fails at THIS step with the git
+              # native `error: patch failed` diagnostic.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable) + wasm targets
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-wasip2,wasm32-unknown-unknown
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      crates/zenoh-wasm-link-ws-browser-component
+                      crates/zenoh-wasm-session-component
+                  # Key on the patch chain so a patch bump busts the
+                  # cache and forces a fresh session-component build.
+                  key: toolchain-check-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Install cargo-component + wac + wasm-tools (locked)
+              # `--locked` pins each tool's transitive deps to its
+              # committed Cargo.lock so a same-day rerun without a
+              # crates.io yank produces identical binaries. The tool
+              # versions themselves are floating — that is intentional:
+              # this workflow is designed to detect exactly that class
+              # of drift.
+              run: |
+                  cargo install --locked cargo-component
+                  cargo install --locked wac-cli
+                  cargo install --locked wasm-tools
+
+            - name: Install wabt (wasm-strip) + binaryen (wasm-opt)
+              # apt versions are what ubuntu-latest ships that week and
+              # will drift on their own cadence; combined with the
+              # cargo-installed tools above they are the full surface
+              # this check is designed to catch.
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y wabt binaryen
+
+            - name: Record toolchain versions (for the run log)
+              # Pin the observed versions in the job log so a future
+              # investigation of a drift can point to the specific
+              # cargo-component / wac / jco / wasm-opt / wasm-strip
+              # release that flipped the bytes.
+              run: |
+                  echo "=== toolchain versions ==="
+                  rustc --version
+                  cargo --version
+                  cargo-component --version
+                  wac --version
+                  wasm-tools --version
+                  wasm-strip --version || true
+                  wasm-opt --version
+                  node --version
+                  npx --yes @bytecodealliance/jco --version
+
+            - name: Snapshot committed runtime/wasm/
+              # Copy aside before the regen touches the tree so the
+              # diff step has a clean pre-image even after the regen
+              # overwrites runtime/wasm/.
+              run: |
+                  mkdir -p /tmp/m26-baseline
+                  cp -r crates/zenoh-wasm-npm-package/runtime/wasm /tmp/m26-baseline/wasm
+
+            - name: Run regen-runtime.sh
+              # jco is pulled at runtime via `npx --yes` from inside the
+              # regen script (matching maintainer local workflow); no
+              # separate install step needed.
+              run: bash crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh
+
+            - name: Byte-compare fresh runtime/wasm/ vs committed
+              # `git diff --exit-code` on the tracked tree; the working
+              # tree now contains the freshly regenerated bytes and
+              # HEAD is the committed baseline. Exit 1 on any diff.
+              # The pipeline collapses `.baseline-hash` into the diff
+              # too — if the fingerprint moved, that is a legitimate
+              # drift signal (the trigger set is unchanged so the hash
+              # must not have moved).
+              run: |
+                  echo "=== diff summary ==="
+                  git status --short crates/zenoh-wasm-npm-package/runtime/wasm/ || true
+                  echo "=== byte diff ==="
+                  git diff --stat --exit-code crates/zenoh-wasm-npm-package/runtime/wasm/
+
+            - name: Capture drifted files (M27) for the tracking-issue job
+              # Runs only on failure; the byte-compare step above has
+              # already exited non-zero. The list is used by the
+              # `report-drift` job below to populate the tracking-issue
+              # body without needing a second `git diff` there.
+              if: failure()
+              run: |
+                  mkdir -p /tmp/m27-report
+                  git diff --name-only crates/zenoh-wasm-npm-package/runtime/wasm/ 2>/dev/null > /tmp/m27-report/drifted-files.txt || true
+                  echo "=== drifted files (toolchain-drift) ==="
+                  cat /tmp/m27-report/drifted-files.txt || true
+
+            - name: Upload drifted-files list on failure (M27)
+              # Cross-job handoff to `report-drift`. Kept tiny (a text
+              # file with N paths) so the artifact upload is negligible
+              # even on a run where the wasm bytes themselves are
+              # already uploaded via `m26-toolchain-drift-runtime`.
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m27-drifted-files-toolchain
+                  path: /tmp/m27-report/drifted-files.txt
+                  if-no-files-found: warn
+                  retention-days: 30
+
+            - name: Upload fresh runtime/wasm/ on drift (for maintainer diff)
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  # Both the baseline and the fresh bytes so the
+                  # maintainer can `diff -r` locally without having
+                  # to rerun the toolchain themselves.
+                  name: m26-toolchain-drift-runtime
+                  path: |
+                      crates/zenoh-wasm-npm-package/runtime/wasm/
+                      /tmp/m26-baseline/wasm/
+                  if-no-files-found: error
+                  retention-days: 30
+
+    cold-regen-drift:
+        # M27-issue-dedupe / Task 2 — weekly byte-compare from a truly
+        # cold cache. The `toolchain-drift` job above uses
+        # Swatinem/rust-cache so subsequent weekly fires reuse last
+        # week's `target/`, which can rubber-stamp a cargo-cache-derived
+        # divergence (the failure mode M26-canary-cache guards against
+        # locally). This job deliberately has NO rust-cache — every fire
+        # is cold, forcing a full cargo relink through the fresh
+        # toolchain — and byte-compares session.core*.wasm against the
+        # committed baseline.
+        #
+        # Runs in parallel with `toolchain-drift`; the two share nothing
+        # except the source checkout. Duplicate cargo-install cost
+        # (~10 min per job) is accepted because the two jobs cover
+        # different failure modes and unifying them would erase the
+        # cold-cache signal this one exists to produce.
+        name: Cold-cache regen + session.core*.wasm byte-compare
+        runs-on: ubuntu-latest
+        # 60 min headroom: no rust-cache means the ~500-crate
+        # upstream/zenoh recompile lands each run (~20 min on a warm-ish
+        # image, ~30 on a slow week); plus cold cargo install of
+        # cargo-component + wac + wasm-tools (~15 min); plus regen +
+        # jco + wasm-strip/opt (~5 min).
+        timeout-minutes: 60
+        env:
+            RUST_LOG: info
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable) + wasm targets
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-wasip2,wasm32-unknown-unknown
+
+            # DELIBERATELY no Swatinem/rust-cache — the whole point of
+            # this job is to detect cargo-cache-derived byte divergence.
+            # A warm target/ cache from the sibling job (or a prior
+            # week) would hide the failure mode this job is meant to
+            # catch. If a future refactor introduces one, delete this
+            # comment AND the job's coverage goes with it.
+
+            - name: Install cargo-component + wac + wasm-tools (locked)
+              run: |
+                  cargo install --locked cargo-component
+                  cargo install --locked wac-cli
+                  cargo install --locked wasm-tools
+
+            - name: Install wabt (wasm-strip) + binaryen (wasm-opt)
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y wabt binaryen
+
+            - name: Record toolchain versions (for the run log)
+              run: |
+                  echo "=== toolchain versions (cold-regen job) ==="
+                  rustc --version
+                  cargo --version
+                  cargo-component --version
+                  wac --version
+                  wasm-tools --version
+                  wasm-strip --version || true
+                  wasm-opt --version
+                  node --version
+                  npx --yes @bytecodealliance/jco --version
+
+            - name: Preflight — target/ must be empty on fresh checkout
+              # Defensive assertion: fresh actions/checkout guarantees
+              # target/ absent, but this catches a future runner-image
+              # change or accidental cache addition that would silently
+              # warm the tree and erase this job's cold-cache guarantee.
+              run: |
+                  if [[ -d crates/zenoh-wasm-session-component/target ]]; then
+                      echo "unexpected: session-component target/ populated on fresh checkout" >&2
+                      ls -la crates/zenoh-wasm-session-component/target >&2
+                      exit 1
+                  fi
+                  if [[ -d target/npm-package ]]; then
+                      echo "unexpected: target/npm-package populated on fresh checkout" >&2
+                      ls -la target/npm-package >&2
+                      exit 1
+                  fi
+
+            - name: Snapshot committed session.core*.wasm
+              # This job's byte-compare is scoped to the compiled wasm
+              # (the cold-cache failure mode can only flip cargo's
+              # output). The JS glue is covered by the warm-cache job
+              # above. Snapshot the pre-regen bytes so the on-failure
+              # artifact can ship both sides for a local `diff`.
+              run: |
+                  mkdir -p /tmp/m27-cold-baseline
+                  cp crates/zenoh-wasm-npm-package/runtime/wasm/session.core*.wasm /tmp/m27-cold-baseline/
+
+            - name: Cold regen (regen-runtime.sh --clean)
+              # --clean is belt-and-braces: fresh checkout target/ is
+              # already empty (asserted by preflight above), but the
+              # flag forces the full cargo-target wipe path in
+              # regen-runtime.sh (see M26-canary-cache), so a future
+              # runner-image change that pre-populates target/ cannot
+              # regress the coldness of this job.
+              run: bash crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh --clean
+
+            - name: Byte-compare session.core*.wasm against committed baseline
+              # Scoped to session.core*.wasm — that is the surface the
+              # cold-cache failure mode (cargo/rustc/cargo-component
+              # producing different bytes from identical source) can
+              # flip. Broader runtime/wasm/ comparison is done in the
+              # `toolchain-drift` job above.
+              run: |
+                  echo "=== diff summary (session.core*.wasm) ==="
+                  git status --short crates/zenoh-wasm-npm-package/runtime/wasm/ || true
+                  echo "=== byte diff ==="
+                  git diff --stat --exit-code -- 'crates/zenoh-wasm-npm-package/runtime/wasm/session.core*.wasm'
+
+            - name: Capture drifted files (M27) for the tracking-issue job
+              if: failure()
+              run: |
+                  mkdir -p /tmp/m27-report
+                  git diff --name-only -- 'crates/zenoh-wasm-npm-package/runtime/wasm/session.core*.wasm' 2>/dev/null > /tmp/m27-report/drifted-files.txt || true
+                  echo "=== drifted files (cold-regen-drift) ==="
+                  cat /tmp/m27-report/drifted-files.txt || true
+
+            - name: Upload drifted-files list on failure (M27)
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m27-drifted-files-cold-regen
+                  path: /tmp/m27-report/drifted-files.txt
+                  if-no-files-found: warn
+                  retention-days: 30
+
+            - name: Upload cold-regen artifacts on drift
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m27-cold-regen-drift
+                  path: |
+                      crates/zenoh-wasm-npm-package/runtime/wasm/session.core*.wasm
+                      /tmp/m27-cold-baseline/
+                  if-no-files-found: error
+                  retention-days: 30
+
+    report-drift:
+        # M27-issue-dedupe / Task 1 — dedupe-aware tracking issue.
+        #
+        # Runs after both detection jobs, guarded to only fire when at
+        # least one of them failed. Scoped `issues: write` here (and
+        # NOT on the detection jobs) so the extra permission does not
+        # broaden the blast radius of the wasm-toolchain install steps.
+        #
+        # Dedupe policy:
+        #
+        #   1. If ANY open issue carries the `toolchain-drift` label,
+        #      that is the current tracking issue — append a recurrence
+        #      comment; do NOT open a new one.
+        #   2. Else, on a scheduled fire, check the previous scheduled
+        #      run. If it was also failure → open a new tracking issue
+        #      (two-consecutive-weeks gate rejects single-week
+        #      transients such as a crates.io hiccup during
+        #      `cargo install --locked`). If the previous scheduled run
+        #      was success (or does not exist) → just fail the workflow,
+        #      no ticket.
+        #   3. On a workflow_dispatch fire, skip the two-week gate — a
+        #      manual dispatch is the maintainer's own signal and
+        #      testing the auto-issue path per docs should not need to
+        #      wait for a real second failure.
+        #
+        # Escape hatch: closing the tracking issue acknowledges the
+        # drift. The next occurrence starts from state (1) → (2) again,
+        # so a fresh two-week-consecutive red opens a NEW ticket rather
+        # than resurrecting the closed one.
+        name: Open/update tracking issue on drift
+        needs: [toolchain-drift, cold-regen-drift]
+        if: |
+            always() && (
+              needs.toolchain-drift.result == 'failure' ||
+              needs.cold-regen-drift.result == 'failure'
+            )
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            issues: write
+        steps:
+            - name: Download drifted-files list (toolchain-drift)
+              if: needs.toolchain-drift.result == 'failure'
+              uses: actions/download-artifact@v4
+              with:
+                  name: m27-drifted-files-toolchain
+                  path: /tmp/m27-report/toolchain
+              continue-on-error: true
+
+            - name: Download drifted-files list (cold-regen-drift)
+              if: needs.cold-regen-drift.result == 'failure'
+              uses: actions/download-artifact@v4
+              with:
+                  name: m27-drifted-files-cold-regen
+                  path: /tmp/m27-report/cold-regen
+              continue-on-error: true
+
+            - name: Open or update tracking issue
+              uses: actions/github-script@v7
+              env:
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  JOB_TOOLCHAIN_RESULT: ${{ needs.toolchain-drift.result }}
+                  JOB_COLD_REGEN_RESULT: ${{ needs.cold-regen-drift.result }}
+                  EVENT_NAME: ${{ github.event_name }}
+              with:
+                  script: |
+                      const fs = require('fs');
+                      const label = 'toolchain-drift';
+                      const titleMarker = '[weekly-toolchain-drift]';
+                      const runUrl = process.env.RUN_URL;
+                      const eventName = process.env.EVENT_NAME;
+                      const today = new Date().toISOString().slice(0, 10);
+                      const jobResults = {
+                          'toolchain-drift (warm cache)': process.env.JOB_TOOLCHAIN_RESULT,
+                          'cold-regen-drift (no cache)':  process.env.JOB_COLD_REGEN_RESULT,
+                      };
+                      const jobsBlock = Object.entries(jobResults)
+                          .map(([n, r]) => `- \`${n}\`: **${r}**`)
+                          .join('\n');
+
+                      const readList = (path) => {
+                          try {
+                              const s = fs.readFileSync(path, 'utf8').trim();
+                              return s.length ? s : null;
+                          } catch (_) {
+                              return null;
+                          }
+                      };
+                      const toolchainList = readList('/tmp/m27-report/toolchain/drifted-files.txt');
+                      const coldRegenList = readList('/tmp/m27-report/cold-regen/drifted-files.txt');
+                      const driftBlock = [
+                          toolchainList ? `**From \`toolchain-drift\` (warm cache):**\n\n\`\`\`\n${toolchainList}\n\`\`\`` : null,
+                          coldRegenList ? `**From \`cold-regen-drift\` (no cache):**\n\n\`\`\`\n${coldRegenList}\n\`\`\`` : null,
+                      ].filter(Boolean).join('\n\n') ||
+                          '_No file list captured — failure may have occurred before the byte-compare step (e.g. `cargo install` transient)._';
+
+                      // Ensure the dedupe label exists. `issues.create`
+                      // with labels does NOT reliably auto-create in
+                      // repos that have never seen the label; this
+                      // idempotent bootstrap avoids a 422 on first fire.
+                      try {
+                          await github.rest.issues.getLabel({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              name: label,
+                          });
+                      } catch (err) {
+                          if (err.status === 404) {
+                              await github.rest.issues.createLabel({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  name: label,
+                                  color: 'e11d21',
+                                  description: 'Weekly wasm-toolchain drift detected by .github/workflows/toolchain-check.yml',
+                              });
+                              console.log(`Created missing label: ${label}`);
+                          } else {
+                              throw err;
+                          }
+                      }
+
+                      // 1. Dedupe on any OPEN issue carrying the label.
+                      const {data: openIssues} = await github.rest.issues.listForRepo({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          state: 'open',
+                          labels: label,
+                          per_page: 20,
+                      });
+                      if (openIssues.length > 0) {
+                          const issue = openIssues[0];
+                          console.log(`Dedupe — appending recurrence comment to #${issue.number}`);
+                          await github.rest.issues.createComment({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              issue_number: issue.number,
+                              body:
+                                  `Toolchain drift check failed again on ${today} (${eventName}).\n\n` +
+                                  `**Workflow run:** ${runUrl}\n\n` +
+                                  `**Job results (this run):**\n\n${jobsBlock}\n\n` +
+                                  `**Drifted files:**\n\n${driftBlock}\n\n` +
+                                  `Full drifted-bytes artifacts uploaded to the run above under names ` +
+                                  `\`m26-toolchain-drift-runtime\` and/or \`m27-cold-regen-drift\`.`,
+                          });
+                          return;
+                      }
+
+                      // 2. On a scheduled fire, apply the two-consecutive-weeks gate.
+                      //    On workflow_dispatch, skip the gate so the maintainer
+                      //    can test / force-open without waiting for a second
+                      //    real failure (per docs/milestone-27-issue-dedupe.md).
+                      if (eventName === 'schedule') {
+                          const {data: previous} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'toolchain-check.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: 5,
+                          });
+                          const others = previous.workflow_runs.filter(r => r.id !== context.runId);
+                          const lastConclusion = others.length > 0 ? others[0].conclusion : null;
+                          if (lastConclusion !== 'failure') {
+                              console.log(
+                                  `Previous scheduled run conclusion=${lastConclusion ?? '<none>'}; ` +
+                                  `single-week transient, not filing a tracking issue`
+                              );
+                              return;
+                          }
+                          console.log(`Two consecutive scheduled fires red — opening tracking issue`);
+                      } else {
+                          console.log(`Manual ${eventName} — bypassing two-week gate, opening tracking issue`);
+                      }
+
+                      // 3. Open a fresh tracking issue.
+                      const title = `${titleMarker} runtime/wasm drift detected in weekly regen (${today})`;
+                      const body =
+                          `The weekly toolchain drift check has failed and there is no ` +
+                          `open tracking issue with the \`${label}\` label.\n\n` +
+                          `**Failing workflow run:** ${runUrl}\n\n` +
+                          `**Trigger:** \`${eventName}\`\n\n` +
+                          `**Job results (this run):**\n\n${jobsBlock}\n\n` +
+                          `**Drifted files:**\n\n${driftBlock}\n\n` +
+                          `## What this means\n\n` +
+                          `A repeated red across two scheduled runs means the drift is ` +
+                          `not a transient (e.g. a crates.io hiccup during ` +
+                          `\`cargo install --locked\`) — one of the toolchain versions ` +
+                          `(\`cargo-component\`, \`wac\`, \`jco\`, \`wasm-strip\`/wabt, ` +
+                          `\`wasm-opt\`/binaryen, or \`rustc\`) has moved and now ` +
+                          `produces different bytes from unchanged patch + WIT input.\n\n` +
+                          `## Maintainer action\n\n` +
+                          `1. Download the drifted-bytes artifact from the run linked ` +
+                          `above (\`m26-toolchain-drift-runtime\` and/or ` +
+                          `\`m27-cold-regen-drift\`) and \`diff -r\` locally.\n` +
+                          `2. Choose one:\n` +
+                          `   - **Accept the drift.** Rerun ` +
+                          `\`crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh --clean\` ` +
+                          `locally, commit the refreshed \`runtime/wasm/\` (incl. ` +
+                          `\`.baseline-hash\`), and close this issue.\n` +
+                          `   - **Pin the toolchain.** Add \`rust-toolchain.toml\` and ` +
+                          `pin each \`cargo install --locked <tool>@<version>\` in ` +
+                          `\`.github/workflows/toolchain-check.yml\` at the previous ` +
+                          `known-good revision, then close this issue.\n\n` +
+                          `## Dedupe / escape hatch\n\n` +
+                          `Closing this issue acknowledges the drift. Subsequent weekly ` +
+                          `fires while it remains OPEN append a recurrence comment here ` +
+                          `rather than opening a new ticket. Once closed, a fresh ` +
+                          `two-week-consecutive red will open a new tracking issue.\n\n` +
+                          `See \`docs/milestone-27-issue-dedupe.md\` for the full dedupe ` +
+                          `and permission rationale.`;
+                      const {data: created} = await github.rest.issues.create({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          title,
+                          body,
+                          labels: [label],
+                      });
+                      console.log(`Opened tracking issue #${created.number}: ${created.html_url}`);
+
+    auto-close-drift:
+        # M28-auto-close — mirror image of `report-drift`.
+        #
+        # Runs after both detection jobs, guarded to only fire when
+        # BOTH succeeded (any failure hands off to `report-drift`).
+        # Scoped `issues: write` here (and NOT on the detection jobs)
+        # so the extra permission does not broaden the blast radius of
+        # the wasm-toolchain install steps — same rationale as
+        # `report-drift`, same permission grant.
+        #
+        # Close policy:
+        #
+        #   1. If NO open issue carries the `toolchain-drift` label,
+        #      there is nothing to close — noop.
+        #   2. Else, if the open issue also carries the
+        #      `toolchain-drift-noclose` label, the maintainer has
+        #      explicitly opted out of auto-close (they want to keep
+        #      the ticket open past the two-green window for context /
+        #      pending review / any other reason). Leave it open.
+        #   3. Else, on a scheduled fire, check the previous scheduled
+        #      run. If it was also success → post the resolution
+        #      comment and close the issue (two-consecutive-weeks
+        #      gate rejects single-week transient greens where the
+        #      drift is intermittent). If the previous scheduled run
+        #      was failure/cancelled (or does not exist) → single-week
+        #      transient green, leave the issue open.
+        #   4. On a workflow_dispatch fire, skip the two-week gate for
+        #      the same reason the open-side does: a manual dispatch
+        #      is the maintainer's own signal and testing the
+        #      auto-close path per docs should not need to wait for a
+        #      real second success.
+        name: Auto-close tracking issue on two-consecutive-greens
+        needs: [toolchain-drift, cold-regen-drift]
+        if: |
+            always() && (
+              needs.toolchain-drift.result == 'success' &&
+              needs.cold-regen-drift.result == 'success'
+            )
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            issues: write
+        steps:
+            - name: Close tracking issue on two-consecutive-greens
+              uses: actions/github-script@v7
+              env:
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  EVENT_NAME: ${{ github.event_name }}
+              with:
+                  script: |
+                      const label = 'toolchain-drift';
+                      const noCloseLabel = 'toolchain-drift-noclose';
+                      const runUrl = process.env.RUN_URL;
+                      const eventName = process.env.EVENT_NAME;
+
+                      // 1. Look for an open tracking issue. If none,
+                      //    nothing to do — the drift was never bad
+                      //    enough to open one, or a maintainer already
+                      //    closed it.
+                      const {data: openIssues} = await github.rest.issues.listForRepo({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          state: 'open',
+                          labels: label,
+                          per_page: 20,
+                      });
+                      if (openIssues.length === 0) {
+                          console.log('No open tracking issue — nothing to auto-close.');
+                          return;
+                      }
+                      const issue = openIssues[0];
+
+                      // 2. Escape hatch: `toolchain-drift-noclose`
+                      //    label means the maintainer wants the
+                      //    ticket to stay open regardless of the
+                      //    green streak. Labels come back as objects
+                      //    from listForRepo; guard against a future
+                      //    API change that returns strings.
+                      const hasNoClose = (issue.labels || []).some(l => {
+                          const name = typeof l === 'string' ? l : l.name;
+                          return name === noCloseLabel;
+                      });
+                      if (hasNoClose) {
+                          console.log(
+                              `Issue #${issue.number} carries \`${noCloseLabel}\` — ` +
+                              `leaving open per maintainer opt-out.`
+                          );
+                          return;
+                      }
+
+                      // 3. Two-consecutive-greens gate on scheduled
+                      //    fires. Mirrors the open-side gate exactly:
+                      //    same API call, same filter on
+                      //    `context.runId`, same fall-through log
+                      //    line on transient. On workflow_dispatch we
+                      //    bypass the gate (per the header comment).
+                      //
+                      //    M29-followup: on the "single-week transient
+                      //    green" branch (previous scheduled run was
+                      //    not success), post a "still watching"
+                      //    recurrence comment so the maintainer sees
+                      //    the tentative recovery inline rather than
+                      //    only in the workflow log. Symmetric to
+                      //    `report-drift`'s recurrence comment on the
+                      //    open side. If the two-green close gate is
+                      //    later raised to N > 2, the same block can
+                      //    fire on intermediate greens (e.g. current
+                      //    green + previous green + previous-previous
+                      //    red) without further changes — the branch
+                      //    is defined by "we chose not to close on
+                      //    this run", not by "exactly one green".
+                      let previousRunUrl = null;
+                      if (eventName === 'schedule') {
+                          const {data: previous} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'toolchain-check.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: 5,
+                          });
+                          const others = previous.workflow_runs.filter(r => r.id !== context.runId);
+                          const prev = others.length > 0 ? others[0] : null;
+                          const lastConclusion = prev ? prev.conclusion : null;
+                          if (lastConclusion !== 'success') {
+                              console.log(
+                                  `Previous scheduled run conclusion=${lastConclusion ?? '<none>'}; ` +
+                                  `single-week transient green, leaving issue #${issue.number} open ` +
+                                  `and posting M29 recurrence comment`
+                              );
+                              const prevStatus = lastConclusion ?? 'none';
+                              const prevUrl = prev ? prev.html_url : '_none (no previous scheduled run)_';
+                              await github.rest.issues.createComment({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  issue_number: issue.number,
+                                  body:
+                                      `Weekly toolchain check ran GREEN — one more green will trigger auto-close.\n\n` +
+                                      `- Green run this week: ${runUrl}\n` +
+                                      `- Previous run: ${prevStatus} (${prevUrl})`,
+                              });
+                              return;
+                          }
+                          previousRunUrl = prev.html_url;
+                          console.log(
+                              `Two consecutive scheduled fires green — ` +
+                              `closing tracking issue #${issue.number}`
+                          );
+                      } else {
+                          console.log(
+                              `Manual ${eventName} — bypassing two-week gate, ` +
+                              `closing tracking issue #${issue.number}`
+                          );
+                      }
+
+                      // 4. Resolution comment + close. `state_reason:
+                      //    completed` marks the close as a resolved
+                      //    outcome (green check on the issue) rather
+                      //    than `not_planned` (grey circle) — this is
+                      //    the drift going away, not us abandoning
+                      //    the ticket.
+                      const green1 = previousRunUrl ??
+                          '_n/a (manual dispatch bypassed the two-week gate)_';
+                      const commentBody =
+                          `Two consecutive weekly runs green — toolchain drift resolved.\n\n` +
+                          `Closing this tracking issue. Next drift detection will open a new\n` +
+                          `one (per the two-consecutive-weeks gate).\n\n` +
+                          `- Green run 1: ${green1}\n` +
+                          `- Green run 2: ${runUrl}`;
+                      await github.rest.issues.createComment({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          issue_number: issue.number,
+                          body: commentBody,
+                      });
+                      await github.rest.issues.update({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          issue_number: issue.number,
+                          state: 'closed',
+                          state_reason: 'completed',
+                      });
+                      console.log(`Closed tracking issue #${issue.number}.`);

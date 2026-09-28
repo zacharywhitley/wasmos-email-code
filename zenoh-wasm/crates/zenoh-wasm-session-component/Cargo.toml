@@ -1,0 +1,195 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 4 — Zenoh session component (wasm32-wasip2).
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/session` interface (open / put / subscribe /
+# close, plus a `subscription` resource with a poll-based
+# `next-sample`) and imports the shared `zenoh:runtime@0.1.0/link` +
+# `zenoh:runtime@0.1.0/link-network` interfaces. See
+# docs/milestone-5-p4-session-component.md for the design record and
+# docs/milestone-5-p3-session-component-design.md for the P3 design
+# this implements (with the P1 resolutions embedded).
+#
+# Inside session::open, the guest:
+#   1. Parses the JSON5 config via upstream `Config::insert_json5`.
+#   2. For each `ext/…` endpoint in `connect.endpoints`, invokes the
+#      imported `link-network::connect(address)` where `address` is
+#      the substring following `ext/`. (P1.2 resolution: session-driven
+#      connect, no `list<link>` on the WIT signature.)
+#   3. Wraps each returned WIT link via `WitLinkAdapter` (this
+#      crate's dep on `zenoh-wasm-wit-link-adapter`).
+#   4. Wraps each portable link via `PortableLink` (the M3 reverse
+#      adapter, `zenoh-wasm-link-external`).
+#   5. Registers each `Arc<PortableLink>` in a per-session
+#      `ExternalLinkRegistry` (patch 0019, per-session isolation).
+#   6. Calls `zenoh::open(config).external_link_registry(reg).await`
+#      via `futures_executor::block_on` (NOT `tokio::Runtime::block_on`
+#      — see the m4b `wasip2_main.rs` module header for why).
+#
+# ---------------------------------------------------------------------------
+# Cargo 1.97.1 workspace-inheritance bug (rust-lang/cargo#14645) workaround
+# ---------------------------------------------------------------------------
+# Same shape as `zenoh-wasm-m4b-demo`: `optional = true` upstream path
+# deps under `[dependencies]` gated on a default `link-memory` feature.
+# See that crate's header for the full explanation of the bug.
+#
+# Check via:
+#   cargo component build --release --target wasm32-wasip2 \
+#     --manifest-path crates/zenoh-wasm-session-component/Cargo.toml
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-session-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/session, backed by upstream Zenoh + WIT-imported link factory (Milestone 5 Phase 4)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+# Default-on. Same rationale as `zenoh-wasm-m4b-demo`'s `wasip2` feature:
+# the upstream `zenoh` path deps only compile after patches 0001..0019
+# apply, so gating them behind a feature keeps a hypothetical
+# `cargo build --workspace` on native from tripping over unpatched
+# upstream Cargo.tomls (rust-lang/cargo#14645 workaround). Naming the
+# feature `link-memory` mirrors upstream's naming of the same feature
+# on the `zenoh` crate itself.
+default = ["link-memory"]
+link-memory = [
+    "dep:futures-executor",
+    "dep:json5",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:wit-bindgen-rt",
+    "dep:zenoh",
+    "dep:zenoh-link",
+    "dep:zenoh-link-commons",
+    "dep:zenoh-link-external",
+    "dep:zenoh-runtime",
+    "dep:zenoh-wasm-link",
+    "dep:zenoh-wasm-link-external",
+    "dep:zenoh-wasm-wit-link-adapter",
+]
+
+[dependencies]
+# Component-model bindings runtime. cargo-component emits code against this.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"], optional = true }
+
+# The portable link trait, the WIT-link adapter, and the M3 reverse
+# adapter that lifts portable Link → upstream LinkUnicastTrait. `send`
+# is enabled on all three because upstream's LinkUnicastTrait is
+# unconditionally Send + Sync (see zenoh-wasm-link-external's compile-
+# error diagnostic for the shape). The wit-link-adapter's `send`
+# feature also asserts `Send + Sync` on `L: WitLinkOps`; the session
+# component's `impl WitLinkOps for bindings::…::Link` newtype adds
+# `unsafe impl Send + Sync` on the bindings type (see src/adapter.rs
+# for the discussion — single-threaded futures_executor + no reentrant
+# host calls into another thread make the promise valid).
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false, features = ["send"], optional = true }
+zenoh-wasm-link-external = { path = "../zenoh-wasm-link-external", default-features = false, features = ["native", "send"], optional = true }
+zenoh-wasm-wit-link-adapter = { path = "../zenoh-wasm-wit-link-adapter", default-features = false, features = ["send"], optional = true }
+
+# Upstream (patched) crates. `zenoh` at the top-level (session surface
+# + patched OpenBuilder::external_link_registry setter from patch
+# 0019). `zenoh-link` re-exports `external::ExternalLinkRegistry`
+# under the `transport_external` feature. `zenoh-link-external`
+# supplies the concrete `ExternalLinkRegistry` type.
+zenoh = { path = "../../upstream/zenoh/zenoh", default-features = false, features = ["link-memory", "unstable"], optional = true }
+zenoh-link = { path = "../../upstream/zenoh/io/zenoh-link", default-features = false, features = ["transport_external"], optional = true }
+zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
+zenoh-link-external = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-external", optional = true }
+# Milestone 14 — reach ZRUNTIME_POOL.block_on(&ZRuntime::Application, ...)
+# for the JS-driven pump and the WIT-export bodies. Patch 0023 provides
+# the `ZRuntimePool::block_on` accessor + reentry-safe `block_in_place`.
+zenoh-runtime = { path = "../../upstream/zenoh/commons/zenoh-runtime", optional = true }
+
+# `futures_executor::block_on` drives async bodies without establishing a
+# tokio runtime context, so upstream Zenoh's internal `Handle::block_on`
+# calls don't hit "cannot start a runtime from within a runtime". Same
+# executor the concrete link components use. See the m4b demo's
+# `wasip2_main.rs` module header for the full explanation.
+futures-executor = { version = "0.3", default-features = false, features = ["std"], optional = true }
+
+# JSON5 for parsing the config's `connect.endpoints`. The full config
+# is still fed to zenoh via `Config::insert_json5` (upstream owns
+# parsing of the whole tree); we only pull out the `connect.endpoints`
+# array locally to know which addresses to dial before the session
+# boots. Kept as a distinct dep from `serde_json` because upstream
+# Zenoh's own config already accepts JSON5 (which is a superset of
+# JSON), and mixing parsers would be a foot-gun.
+json5 = { version = "0.4", optional = true }
+# serde_json for the intermediate `Value` when walking the parsed JSON5
+# looking for `connect.endpoints` and for re-serializing each top-level
+# config key back to JSON before feeding to `Config::insert_json5`.
+# Transitively pulled by zenoh anyway, but declared here so the
+# reference `serde_json::Value` in src/open.rs resolves without a
+# feature-gate.
+serde_json = { version = "1", optional = true }
+
+# Tokio subset — pulled in transitively by zenoh but also referenced
+# directly for the subscriber background task (`tokio::spawn` on the
+# current-thread runtime that upstream Zenoh's `ZRuntime` establishes
+# during `session::open`). Featureset matches what patches 0001+
+# established for wasm compatibility.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "macros", "time"], optional = true }
+
+# `tracing` for diagnostic breadcrumbs. Pulled in transitively by
+# zenoh; declaring it directly keeps `[m5p4]`-prefixed log lines from
+# needing a `#[cfg]` guard.
+tracing = { version = "0.1", default-features = false, optional = true }
+
+[package.metadata.component]
+package = "zenoh:runtime"
+
+[package.metadata.component.target]
+# Point at the workspace-root WIT package. Session component targets
+# world `session-component` defined in ../../wit/session.wit.
+path = "../../wit"
+world = "session-component"
+
+# ---------------------------------------------------------------------------
+# Milestone 8 — size-optimized release profile
+# ---------------------------------------------------------------------------
+# These knobs are applied only when this crate is the root of the cargo
+# invocation (`cargo component build --release --manifest-path <this>`).
+# The workspace-root `Cargo.toml` intentionally has no `[profile.release]`
+# block, so all other crates in the workspace continue to build with the
+# stock defaults.
+#
+#   opt-level = "z"       Size-optimized codegen (favors shorter
+#                         instruction sequences over speed). "s" is
+#                         slightly larger, "3" is speed-first and
+#                         significantly larger. On zenoh's monomorphized
+#                         async chains, "z" wins.
+#   lto = "fat"           Cross-crate LTO — critical for tokio/serde/
+#                         zenoh dead-code stripping across crate
+#                         boundaries. `codegen-units = 1` is required
+#                         to make LTO actually deliver.
+#   codegen-units = 1     Serializes codegen but allows the fat-LTO pass
+#                         to see the whole program. ~2-3× slower build,
+#                         significantly smaller output.
+#   panic = "abort"       Removes ~50-100 KiB of unwinding tables and
+#                         landing pads. On wasm32-wasip2 there's no
+#                         `std::panic::catch_unwind` code path in the
+#                         session guest, so `abort` is a free win.
+#   strip = "symbols"     Strips DWARF + wasm name section at cargo
+#                         level. Redundant with the post-build
+#                         `wasm-strip` in scripts/regen-runtime.sh but
+#                         keeps the raw target/*.wasm small too.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

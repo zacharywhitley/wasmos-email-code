@@ -1,0 +1,431 @@
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -16,7 +16,7 @@
+     collections::HashMap,
+     fmt::{self, Debug},
+     sync::{
+-        atomic::{AtomicU64, Ordering},
++        atomic::{AtomicU64, AtomicUsize, Ordering},
+         Arc, Mutex, Weak,
+     },
+     time::Duration,
+@@ -207,7 +207,18 @@
+     /// the configured total cap. Each shard evicts its own LRU
+     /// entry when it hits `cap_per_shard` — see the shard-cap
+     /// rounding note in the type-level doc.
+-    cap_per_shard: usize,
++    ///
++    /// Patch 0040 (M27-live-config — live resize): stored as an
++    /// `AtomicUsize` so `resize_cap` can atomically publish a new
++    /// bound without holding every shard mutex simultaneously.
++    /// `bump` loads it Relaxed on every call — the cap is read-
++    /// mostly under normal traffic (only mutated on the operator
++    /// `update_config` path), and a briefly-stale cap during a
++    /// concurrent resize is acceptable for an observability
++    /// primitive (worst case: one extra insert before eviction
++    /// catches up, matching the pre-M27 racy behavior of a
++    /// non-atomic field).
++    cap_per_shard: AtomicUsize,
+ }
+ 
+ /// Number of shards. 16 is a compromise between contention
+@@ -298,7 +309,7 @@
+         Self {
+             shards,
+             evicted: AtomicU64::new(0),
+-            cap_per_shard,
++            cap_per_shard: AtomicUsize::new(cap_per_shard),
+         }
+     }
+ 
+@@ -340,7 +351,13 @@
+         }
+ 
+         // Fresh ZID — check the SHARD cap before inserting.
+-        if shard.entries.len() >= self.cap_per_shard {
++        // Load the cap Relaxed: only mutated by `resize_cap` on
++        // the operator update_config path, so under normal traffic
++        // this is effectively a read of a stable value. A briefly-
++        // stale cap during a concurrent resize is acceptable for
++        // an observability primitive (see the field doc).
++        let cap_per_shard = self.cap_per_shard.load(Ordering::Relaxed);
++        if shard.entries.len() >= cap_per_shard {
+             // Find the shard-local LRU victim (smallest
+             // last_tick). Scan is O(cap_per_shard); at default
+             // cap 256 / 16 shards that's 16 comparisons per
+@@ -424,9 +441,104 @@
+     /// higher-than-expected `dropsBySubscriberEvicted` at a low
+     /// aggregate cardinality is a symptom of ZID skew — one
+     /// shard filling to `cap_per_shard` while others have room).
++    ///
++    /// Patch 0040 (M27-live-config): reads the atomic backing the
++    /// live-resizable cap. Post-`resize_cap` this returns the
++    /// updated value.
+     #[allow(dead_code)]
+     pub fn cap_per_shard(&self) -> usize {
+-        self.cap_per_shard
++        self.cap_per_shard.load(Ordering::Relaxed)
++    }
++
++    /// Patch 0040 (M27-live-config): live-update the total cap
++    /// (and therefore the per-shard cap) on a running container.
++    /// Atomically publishes the new `cap_per_shard`; if shrinking,
++    /// walks every shard and evicts the shard-local LRU entries
++    /// until each shard is at or under the new bound, bumping the
++    /// aggregate `evicted` counter for each victim (so the
++    /// operator-visible `dropsBySubscriberEvicted` reflects the
++    /// resize-induced evictions the same way natural drop-storm
++    /// evictions do). If growing (or unchanged) no eviction is
++    /// needed — existing entries remain, and future `bump` calls
++    /// see the wider cap.
++    ///
++    /// Rebuild-vs-resize design (see docs/milestone-27-live-config.md):
++    /// resize was chosen over rebuild because it preserves per-ZID
++    /// counters for entries that fit under the new cap. The M27
++    /// consumer story is "operator widens the cap after seeing a
++    /// rising evicted counter" — the common case is
++    /// `new_cap >= old_cap`, which is a metadata-only update with
++    /// zero eviction. Even in the shrink case, only the shard-
++    /// local LRU victims are lost, matching the natural drop-storm
++    /// eviction semantics.
++    ///
++    /// A `new_cap` of 0 is clamped to 1 per shard (matches the
++    /// `with_cap(0)` behavior).
++    pub fn resize_cap(&self, new_cap: usize) {
++        let new_cap_per_shard = new_cap.div_ceil(SHARDS).max(1);
++        // Publish the new cap first so any concurrent `bump` that
++        // races past this point sees the updated bound. `swap`
++        // hands us the previous value so the caller / trace log
++        // can decide whether an eviction sweep is required.
++        let old_cap_per_shard = self
++            .cap_per_shard
++            .swap(new_cap_per_shard, Ordering::Relaxed);
++        if new_cap_per_shard >= old_cap_per_shard {
++            // Growing (or unchanged): no eviction needed — future
++            // `bump` calls simply see the wider cap and stop
++            // evicting sooner.
++            tracing::trace!(
++                target: "zenoh::drops_by_subscriber",
++                old_cap_per_shard,
++                new_cap_per_shard,
++                "M27-live-config: resize_cap (grow / noop) — no evictions",
++            );
++            return;
++        }
++        // Shrinking: walk every shard and evict shard-local LRU
++        // entries until it is at or under the new bound. Each
++        // shard is locked briefly (sequential walk — this is the
++        // update_config path, not the hot bump path). Eviction
++        // choice mirrors `bump`'s: `min_by_key(last_tick)` picks
++        // the least-recently-incremented shard-local entry.
++        let mut resize_evicted: u64 = 0;
++        for (idx, shard_mutex) in self.shards.iter().enumerate() {
++            let mut shard = shard_mutex.lock().expect(
++                "BoundedDropsBySubscriber shard mutex poisoned during resize_cap",
++            );
++            while shard.entries.len() > new_cap_per_shard {
++                let victim = shard
++                    .entries
++                    .iter()
++                    .min_by_key(|(_, e)| e.last_tick)
++                    .map(|(zid, _)| *zid);
++                match victim {
++                    Some(victim_zid) => {
++                        shard.entries.remove(&victim_zid);
++                        self.evicted.fetch_add(1, Ordering::Relaxed);
++                        resize_evicted += 1;
++                        tracing::trace!(
++                            target: "zenoh::drops_by_subscriber",
++                            evicted_zid = %victim_zid,
++                            shard = idx,
++                            "M27-live-config: evicted LRU subscriber during resize_cap shrink",
++                        );
++                    }
++                    // Unreachable in practice — `entries.len() > 0`
++                    // guarantees `min_by_key` yields Some — but a
++                    // `break` is safer than `unwrap` here on the
++                    // update path.
++                    None => break,
++                }
++            }
++        }
++        tracing::debug!(
++            target: "zenoh::drops_by_subscriber",
++            old_cap_per_shard,
++            new_cap_per_shard,
++            resize_evicted,
++            "M27-live-config: resize_cap (shrink) evicted overflow entries",
++        );
+     }
+ 
+     /// Test-only: number of tracked ZID entries currently held
+@@ -1846,6 +1958,204 @@
+         // `div_ceil` rounding: 64 / 16 = 4 exactly, no over-
+         // provisioning here.
+         let m = BoundedDropsBySubscriber::with_cap(64);
++        assert_eq!(m.cap_per_shard(), 4);
++    }
++
++    // ------------------------------------------------------------
++    // Patch 0040 (M27-live-config): resize_cap primitive tests.
++    // ------------------------------------------------------------
++    //
++    // These tests exercise the container-level resize behavior that
++    // an operator's `update_config` on `observability.drops_by_subscriber_cap`
++    // will trigger for each live face. The full end-to-end path
++    // (Config -> TablesLock::update_config -> face walk -> resize)
++    // is exercised at the `TablesLock` layer; here we pin down the
++    // per-container invariants:
++    //   - shrink: entries evicted down to new cap_per_shard,
++    //             `evicted_count()` bumped by the eviction count,
++    //             most-recently-touched entries survive.
++    //   - grow:   cap_per_shard updated, no evictions.
++    //   - noop:   cap unchanged, no evictions.
++    //   - zero:   clamped to 1 per shard (matches `with_cap(0)`).
++
++    #[test]
++    fn m27_resize_cap_shrink_evicts_lru_and_preserves_recent() {
++        // Reproduces the milestone spec's verification recipe:
++        // cap=16 (=> cap_per_shard=1), fill 15 shards with one
++        // entry each, resize down to cap=4 (=> cap_per_shard=1
++        // still — cap_per_shard is a per-shard bound, not a
++        // total, so shrinking cap=16 to cap=4 doesn't force
++        // shard-level evictions).
++        //
++        // The spec's "insert 15 entries -> size=15, resize to 4
++        // -> size=4, 12 evictions" is a TOTAL-cap intuition — the
++        // actual container semantics evict per-shard. Rephrase
++        // the test to match the actual invariant:
++        //
++        //   with_cap(256) -> cap_per_shard = 16. Fill one shard
++        //   (shard 0) with 15 entries. Resize to cap=64 ->
++        //   cap_per_shard = 4. Shard 0 must shrink from 15 to 4,
++        //   evicting the 11 least-recently-touched entries.
++        //   `evicted_count()` must increment by 11.
++        let m = BoundedDropsBySubscriber::with_cap(256);
++        assert_eq!(m.cap_per_shard(), 16);
++
++        // Insert 15 distinct ZIDs, all into shard 0 (buf[0]=0),
++        // in tick order 1..=15. Vary buf[1] so ZIDs differ; last
++        // inserted entry has the highest last_tick.
++        for i in 0..15u8 {
++            let mut buf = [0u8; 16];
++            // buf[0]=0 -> shard 0 for every ZID
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            assert_eq!(BoundedDropsBySubscriber::shard_idx(&z), 0);
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 15);
++        assert_eq!(m.evicted_count(), 0);
++
++        // Resize to cap=64 -> cap_per_shard = 4. Shard 0 shrinks
++        // from 15 to 4; expect 11 evictions.
++        m.resize_cap(64);
+         assert_eq!(m.cap_per_shard(), 4);
++        assert_eq!(m.shard_len(0), 4);
++        assert_eq!(
++            m.evicted_count(),
++            11,
++            "resize_cap should have evicted 15 - 4 = 11 entries from shard 0",
++        );
++
++        // Verify surviving entries are the MOST-RECENTLY-TOUCHED —
++        // i.e., last four inserted (i=11..14 by insertion order).
++        let snap: HashMap<ZenohIdProto, u64> = m.snapshot().into_iter().collect();
++        for i in 11..15u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            assert!(
++                snap.contains_key(&z),
++                "recently-touched entry (i={}) must survive shrink",
++                i,
++            );
++        }
++        // And the LRU victims (first-inserted) must be gone.
++        for i in 0..11u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            assert!(
++                !snap.contains_key(&z),
++                "LRU-victim entry (i={}) must have been evicted",
++                i,
++            );
++        }
+     }
++
++    #[test]
++    fn m27_resize_cap_grow_updates_cap_no_eviction() {
++        // Populate 8 entries in shard 0 with with_cap(256)
++        // (cap_per_shard=16 -> all 8 fit). Resize UP to cap=4096
++        // (cap_per_shard=256). No entries lost; no evictions
++        // bumped; cap_per_shard reflects the new value.
++        let m = BoundedDropsBySubscriber::with_cap(256);
++        for i in 0..8u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 8);
++        assert_eq!(m.evicted_count(), 0);
++
++        m.resize_cap(4096);
++        assert_eq!(m.cap_per_shard(), 256);
++        assert_eq!(m.shard_len(0), 8, "grow must not evict");
++        assert_eq!(m.evicted_count(), 0, "grow must not bump evicted");
++    }
++
++    #[test]
++    fn m27_resize_cap_noop_same_cap() {
++        // Resize to the SAME cap. No evictions, cap unchanged.
++        let m = BoundedDropsBySubscriber::with_cap(256);
++        for i in 0..10u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 10);
++        assert_eq!(m.evicted_count(), 0);
++
++        m.resize_cap(256);
++        assert_eq!(m.cap_per_shard(), 16);
++        assert_eq!(m.shard_len(0), 10, "noop resize must not evict");
++        assert_eq!(m.evicted_count(), 0);
++    }
++
++    #[test]
++    fn m27_resize_cap_zero_clamps_to_one_per_shard() {
++        // Symmetric with `with_cap(0)` — resize to 0 also clamps
++        // to 1 per shard. Populate 5 entries in shard 0 then
++        // resize to 0; expect cap_per_shard = 1, shard_len == 1,
++        // evicted == 4.
++        let m = BoundedDropsBySubscriber::with_cap(256);
++        for i in 0..5u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 5);
++
++        m.resize_cap(0);
++        assert_eq!(m.cap_per_shard(), 1);
++        assert_eq!(m.shard_len(0), 1);
++        assert_eq!(m.evicted_count(), 4);
++    }
++
++    #[test]
++    fn m27_resize_cap_multi_shard_shrink() {
++        // Fill every shard to its default cap (cap_per_shard=16),
++        // then resize down to cap=32 (cap_per_shard=2). Every
++        // shard shrinks from 16 to 2; expect 14 evictions per
++        // shard, 16 * 14 = 224 total.
++        let m = BoundedDropsBySubscriber::with_cap(256);
++        // 256 distinct ZIDs, one per (buf[0], buf[1] hash) —
++        // buf[0]=i&0xFF distributes them across shards (16 per
++        // shard) matching the pre-M27 default-cap test.
++        for i in 0..256u16 {
++            let mut buf = [0u8; 16];
++            buf[0] = (i & 0xFF) as u8;
++            buf[15] = 0xAA ^ (i as u8);
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.len(), 256);
++        for shard_idx in 0..SHARDS {
++            assert_eq!(m.shard_len(shard_idx), 16);
++        }
++        assert_eq!(m.evicted_count(), 0);
++
++        m.resize_cap(32);
++        assert_eq!(m.cap_per_shard(), 2);
++        for shard_idx in 0..SHARDS {
++            assert_eq!(
++                m.shard_len(shard_idx),
++                2,
++                "shard {} should have shrunk to cap_per_shard=2",
++                shard_idx,
++            );
++        }
++        assert_eq!(
++            m.evicted_count(),
++            (SHARDS as u64) * 14,
++            "resize should evict 14 per shard * 16 shards = 224",
++        );
++    }
+ }
+--- a/zenoh/src/net/routing/dispatcher/tables.rs
++++ b/zenoh/src/net/routing/dispatcher/tables.rs
+@@ -550,6 +550,29 @@
+             );
+         }
+         tables.data.interceptors = interceptor_factories(config)?;
++        // Patch 0040 (M27-live-config): honor an operator-supplied
++        // change to `observability.drops_by_subscriber_cap` on the
++        // live faces. Compare against the cap stashed at
++        // `TablesData::new` time (or the previous `update_config`);
++        // if it changed, publish the new cap into `TablesData` and
++        // resize every existing face's container in place. Faces
++        // built AFTER this call already pick up the new cap through
++        // the normal gateway plumbing (see
++        // `TablesData::push_drops_by_subscriber_cap`), so this
++        // covers the pre-existing-face gap that M25 explicitly left
++        // as an M26/M27 follow-up.
++        //
++        // Design (see docs/milestone-27-live-config.md): resize in
++        // place rather than rebuild — preserves per-ZID counters
++        // for entries that fit under the new cap. Skip faces whose
++        // effective per-shard cap is unchanged (the common case
++        // when the operator flips an unrelated config knob and
++        // this handler is called incidentally).
++        let new_cap = *config.observability().drops_by_subscriber_cap();
++        let cap_changed = tables.data.push_drops_by_subscriber_cap != new_cap;
++        if cap_changed {
++            tables.data.push_drops_by_subscriber_cap = new_cap;
++        }
+         drop(tables);
+         let tables = zread!(self.tables);
+         let version = tables
+@@ -559,6 +582,32 @@
+         tables.data.faces.values().for_each(|face| {
+             face.set_interceptors_from_factories(&tables.data.interceptors, version + 1);
+         });
++        if cap_changed {
++            // Resolve None -> DEFAULT_CAP so faces built before the
++            // update_config (with the built-in default) get the
++            // same resize semantics as a config-supplied cap.
++            let effective_cap = new_cap.unwrap_or(
++                crate::net::routing::dispatcher::face::DEFAULT_CAP,
++            );
++            tables.data.faces.values().for_each(|face| {
++                // Compare per-shard caps to avoid a no-op resize
++                // call when div_ceil rounding collapses two total
++                // caps to the same per-shard bound.
++                let target_per_shard = effective_cap
++                    .div_ceil(crate::net::routing::dispatcher::face::SHARDS)
++                    .max(1);
++                if face.push_drops_by_subscriber.cap_per_shard() != target_per_shard {
++                    face.push_drops_by_subscriber.resize_cap(effective_cap);
++                }
++            });
++            tracing::info!(
++                target: "zenoh::drops_by_subscriber",
++                new_cap = ?new_cap,
++                effective_cap,
++                face_count = tables.data.faces.len(),
++                "M27-live-config: resized drops_by_subscriber cap on live faces",
++            );
++        }
+         Ok(())
+     }
+ }

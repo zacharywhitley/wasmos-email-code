@@ -1,0 +1,880 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Nightly matrix status roll-up (M30-nightly-badge, extended by
+# M33/M34 throttle-probe inline and M38-throttle-nightly).
+#
+# `cross-browser.yml` fires nightly at 03:00 UTC (M29-ci-polish's
+# scheduled trigger) and produces three per-engine matrix cell
+# results — chromium / firefox / webkit — each morning. Prior to
+# this workflow, spotting "did WebKit start regressing mid-week?"
+# meant clicking into the Actions tab and eyeballing each run row
+# individually; a Firefox-only slip that began three days ago and
+# passed last night was easy to miss.
+#
+# This workflow rolls the last seven scheduled `cross-browser.yml`
+# runs into a single markdown table (browser × day → pass/fail) and
+# keeps that table pinned in the body of a tracking issue tagged
+# `nightly-status`. One place to glance, always current, always the
+# same URL — maintainers can bookmark it.
+#
+# M38-throttle-nightly promotes the M37 `throttled-stress.yml`
+# nightly probe (05:00 UTC) to a first-class matrix cell alongside
+# the browser matrix — same 7-day history table, per-run
+# classification derived from the workflow conclusion AND the
+# uploaded `throttled-stress-result` artifact, and cells folded
+# into the primary "N/M green" badge count. The pre-existing M33/M34
+# `throttle-probe.yml` single-row rollup stays untouched — it
+# tracks a different research signal (the M22 -> M32 canonical
+# BlockFirst path) and continues to render below the M37 table.
+#
+# Design choice — issue body vs README badge (M29 M30-followup):
+#
+#   * Chose **Option A** (status issue body update): highest
+#     information density per byte (full 7-row table with per-cell
+#     status and click-through URLs), no external dependency, no
+#     commit noise on `main`, uses the same
+#     `github.rest.issues.*` / `actions.listWorkflowRuns` surface
+#     already exercised by M27's `report-drift` and M28's
+#     `auto-close-drift` on `toolchain-check.yml`.
+#   * Deferred **Option B** (README shields.io badge) to M31 — a
+#     glance-value badge on the repo landing page is nice but only
+#     shows "last nightly green?", not the 7-day per-engine matrix
+#     this issue-body view carries. Revisit once we know whether
+#     maintainers actually click into the tracking issue often
+#     enough to warrant a top-level visual too. See
+#     `docs/milestone-30-nightly-badge.md`.
+#
+# Cadence — daily at 10:00 UTC:
+#   * 10:00 UTC is seven hours after the nightly `cross-browser.yml`
+#     fire at 03:00 UTC, which comfortably clears the ~5-8 min
+#     per-cell wall clock even on a slow shared-runner morning.
+#   * Runs before the European-morning triage sweep the M29-ci-polish
+#     nightly cadence was itself timed for, so a maintainer opening
+#     the tracking issue sees the freshly-rolled seven-day table.
+#   * Sits well clear of `toolchain-check.yml`'s Monday 06:00 UTC
+#     weekly fire, matching the same "don't stack scheduled jobs on
+#     shared runners" rule the M29-ci-polish cadence calibration
+#     documented.
+#
+# Permissions:
+#   * `issues: write` — needed to create the tracking label (first
+#     fire only), find-or-create the tracking issue, and rewrite its
+#     body each run.
+#   * `contents: write` — upgraded from `read` in M31-readme-badge
+#     so the second `github-script` step can commit and push the
+#     regenerated `.github/badges/nightly.json` back to `main` for
+#     the shields.io endpoint URL in `README.md` to serve. Commits
+#     use `[skip ci]` and are pushed via the default `GITHUB_TOKEN`
+#     — GitHub does not fire follow-on workflows off `GITHUB_TOKEN`
+#     pushes (see docs/milestone-31-readme-badge.md §"commit-push
+#     loop"), so the marker is belt-and-braces.
+#   * `actions: read` — required for
+#     `github.rest.actions.listWorkflowRuns`,
+#     `listWorkflowRunArtifacts`, and `downloadArtifact` calls
+#     against `cross-browser.yml`, `throttled-stress.yml`, and
+#     `throttle-probe.yml`. NOT included by default when the
+#     workflow declares an explicit `permissions:` block: setting
+#     any permission reduces the GITHUB_TOKEN scope to exactly what
+#     is listed. The M38-throttle-nightly landing doc's claim that
+#     `actions:read` was covered by `contents:` reads was
+#     incorrect — added here in M40-nightly-badge-live after the
+#     first scheduled fire returned
+#     `HttpError: Resource not accessible by integration
+#      x-accepted-github-permissions: actions=read`.
+#   * Least-privilege — `cross-browser.yml` deliberately does NOT
+#     get the `issues: write` or `contents: write` grants this
+#     workflow needs. Scoping the writes here keeps the blast
+#     radius of the browser install / Playwright / wasm-build
+#     surface (which is what the nightly matrix actually runs)
+#     unchanged.
+
+name: Nightly status
+
+on:
+    # Daily at 10:00 UTC — seven hours after `cross-browser.yml`'s
+    # 03:00 UTC nightly fire. See header for the full cadence
+    # rationale.
+    schedule:
+        - cron: "0 10 * * *"
+    # Manual dispatch for testing the roll-up locally (or after a
+    # workflow edit) without waiting for the next 10:00 UTC fire.
+    # No inputs — the script always reads the last 7 scheduled
+    # cross-browser runs and the last 7 scheduled throttled-stress
+    # runs, whatever the trigger.
+    workflow_dispatch:
+
+concurrency:
+    # A scheduled fire and a manual dispatch landing at the same
+    # wall-clock would both try to rewrite the same issue body.
+    # Serialise them (do NOT cancel-in-progress) so a manual dispatch
+    # during the daily fire waits for the daily one to finish rather
+    # than losing its update to a race.
+    group: nightly-status-${{ github.workflow }}
+    cancel-in-progress: false
+
+permissions:
+    contents: write
+    issues: write
+    actions: read
+
+jobs:
+    nightly-status:
+        name: Roll up nightly cross-browser + throttled-stress matrix into tracking issue
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            # Needed for the badge-commit step below to have a working
+            # tree; the API-only rollup step does not itself need a
+            # checkout, but folding one in up front is cheaper than
+            # two conditional steps. `fetch-depth: 1` — the badge
+            # commit is one file against the tip of the default branch;
+            # no history rewrite, no rebase.
+            - name: Checkout repo
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 1
+
+            - name: Update nightly-status tracking issue and write badge JSON
+              uses: actions/github-script@v7
+              env:
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              with:
+                  script: |
+                      const label = 'nightly-status';
+                      const titleMarker = '[nightly-status]';
+                      const workflowId = 'cross-browser.yml';
+                      const browsers = ['chromium', 'firefox', 'webkit'];
+                      const historyLimit = 7;
+                      const runUrl = process.env.RUN_URL;
+                      const runId = String(context.runId);
+                      const nowIso = new Date().toISOString();
+                      const today = nowIso.slice(0, 10);
+
+                      // Ensure the tracking label exists. `issues.create`
+                      // with labels does NOT reliably auto-create in a
+                      // repo that has never seen the label; this
+                      // idempotent bootstrap avoids a 422 on first fire.
+                      // Mirrors the pattern `report-drift` uses in
+                      // `toolchain-check.yml` for `toolchain-drift`.
+                      try {
+                          await github.rest.issues.getLabel({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              name: label,
+                          });
+                      } catch (err) {
+                          if (err.status === 404) {
+                              await github.rest.issues.createLabel({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  name: label,
+                                  color: '0e8a16',
+                                  description: 'Nightly cross-browser matrix roll-up; body auto-updated by .github/workflows/nightly-status.yml',
+                              });
+                              console.log(`Created missing label: ${label}`);
+                          } else {
+                              throw err;
+                          }
+                      }
+
+                      // Fetch the last N=7 scheduled runs of
+                      // `cross-browser.yml`. `event: 'schedule'` filters
+                      // out push / pull_request / workflow_dispatch fires,
+                      // so the table always reflects the nightly cadence
+                      // rather than getting polluted by a PR that touched
+                      // the workflow. `per_page: historyLimit` is enough
+                      // — this is a single-workflow query so no
+                      // pagination needed (the fallback path the M30
+                      // brief called out for cross-workflow queries does
+                      // not apply here).
+                      const {data: runsPage} = await github.rest.actions.listWorkflowRuns({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          workflow_id: workflowId,
+                          event: 'schedule',
+                          status: 'completed',
+                          per_page: historyLimit,
+                      });
+                      const runs = runsPage.workflow_runs.slice(0, historyLimit);
+
+                      // Per run, list its jobs and pluck the per-browser
+                      // matrix cell conclusion. Job names are of the
+                      // shape `M24 smoke — <browser>` (see
+                      // `cross-browser.yml`'s `name:` on the matrix job).
+                      // Match on the lowercased trailing browser token
+                      // to be robust to em-dash vs. hyphen or a future
+                      // `name:` tweak; the summary job
+                      // `Cross-browser matrix summary` doesn't end in
+                      // any browser token so it's ignored naturally.
+                      const symbol = (c) => {
+                          if (c === 'success') return 'pass';
+                          if (c === null || c === undefined) return '-';
+                          if (c === 'skipped' || c === 'cancelled') return c;
+                          return 'FAIL';
+                      };
+
+                      const rows = [];
+                      for (const run of runs) {
+                          const date = (run.run_started_at || run.created_at || '').slice(0, 10);
+                          const perBrowser = Object.create(null);
+                          for (const b of browsers) perBrowser[b] = null;
+                          const {data: jobsPage} = await github.rest.actions.listJobsForWorkflowRun({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              run_id: run.id,
+                              per_page: 20,
+                          });
+                          for (const job of jobsPage.jobs) {
+                              const lower = (job.name || '').toLowerCase();
+                              for (const b of browsers) {
+                                  if (lower.endsWith(b)) {
+                                      perBrowser[b] = job.conclusion;
+                                      break;
+                                  }
+                              }
+                          }
+                          rows.push({date, htmlUrl: run.html_url, perBrowser});
+                      }
+
+                      let table;
+                      if (rows.length === 0) {
+                          table = '_No completed scheduled runs of `cross-browser.yml` yet._';
+                      } else {
+                          const header =
+                              '| Date       | Chromium | Firefox | WebKit | Run |\n' +
+                              '|------------|----------|---------|--------|-----|';
+                          const bodyRows = rows.map(r => {
+                              const c = symbol(r.perBrowser.chromium);
+                              const f = symbol(r.perBrowser.firefox);
+                              const w = symbol(r.perBrowser.webkit);
+                              return `| ${r.date} | ${c.padEnd(8)} | ${f.padEnd(7)} | ${w.padEnd(6)} | [log](${r.htmlUrl}) |`;
+                          });
+                          table = [header, ...bodyRows].join('\n');
+                      }
+
+                      const legend =
+                          '`pass` — matrix cell green · ' +
+                          '`FAIL` — matrix cell red · ' +
+                          '`skipped` / `cancelled` — cell did not run · ' +
+                          '`-` — job absent from run (workflow shape changed?)';
+
+                      // ---- M38-throttle-nightly ---------------------
+                      //
+                      // Promote the M37 `throttled-stress.yml` probe to
+                      // a first-class nightly matrix cell. Same 7-day
+                      // history window as the cross-browser matrix; one
+                      // cell per day carrying a per-run classification
+                      // derived from the workflow conclusion AND the
+                      // uploaded `throttled-stress-result` artifact:
+                      //
+                      //   * `pass`  — run.conclusion === 'success'.
+                      //     The M36 wrapper's canonical gate only lets a
+                      //     run go green when `canonicalCount >=
+                      //     canonicalMin` (defaults to 1 / 3), so pass
+                      //     empirically closes the M22 -> M34 chain for
+                      //     that iteration set.
+                      //   * `flaky` — run.conclusion === 'failure' AND
+                      //     the artifact JSON exists AND `iterations >
+                      //     0`. The probe ran but no iteration reached
+                      //     `path=canonical` (kernel-throttle jitter,
+                      //     runner CPU steal, or probe-tuning slip). Not
+                      //     green for badge purposes but distinguished
+                      //     from a hard preflight failure in the table.
+                      //   * `FAIL`  — run.conclusion === 'failure' AND
+                      //     no probe iterations completed. Preflight
+                      //     (sudo / tc availability) or setup regression.
+                      //   * `skipped` / `cancelled` / `-` — mirrors the
+                      //     cross-browser symbol vocabulary above.
+                      //
+                      // Each per-run artifact download is isolated in
+                      // its own try/catch so any single download failure
+                      // (missing artifact on a preflight-red run, corrupt
+                      // zip, permission error, transient 5xx) degrades
+                      // to `canonical=-/-` in the row's `Canonical`
+                      // column rather than blanking the whole section
+                      // — same pattern as the M34 throttle-probe inline
+                      // download.
+                      const throttleStressRows = [];
+                      try {
+                          // Query BOTH scheduled fires AND main-branch
+                          // manual dispatches, then merge + sort desc by
+                          // start time. M40-nightly-badge-live additive
+                          // fix — the M38 landing doc's own validation
+                          // recipe (`gh workflow run throttled-stress.yml
+                          // --ref main` to seed a first cell) produces a
+                          // `workflow_dispatch` event that the pre-M40
+                          // `event: 'schedule'` filter excluded entirely,
+                          // so the maintainer's seeding dispatch never
+                          // appeared in the rollup. Constraining the
+                          // manual-dispatch half to `branch: 'main'`
+                          // keeps a hypothetical PR-branch dispatch (e.g.
+                          // a maintainer testing a workflow tweak on a
+                          // feature branch) from polluting the table.
+                          const [tsSched, tsDispatch] = await Promise.all([
+                              github.rest.actions.listWorkflowRuns({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  workflow_id: 'throttled-stress.yml',
+                                  event: 'schedule',
+                                  status: 'completed',
+                                  per_page: historyLimit,
+                              }),
+                              github.rest.actions.listWorkflowRuns({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  workflow_id: 'throttled-stress.yml',
+                                  event: 'workflow_dispatch',
+                                  status: 'completed',
+                                  branch: 'main',
+                                  per_page: historyLimit,
+                              }),
+                          ]);
+                          const tsCombined = [
+                              ...(tsSched.data.workflow_runs || []),
+                              ...(tsDispatch.data.workflow_runs || []),
+                          ];
+                          tsCombined.sort((a, b) => {
+                              const ta = new Date(a.run_started_at || a.created_at).getTime();
+                              const tb = new Date(b.run_started_at || b.created_at).getTime();
+                              return tb - ta;
+                          });
+                          const tsRuns = tsCombined.slice(0, historyLimit);
+                          for (const run of tsRuns) {
+                              const date = (run.run_started_at || run.created_at || '').slice(0, 10);
+                              let tsResult = null;
+                              try {
+                                  const {data: artifactsPage} = await github.rest.actions.listWorkflowRunArtifacts({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      run_id: run.id,
+                                      per_page: 50,
+                                  });
+                                  const resultArtifact = (artifactsPage.artifacts || []).find(
+                                      a => a.name === 'throttled-stress-result',
+                                  );
+                                  if (!resultArtifact) {
+                                      throw new Error(`artifact 'throttled-stress-result' not present on run ${run.id}`);
+                                  }
+                                  if (resultArtifact.expired) {
+                                      throw new Error(`artifact 'throttled-stress-result' has expired on run ${run.id}`);
+                                  }
+                                  const dl = await github.rest.actions.downloadArtifact({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      artifact_id: resultArtifact.id,
+                                      archive_format: 'zip',
+                                  });
+                                  const fsDl = require('fs');
+                                  const osDl = require('os');
+                                  const pathDl = require('path');
+                                  const {execFileSync} = require('child_process');
+                                  const tmpZip = pathDl.join(osDl.tmpdir(), `throttled-stress-result-${resultArtifact.id}.zip`);
+                                  fsDl.writeFileSync(tmpZip, Buffer.from(dl.data));
+                                  try {
+                                      const jsonBuf = execFileSync('unzip', ['-p', tmpZip, 'throttled-stress-result.json']);
+                                      tsResult = JSON.parse(jsonBuf.toString('utf8'));
+                                  } finally {
+                                      try { fsDl.unlinkSync(tmpZip); } catch (_) { /* best effort */ }
+                                  }
+                              } catch (dlErr) {
+                                  console.log(`throttled-stress artifact download for run ${run.id} failed: ${dlErr.message}`);
+                              }
+
+                              let result;
+                              if (run.conclusion === 'success') {
+                                  result = 'pass';
+                              } else if (run.conclusion === 'failure') {
+                                  if (tsResult && (tsResult.iterations || 0) > 0) {
+                                      result = 'flaky';
+                                  } else {
+                                      result = 'FAIL';
+                                  }
+                              } else if (run.conclusion === null || run.conclusion === undefined) {
+                                  result = '-';
+                              } else if (run.conclusion === 'skipped' || run.conclusion === 'cancelled') {
+                                  result = run.conclusion;
+                              } else {
+                                  // timed_out, action_required, neutral, etc. —
+                                  // treat as red for badge purposes.
+                                  result = 'FAIL';
+                              }
+                              throttleStressRows.push({
+                                  date,
+                                  htmlUrl: run.html_url,
+                                  result,
+                                  canonicalCount: tsResult ? (tsResult.canonicalCount ?? null) : null,
+                                  iterations: tsResult ? (tsResult.iterations ?? null) : null,
+                                  tsResult,
+                              });
+                          }
+                      } catch (err) {
+                          console.log(`throttled-stress query failed: ${err.message}`);
+                      }
+
+                      let throttleStressTable;
+                      if (throttleStressRows.length === 0) {
+                          throttleStressTable = '_No completed scheduled runs of `throttled-stress.yml` yet._';
+                      } else {
+                          const header =
+                              '| Date       | Throttle | Canonical | Run |\n' +
+                              '|------------|----------|-----------|-----|';
+                          const bodyRows = throttleStressRows.map(r => {
+                              const canonicalStr = (r.canonicalCount !== null && r.iterations !== null)
+                                  ? `${r.canonicalCount}/${r.iterations}`
+                                  : '-/-';
+                              return `| ${r.date} | ${r.result.padEnd(8)} | ${canonicalStr.padEnd(9)} | [log](${r.htmlUrl}) |`;
+                          });
+                          throttleStressTable = [header, ...bodyRows].join('\n');
+                      }
+                      const throttleStressLegend =
+                          '`pass` — canonical path reached (`canonicalCount >= 1`) · ' +
+                          '`flaky` — wrapper ran but no iteration hit `path=canonical` · ' +
+                          '`FAIL` — preflight or probe failed to start · ' +
+                          '`skipped` / `cancelled` — cell did not run · ' +
+                          '`-` — job absent from run';
+
+                      // ---- M31-readme-badge / M32-issue-footer / M38-throttle-nightly ----
+                      //
+                      // Compute a compact "X/N green" summary shared by
+                      // two consumers:
+                      //   (a) `.github/badges/nightly.json` written
+                      //       below for the shields.io endpoint (M31).
+                      //   (b) A hidden HTML-comment JSON footer on the
+                      //       tracking issue body (M32) so a future
+                      //       consumer can grep the issue body for a
+                      //       machine-parseable summary without having
+                      //       to fetch the committed badge JSON. See
+                      //       docs/milestone-32-issue-footer.md.
+                      //
+                      // Counting semantics — per-CELL (M38-throttle-
+                      // nightly reshape from the earlier per-RUN count):
+                      //   * Each cross-browser row contributes up to 3
+                      //     cells (one per browser). A cell counts
+                      //     toward the total only when the job produced
+                      //     a definite conclusion; it counts green when
+                      //     that conclusion is `success`.
+                      //   * Each throttled-stress row contributes 1
+                      //     cell. Counts toward the total unless it was
+                      //     `skipped` / `cancelled` / absent; counts
+                      //     green only when classified `pass` above.
+                      // With a full 7 days of both workflows, that is a
+                      // 28-cell denominator (7 * 3 browsers + 7 * 1
+                      // throttled). Before either has 7 days of history
+                      // the denominator is dynamic — matches the pre-
+                      // M38 "no data" bootstrap semantics where the
+                      // badge starts at `0/0 green` and grows as the
+                      // matrix fills.
+                      let totalCells = 0;
+                      let greenCells = 0;
+                      for (const r of rows) {
+                          for (const b of browsers) {
+                              const c = r.perBrowser[b];
+                              if (c === null || c === undefined) continue;
+                              if (c === 'skipped' || c === 'cancelled') continue;
+                              totalCells++;
+                              if (c === 'success') greenCells++;
+                          }
+                      }
+                      for (const r of throttleStressRows) {
+                          if (r.result === '-' || r.result === 'skipped' || r.result === 'cancelled') continue;
+                          totalCells++;
+                          if (r.result === 'pass') greenCells++;
+                      }
+                      let badgeMessage;
+                      let badgeColor;
+                      if (totalCells === 0) {
+                          badgeMessage = 'no data';
+                          badgeColor = 'lightgrey';
+                      } else {
+                          badgeMessage = `${greenCells}/${totalCells} green`;
+                          if (greenCells === totalCells) {
+                              badgeColor = 'brightgreen';
+                          } else if (greenCells * 2 >= totalCells) {
+                              // >= 50% green: still mostly-passing.
+                              badgeColor = 'yellow';
+                          } else if (greenCells > 0) {
+                              badgeColor = 'orange';
+                          } else {
+                              badgeColor = 'red';
+                          }
+                      }
+
+                      // ---- M33-throttle-ci / M34-throttle-inline ----
+                      //
+                      // Roll up the latest scheduled `throttle-probe.yml`
+                      // run into its own section on the tracking issue.
+                      // Scope: last N runs (default 1) — the throttle
+                      // probe's signal is single-shot ("did the M22 ->
+                      // M32 canonical chain reach path=canonical on
+                      // last night's fire?"), not a matrix that needs
+                      // a per-day history the way the browser roll-up
+                      // does. If a maintainer wants trend, they can
+                      // click through to the run URL.
+                      //
+                      // M33 shipped conclusion + click-through only.
+                      // M34 folds the `path=<canonical|fanout|none>`
+                      // classification into the section body directly
+                      // by downloading the `throttle-probe-result`
+                      // artifact from the latest scheduled run,
+                      // extracting the single JSON entry, and inlining
+                      // its `path` / `ratio` / `envThrottled` fields.
+                      // Any failure at any step (missing artifact on a
+                      // red pre-upload run, corrupt zip, permission
+                      // error, transient 5xx) falls back to the M33
+                      // click-through-only rendering — the section is
+                      // still useful without the inline detail.
+                      const meaningByPath = {
+                          canonical:
+                              'M22 -> M32 canonical trigger chain closed on wasm (kernel-level backpressure reaches TX pipeline)',
+                          fanout:
+                              'publisher-local pipeline saturation still dominates under 100 Kbit/s + 50 ms throttle',
+                          none:
+                              'no transport-side deadline path fired; probe re-tuning needed',
+                          unknown:
+                              'probe crashed before its OK line; see uploaded logs artifact',
+                      };
+                      // Populated from a successful artifact download
+                      // below; used both to inject the `Classification`
+                      // line into the throttleSection markdown AND to
+                      // populate the M32-footer `throttle` sub-object
+                      // so the two consumers read the same source of
+                      // truth in the same update-run.
+                      let throttleResult = null;
+                      let throttleSection = '';
+                      try {
+                          const {data: throttlePage} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'throttle-probe.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: 1,
+                          });
+                          const latest = throttlePage.workflow_runs[0];
+                          if (latest) {
+                              const date = (latest.run_started_at || latest.created_at || '').slice(0, 10);
+                              const sym = symbol(latest.conclusion);
+
+                              // M34 artifact download. Isolated in its
+                              // own try/catch so any failure degrades
+                              // to the M33 click-through rendering
+                              // rather than blanking the whole section.
+                              try {
+                                  const {data: artifactsPage} = await github.rest.actions.listWorkflowRunArtifacts({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      run_id: latest.id,
+                                      per_page: 50,
+                                  });
+                                  const resultArtifact = (artifactsPage.artifacts || []).find(
+                                      a => a.name === 'throttle-probe-result',
+                                  );
+                                  if (!resultArtifact) {
+                                      throw new Error('artifact `throttle-probe-result` not present on latest scheduled run');
+                                  }
+                                  if (resultArtifact.expired) {
+                                      throw new Error('artifact `throttle-probe-result` has expired');
+                                  }
+                                  const dl = await github.rest.actions.downloadArtifact({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      artifact_id: resultArtifact.id,
+                                      archive_format: 'zip',
+                                  });
+                                  // `dl.data` is an ArrayBuffer with
+                                  // the zip content — Buffer.from
+                                  // handles both ArrayBuffer and
+                                  // Buffer inputs so it's robust to
+                                  // any future octokit shape tweak.
+                                  const fsDl = require('fs');
+                                  const osDl = require('os');
+                                  const pathDl = require('path');
+                                  const {execFileSync} = require('child_process');
+                                  const tmpZip = pathDl.join(osDl.tmpdir(), `throttle-probe-result-${resultArtifact.id}.zip`);
+                                  fsDl.writeFileSync(tmpZip, Buffer.from(dl.data));
+                                  try {
+                                      // `unzip -p` prints the named
+                                      // entry to stdout — no scratch
+                                      // extract dir needed. `unzip` is
+                                      // preinstalled on ubuntu-latest.
+                                      const jsonBuf = execFileSync('unzip', ['-p', tmpZip, 'throttle-probe-result.json']);
+                                      throttleResult = JSON.parse(jsonBuf.toString('utf8'));
+                                  } finally {
+                                      try { fsDl.unlinkSync(tmpZip); } catch (_) { /* best effort */ }
+                                  }
+                              } catch (dlErr) {
+                                  console.log(`throttle-probe artifact download failed (falling back to click-through only): ${dlErr.message}`);
+                              }
+
+                              let inlineDetail = '';
+                              let intro;
+                              if (throttleResult) {
+                                  const pathClass = throttleResult.path || 'unknown';
+                                  const meaning = meaningByPath[pathClass] || 'unrecognised classification';
+                                  intro =
+                                      `Latest scheduled \`throttle-probe.yml\` run with the M34-inlined ` +
+                                      `\`path=<canonical|fanout|none>\` classification.`;
+                                  inlineDetail =
+                                      `\nClassification: **path=${pathClass}** — ${meaning}. ` +
+                                      `ratio=\`${throttleResult.ratio || '-'}\`, ` +
+                                      `envThrottled=\`${throttleResult.envThrottled || '-'}\`.\n`;
+                              } else {
+                                  intro =
+                                      `Latest scheduled \`throttle-probe.yml\` run. Click through for the ` +
+                                      `\`path=<canonical|fanout|none>\` classification in the run's step summary ` +
+                                      `(M34 artifact download failed; see \`nightly-status.yml\` run log).`;
+                              }
+                              throttleSection =
+                                  `## Throttle probe (M33 / M34)\n\n` +
+                                  `${intro}\n\n` +
+                                  `| Date       | Result | Run |\n` +
+                                  `|------------|--------|-----|\n` +
+                                  `| ${date} | ${sym.padEnd(6)} | [log](${latest.html_url}) |\n` +
+                                  `${inlineDetail}\n`;
+                          } else {
+                              throttleSection =
+                                  `## Throttle probe (M33 / M34)\n\n` +
+                                  `_No completed scheduled runs of \`throttle-probe.yml\` yet._\n\n`;
+                          }
+                      } catch (err) {
+                          console.log(`throttle-probe query failed: ${err.message}`);
+                          throttleSection =
+                              `## Throttle probe (M33 / M34)\n\n` +
+                              `_Query for latest \`throttle-probe.yml\` run failed; see ` +
+                              `\`nightly-status.yml\` run log._\n\n`;
+                      }
+
+                      // Hidden HTML-comment footer carrying the badge
+                      // summary as JSON. Invisible in GitHub's
+                      // rendered markdown; visible in the raw body.
+                      // Schema mirrors `.github/badges/nightly.json`
+                      // (schemaVersion / color / message) plus
+                      // greens / total / lastRun / workflowRunId for
+                      // consumers that want the underlying counts and
+                      // a cross-reference to this update run without
+                      // re-parsing the markdown table above.
+                      //
+                      // M34-throttle-inline extends the payload with
+                      // an optional `throttle` sub-object populated
+                      // from the same artifact the throttleSection
+                      // rendered above. Additive change — existing
+                      // consumers that only read schemaVersion/greens/
+                      // total/color/message keep working unchanged, so
+                      // schemaVersion stays at 1 per the M32 landing
+                      // doc's "bump only on non-additive change" rule.
+                      // Sub-object is null (not omitted) when the
+                      // artifact download failed, so a consumer can
+                      // distinguish "no throttle data this run" from
+                      // "field not present in this schema version".
+                      //
+                      // M38-throttle-nightly further extends the payload
+                      // with a `throttleStress` sub-object carrying the
+                      // per-run classifications collected above, plus
+                      // the same greens/total per-cell counts the badge
+                      // uses. Also additive; still schemaVersion 1.
+                      // Consumers that only read the pre-M38 top-level
+                      // greens/total/color/message keep working; the
+                      // meaning of those top-level counters now reflects
+                      // per-CELL semantics across both matrices — see
+                      // the "Counting semantics" comment above the
+                      // badge computation for the migration note.
+                      const footerPayload = {
+                          schemaVersion: 1,
+                          greens: greenCells,
+                          total: totalCells,
+                          color: badgeColor,
+                          message: badgeMessage,
+                          lastRun: nowIso,
+                          workflowRunId: runId,
+                          throttle: throttleResult
+                              ? {
+                                    path: throttleResult.path || 'unknown',
+                                    ratio: throttleResult.ratio || '',
+                                    envThrottled: throttleResult.envThrottled || '',
+                                    runUrl: throttleResult.runUrl || '',
+                                    lastRun: throttleResult.lastRun || '',
+                                }
+                              : null,
+                          throttleStress: {
+                              cells: throttleStressRows.length,
+                              greens: throttleStressRows.filter(r => r.result === 'pass').length,
+                              flakies: throttleStressRows.filter(r => r.result === 'flaky').length,
+                              fails: throttleStressRows.filter(r => r.result === 'FAIL').length,
+                              runs: throttleStressRows.map(r => ({
+                                  date: r.date,
+                                  result: r.result,
+                                  canonicalCount: r.canonicalCount,
+                                  iterations: r.iterations,
+                                  runUrl: r.htmlUrl,
+                              })),
+                          },
+                      };
+                      const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
+
+                      // M38-throttle-nightly — throttled-stress section
+                      // sits between the browser matrix and the pre-
+                      // existing M33/M34 throttle-probe single-run
+                      // section. Reads a 7-day history (matches the
+                      // browser matrix cadence) rather than the single-
+                      // row shape M33 used, because the throttled-stress
+                      // wrapper's canonical-gate signal is inherently
+                      // flaky under runner variability and a 7-day
+                      // trend is much more informative than a single
+                      // most-recent row.
+                      const throttleStressSection =
+                          `## Throttled stress (M37 / M38)\n\n` +
+                          `Nightly \`throttled-stress.yml\` matrix cell — last ${historyLimit} scheduled runs. ` +
+                          `The \`Canonical\` column shows \`canonicalCount / iterations\` from the ` +
+                          `uploaded \`throttled-stress-result\` artifact; \`-/-\` means the artifact was ` +
+                          `not available (preflight failure, expired retention, or download error).\n\n` +
+                          `${throttleStressTable}\n\n` +
+                          `${throttleStressLegend}\n\n`;
+
+                      const body =
+                          `Nightly cross-browser + throttled-stress matrix status — last ${historyLimit} scheduled runs.\n\n` +
+                          `**Auto-updated by \`.github/workflows/nightly-status.yml\`. ` +
+                          `Do not edit by hand — changes will be overwritten on the next daily fire.**\n\n` +
+                          `## Cross-browser matrix (M30)\n\n` +
+                          `${table}\n\n` +
+                          `${legend}\n\n` +
+                          `${throttleStressSection}` +
+                          `${throttleSection}` +
+                          `Rationale, cadence, and Option A/B trade-off: see ` +
+                          `\`docs/milestone-30-nightly-badge.md\` and ` +
+                          `\`docs/milestone-38-throttle-nightly.md\`.\n\n` +
+                          `Last updated: ${today} — [this update run](${runUrl})\n\n` +
+                          `${footer}`;
+
+                      // Find-or-create the tracking issue. Only one open
+                      // issue with the label at a time — if a maintainer
+                      // manually opened a second, the first (lowest
+                      // number in the API's default ordering) wins and
+                      // the second is left untouched.
+                      const {data: openIssues} = await github.rest.issues.listForRepo({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          state: 'open',
+                          labels: label,
+                          per_page: 5,
+                      });
+                      if (openIssues.length > 0) {
+                          const issue = openIssues[0];
+                          console.log(`Updating existing tracking issue #${issue.number}`);
+                          await github.rest.issues.update({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              issue_number: issue.number,
+                              body,
+                          });
+                      } else {
+                          const title = `${titleMarker} nightly cross-browser matrix status`;
+                          const {data: created} = await github.rest.issues.create({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              title,
+                              body,
+                              labels: [label],
+                          });
+                          console.log(`Opened tracking issue #${created.number}: ${created.html_url}`);
+                      }
+
+                      // ---- M31-readme-badge -----------------------
+                      //
+                      // Emit the shields.io endpoint-schema JSON to
+                      // `.github/badges/nightly.json` for the README
+                      // badge. See docs/milestone-31-readme-badge.md.
+                      // The badgeMessage / badgeColor inputs were
+                      // computed above alongside the M32 footer so a
+                      // single pass over `rows` feeds both consumers.
+                      const badge = {
+                          schemaVersion: 1,
+                          label: 'nightly',
+                          message: badgeMessage,
+                          color: badgeColor,
+                      };
+                      const fs = require('fs');
+                      const path = require('path');
+                      const badgePath = '.github/badges/nightly.json';
+                      fs.mkdirSync(path.dirname(badgePath), {recursive: true});
+                      fs.writeFileSync(badgePath, JSON.stringify(badge, null, 2) + '\n');
+                      console.log(`Wrote ${badgePath}: ${JSON.stringify(badge)}`);
+
+            # Commit-push `.github/badges/nightly.json` if it changed.
+            #
+            # `git diff --quiet` short-circuits with exit 0 when the
+            # regenerated JSON matches what's on disk — the common
+            # boring-day case (all seven runs green, counts unchanged)
+            # produces no commit at all, so `git log` on `main` stays
+            # clean when the signal is stable.
+            #
+            # Commit message carries `[skip ci]`. `GITHUB_TOKEN`-authored
+            # pushes already do not fire follow-on workflows in the
+            # first place (GitHub's anti-recursion default), so the
+            # marker is belt-and-braces documentation for the human
+            # reader scrolling `git log`.
+            #
+            # Author is `github-actions[bot]` with the standard noreply
+            # address so the commit is clearly attributable to CI.
+            - name: Commit updated badge JSON
+              run: |
+                  if git diff --quiet -- .github/badges/nightly.json; then
+                      echo "Badge JSON unchanged — skipping commit."
+                      exit 0
+                  fi
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git config user.name "github-actions[bot]"
+                  git add .github/badges/nightly.json
+                  git commit -m "chore(ci): update nightly badge [skip ci]"
+                  git push
+
+            # M41-badge-hosting-fix — mirror the badge JSON to a
+            # public gist so shields.io's endpoint URL can fetch it
+            # anonymously. The repo went private after M31 landed,
+            # and `raw.githubusercontent.com` denies anonymous reads
+            # on private repos — the shields.io render started
+            # returning `custom badge: resource not found` (observed
+            # in M40-nightly-badge-live).
+            #
+            # `gh gist edit` overwrites the named file inside the
+            # target gist; the gist stays public and shields.io reads
+            # `https://gist.githubusercontent.com/<user>/<id>/raw/nightly.json`.
+            # No git commit happens on the private repo (the M31
+            # commit-push step above already handled the in-repo
+            # canonical copy) — this step is a pure external mirror.
+            #
+            # Skip cleanly when either secret is unset. This lets a
+            # freshly-cloned fork (or the pre-configuration state on
+            # this repo) keep passing the workflow while the
+            # maintainer sets up the gist + PAT out-of-band. The
+            # secrets check runs inside the shell rather than as an
+            # `if:` on the step because GitHub Actions does not
+            # allow `secrets.*` references in step-level `if:`
+            # conditions.
+            #
+            # Setup steps (one-time, out-of-band):
+            #   1. Create a public gist containing a `nightly.json`
+            #      file (contents seeded from
+            #      `.github/badges/nightly.json`).
+            #   2. Generate a PAT with only the `gist` scope.
+            #   3. Add repo secrets: `NIGHTLY_BADGE_GIST_ID` (the
+            #      gist's 32-char hex id) and
+            #      `NIGHTLY_BADGE_GIST_PAT` (the token).
+            #   4. Update the README badge URL to point at the
+            #      gist's raw URL — see
+            #      `docs/milestone-41-badge-hosting-fix.md`.
+            - name: Mirror badge JSON to public gist
+              env:
+                  GIST_ID: ${{ secrets.NIGHTLY_BADGE_GIST_ID }}
+                  GH_TOKEN: ${{ secrets.NIGHTLY_BADGE_GIST_PAT }}
+              run: |
+                  if [ -z "${GIST_ID}" ] || [ -z "${GH_TOKEN}" ]; then
+                      echo "NIGHTLY_BADGE_GIST_ID or NIGHTLY_BADGE_GIST_PAT not configured — skipping public-gist mirror."
+                      echo "See docs/milestone-41-badge-hosting-fix.md for the one-time setup."
+                      exit 0
+                  fi
+                  if [ ! -f .github/badges/nightly.json ]; then
+                      echo "No .github/badges/nightly.json present — nothing to mirror."
+                      exit 0
+                  fi
+                  gh gist edit "${GIST_ID}" --filename nightly.json .github/badges/nightly.json
+                  echo "Mirrored .github/badges/nightly.json to gist ${GIST_ID}."

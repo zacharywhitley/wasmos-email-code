@@ -1,0 +1,401 @@
+diff --git a/io/zenoh-links/zenoh-link-external/Cargo.toml b/io/zenoh-links/zenoh-link-external/Cargo.toml
+index 354d4cd61..376fc1d23 100644
+--- a/io/zenoh-links/zenoh-link-external/Cargo.toml
++++ b/io/zenoh-links/zenoh-link-external/Cargo.toml
+@@ -33,3 +33,11 @@ zenoh-link-commons = { workspace = true }
+ zenoh-protocol = { workspace = true }
+ zenoh-result = { workspace = true }
+ zenoh-runtime = { workspace = true }
++
++[dev-dependencies]
++# Only the tests need a Tokio runtime — the crate itself is runtime-agnostic
++# (all IO is deferred to the caller-supplied `LinkUnicastTrait`). We pull the
++# `macros` and `rt` features because the round-trip tests use
++# `#[tokio::test]`. `flume` is already a runtime dep, so no extra `dev-dep`
++# for the mock channel used in tests.
++tokio = { workspace = true, features = ["macros", "rt"] }
+diff --git a/io/zenoh-links/zenoh-link-external/src/lib.rs b/io/zenoh-links/zenoh-link-external/src/lib.rs
+index 41754b4b4..9449d50c4 100644
+--- a/io/zenoh-links/zenoh-link-external/src/lib.rs
++++ b/io/zenoh-links/zenoh-link-external/src/lib.rs
+@@ -50,6 +50,36 @@
+ //! registered link (removing it from the registry) and hands it to the
+ //! transport manager as a [`LinkUnicast(NewLink::Single(...))`].
+ //!
++//! # Key discipline: use [`canonical_key`]
++//!
++//! The registry lookup is a byte-exact `HashMap<String, _>` probe — no
++//! stripping, no normalisation. If a caller writes `ext/pair-42` at
++//! registration and the `config.connect.endpoints` entry ends up as
++//! `ext/pair-42#reliability=reliable` (metadata / config decoration
++//! upstream added), the lookup silently misses. To guarantee a hit,
++//! callers that already have an [`EndPoint`] or [`Locator`] should route
++//! through the canonicalising helpers:
++//!
++//! ```ignore
++//! use zenoh_link_external::{canonical_key, ExternalLinkRegistry};
++//! use zenoh_protocol::core::EndPoint;
++//!
++//! # fn plumb(ep: EndPoint, link: std::sync::Arc<dyn zenoh_link_commons::LinkUnicastTrait>) {
++//! // Option A — compute the key explicitly, then register by string:
++//! ExternalLinkRegistry::shared().register(&canonical_key(&ep), link.clone());
++//!
++//! // Option B — let the registry do it for you:
++//! ExternalLinkRegistry::shared().register_endpoint(&ep, link);
++//! # }
++//! ```
++//!
++//! [`canonical_key`] is what [`LinkManagerUnicastExternal::new_link`]
++//! itself uses on lookup; callers who feed the exact same [`EndPoint`]
++//! into both sides are guaranteed to hit their registration.
++//!
++//! [`EndPoint`]: zenoh_protocol::core::EndPoint
++//! [`Locator`]: zenoh_protocol::core::Locator
++//!
+ //! # Semantics
+ //!
+ //! * A registered link is consumed on first lookup: opening the same
+@@ -96,6 +126,64 @@ use zenoh_result::{bail, ZResult};
+ /// (including the leading `ext/`) in the [`ExternalLinkRegistry`].
+ pub const EXTERNAL_LOCATOR_PREFIX: &str = "ext";
+ 
++// ---------------------------------------------------------------------------
++// Canonical registry key
++// ---------------------------------------------------------------------------
++
++/// Compute the registry key that [`LinkManagerUnicastExternal::new_link`]
++/// will use to look up a link registered for `endpoint`.
++///
++/// This is the *single source of truth* for how endpoint URIs are keyed
++/// inside [`ExternalLinkRegistry`]. Callers who route their registration
++/// through this function (directly, or via the
++/// [`ExternalLinkRegistry::register_endpoint`] /
++/// [`ExternalLinkRegistry::register_locator`] convenience methods) are
++/// guaranteed to hit their registration on session open, provided the
++/// exact same [`EndPoint`] is what upstream ultimately dispatches through
++/// the transport manager.
++///
++/// # Normalisation
++///
++/// The canonicalisation performed here is exactly `endpoint.to_locator()
++/// .to_string()`, which is what upstream's
++/// [`LinkManagerUnicastExternal::new_link`] computes at lookup time. In
++/// concrete terms this means the `#…` config-decoration tail of an
++/// [`EndPoint`] (see [`zenoh_protocol::core::EndPoint`]'s parser) is
++/// stripped: two endpoints that agree on protocol, address, and metadata
++/// but differ only in config keys hash to the same registry key. The
++/// protocol prefix (`ext/`), the address portion, and the `?key=value;…`
++/// metadata are all preserved verbatim.
++///
++/// # Why a helper?
++///
++/// Without this function, a caller who already has an [`EndPoint`] would
++/// otherwise write `endpoint.to_locator().to_string()` at registration
++/// and pray that upstream's lookup formula never diverges. This function
++/// centralises the formula in one spot: the registration call, the
++/// lookup call, and any future refactor all go through
++/// [`canonical_key`]. If upstream's `EndPoint`→`Locator`→`String` chain
++/// ever changes canonicalisation semantics, we notice it once here
++/// rather than as an intermittent registry miss in a downstream caller.
++///
++/// [`EndPoint`]: zenoh_protocol::core::EndPoint
++pub fn canonical_key(endpoint: &EndPoint) -> String {
++    endpoint.to_locator().to_string()
++}
++
++/// Same as [`canonical_key`] but starting from a [`Locator`]. Useful when
++/// a caller has already parsed the endpoint into a [`Locator`] and does
++/// not want to round-trip through [`EndPoint`] just to satisfy the
++/// helper's signature.
++///
++/// Equivalent to `locator.to_string()` today; using the helper commits
++/// the caller to whatever the canonical-key formula becomes in the
++/// future.
++///
++/// [`Locator`]: zenoh_protocol::core::Locator
++pub fn canonical_key_from_locator(locator: &Locator) -> String {
++    locator.to_string()
++}
++
+ // ---------------------------------------------------------------------------
+ // LocatorInspector
+ // ---------------------------------------------------------------------------
+@@ -197,6 +285,25 @@ impl ExternalLinkRegistry {
+     /// [`take`](Self::take) — so callers wanting reconnect semantics must
+     /// re-register on each attempt (or supply a link that reconnects
+     /// transparently).
++    ///
++    /// # Key discipline
++    ///
++    /// The `endpoint` string is used verbatim as the [`HashMap`] key.
++    /// [`LinkManagerUnicastExternal::new_link`] canonicalises its
++    /// endpoint via [`canonical_key`] before probing the map, so a
++    /// caller registering under a raw string that does *not* match
++    /// [`canonical_key`]'s output will silently miss the lookup.
++    /// Prefer [`register_endpoint`](Self::register_endpoint) or
++    /// [`register_locator`](Self::register_locator) when you have a
++    /// typed [`EndPoint`] / [`Locator`] in hand — those go through
++    /// [`canonical_key`] automatically. Reach for raw
++    /// [`register`](Self::register) only when the caller genuinely
++    /// starts from a `&str` (e.g. a config file's endpoint entry that
++    /// has not yet been parsed).
++    ///
++    /// [`EndPoint`]: zenoh_protocol::core::EndPoint
++    /// [`Locator`]: zenoh_protocol::core::Locator
++    /// [`HashMap`]: std::collections::HashMap
+     pub fn register(&self, endpoint: &str, link: Arc<dyn LinkUnicastTrait>) {
+         // Mutex poisoning is treated as a hard error: any subsequent op is
+         // suspect. We panic here rather than swallowing the poison because
+@@ -209,6 +316,37 @@ impl ExternalLinkRegistry {
+         map.insert(endpoint.to_string(), link);
+     }
+ 
++    /// Register `link` under the canonical key derived from an
++    /// [`EndPoint`]. Equivalent to
++    /// `self.register(&canonical_key(endpoint), link)` — provided as a
++    /// convenience so callers with a typed [`EndPoint`] in hand do not
++    /// have to memorise the `endpoint.to_locator().to_string()`
++    /// invocation.
++    ///
++    /// This is the recommended registration path for the M4a / M4b
++    /// demos: they already parse their endpoint URI into an
++    /// [`EndPoint`] via `EndPoint::from_str` or the `Config` machinery,
++    /// so passing that same `EndPoint` here guarantees the registration
++    /// key matches the lookup key on session open.
++    ///
++    /// [`EndPoint`]: zenoh_protocol::core::EndPoint
++    pub fn register_endpoint(&self, endpoint: &EndPoint, link: Arc<dyn LinkUnicastTrait>) {
++        self.register(&canonical_key(endpoint), link);
++    }
++
++    /// Register `link` under the canonical key derived from a
++    /// [`Locator`]. Equivalent to
++    /// `self.register(&canonical_key_from_locator(locator), link)`.
++    ///
++    /// Provided for symmetry with
++    /// [`register_endpoint`](Self::register_endpoint); pick whichever
++    /// matches the type the caller already has.
++    ///
++    /// [`Locator`]: zenoh_protocol::core::Locator
++    pub fn register_locator(&self, locator: &Locator, link: Arc<dyn LinkUnicastTrait>) {
++        self.register(&canonical_key_from_locator(locator), link);
++    }
++
+     /// Remove and return the link registered at `endpoint`, or `None` if
+     /// none is registered.
+     ///
+@@ -281,12 +419,12 @@ impl LinkManagerUnicastExternal {
+ #[async_trait]
+ impl LinkManagerUnicastTrait for LinkManagerUnicastExternal {
+     async fn new_link(&self, endpoint: EndPoint) -> ZResult<LinkUnicast> {
+-        // Look up under the full locator string (e.g. "ext/pair-42"),
+-        // matching what callers registered. Using the locator rather than
+-        // just the address allows a caller to encode routing information
+-        // in the URI without forcing us to parse it.
+-        let locator = endpoint.to_locator();
+-        let key = locator.to_string();
++        // Route through `canonical_key` so registration and lookup share
++        // one code path — no chance of the two formulas drifting apart.
++        // Callers that used `ExternalLinkRegistry::register_endpoint`
++        // (or `register_locator`, or `canonical_key` explicitly) are
++        // guaranteed to hit their entry.
++        let key = canonical_key(&endpoint);
+         match self.registry.take(&key) {
+             Some(link) => {
+                 tracing::trace!("External link taken from registry for {}", key);
+@@ -324,3 +462,195 @@ impl ConstructibleLinkManagerUnicast<()> for LinkManagerUnicastExternal {
+         Ok(Self::new(new_link_sender))
+     }
+ }
++
++// ---------------------------------------------------------------------------
++// Tests
++// ---------------------------------------------------------------------------
++
++#[cfg(test)]
++mod tests {
++    use std::str::FromStr;
++
++    use async_trait::async_trait;
++    use zenoh_link_commons::{LinkAuthId, LinkManagerUnicastTrait, LinkUnicastTrait};
++    use zenoh_protocol::{
++        core::{EndPoint, Locator, Priority},
++        transport::BatchSize,
++    };
++    use zenoh_result::ZResult;
++
++    use super::{canonical_key, canonical_key_from_locator, ExternalLinkRegistry, LinkManagerUnicastExternal};
++
++    /// Minimal `LinkUnicastTrait` stand-in for tests. Nothing but
++    /// `get_src`/`get_dst` returns real data; the IO methods are
++    /// unreachable in the tests below because we only exercise the
++    /// registry probe path, never actual reads/writes.
++    struct MockLink {
++        src: Locator,
++        dst: Locator,
++    }
++
++    impl MockLink {
++        fn new(dst: &str) -> Self {
++            let dst_loc: Locator = dst.parse().expect("valid mock locator");
++            Self {
++                src: Locator::from_str("ext/mock-src").expect("valid mock src"),
++                dst: dst_loc,
++            }
++        }
++    }
++
++    #[async_trait]
++    impl LinkUnicastTrait for MockLink {
++        fn get_mtu(&self) -> BatchSize {
++            u16::MAX
++        }
++        fn get_src(&self) -> &Locator {
++            &self.src
++        }
++        fn get_dst(&self) -> &Locator {
++            &self.dst
++        }
++        fn is_reliable(&self) -> bool {
++            true
++        }
++        fn is_streamed(&self) -> bool {
++            true
++        }
++        fn get_interface_names(&self) -> Vec<String> {
++            Vec::new()
++        }
++        fn get_auth_id(&self) -> &LinkAuthId {
++            &LinkAuthId::Tcp
++        }
++        async fn write(&self, _b: &[u8], _p: Option<Priority>) -> ZResult<usize> {
++            unreachable!("mock link is registry-probe-only");
++        }
++        async fn write_all(&self, _b: &[u8], _p: Option<Priority>) -> ZResult<()> {
++            unreachable!("mock link is registry-probe-only");
++        }
++        async fn read(&self, _b: &mut [u8], _p: Option<Priority>) -> ZResult<usize> {
++            unreachable!("mock link is registry-probe-only");
++        }
++        async fn read_exact(&self, _b: &mut [u8], _p: Option<Priority>) -> ZResult<()> {
++            unreachable!("mock link is registry-probe-only");
++        }
++        async fn close(&self) -> ZResult<()> {
++            Ok(())
++        }
++    }
++
++    /// The bare-minimum `canonical_key` round-trip: the output for an
++    /// arbitrary `ext/…` EndPoint equals the historical formula
++    /// `endpoint.to_locator().to_string()`.
++    #[test]
++    fn canonical_key_matches_historical_formula() {
++        let ep: EndPoint = "ext/pair-42".parse().unwrap();
++        assert_eq!(canonical_key(&ep), ep.to_locator().to_string());
++        assert_eq!(canonical_key(&ep), "ext/pair-42");
++    }
++
++    /// `canonical_key` strips the `#config=…` tail (Locator canon form
++    /// preserves protocol + address + metadata but drops config). This
++    /// is the whole point of the helper: registration and lookup must
++    /// canonicalise identically even when the caller's EndPoint carries
++    /// a config decoration.
++    #[test]
++    fn canonical_key_strips_config_tail() {
++        let with_cfg: EndPoint = "ext/pair-42#reliability=reliable".parse().unwrap();
++        let plain: EndPoint = "ext/pair-42".parse().unwrap();
++        assert_eq!(canonical_key(&with_cfg), canonical_key(&plain));
++        assert_eq!(canonical_key(&with_cfg), "ext/pair-42");
++    }
++
++    /// `canonical_key_from_locator` produces the same string as
++    /// `canonical_key` applied to the equivalent EndPoint.
++    #[test]
++    fn canonical_key_locator_equivalent_to_endpoint() {
++        let ep: EndPoint = "ext/pair-42?keyexpr=demo".parse().unwrap();
++        let loc: Locator = ep.to_locator();
++        assert_eq!(canonical_key(&ep), canonical_key_from_locator(&loc));
++    }
++
++    /// End-to-end round-trip: register a mock link via
++    /// `register_endpoint`, then call `LinkManagerUnicastExternal::new_link`
++    /// with the same EndPoint and verify the mock link comes back out.
++    ///
++    /// This is the core "no more byte-identical foot-gun" test — if the
++    /// registration path and lookup path use the same `canonical_key`,
++    /// they cannot silently miss.
++    #[tokio::test]
++    async fn round_trip_register_endpoint_hits_new_link() {
++        let (sender, _receiver) = flume::bounded(0);
++        let registry = ExternalLinkRegistry::new();
++        let manager = LinkManagerUnicastExternal::with_registry(sender, registry.clone());
++
++        let ep: EndPoint = "ext/round-trip".parse().unwrap();
++        let mock: Arc<dyn LinkUnicastTrait> = Arc::new(MockLink::new("ext/round-trip"));
++        registry.register_endpoint(&ep, Arc::clone(&mock));
++
++        let link = manager
++            .new_link(ep.clone())
++            .await
++            .expect("registered link should be found");
++        assert_eq!(link.get_dst().as_str(), "ext/round-trip");
++
++        // The link was consumed on first lookup — a second call must
++        // fail with the "no external link registered" bail.
++        assert!(manager.new_link(ep).await.is_err());
++    }
++
++    /// Same round-trip but starting from a Locator via
++    /// `register_locator`. Verifies the two convenience methods share
++    /// canonicalisation with the internal lookup.
++    #[tokio::test]
++    async fn round_trip_register_locator_hits_new_link() {
++        let (sender, _receiver) = flume::bounded(0);
++        let registry = ExternalLinkRegistry::new();
++        let manager = LinkManagerUnicastExternal::with_registry(sender, registry.clone());
++
++        let ep: EndPoint = "ext/loc-round-trip".parse().unwrap();
++        let loc = ep.to_locator();
++        let mock: Arc<dyn LinkUnicastTrait> = Arc::new(MockLink::new("ext/loc-round-trip"));
++        registry.register_locator(&loc, mock);
++
++        let link = manager
++            .new_link(ep)
++            .await
++            .expect("registered link should be found");
++        assert_eq!(link.get_dst().as_str(), "ext/loc-round-trip");
++    }
++
++    /// The exact foot-gun the ergonomics fix is intended to close: an
++    /// EndPoint carrying a `#config=…` decoration used to miss a
++    /// registration made under the plain form. `register_endpoint`
++    /// canonicalises both sides so the lookup succeeds.
++    #[tokio::test]
++    async fn register_endpoint_survives_config_decoration() {
++        let (sender, _receiver) = flume::bounded(0);
++        let registry = ExternalLinkRegistry::new();
++        let manager = LinkManagerUnicastExternal::with_registry(sender, registry.clone());
++
++        // Caller registers under the plain endpoint.
++        let plain: EndPoint = "ext/decorated".parse().unwrap();
++        let mock: Arc<dyn LinkUnicastTrait> = Arc::new(MockLink::new("ext/decorated"));
++        registry.register_endpoint(&plain, mock);
++
++        // Session-open ends up dispatching with a config-decorated
++        // form (e.g. inserted by config-file processing). The lookup
++        // must still land because both sides go through `canonical_key`.
++        let decorated: EndPoint = "ext/decorated#some_config_key=v".parse().unwrap();
++        let link = manager
++            .new_link(decorated)
++            .await
++            .expect("config-decorated endpoint should hit plain registration");
++        assert_eq!(link.get_dst().as_str(), "ext/decorated");
++    }
++
++    // Bring `Arc` into scope for the tests without polluting the parent
++    // module (which uses `Arc` already via `use std::sync::Arc` at the
++    // top of the file — but rustc's `deny(missing_docs)` walks the
++    // parent scope, and re-importing here keeps the tests-module
++    // insulated).
++    use std::sync::Arc;
++}

@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Publish @tegmentum/zenoh-wasm to GitHub Packages (npm.pkg.github.com).
+#
+# M9 target: GitHub Packages, not npmjs.com. The npmjs.com scope
+# `@tegmentum` is not yet reserved, so the previous M8 workflow (which
+# published to `registry.npmjs.org`) blocks on an external approval
+# step that hasn't happened. GitHub Packages needs no external
+# approval — the repo already owns the `@tegmentum` scope on
+# `npm.pkg.github.com`, and `GITHUB_TOKEN` is auto-provisioned for
+# every workflow run.
+#
+# Consumers install with a one-line `.npmrc`:
+#
+#   @tegmentum:registry=https://npm.pkg.github.com
+#
+# See docs/milestone-9-github-packages.md for the migration path back
+# to npmjs.com when the name is available.
+#
+# Triggered by pushing a `v*.*.*` (or `v*.*.*-*`) tag whose value matches
+# `crates/zenoh-wasm-npm-package/package.json`'s `version` field. The tag
+# is the ONLY publish trigger — no schedule, no branch push, no manual
+# webhook. A maintainer publishes by:
+#
+#   1. Bumping package.json + CHANGELOG on main.
+#   2. `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`.
+#
+# The `publish` GitHub environment gates the actual `npm publish` step —
+# configure required reviewers there so a stray tag can never publish
+# without a human approving it. See docs/milestone-8-publish-checklist.md.
+#
+# The workflow does NOT regenerate `runtime/wasm/` from the session-component
+# source. That directory is committed to the repository and represents the
+# maintainer's chosen wasm baseline for this tag. Regenerating in CI would
+# introduce non-determinism (cargo-component/wac/jco version drift) and
+# risk shipping bytes that were never reviewed. If runtime/ needs to move
+# for a release, run `scripts/regen-runtime.sh` locally, commit, then tag.
+#
+# Provenance attestation: GitHub Packages does NOT yet support npm's
+# `--provenance` flag (which requires the `sigstore` OIDC flow wired
+# to npmjs.com). This workflow ships WITHOUT provenance until either
+# (a) GitHub Packages adds provenance support, or (b) we migrate to
+# npmjs.com. The tag → commit lineage is still recoverable via the
+# GitHub Actions run summary that publishes the tarball.
+
+name: Publish
+
+on:
+    push:
+        tags:
+            - "v*.*.*"
+            - "v*.*.*-*"
+
+concurrency:
+    group: publish-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    verify:
+        name: Verify tag matches package version
+        runs-on: ubuntu-latest
+        outputs:
+            version: ${{ steps.version.outputs.version }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Compare tag against package.json version
+              id: version
+              run: |
+                  TAG="${GITHUB_REF#refs/tags/v}"
+                  PKG_VERSION=$(node -p "require('./crates/zenoh-wasm-npm-package/package.json').version")
+                  echo "tag:     v${TAG}"
+                  echo "package: v${PKG_VERSION}"
+                  if [[ "$TAG" != "$PKG_VERSION" ]]; then
+                      echo "::error::Tag v${TAG} does not match package.json version v${PKG_VERSION}"
+                      exit 1
+                  fi
+                  echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+
+            # M25-regen-canary — a stale runtime baseline must never
+            # ship to npm. Publish rebuilds NOTHING under runtime/wasm/
+            # (see the workflow header note), so if the fingerprint is
+            # stale the tarball would embed a runtime that does not
+            # match the patch chain shipped with this tag.
+            - name: Check wasm baseline is current
+              run: bash scripts/regen-canary.sh
+
+    e2e:
+        name: E2E gate (M7 npm-package, node + browser)
+        needs: verify
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        env:
+            RUST_LOG: info
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..0020
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  key: publish-zenohd-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Install Firefox (latest stable — JSPI needs 141+)
+              uses: browser-actions/setup-firefox@v1
+              with:
+                  firefox-version: latest
+
+            - name: Install geckodriver
+              uses: browser-actions/setup-geckodriver@latest
+
+            - name: Build zenohd (release)
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Run M7 npm-package e2e (node + browser)
+              run: bash scripts/m7-npm-package-e2e.sh
+
+            - name: Upload logs on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: publish-e2e-logs
+                  path: /tmp/m7-e2e-*/
+                  if-no-files-found: ignore
+
+    publish:
+        name: npm publish (GitHub Packages)
+        needs: [verify, e2e]
+        runs-on: ubuntu-latest
+        environment:
+            name: publish
+            url: https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm
+        permissions:
+            contents: read
+            packages: write # required to publish to GitHub Packages
+        defaults:
+            run:
+                working-directory: crates/zenoh-wasm-npm-package
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Setup Node.js 22 (GitHub Packages registry)
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  registry-url: "https://npm.pkg.github.com"
+                  # `scope` binds the auth token to @tegmentum/* only.
+                  # setup-node writes ~/.npmrc with:
+                  #   @tegmentum:registry=https://npm.pkg.github.com
+                  #   //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+                  scope: "@tegmentum"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Install package deps
+              run: npm ci --no-audit --no-fund
+
+            - name: Build TypeScript
+              run: npm run build
+
+            - name: Verify tarball contents
+              run: |
+                  npm pack --dry-run --json > /tmp/pack.json
+                  cat /tmp/pack.json
+                  # Sanity: runtime/wasm/session.core3.wasm must be present in the
+                  # published tarball. If someone accidentally removed runtime/
+                  # from `files[]`, npm pack will silently omit it — this check
+                  # turns that into a hard fail.
+                  node -e '
+                      const p = require("/tmp/pack.json");
+                      const files = p[0].files.map(f => f.path);
+                      const need = [
+                          "runtime/wasm/session.js",
+                          "runtime/wasm/session.core3.wasm",
+                          "runtime/host-impl/websocket.js",
+                          "dist/index.js",
+                          "dist/index.d.ts",
+                          "README.md",
+                          "LICENSE",
+                      ];
+                      const missing = need.filter(n => !files.includes(n));
+                      if (missing.length) {
+                          console.error("MISSING in tarball:", missing);
+                          process.exit(1);
+                      }
+                      console.log("all required paths present");
+                  '
+
+            - name: Publish to GitHub Packages
+              env:
+                  # GITHUB_TOKEN is auto-provisioned by Actions with the
+                  # `packages: write` permission requested above. No manual
+                  # secret setup required.
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: npm publish --registry https://npm.pkg.github.com
+
+            - name: Summary
+              run: |
+                  {
+                      echo "## Published to GitHub Packages"
+                      echo ""
+                      echo "\`@tegmentum/zenoh-wasm@${{ needs.verify.outputs.version }}\`"
+                      echo ""
+                      echo "https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm"
+                      echo ""
+                      echo "### Consumer setup"
+                      echo ""
+                      echo "Add to your project's \`.npmrc\`:"
+                      echo ""
+                      echo "\`\`\`"
+                      echo "@tegmentum:registry=https://npm.pkg.github.com"
+                      echo "\`\`\`"
+                      echo ""
+                      echo "Then \`npm install @tegmentum/zenoh-wasm@${{ needs.verify.outputs.version }}\`."
+                  } >> "$GITHUB_STEP_SUMMARY"

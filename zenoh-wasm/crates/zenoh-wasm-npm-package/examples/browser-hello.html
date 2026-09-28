@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Browser hello-world for @tegmentum/zenoh-wasm.
+
+    Prerequisites:
+      * Chrome 137+ (JSPI stable), Firefox 141+ (with the pref
+        javascript.options.wasm_js_promise_integration=true), or
+        Chromium-based Edge 137+.
+      * A running zenohd on a ws/ locator, e.g.
+          cargo run --release --package zenohd -- \
+            --no-multicast-scouting -l ws/127.0.0.1:7447
+
+    Run (from the package root, after `npm install && npm run build`):
+      npx http-server . -c-1 -p 8080
+      open http://localhost:8080/examples/browser-hello.html?ws=ws://127.0.0.1:7447/
+
+    The importmap below wires up bare-specifier imports to package-
+    relative paths — browsers have no node_modules resolution, so we
+    do it in-page. Consumers who use a bundler (Vite, Webpack, esbuild,
+    Rollup) don't need this map; the bundler resolves imports
+    normally.
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Zenoh-wasm browser hello</title>
+    <script type="importmap">
+        {
+            "imports": {
+                "@tegmentum/zenoh-wasm": "../dist/index.js",
+                "@bytecodealliance/preview2-shim/cli": "../node_modules/@bytecodealliance/preview2-shim/lib/browser/cli.js",
+                "@bytecodealliance/preview2-shim/clocks": "../node_modules/@bytecodealliance/preview2-shim/lib/browser/clocks.js",
+                "@bytecodealliance/preview2-shim/filesystem": "../node_modules/@bytecodealliance/preview2-shim/lib/browser/filesystem.js",
+                "@bytecodealliance/preview2-shim/io": "../node_modules/@bytecodealliance/preview2-shim/lib/browser/io.js",
+                "@bytecodealliance/preview2-shim/random": "../node_modules/@bytecodealliance/preview2-shim/lib/browser/random.js"
+            }
+        }
+    </script>
+</head>
+<body>
+    <h1>Zenoh-wasm hello</h1>
+    <pre id="log">loading…</pre>
+    <script type="module">
+        import { Session, payloadAsString } from '@tegmentum/zenoh-wasm';
+
+        const params = new URLSearchParams(location.search);
+        const WS_URL = params.get('ws') || 'ws://127.0.0.1:7447/';
+        const logEl = document.getElementById('log');
+        const lines = [];
+        function log(msg) {
+            lines.push(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
+            logEl.textContent = lines.join('\n');
+        }
+
+        try {
+            log(`opening session to ${WS_URL}`);
+            const sess = await Session.open({
+                mode: 'client',
+                connect: { endpoints: [`ext/${WS_URL}`] },
+            });
+            log('session opened');
+            const sub = await sess.subscribe('demo/hello/**');
+            log('subscribed to demo/hello/**');
+            await sess.put('demo/hello/world', 'hello from browser');
+            log('published "hello from browser"');
+            for await (const sample of sub) {
+                log(`received: key=${sample.keyExpr} payload="${payloadAsString(sample)}"`);
+                break;
+            }
+            await sub.close();
+
+            // M8: query/queryable round-trip on the same session
+            // (sequential — get delivers the query synchronously).
+            const queryable = await sess.declareQueryable('demo/hello/query/*');
+            const replies = await sess.get('demo/hello/query/answer', undefined, { consolidation: 'none' });
+            for await (const q of queryable) {
+                await q.reply('pong from browser', 'text/plain');
+                q.finish();
+                break;
+            }
+            for await (const r of replies) {
+                if (r.ok) log(`reply: ${r.ok.keyExpr} -> "${payloadAsString(r.ok)}"`);
+                else if (r.err) log(`reply err: ${r.err}`);
+                break;
+            }
+            await replies.close();
+            await queryable.close();
+
+            await sess.close();
+            log('closed cleanly');
+            document.title = 'OK — session roundtrip';
+        } catch (err) {
+            log(`FAIL: ${err.stack ?? err}`);
+            document.title = `FAIL: ${err}`;
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,436 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Nightly throttled-loopback BlockFirst TX-drain probe (M33-throttle-ci).
+#
+# `scripts/m32-throttle-probe-e2e.sh` and `crates/zenoh-wasm-npm-package/
+# examples/m32-blockfirst-throttled-probe.mjs` (M32-throttle-probe) ship
+# the wasm-side probe + orchestration for the canonical
+# BlockFirst TX-drain path exercised under a kernel-throttled loopback
+# interface. That milestone landed WITHOUT actually running the throttled
+# variant because setting up `tc netem` (Linux) or `pfctl + dnctl`
+# (macOS) requires root, and the maintainer worktree environment does
+# not have non-interactive `sudo`.
+#
+# This workflow closes that gap — a nightly Linux runner with
+# passwordless `sudo`, `tc` (iproute2) preinstalled, and the M22 -> M32
+# patch stack, runs the probe with `M32_SETUP_THROTTLE=1` and captures
+# the `path=<canonical|fanout|none>` classification into a JSON
+# artifact + the job step summary.
+#
+# Chain being empirically tested:
+#
+#   M22-upstream-drops -> M29-widen-schedule -> M30-timeout-native
+#   -> M30-wit-observability -> M31-wasm-blockfirst -> M32-throttle-probe
+#   -> M33-throttle-ci (this workflow)
+#
+# Interpretation of the emitted `path=<X>` line, mirroring the M32
+# landing doc's result table:
+#
+#   * `path=canonical` — CANONICAL PATH REACHED. Kernel-level
+#     backpressure over the throttled loopback propagates to the
+#     transmission pipeline before the local queue-1 saturation kicks
+#     in; the subscriber's slow drain measurably contributes to
+#     publisher-side pressure. The M22 -> M32 canonical
+#     `DropReason::Timeout` chain is empirically closed on wasm.
+#
+#   * `path=fanout` — Publisher-local pipeline saturation still
+#     dominates even under a 100 Kbit/s + 50 ms delay throttle. Real
+#     finding — canonical path unreachable from wasm publisher
+#     without native-side transport pipeline reconfiguration (M32
+#     "Not in scope" § on the BlockFirst permit-wait redesign).
+#
+#   * `path=none` — Aggressive queue config insufficient to force ANY
+#     transport-side deadline path in the throttled regime. Would
+#     require probe re-tuning (larger burst, smaller batch, smaller
+#     `wait_before_drop_us`).
+#
+# Cadence — daily at 04:00 UTC:
+#   * Sits one hour after `cross-browser.yml`'s 03:00 UTC nightly
+#     fire (see that workflow's header for the low-traffic-window
+#     rationale), keeping the two long jobs off overlapping runner
+#     capacity.
+#   * Lands well before `nightly-status.yml`'s 10:00 UTC roll-up so
+#     the same-day throttle-probe conclusion is visible when the
+#     status roll-up queries this workflow's latest scheduled run.
+#   * Stays clear of `toolchain-check.yml`'s Monday 06:00 UTC weekly
+#     fire, matching the same "don't stack scheduled jobs on shared
+#     runners" rule the M29-ci-polish cadence calibration documented.
+#
+# Sudo strategy on `ubuntu-latest`:
+#   * GitHub-hosted `ubuntu-latest` runners ship passwordless `sudo`
+#     for the `runner` user by default. Preflight step below asserts
+#     `sudo -n true` succeeds; if a future runner-image change breaks
+#     that, the preflight fails loudly rather than the probe running
+#     unprivileged and reporting a misleading `envThrottled=no`.
+#   * `tc` (iproute2) is preinstalled on `ubuntu-latest`; the M32
+#     script's preflight also checks for it. `sch_netem` is a
+#     built-in kernel module on Ubuntu images.
+#   * The probe is invoked as
+#     `sudo env PATH=$PATH HOME=$HOME M32_SETUP_THROTTLE=1 ... bash
+#     scripts/m32-throttle-probe-e2e.sh`. Explicit `PATH`/`HOME`
+#     preservation is required because the M32 script's preflight
+#     runs `command -v cargo node npm` — root's default PATH would
+#     miss `~/.cargo/bin` and the setup-node toolcache — and its
+#     `npm install` step writes to `$HOME/.npm`, which we want
+#     pointed at the runner's cache (populated by the pre-sudo
+#     package-build steps above), not root's home.
+#
+# Timeout — 45 minutes:
+#   * Warm rust-cache zenohd build: ~5 min.
+#   * npm install + tsc build of the wrapper package: ~1 min.
+#   * Probe itself (throttled 100 Kbit/s × ~400 KiB burst + settle):
+#     ~2 min per phase × two phases + startup + settle = ~3-5 min.
+#   * Cold cache zenohd build worst case: ~25-30 min.
+#   * 45 min headroom covers a cold-cache run plus jitter without
+#     letting a legitimately stuck probe run indefinitely.
+#
+# Nightly-status integration:
+#   * `nightly-status.yml`'s daily 10:00 UTC roll-up queries this
+#     workflow's latest scheduled run via
+#     `github.rest.actions.listWorkflowRuns` (same API the M30/M31/M32
+#     roll-up already uses for `cross-browser.yml`) and appends a
+#     small "Throttle probe (M33)" section to the tracking-issue
+#     body with the run's conclusion + link. Maintainers click
+#     through to the run's step summary for the actual
+#     `path=<canonical|fanout|none>` classification. The
+#     nightly-status workflow deliberately does NOT try to download
+#     the artifact JSON — cross-workflow artifact download is a
+#     heavier surface area (auth, zip extract) and the click-through
+#     satisfies the roll-up's "one place to glance" goal without it.
+
+name: throttle-probe
+
+on:
+    # Daily at 04:00 UTC — one hour after `cross-browser.yml`'s 03:00
+    # UTC fire and six hours before `nightly-status.yml`'s 10:00 UTC
+    # roll-up. See header for the full cadence rationale.
+    schedule:
+        - cron: "0 4 * * *"
+    # Manual dispatch for maintainer testing (e.g. after a patch bump
+    # that touches the M22 -> M32 chain) without waiting for the
+    # nightly fire.
+    workflow_dispatch:
+
+concurrency:
+    # Serialise scheduled + manual dispatches; a manual dispatch
+    # landing on top of the scheduled fire waits rather than losing
+    # its result to a race. Do NOT cancel-in-progress — an in-flight
+    # probe run is expensive to redo (~5-10 min warm, up to 30 cold).
+    group: throttle-probe-${{ github.workflow }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    throttle-probe:
+        name: M32 throttled BlockFirst TX-drain probe (Linux sudo + tc netem)
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        env:
+            RUST_LOG: info
+            # Pin the M32 script's log dir to a predictable path so the
+            # post-run extract step can find `probe.log` deterministically.
+            # World-writable via `chmod 777` below so the pre-sudo `tee`
+            # can write `e2e.log` next to the root-created `probe.log`
+            # without needing a second `sudo`.
+            LOG_DIR: /tmp/m33-throttle-probe-logs
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows. The M32 script's own patch-canary
+              # step (step 2 in the script) still asserts patch 0046
+              # (SendOutcome widening) is present as defence-in-depth,
+              # but the M42 fix moves the assertion up-stream so a real
+              # unclean-apply fails at THIS step with the git native
+              # `error: patch failed` diagnostic rather than at the
+              # probe canary later.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  # Cache key includes the patch set so a patch change
+                  # busts the zenohd cache (otherwise a stale build
+                  # could hide a patch regression) — mirrors ci.yml.
+                  key: throttle-probe-zenohd-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Build zenohd (release)
+              # Build as the runner user with the cargo cache above.
+              # The M32 script honours `M32_ZENOHD_BIN` and skips its
+              # own `cargo build` when the binary already exists (see
+              # script step 4).
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Install npm-package deps (runner user)
+              working-directory: crates/zenoh-wasm-npm-package
+              # Populate node_modules AND the runner's ~/.npm cache
+              # before the sudo probe run so the script's own
+              # `npm install` inside the sudo shell can be served
+              # entirely from the cache (via preserved HOME).
+              run: npm ci --no-audit --no-fund
+
+            - name: Build npm package (tsc)
+              working-directory: crates/zenoh-wasm-npm-package
+              # The M32 script re-runs `npm install` + `npm run build`
+              # inside its own step 3; doing it here too keeps a tsc
+              # regression surfaced as its own workflow step rather
+              # than buried inside the probe log tail.
+              run: npm run build
+
+            - name: Preflight — passwordless sudo + tc availability
+              # Assert the two runner-image assumptions this job
+              # depends on. If a future ubuntu-latest image change
+              # breaks either, we want a red preflight step, not a
+              # probe that runs unprivileged and reports a misleading
+              # `envThrottled=no`.
+              #
+              # `sudo -n true`   — passwordless sudo works.
+              # `sudo -n which tc` — root's PATH resolves `tc` (from
+              #                      iproute2). ubuntu-latest ships tc
+              #                      at /usr/sbin/tc; secure_path in
+              #                      /etc/sudoers includes /usr/sbin.
+              run: |
+                  sudo -n true
+                  echo "sudo: passwordless sudo works"
+                  sudo -n which tc
+                  echo "tc: $(sudo -n which tc)"
+
+            - name: Prep log dir (world-writable so pre-sudo tee can write)
+              # LOG_DIR is passed through sudo below and used by both
+              # the root-run M32 script (writes probe.log, zenohd.log)
+              # and the pre-sudo `tee` capturing the script's own
+              # stdout (writes e2e.log). Creating it 777 up front lets
+              # the runner-user tee coexist with root-created files.
+              # The post-run extract step chowns everything back to
+              # the runner before artifact upload.
+              run: |
+                  mkdir -p "$LOG_DIR"
+                  chmod 777 "$LOG_DIR"
+
+            - name: Run throttled probe (sudo + M32_SETUP_THROTTLE=1)
+              # `set -o pipefail` so a probe failure propagates through
+              # `tee`. Under sudo we pass the essentials explicitly via
+              # `env`:
+              #
+              #   PATH               — carry the runner's PATH so the
+              #                        M32 script's `command -v cargo
+              #                        node npm` preflight succeeds and
+              #                        so `npx` / `node` resolve inside
+              #                        the probe's child processes.
+              #                        setup-node prepends its toolcache
+              #                        entry to PATH; root's default
+              #                        PATH would miss it.
+              #   HOME               — point npm's cache at the runner's
+              #                        ~/.npm (populated by the ci step
+              #                        above) so the script's re-run of
+              #                        `npm install` inside step 3 is a
+              #                        cache-hit no-op.
+              #   M32_SETUP_THROTTLE — force the "apply throttle" path
+              #                        (redundant when uid=0 makes it
+              #                        the default, but explicit for
+              #                        auditability).
+              #   M32_ZENOHD_BIN     — point at the release binary
+              #                        built above; script skips its
+              #                        own `cargo build` when this
+              #                        exists and is executable.
+              #   LOG_DIR            — pin log location so the extract
+              #                        step can find probe.log.
+              #   RUST_LOG           — carry the workflow-level log
+              #                        level into zenohd.
+              #
+              # `tee` captures the whole script's stdout+stderr to
+              # e2e.log so a probe failure has a searchable transcript
+              # in the artifact even when the run step's own log tail
+              # scrolls off.
+              run: |
+                  set -o pipefail
+                  ZENOHD_BIN="$(pwd)/upstream/zenoh/target/release/zenohd"
+                  test -x "$ZENOHD_BIN"
+                  sudo env \
+                      "PATH=$PATH" \
+                      "HOME=$HOME" \
+                      M32_SETUP_THROTTLE=1 \
+                      M32_ZENOHD_BIN="$ZENOHD_BIN" \
+                      LOG_DIR="$LOG_DIR" \
+                      RUST_LOG="$RUST_LOG" \
+                      bash scripts/m32-throttle-probe-e2e.sh \
+                      2>&1 | tee "$LOG_DIR/e2e.log"
+
+            - name: Reclaim log dir ownership from root
+              # sudo left probe.log / zenohd.log owned by root; chown
+              # back to the runner so the extract step can read them
+              # without a second sudo and so the artifact-upload step
+              # doesn't hit permission errors on the tar.
+              if: always()
+              run: |
+                  sudo chown -R "$USER:$USER" "$LOG_DIR" || true
+
+            - name: Extract path classification into JSON
+              # Parse the probe's success line
+              #   `m32-blockfirst-throttled-probe OK: envThrottled=1
+              #    throttle="tc netem rate=100Kbit/s delay=50ms on lo"
+              #    warmupReceived=1/1 withSubTimeout=Xn noSubTimeout=Yn
+              #    ratio=R path=<canonical|fanout|none>`
+              # (see crates/zenoh-wasm-npm-package/examples/
+              # m32-blockfirst-throttled-probe.mjs line ~346) and
+              # emit a small JSON artifact for downstream consumers.
+              #
+              # `path=unknown` is emitted when the probe crashed before
+              # the OK line (rc from the script would already be
+              # non-zero, so the workflow is already red). The JSON
+              # still uploads so a maintainer looking at the last
+              # scheduled run's artifact sees "unknown" rather than
+              # a missing file.
+              if: always()
+              run: |
+                  set +e
+                  RESULT_JSON="$LOG_DIR/throttle-probe-result.json"
+                  PROBE_LOG="$LOG_DIR/probe.log"
+                  OK_LINE=""
+                  PATH_CLASS="unknown"
+                  RATIO=""
+                  ENV_THROTTLED=""
+                  if [[ -f "$PROBE_LOG" ]]; then
+                      OK_LINE="$(grep -m1 'm32-blockfirst-throttled-probe OK:' "$PROBE_LOG" || true)"
+                      if [[ -n "$OK_LINE" ]]; then
+                          PATH_CLASS="$(echo "$OK_LINE" | sed -n 's/.*path=\([a-z]*\).*/\1/p')"
+                          RATIO="$(echo "$OK_LINE" | sed -n 's/.*ratio=\([^ ]*\) .*/\1/p')"
+                          ENV_THROTTLED="$(echo "$OK_LINE" | sed -n 's/.*envThrottled=\([^ ]*\) .*/\1/p')"
+                      fi
+                  fi
+                  RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+                  NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                  # `jq -Rs .` JSON-encodes the raw OK line as a
+                  # string literal, preserving embedded quotes /
+                  # spaces without hand-rolled escaping. `unknown`
+                  # OK_LINE stays as the empty string "".
+                  OK_LINE_JSON="$(printf '%s' "${OK_LINE}" | jq -Rs .)"
+                  cat > "$RESULT_JSON" <<EOF
+                  {
+                    "schemaVersion": 1,
+                    "path": "${PATH_CLASS:-unknown}",
+                    "ratio": "${RATIO}",
+                    "envThrottled": "${ENV_THROTTLED}",
+                    "okLine": ${OK_LINE_JSON},
+                    "runUrl": "${RUN_URL}",
+                    "runId": "${GITHUB_RUN_ID}",
+                    "workflow": "throttle-probe.yml",
+                    "lastRun": "${NOW_ISO}"
+                  }
+                  EOF
+                  echo "=== throttle-probe result ==="
+                  cat "$RESULT_JSON"
+
+            - name: Write step summary
+              # Render the classification to the run's step summary
+              # (visible in the Actions UI's run detail page). This is
+              # the primary human-readable output — maintainers who
+              # click through from `nightly-status.yml`'s tracking
+              # issue land here first.
+              if: always()
+              run: |
+                  RESULT_JSON="$LOG_DIR/throttle-probe-result.json"
+                  if [[ ! -f "$RESULT_JSON" ]]; then
+                      echo "No result JSON — probe never produced output" >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                  fi
+                  PATH_CLASS="$(jq -r .path "$RESULT_JSON")"
+                  RATIO="$(jq -r .ratio "$RESULT_JSON")"
+                  ENV="$(jq -r .envThrottled "$RESULT_JSON")"
+                  {
+                      echo "## M33 throttle-probe (Linux sudo + tc netem)"
+                      echo ""
+                      echo "- **path classification:** \`${PATH_CLASS}\`"
+                      echo "- **ratio:** \`${RATIO}\`"
+                      echo "- **envThrottled:** \`${ENV}\`"
+                      echo ""
+                      case "$PATH_CLASS" in
+                          canonical)
+                              echo "**CANONICAL PATH REACHED.** Kernel-level backpressure over the"
+                              echo "throttled loopback propagates to the transmission pipeline before"
+                              echo "the local queue-1 saturation kicks in; the subscriber's slow drain"
+                              echo "measurably contributes to publisher-side pressure. The M22 -> M32"
+                              echo "canonical \`DropReason::Timeout\` chain is empirically closed on wasm."
+                              ;;
+                          fanout)
+                              echo "**Fanout dominates even under kernel throttle.** Publisher-local"
+                              echo "pipeline saturation still wins. Canonical path unreachable from"
+                              echo "wasm publisher without native-side transport pipeline"
+                              echo "reconfiguration — see M32 landing doc's \"Not in scope\" section."
+                              ;;
+                          none)
+                              echo "**No timeout charged.** Neither the with-sub nor no-sub burst"
+                              echo "produced a transport-side deadline event. Probe config too weak"
+                              echo "for this environment — re-tune BURST / QUEUE_SIZE / BATCH_SIZE."
+                              ;;
+                          unknown)
+                              echo "**Probe did not produce an OK line.** See uploaded logs artifact"
+                              echo "for the failure detail."
+                              ;;
+                      esac
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload probe result JSON
+              # Small, structured artifact for programmatic consumers.
+              # Kept separate from the full-log artifact below so a
+              # nightly-status consumer that only wants the
+              # classification doesn't have to unpack the log tarball.
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: throttle-probe-result
+                  path: /tmp/m33-throttle-probe-logs/throttle-probe-result.json
+                  if-no-files-found: warn
+                  retention-days: 30
+
+            - name: Upload probe logs
+              # Full log dir — zenohd.log, probe.log, e2e.log — for
+              # debugging a red run. 14 day retention is enough to
+              # cover the two-consecutive-red pattern the other
+              # workflows use for issue triage; the result JSON above
+              # sticks around longer (30 d) for the roll-up.
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: throttle-probe-logs
+                  path: /tmp/m33-throttle-probe-logs/
+                  if-no-files-found: warn
+                  retention-days: 14

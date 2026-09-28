@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Vite consumer for @tegmentum/zenoh-wasm.
+
+    Prerequisites:
+      * Chrome 137+ (JSPI stable), Firefox 141+ (with pref
+        javascript.options.wasm_js_promise_integration=true), or Node
+        22.4+ (for the equivalent Node example — this page is browser
+        only).
+      * A running zenohd on a ws/ locator, e.g.
+          cargo run --release --package zenohd -- \
+            --no-multicast-scouting -l ws/127.0.0.1:7447
+
+    Run (from THIS directory):
+      npm install
+      npm run dev      # dev server on :5173
+      # OR
+      npm run build && npm run preview   # production bundle on :5175
+
+    Then open the page with a ?ws=… query string, e.g.
+      http://127.0.0.1:5173/?ws=ws://127.0.0.1:7447/
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>zenoh-wasm — Vite</title>
+    <style>
+        body { font: 14px/1.4 system-ui, sans-serif; margin: 2rem; }
+        pre  { background: #f4f4f4; padding: 1rem; border-radius: 4px; overflow: auto; }
+    </style>
+</head>
+<body>
+    <h1>zenoh-wasm — Vite example</h1>
+    <pre id="log">loading…</pre>
+    <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

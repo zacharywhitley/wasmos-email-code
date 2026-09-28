@@ -1,0 +1,25 @@
+# Local CI defaults for act (github.com/nektos/act).
+#
+# See scripts/act-local.sh for the wrapper that points at
+# .github/workflows.disabled/ (GitHub Actions is disabled by
+# directory-rename until the repo goes public; act reads workflows
+# by explicit path).
+#
+# Runner-image choice — medium image (~500MB) covers the actionlint /
+# node / cargo / python stack our workflows use without pulling the
+# 20GB full ghcr.io/catthehacker/ubuntu:full image. Override with
+# `-P ubuntu-latest=<image>` per invocation if a workflow needs
+# something specific.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Consistent architecture — macOS on Apple Silicon requires this to
+# avoid pulling amd64 images that then error on ARM.
+--container-architecture linux/amd64
+
+# Do not bind-mount the host docker socket into the container. Our
+# workflows do not use docker-in-docker; the default mount fails on
+# colima (macOS virtiofs cannot mount a socket source) with:
+#   "error while creating mount source path
+#    '/.../.colima/default/docker.sock': operation not supported".
+# `-` disables the mount.
+--container-daemon-socket -

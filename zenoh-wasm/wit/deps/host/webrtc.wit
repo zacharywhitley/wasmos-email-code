@@ -1,0 +1,204 @@
+package zenoh:host@0.1.0;
+
+// Sibling file to websocket.wit — WIT allows one package to be split
+// across multiple files in one directory. Only websocket.wit carries
+// the canonical package-level doc-comment block; this file's `package`
+// line is bare (comments must not immediately precede it) so
+// wasm-tools does not see two competing package-level docs.
+//
+// Milestone 7 — bespoke host interface for browser WebRTC data
+// channels, satisfied by a JS reference impl at jco transpile time.
+// See docs/milestone-7-webrtc-transport.md for the design record.
+// SPDX: EPL-2.0 OR Apache-2.0.
+//
+// ## What's fundamentally different from WebSocket
+//
+// A browser WebSocket is a preconstructed HTTP-upgrade-based
+// byte-stream. Two peers reach each other via a shared server URL —
+// the server is the rendezvous AND sits in the data path.
+//
+// A browser RTCDataChannel is peer-to-peer: no server sits in the
+// data path. Two peers reach each other via three separate concerns:
+//
+//   1. **Signalling** — an out-of-band channel (typically a
+//      WebSocket to a signalling server) over which the two peers
+//      exchange SDP offers/answers and ICE candidates.
+//   2. **ICE** — NAT/firewall traversal, discovering pairs of
+//      candidate transport addresses (host, srflx, relay) that can
+//      reach each other.
+//   3. **DTLS+SCTP** — the actual data-channel transport, DTLS-
+//      encrypted, SCTP-framed (RTCDataChannel is SCTP-over-DTLS-
+//      over-UDP, or SCTP-over-DTLS-over-TCP-turn as fallback).
+//
+// From the guest's point of view we hide all of that behind a single
+// opaque `signalling-token` string. The JS host-impl owns the whole
+// signalling/ICE/DTLS ceremony; the guest sees a preconnected
+// bidirectional message-oriented channel — same shape a WebSocket
+// gives it. That symmetry is the whole reason the WIT surface below
+// is nearly byte-for-byte the WebSocket interface with `Socket` /
+// `WebSocket` renamed to `DataChannel` and `readyState` narrowed to
+// the RTCDataChannelState enum.
+//
+// ## Preconnect-by-token contract
+//
+// `DataChannel::connect(signalling-token)` looks up an already-open
+// RTCDataChannel keyed by the caller-supplied token. It does NOT
+// initiate a signalling handshake — that would need `connect` to
+// suspend the wasm through several async round-trips (signalling
+// server round-trip, SDP exchange, ICE candidate exchange,
+// DTLS+SCTP handshake), which is the same sync-in-async wall the
+// WebSocket interface hit in M5 P2b. The JS driver is expected to:
+//
+//   1. Open the signalling channel to the pairing server.
+//   2. Drive the SDP offer/answer + ICE candidate exchange (both
+//      RTCPeerConnection.createOffer/createAnswer and the ICE
+//      candidate propagation).
+//   3. `await` the RTCDataChannel's `open` event.
+//   4. Register the open channel under the token via
+//      `registerPreconnected(token, channel)`.
+//   5. Instantiate the guest and call its
+//      `link-network::connect(<token>)` — which reaches through
+//      `DataChannel::connect(<token>)`, finds the preregistered
+//      channel, and returns a live link.
+//
+// That contract keeps the WIT surface synchronous and matches the
+// M5 P2b-ws preconnect pattern verbatim.
+//
+// ## Sync + JSPI recv
+//
+// Same two-tier design M5 P5 established for WebSocket:
+//
+//   * Under the M5-P2b-shape (jco transpile without `--async-mode
+//     jspi`), `recv` returns `option<list<u8>>` and the JS driver
+//     loops on None with a `setTimeout` yield. Works for a link-
+//     only round-trip demo where the driver owns the outer loop.
+//   * Under the M5-P5-shape (jco transpile with `--async-mode
+//     jspi` + `--async-imports zenoh:host/webrtc@0.1.0#[method]
+//     data-channel.recv`), the host-impl's `recv` returns a
+//     Promise and jco wraps the import in `WebAssembly.Suspending`.
+//     The guest never sees `None`; suspension is transparent.
+//
+// M7's demo uses the JSPI shape end to end. The `option` in the
+// return type is kept so a shape-(b) driver-side-polling caller
+// (like the M5 P2b-ws harness) is also supported without a WIT
+// version bump.
+
+/// Browser-supplied RTCDataChannel capability. The JS reference impl
+/// at `crates/zenoh-wasm-m7-webrtc-demo/host-impl/webrtc.js`
+/// satisfies this import when the guest is instantiated under jco
+/// with a `--map 'zenoh:host/webrtc=<path>'` flag.
+interface webrtc {
+    /// Errors reported by a data-channel operation. Distinct variant
+    /// set from `zenoh:host/websocket.ws-error` because the WebRTC
+    /// error surface has two extra failure categories (signalling and
+    /// connection setup) that have no WebSocket analog. The guest
+    /// maps these into `zenoh:runtime/link.link-error` on its own —
+    /// the mapping is documented on `WebrtcLinkResource::map_rtc_err`.
+    variant rtc-error {
+        /// The signalling channel to the pairing server failed —
+        /// couldn't reach the server, server rejected the token, or
+        /// the peer never showed up before a timeout. This is a
+        /// pre-open failure; observed through `connect`, not through
+        /// `send`/`recv`.
+        signalling-failed(string),
+        /// The RTCPeerConnection failed to reach the connected state
+        /// (ICE never converged, DTLS handshake failed, etc.). Also
+        /// pre-open; observed through `connect`. On modern browsers
+        /// this typically indicates a NAT/firewall issue that a real
+        /// deployment would work around with a TURN relay.
+        connection-failed(string),
+        /// Peer closed the channel, or this side closed it and no
+        /// further data will arrive. Same shape as WebSocket's
+        /// `closed`.
+        closed,
+        /// The channel is not in a state that permits the requested
+        /// operation (e.g. `send` before `open`, or after `close`).
+        invalid-state(string),
+        /// Everything else — construction failed, unexpected event
+        /// shape, etc.
+        other(string),
+    }
+
+    /// Mirrors `RTCDataChannel.readyState` on the JS side (WHATWG
+    /// WebRTC §6.2). The RTCDataChannel state machine is simpler
+    /// than an RTCPeerConnection's — we surface the four data-
+    /// channel states, not the seven peer-connection states, because
+    /// the guest only touches the data channel. The peer-connection
+    /// state is entirely a driver-side concern.
+    enum rtc-state {
+        /// Data channel constructed but not yet open.
+        connecting,
+        /// Data channel is open; send/recv both work.
+        open,
+        /// Local close initiated; drain in progress.
+        closing,
+        /// Fully closed; no further send/recv possible.
+        closed,
+    }
+
+    /// A single RTCDataChannel. Owned single-handle; dropping the
+    /// resource does NOT close the underlying JS `RTCDataChannel`
+    /// (the driver may still hold a reference for teardown) — call
+    /// `close` explicitly to shut it down. Same lifetime shape as
+    /// `zenoh:host/websocket.socket`.
+    resource data-channel {
+        /// Look up a preregistered RTCDataChannel by token. See
+        /// package-level preconnect-by-token contract for the calling
+        /// protocol. This does NOT initiate a signalling handshake —
+        /// a channel must have been registered by the JS driver first.
+        ///
+        /// Returns `Err(invalid-state("no preregistered data-channel
+        /// for <token>"))` if the driver has not registered a channel
+        /// under `signalling-token`, or the driver registered one but
+        /// subsequently unregistered it.
+        connect: static func(signalling-token: string) -> result<data-channel, rtc-error>;
+
+        /// Current RTCDataChannel readyState. Useful for the guest
+        /// to gate `send` on "actually open" and for the driver to
+        /// sanity-check the ICE + DTLS handshake before hitting the
+        /// guest.
+        state: func() -> rtc-state;
+
+        /// Send `payload` as a single binary data-channel message.
+        /// Returns `Err(invalid-state)` if state != OPEN.
+        /// Returns `Err(other)` if the JS side rejects (typically
+        /// only during a race with a concurrent close).
+        ///
+        /// RTCDataChannel preserves message boundaries (SCTP is
+        /// message-oriented, not byte-oriented): the peer sees one
+        /// `onmessage` event per `send` call.
+        send: func(payload: list<u8>) -> result<_, rtc-error>;
+
+        /// Try to pop the next inbound message from the JS-side
+        /// queue.
+        ///
+        /// Returns:
+        ///   * `Ok(Some(bytes))` — the next queued message.
+        ///   * `Ok(None)` — the queue is empty but the channel is
+        ///     not closed; try again after the JS event loop has had
+        ///     a chance to fire onmessage callbacks. Under the M5-
+        ///     P2b-shape the guest surfaces this as a
+        ///     `link-error::other("would-block")`; the JS driver
+        ///     treats that as a signal to `await new Promise(r =>
+        ///     setTimeout(...))` and retry.
+        ///   * `Err(closed)` — the channel is closed and the queue
+        ///     is drained; no further data will arrive.
+        ///
+        /// Under `--async-mode jspi` this method's implementation
+        /// returns a Promise; jco wraps the import in
+        /// `WebAssembly.Suspending` so the guest's sync-shaped `recv`
+        /// suspends the wasm at the JSPI level until data arrives.
+        /// In that mode the `option` is always `Some` from the
+        /// guest's POV — the host-impl never resolves the promise
+        /// with `undefined`.
+        recv: func() -> result<option<list<u8>>, rtc-error>;
+
+        /// Close the underlying RTCDataChannel and (typically) the
+        /// enclosing RTCPeerConnection too. Idempotent: calling
+        /// twice returns Ok both times. Does NOT wait for the peer's
+        /// close acknowledgement — subsequent `recv` calls surface
+        /// `closed` immediately once the JS-side `onclose` callback
+        /// fires.
+        close: func() -> result<_, rtc-error>;
+    }
+}

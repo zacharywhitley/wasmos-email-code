@@ -1,0 +1,110 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Portable Runtime / Clock / Random traits for zenoh-wasm
+# (audit sec 3 Buckets B, G, H; audit sec 5 step 6).
+# See docs/milestone-2b-runtime-abstraction.md for the decision record.
+#
+# Design constraint: this crate must compile on native, wasm32-wasip2, and
+# wasm32-unknown-unknown. Trait definitions have no target-specific deps;
+# the tokio-based impl only compiles where tokio's supported featureset
+# permits (native or wasm32-wasip2). No browser impl in this milestone.
+
+[package]
+name = "zenoh-wasm-runtime"
+version = "0.0.0"
+description = "Portable Runtime / Clock / Random traits for Zenoh on wasm targets"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Default-on. Governs whether the async_trait-produced futures are Send
+# (Clock::sleep, Runtime::spawn's returned future) and whether the future
+# passed to Runtime::spawn is itself required to be Send. Native tokio
+# multi-thread runtimes require Send; browser wasm executors do not.
+# Disable with --no-default-features on single-threaded targets.
+# See docs/milestone-2b-runtime-abstraction.md sec 4 (which follows M2a's
+# docs/milestone-2-link-abstraction.md sec 3.3 verbatim).
+default = ["send"]
+send = []
+
+[dependencies]
+# async_trait produces object-safe async fn in trait methods. The `send`
+# Cargo feature above toggles between the plain form (Send-required) and
+# the ?Send form.
+async-trait = "0.1"
+
+# --- Native + wasip2 impl deps -----------------------------------------------
+# tokio featureset differs by target family (per tokio's own compile_error!
+# at tokio/src/lib.rs:479 — wasm only permits {sync, macros, io-util, rt,
+# time}). Same pattern as patches/0001-zenoh-runtime-wasm-featureset.patch.
+#
+# getrandom is our RNG on native + wasip2. Version 0.3 is used because
+# getrandom::fill (buffer-fill API) landed there. On wasip2 no cargo feature
+# is needed — WASI supplies the backend. On native the default backend is
+# fine.
+
+# Native (aarch64-apple-darwin, x86_64-unknown-linux-gnu, etc.).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { version = "1", features = [
+  "io-util",
+  "macros",
+  "rt",
+  "sync",
+  "time",
+] }
+getrandom = { version = "0.3", default-features = false }
+
+# wasm32-wasip2 — same tokio subset works, WASI supplies random + clocks.
+[target.'cfg(all(target_family = "wasm", target_os = "wasi"))'.dependencies]
+tokio = { version = "1", features = [
+  "io-util",
+  "macros",
+  "rt",
+  "sync",
+  "time",
+] }
+getrandom = { version = "0.3", default-features = false }
+
+# --- Browser (wasm32-unknown-unknown) impl deps ---------------------------
+# The browser impl (added in M4c-prep — see design doc sec 5.5) uses
+# wasm-bindgen-futures for spawn, web-sys for performance.now() +
+# setTimeout + crypto.getRandomValues, and js-sys for Promise/Function.
+# futures-channel supplies the oneshot the spawned-task shim uses to
+# bridge results back to the awaiter (spawn_local returns () — the
+# channel gives us the joinable shape the trait requires).
+#
+# Gate: `all(target_family = "wasm", not(target_os = "wasi"))` — browser
+# wasm ONLY. wasip2 keeps using TokioRuntime (its own dep block above).
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Crypto",
+  "Performance",
+  "Window",
+] }
+futures-channel = "0.3"
+
+[dev-dependencies]
+# Test harness on native runs tokio directly. We only run tests on native
+# in this milestone; wasip2 test running would need a wasmtime harness
+# that is out of scope. The dep is dev-only so it doesn't pollute wasm
+# builds.
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+# Browser-only dev deps: wasm-bindgen-test drives the tests in
+# `impls/browser.rs`. Running them requires a headless browser runner
+# (wasm-pack test --headless --chrome, or a manually-configured
+# wasm-bindgen-test-runner). Compilation alone is exercised by the
+# `cargo check --target wasm32-unknown-unknown` in CI.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

@@ -1,0 +1,175 @@
+Milestone 8 — wasm `session::close` synchronous entry point.
+
+Milestones 5..7 shipped Session's `close()` on wasm as fire-and-forget
+via patch 0012's `Drop for Session`. The peer's observation of close
+was best-effort: the spawned close task on `Handle::current()` may or
+may not run before the wasm module tears down, and no WIT-visible
+signal was available for "the wasm side has definitely committed to
+close and cleaned up its internal state."
+
+Milestone 8 introduces `close-async: func(timeout-ms: u32)` on the WIT
+`resource session` (see `wit/session.wit`). The session component
+implements it by invoking a new synchronous, wasm-only entry point
+`Session::close_wasm_sync()` that this patch adds. See
+`crates/zenoh-wasm-session-component/src/lib.rs::close_async`.
+
+That path exposed a compound wasm-tokio hazard the M4b/M4c
+nested-block_on audits (patches 0016, 0017, 0018) hadn't touched:
+
+  (A) `Session::close`'s IntoFuture (in
+      `zenoh/src/api/builders/close.rs`) awaits
+      `self.0.task_controller.terminate_all_async()`, which itself
+      awaits `TaskTracker::wait()` — a signal that fires only when
+      all tracked tasks have terminated. On the wasm single-thread
+      current-thread tokio runtime, the tracked tasks (transport
+      RX/TX loops, the scouting orchestrator) live on the SAME
+      runtime as the close future. Nothing drives the runtime while
+      `futures_executor::block_on` is polling the close future, so
+      the tracked tasks never poll, never notice the cancellation
+      token, and `tracker.wait().await` hangs.
+
+  (B) `CloseBuilder::IntoFuture` wraps the entire close in
+      `tokio::time::timeout(self.timeout, ...)`. Even after (A) is
+      fixed and `close_inner` returns Ready synchronously, the
+      outer Timeout's `Sleep` state machine needs the tokio time
+      driver to be actively driven — which only happens inside
+      `Runtime::block_on`. `futures_executor::block_on` doesn't
+      drive it; `Handle::block_on` hits
+      `CachedParkThread → Condvar::wait → panic` the moment the
+      future returns Pending (which Timeout does on wasm during
+      initial poll, even with a Ready inner future).
+
+Empirical confirmation of (A): the M8 e2e reproducer extends the
+M5P4 host to call `close_async(5000)` after a full pub/sub +
+get/queryable round-trip. Without fixing (A), the call hangs
+indefinitely.
+
+Empirical confirmation of (B): with (A) fixed but the outer path
+still going through `CloseBuilder`, `Handle::block_on(session.
+close())` panics with `condvar wait not supported` (backtrace
+through `<CachedParkThread>::park` → `<Condvar>::wait`).
+
+This patch:
+
+  (1) Adds `TaskController::cancel_all_no_wait()` in
+      `commons/zenoh-task/src/lib.rs` — the synchronous, non-awaiting
+      counterpart of `terminate_all_async`. It performs the two
+      cancellation signals (`tracker.close()` + `token.cancel()`) and
+      returns immediately, WITHOUT awaiting `tracker.wait()`.
+
+  (2) Cfg-splits `WeakSession::close_inner`'s non-router branch in
+      `zenoh/src/api/session.rs` — on native (`not(target_family =
+      "wasm")`) the pre-patch `terminate_all_async().await` stays;
+      on wasm the new `cancel_all_no_wait()` fires and control
+      passes straight to `primitives.send_close()`. This fixes
+      hazard (A) for any wasm caller that still routes through
+      `session.close().await`.
+
+  (3) Adds `Session::close_wasm_sync()` (wasm-only, `#[doc(hidden)]`)
+      in `zenoh/src/api/session.rs` — the synchronous entry point
+      that performs the same body as `close_inner`'s wasm branch
+      inline, without any `.await`. Consumers on wasm (the
+      `zenoh-wasm-session-component`'s `close-async` WIT export)
+      call this to bypass hazard (B) entirely.
+
+The pre-existing native semantics are byte-for-byte preserved (the
+diff is guarded by `#[cfg(not(target_family = "wasm"))]` or
+`#[cfg(target_family = "wasm")]`). The wasm diff is scoped to the
+client branch of `close_inner` — the router-side branch (`if let
+Some(r) = self.0.runtime.static_runtime()`) is unchanged because
+wasm-hosted zenohd is not a supported target.
+diff --git a/commons/zenoh-task/src/lib.rs b/commons/zenoh-task/src/lib.rs
+index ac5f9bd0e..60db93859 100644
+--- a/commons/zenoh-task/src/lib.rs
++++ b/commons/zenoh-task/src/lib.rs
+@@ -136,6 +136,25 @@ impl TaskController {
+         self.token.cancel();
+         self.tracker.wait().await
+     }
++
++    /// Signal cancellation of all tracked tasks WITHOUT awaiting their
++    /// completion. Introduced by patch 0020 for the wasm close-async
++    /// path: on the wasm current-thread tokio runtime that Zenoh uses
++    /// under `#[cfg(target_family = "wasm")]`, awaiting on
++    /// `terminate_all_async` (which awaits `tracker.wait()`, which in
++    /// turn awaits tasks spawned on the SAME runtime) hangs because
++    /// nothing drives the runtime while this method's future is being
++    /// polled by an outer `futures_executor::block_on`.
++    ///
++    /// Callers that need synchronous close on wasm should invoke this
++    /// instead of `terminate_all_async`. The tasks will terminate the
++    /// next time the tokio runtime runs (i.e. at the next `Handle::
++    /// block_on` inside a WIT export, or at the runtime's own drop).
++    /// See docs/milestone-8-cleanup-close-reconnect.md for context.
++    pub fn cancel_all_no_wait(&self) {
++        self.tracker.close();
++        self.token.cancel();
++    }
+ }
+ 
+ pub struct TerminatableTask {
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index d99af58a2..5ad38b7f0 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -3656,12 +3656,60 @@ impl Closee for WeakSession {
+             let closee = r.get_closee();
+             closee.close_inner(()).await;
+         } else {
++            #[cfg(not(target_family = "wasm"))]
+             self.0.task_controller.terminate_all_async().await;
++
++            // On wasm (single-thread current_thread tokio runtime), the
++            // tasks tracked by `task_controller` live on the same runtime
++            // as this future. See patch 0020 for the full rationale.
++            #[cfg(target_family = "wasm")]
++            self.0.task_controller.cancel_all_no_wait();
++
+             primitives.send_close();
+         }
+     }
+ }
+ 
++// Patch 0020 — wasm-only synchronous close.
++// See docs/milestone-8-cleanup-close-reconnect.md for the full rationale.
++#[cfg(target_family = "wasm")]
++impl Session {
++    /// Synchronous, wasm-only close.
++    ///
++    /// Performs the client-branch body of `close_inner` inline
++    /// without any `.await`: takes primitives out, drops internal
++    /// state maps, signals task cancellation (`cancel_all_no_wait`),
++    /// invokes `primitives.send_close()`.
++    ///
++    /// Returns `Ok(())` on the first call, or when the session was
++    /// already closed (idempotent). Never returns Err on wasm — the
++    /// sync steps are infallible.
++    #[doc(hidden)]
++    pub fn close_wasm_sync(&self) -> ZResult<()> {
++        let primitives = zwrite!(self.0.state).primitives.take();
++        {
++            let mut state = zwrite!(self.0.state);
++            let _queryables = std::mem::take(&mut state.queryables);
++            let _subscribers = std::mem::take(&mut state.subscribers);
++            let _liveliness_subscribers = std::mem::take(&mut state.liveliness_subscribers);
++            let _local_resources = std::mem::take(&mut state.local_resources);
++            let _remote_resources = std::mem::take(&mut state.remote_resources);
++            let _queries = std::mem::take(&mut state.queries);
++            let _matching_listeners = std::mem::take(&mut state.matching_listeners);
++            let _transport_event_listeners =
++                std::mem::take(&mut state.transport_events_listeners);
++            let _link_event_listeners = std::mem::take(&mut state.link_events_listeners);
++            drop(state);
++        }
++        let Some(primitives) = primitives else {
++            return Ok(());
++        };
++        self.0.task_controller.cancel_all_no_wait();
++        primitives.send_close();
++        Ok(())
++    }
++}
++
+ impl Closeable for Session {
+     type TClosee = WeakSession;
+ 

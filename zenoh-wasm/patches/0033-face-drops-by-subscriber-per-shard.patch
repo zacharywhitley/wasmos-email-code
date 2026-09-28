@@ -1,0 +1,871 @@
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 5f849cd..c3416b3 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -115,85 +115,134 @@ impl PartialEq<RemoteInterest> for InterestState {
+ 
+ pub(crate) type FaceId = usize;
+ 
+-/// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map).
++/// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map),
++/// extended by patch 0033 (M24-shard-lru — per-shard LRU +
++/// configurable cap).
+ ///
+ /// Bounded per-destination push-drop counter store: caps entries at
+-/// `CAP` (256) and evicts the LEAST-RECENTLY-INCREMENTED entry on
+-/// overflow. Replaces the pre-M23 `RwLock<HashMap<ZenohIdProto,
+-/// Arc<AtomicU64>>>` whose growth was unbounded — a long-running
+-/// router handling churny clients (short-lived mobile / browser /
+-/// IoT sessions with unique ZIDs) could accumulate thousands to
+-/// millions of entries and never shrink.
++/// `DEFAULT_CAP` (256, configurable) total across `SHARDS` (16)
++/// per-ZID-first-byte shards and evicts the LEAST-RECENTLY-
++/// INCREMENTED entry PER SHARD on overflow. Replaces the pre-M23
++/// `RwLock<HashMap<ZenohIdProto, Arc<AtomicU64>>>` whose growth was
++/// unbounded — a long-running router handling churny clients
++/// (short-lived mobile / browser / IoT sessions with unique ZIDs)
++/// could accumulate thousands to millions of entries and never
++/// shrink.
++///
++/// # Sharding (patch 0033)
++///
++/// 16 shards keyed on `ZID.to_le_bytes()[0] & 0x0F`. Reduces
++/// mutex contention under drop-storms: a workload with N distinct
++/// subscribers hits the SAME shard only ~N/16 of the time
++/// assuming uniform ZID distribution (ZIDs are typically hashed /
++/// random, so this holds in practice). The single-mutex hot spot
++/// documented in the M23-lru concurrency §disappears at 16× under
++/// uniform load; skewed ZIDs (many subscribers with identical
++/// first byte) degrade toward the single-mutex baseline but never
++/// worse.
+ ///
+ /// # Cap choice
+ ///
+-/// 256 is chosen as the default because it comfortably covers a
+-/// small-to-medium fleet (a router serving ~100 concurrent
+-/// subscribers with a modest amount of churn) while keeping the
+-/// memory footprint tiny (~40 bytes per entry × 256 ≈ 10 KiB max
+-/// per source face). Consumers observing a non-zero
+-/// `PutStats.dropsBySubscriberEvicted` know their workload has a
+-/// higher subscriber cardinality than the cap and can plan the M24
+-/// followup ("configurable cap or per-shard cap").
++/// Default 256 total (cap-per-shard = 16 after `div_ceil(16)`).
++/// Comfortably covers a small-to-medium fleet (a router serving
++/// ~100 concurrent subscribers with a modest amount of churn)
++/// while keeping the memory footprint tiny (~40 bytes × 256 ≈
++/// 10 KiB max per source face). Configurable via
++/// `BoundedDropsBySubscriber::with_cap` — high-cardinality
++/// workloads (thousands of concurrent subscribers) can pass e.g.
++/// `Some(1024)` when constructing the container via
++/// `FaceStateBuilder::drops_by_subscriber_cap`. Consumers observing
++/// a non-zero `PutStats.dropsBySubscriberEvicted` know their
++/// workload has a higher subscriber cardinality than the current
++/// cap and can widen it.
++///
++/// The per-shard cap is `cap.div_ceil(SHARDS)` — if ZIDs are
++/// skewed toward one first-byte value, that shard can evict while
++/// other shards still have room. The overall footprint bound
++/// (`SHARDS × cap_per_shard`, i.e. slightly more than `cap` when
++/// `cap` doesn't divide evenly) holds regardless of skew.
+ ///
+ /// # Eviction policy
+ ///
+-/// LRU by "last-incremented tick": every `bump` bumps a monotonic
+-/// tick counter and stamps the touched entry with the new tick
+-/// value; on overflow the entry with the minimum tick is evicted.
+-/// Scan is O(N) per eviction but eviction is only triggered when
+-/// the map is at capacity AND a fresh ZID needs to be inserted —
+-/// i.e., only under drop-storms that also exhaust the subscriber
+-/// namespace. The hand-rolled scan avoids a doubly-linked-list
+-/// dependency; at CAP=256 the linear scan cost is negligible
+-/// (~256 u64 comparisons per victim, versus the millisecond-scale
+-/// cost of the drop event itself).
++/// LRU by "last-incremented tick": every `bump` bumps a per-shard
++/// monotonic tick counter and stamps the touched entry with the
++/// new tick value; on overflow the shard-local entry with the
++/// minimum tick is evicted. Scan is O(cap_per_shard) per
++/// eviction. At default cap 256 and 16 shards that's 16 u64
++/// comparisons per victim, versus the millisecond-scale cost of
++/// the drop event itself. The tick counter is scoped to each
++/// shard: shards do not share an LRU ordering — a subscriber
++/// evicted from shard 5 does not imply eviction pressure on
++/// shard 7.
+ ///
+ /// # Concurrency
+ ///
+-/// Single `Mutex` (patch 0031 tradeoff). The pre-M23 shape used a
+-/// per-entry `Arc<AtomicU64>` under `RwLock` so warm-map bumps
+-/// were lock-free; the LRU tick book-keeping requires the tick
+-/// counter increment, the entry's tick stamp, and (on overflow)
+-/// the eviction to all appear atomic — a single `Mutex` is the
+-/// simplest correct shape. Under normal (low-drop) traffic the
+-/// mutex is uncontended; under a drop-storm it becomes a hot spot,
+-/// but the map is written on the DROP path (not the success
+-/// path), so contention is bounded by drop rate rather than put
+-/// rate. See docs/milestone-23-lru.md §Concurrency for the full
+-/// tradeoff analysis and the sharding fallback path.
++/// Per-shard `Mutex<BoundedDropsBySubscriberShard>`. `bump` locks
++/// exactly one shard; `snapshot` and `reset` walk all shards
++/// sequentially (rare read paths — snapshot is called from
++/// `putStats()`, not the drop path). Under drop-storms the
++/// aggregate contention is 16× lower than the pre-M24 single-
++/// mutex shape. See docs/milestone-24-shard-lru.md for the
++/// justification of 16 shards vs. 8/32 and the shard-cap rounding.
+ ///
+ /// # Evicted counter
+ ///
+ /// `evicted` is a lifetime-since-last-reset counter — bumped once
+-/// per victim eviction, snapshot via `evicted_count()`. Sits
+-/// outside the `Mutex` (plain `AtomicU64`) so `evicted_count()` is
+-/// lock-free and non-contending with `bump()`. Zeroed by `reset()`
+-/// alongside the entries.
++/// per victim eviction from ANY shard, snapshot via
++/// `evicted_count()`. Sits outside every shard mutex (plain
++/// `AtomicU64`) so `evicted_count()` is lock-free and
++/// non-contending with `bump()`. Zeroed by `reset()` alongside all
++/// shards.
+ pub struct BoundedDropsBySubscriber {
+-    inner: Mutex<BoundedDropsBySubscriberInner>,
++    /// 16 shards keyed on `ZID.to_le_bytes()[0] & 0x0F` (see
++    /// `shard_idx`). Reduces mutex contention under drop-storms
++    /// by ~16× under uniform ZID distribution.
++    shards: [Mutex<BoundedDropsBySubscriberShard>; SHARDS],
+     /// Lifetime-since-last-reset eviction counter. Bumped once per
+-    /// victim eviction. Read from outside the mutex so a snapshot
+-    /// call never contends with a live drop-bump.
++    /// victim eviction from ANY shard. Read from outside the shard
++    /// mutexes so `evicted_count()` is lock-free and non-contending
++    /// with `bump()`.
+     evicted: AtomicU64,
++    /// Per-shard entry cap: `cap.div_ceil(SHARDS)` where `cap` is
++    /// the configured total cap. Each shard evicts its own LRU
++    /// entry when it hits `cap_per_shard` — see the shard-cap
++    /// rounding note in the type-level doc.
++    cap_per_shard: usize,
+ }
+ 
+-struct BoundedDropsBySubscriberInner {
++/// Number of shards. 16 is a compromise between contention
++/// reduction (more shards → less lock overlap) and cap-per-shard
++/// granularity (more shards → coarser LRU per shard). See
++/// docs/milestone-24-shard-lru.md for the 8/16/32 comparison.
++pub const SHARDS: usize = 16;
++
++/// Default total cap across all shards. Matches the pre-M24
++/// `CAP` constant so wrappers and consumers see identical
++/// behavior at the default. Configurable per-face via
++/// `BoundedDropsBySubscriber::with_cap` (plumbed through
++/// `FaceStateBuilder::drops_by_subscriber_cap`).
++pub const DEFAULT_CAP: usize = 256;
++
++struct BoundedDropsBySubscriberShard {
+     /// Per-ZID drop entry: count + last-touched tick. Bounded to
+-    /// `BoundedDropsBySubscriber::CAP` entries; a fresh ZID that
+-    /// would overflow the cap evicts the min-tick victim.
++    /// the outer container's `cap_per_shard` entries per shard; a
++    /// fresh ZID that would overflow the shard cap evicts the
++    /// shard-local min-tick victim.
+     entries: HashMap<ZenohIdProto, BoundedDropEntry>,
+-    /// Monotonic tick counter. Bumped on every `bump`; the new
+-    /// value becomes the touched entry's `last_tick` stamp so a
+-    /// subsequent eviction scan can find the LRU victim by
++    /// Per-shard monotonic tick counter. Bumped on every `bump`
++    /// that hits this shard; the new value becomes the touched
++    /// entry's `last_tick` stamp so a subsequent eviction scan
++    /// can find the shard-local LRU victim by
+     /// `min_by_key(last_tick)`.
+     ///
++    /// Ticks are shard-scoped: shard 5's tick=42 and shard 7's
++    /// tick=42 are independent — the LRU ordering is per-shard,
++    /// which is fine because eviction is also per-shard.
++    ///
+     /// Wraps at u64::MAX (won't happen in any realistic run — at
+-    /// 1M bumps/sec that's still ~584 000 years). If it did wrap
+-    /// the LRU order would briefly invert; the counter would then
+-    /// re-cross the entries' tick values and the scan would pick a
+-    /// "wrong" victim for a bounded window. Acceptable degradation
+-    /// of an observability primitive.
++    /// 1M bumps/sec into one shard that's still ~584 000 years).
++    /// If it did wrap the LRU order would briefly invert;
++    /// acceptable degradation of an observability primitive.
+     tick: u64,
+ }
+ 
+@@ -201,81 +250,121 @@ struct BoundedDropsBySubscriberInner {
+ struct BoundedDropEntry {
+     /// Drop count charged to this destination ZID since the last
+     /// `reset()`. Saturates at `u64::MAX` (unreachable in
+-    /// practice; see the `BoundedDropsBySubscriberInner::tick`
++    /// practice; see the `BoundedDropsBySubscriberShard::tick`
+     /// note).
+     count: u64,
+-    /// Value of `BoundedDropsBySubscriberInner::tick` at the last
+-    /// time this entry was bumped. Used to select the eviction
+-    /// victim: on overflow, the entry with the smallest
++    /// Value of the owning shard's `tick` at the last time this
++    /// entry was bumped. Used to select the shard-local eviction
++    /// victim: on overflow, the shard entry with the smallest
+     /// `last_tick` is dropped.
+     last_tick: u64,
+ }
+ 
+ impl BoundedDropsBySubscriber {
+-    /// Maximum number of tracked subscriber ZIDs. Chosen as a
+-    /// compromise between memory footprint (~40 bytes × CAP ≈ 10
+-    /// KiB per source face) and workload coverage (comfortably
+-    /// covers a small-to-medium fleet). Consumers whose
+-    /// `PutStats.dropsBySubscriberEvicted` rises non-trivially can
+-    /// plan the M24 followup — configurable cap or per-shard cap.
+-    pub const CAP: usize = 256;
+-
++    /// Backward-compat alias for the default total cap. Named
++    /// `CAP` in patch 0031; retained so external references
++    /// (docs, tests, comments) don't need updating for the M24
++    /// sharding retrofit.
++    #[allow(dead_code)]
++    pub const CAP: usize = DEFAULT_CAP;
++
++    /// Number of shards. Exposed for tests + observability.
++    #[allow(dead_code)]
++    pub const SHARDS: usize = SHARDS;
++
++    /// Construct with the default total cap (`DEFAULT_CAP`).
++    /// Equivalent to `Self::with_cap(DEFAULT_CAP)`.
+     pub fn new() -> Self {
+-        Self {
+-            inner: Mutex::new(BoundedDropsBySubscriberInner {
++        Self::with_cap(DEFAULT_CAP)
++    }
++
++    /// Construct with a caller-supplied total cap. The per-shard
++    /// cap is `cap.div_ceil(SHARDS)` rounded up so the total
++    /// footprint is `SHARDS × cap_per_shard >= cap`. A `cap` of
++    /// 0 is clamped to 1 per shard (a genuinely zero-cap container
++    /// would be an observability anti-pattern — surface every drop
++    /// as an eviction — so we defensively bump to 1).
++    pub fn with_cap(cap: usize) -> Self {
++        let cap_per_shard = cap.div_ceil(SHARDS).max(1);
++        // `std::array::from_fn` sidesteps needing `Default` on
++        // `Mutex<T>` and the const-eval gymnastics required for a
++        // `const` array-of-mutex initializer.
++        let shards = std::array::from_fn(|_| {
++            Mutex::new(BoundedDropsBySubscriberShard {
+                 entries: HashMap::new(),
+                 tick: 0,
+-            }),
++            })
++        });
++        Self {
++            shards,
+             evicted: AtomicU64::new(0),
++            cap_per_shard,
+         }
+     }
+ 
+-    /// Bump the drop counter for `dst_zid` by one. On first sight
+-    /// of a fresh ZID, allocates a new entry; if the map is at
+-    /// `CAP` a victim is evicted (least-recently-incremented) and
+-    /// the eviction counter is bumped.
++    /// Pick the shard for a given ZID. Uses the low nibble of the
++    /// first byte of the ZID's little-endian representation. Cheap
++    /// (single-byte load + mask); uniform across shards for
++    /// uniformly-distributed random ZIDs (the common case — zenoh
++    /// ZIDs are hashed / random 1..16-byte identifiers).
++    #[inline]
++    fn shard_idx(dst_zid: &ZenohIdProto) -> usize {
++        (dst_zid.to_le_bytes()[0] as usize) & (SHARDS - 1)
++    }
++
++    /// Bump the drop counter for `dst_zid` by one. Routes to a
++    /// single shard by ZID first byte; on first sight of a fresh
++    /// ZID, allocates a new entry; if the shard is at
++    /// `cap_per_shard` a victim is evicted (least-recently-
++    /// incremented WITHIN THAT SHARD) and the outer eviction
++    /// counter is bumped.
+     ///
+-    /// Concurrency: the entire operation is inside one mutex
+-    /// acquisition — see the type-level doc-comment for the
+-    /// tradeoff rationale.
++    /// Concurrency: locks exactly one shard mutex — under uniform
++    /// ZID distribution this is ~16× less contentious than the
++    /// pre-M24 single-mutex shape.
+     pub fn bump(&self, dst_zid: &ZenohIdProto) {
+-        let mut inner = self.inner.lock().expect(
+-            "BoundedDropsBySubscriber mutex poisoned — a previous bump panicked",
++        let idx = Self::shard_idx(dst_zid);
++        let mut shard = self.shards[idx].lock().expect(
++            "BoundedDropsBySubscriber shard mutex poisoned — a previous bump panicked",
+         );
+-        // Advance the tick counter first so the touched entry
+-        // (or freshly-inserted entry) stamps the newest tick.
+-        inner.tick = inner.tick.wrapping_add(1);
+-        let tick = inner.tick;
++        // Advance this shard's tick counter first so the touched
++        // entry (or freshly-inserted entry) stamps the newest
++        // tick.
++        shard.tick = shard.tick.wrapping_add(1);
++        let tick = shard.tick;
+ 
+-        if let Some(entry) = inner.entries.get_mut(dst_zid) {
++        if let Some(entry) = shard.entries.get_mut(dst_zid) {
+             entry.count = entry.count.saturating_add(1);
+             entry.last_tick = tick;
+             return;
+         }
+ 
+-        // Fresh ZID — check cap before inserting.
+-        if inner.entries.len() >= Self::CAP {
+-            // Find the LRU victim (smallest last_tick). Scan is
+-            // O(CAP); acceptable at CAP=256, and only triggered
+-            // when the map is saturated AND a fresh drop arrives.
+-            let victim = inner
++        // Fresh ZID — check the SHARD cap before inserting.
++        if shard.entries.len() >= self.cap_per_shard {
++            // Find the shard-local LRU victim (smallest
++            // last_tick). Scan is O(cap_per_shard); at default
++            // cap 256 / 16 shards that's 16 comparisons per
++            // victim, and only triggered when the shard is
++            // saturated AND a fresh drop arrives.
++            let victim = shard
+                 .entries
+                 .iter()
+                 .min_by_key(|(_, e)| e.last_tick)
+                 .map(|(zid, _)| *zid);
+             if let Some(victim_zid) = victim {
+-                inner.entries.remove(&victim_zid);
++                shard.entries.remove(&victim_zid);
+                 let n = self.evicted.fetch_add(1, Ordering::Relaxed) + 1;
+                 tracing::trace!(
+                     target: "zenoh::drops_by_subscriber",
+                     evicted_zid = %victim_zid,
+                     evicted_total = n,
+-                    "M23-lru: evicted LRU subscriber from bounded drops-by-subscriber map",
++                    shard = idx,
++                    "M24-shard-lru: evicted LRU subscriber from bounded drops-by-subscriber shard",
+                 );
+             }
+         }
+ 
+-        inner.entries.insert(
++        shard.entries.insert(
+             *dst_zid,
+             BoundedDropEntry {
+                 count: 1,
+@@ -284,56 +373,86 @@ impl BoundedDropsBySubscriber {
+         );
+     }
+ 
+-    /// Snapshot every `(dst_zid, count)` pair. Materializes into a
+-    /// `Vec` under the mutex and releases before returning — the
+-    /// caller iterates freely without holding the lock over the
+-    /// wire-format conversion.
++    /// Snapshot every `(dst_zid, count)` pair across all shards.
++    /// Walks shards sequentially, taking each shard's mutex in
++    /// turn — snapshot is a rare read path (called from
++    /// `putStats()`, not the drop path) so the sequential shard
++    /// walk is not a hot loop. The concatenated Vec has no
++    /// guaranteed iteration order (HashMap iteration is
++    /// randomized, and shards are visited in index order —
++    /// callers must not rely on a stable order).
+     pub fn snapshot(&self) -> Vec<(ZenohIdProto, u64)> {
+-        let inner = self
+-            .inner
+-            .lock()
+-            .expect("BoundedDropsBySubscriber mutex poisoned");
+-        inner
+-            .entries
+-            .iter()
+-            .map(|(zid, e)| (*zid, e.count))
+-            .collect()
++        let mut out = Vec::new();
++        for shard in self.shards.iter() {
++            let s = shard
++                .lock()
++                .expect("BoundedDropsBySubscriber shard mutex poisoned");
++            out.extend(s.entries.iter().map(|(zid, e)| (*zid, e.count)));
++        }
++        out
+     }
+ 
+-    /// Number of victim evictions since the last `reset()`. Read
+-    /// lock-free (plain `AtomicU64::load(Relaxed)`) — sits outside
+-    /// the entries mutex so it never contends with `bump()`.
+-    /// Surfaced to the wasm wrapper as
+-    /// `PutStats.dropsBySubscriberEvicted`.
++    /// Number of victim evictions across all shards since the
++    /// last `reset()`. Read lock-free (plain
++    /// `AtomicU64::load(Relaxed)`) — sits outside every shard
++    /// mutex so it never contends with `bump()`. Surfaced to the
++    /// wasm wrapper as `PutStats.dropsBySubscriberEvicted`.
+     pub fn evicted_count(&self) -> u64 {
+         self.evicted.load(Ordering::Relaxed)
+     }
+ 
+-    /// Zero the entries map, the tick counter, AND the eviction
+-    /// counter. Called from `FaceState::reset_push_drop_counters`.
+-    /// The eviction counter is deliberately reset alongside the
+-    /// entries — semantics are "since last reset", matching the
+-    /// other drop counters in `reset_put_stats`. Consumers that
+-    /// want a lifetime-of-session eviction total can snapshot
+-    /// before the reset.
++    /// Zero every shard's entries + tick counter AND the
++    /// aggregate eviction counter. Called from
++    /// `FaceState::reset_push_drop_counters`. Walks shards
++    /// sequentially; each shard is locked briefly. Semantics are
++    /// "since last reset", matching the other drop counters in
++    /// `reset_put_stats`. Consumers that want a lifetime-of-
++    /// session eviction total can snapshot before the reset.
+     pub fn reset(&self) {
+-        let mut inner = self
+-            .inner
+-            .lock()
+-            .expect("BoundedDropsBySubscriber mutex poisoned");
+-        inner.entries.clear();
+-        inner.tick = 0;
++        for shard in self.shards.iter() {
++            let mut s = shard
++                .lock()
++                .expect("BoundedDropsBySubscriber shard mutex poisoned");
++            s.entries.clear();
++            s.tick = 0;
++        }
+         self.evicted.store(0, Ordering::Relaxed);
+     }
+ 
+-    /// Test-only: number of tracked ZID entries currently held.
+-    /// Used by the M23-lru unit test to verify the cap behavior
+-    /// without exposing the internal map.
++    /// Per-shard entry cap (`cap.div_ceil(SHARDS)`). Exposed for
++    /// tests + operator-facing diagnostics (e.g. a
++    /// higher-than-expected `dropsBySubscriberEvicted` at a low
++    /// aggregate cardinality is a symptom of ZID skew — one
++    /// shard filling to `cap_per_shard` while others have room).
++    #[allow(dead_code)]
++    pub fn cap_per_shard(&self) -> usize {
++        self.cap_per_shard
++    }
++
++    /// Test-only: number of tracked ZID entries currently held
++    /// across all shards. Used by the M23-lru / M24-shard-lru
++    /// unit tests to verify the cap behavior without exposing
++    /// internal maps.
+     #[cfg(test)]
+     fn len(&self) -> usize {
+-        self.inner
++        self.shards
++            .iter()
++            .map(|s| {
++                s.lock()
++                    .expect("BoundedDropsBySubscriber shard mutex poisoned")
++                    .entries
++                    .len()
++            })
++            .sum()
++    }
++
++    /// Test-only: number of entries in a specific shard. Used by
++    /// M24-shard-lru tests that verify per-shard distribution.
++    #[cfg(test)]
++    fn shard_len(&self, idx: usize) -> usize {
++        self.shards[idx]
+             .lock()
+-            .expect("BoundedDropsBySubscriber mutex poisoned")
++            .expect("BoundedDropsBySubscriber shard mutex poisoned")
+             .entries
+             .len()
+     }
+@@ -404,34 +523,35 @@ pub struct FaceState {
+     /// as `push_drops` above.
+     pub(crate) rebroadcast_drops: Arc<AtomicU64>,
+     /// Patch 0029 (M20-upstream — per-subscriber drop breakdown),
+-    /// bounded by patch 0031 (M23-lru — LRU eviction).
++    /// bounded by patch 0031 (M23-lru — LRU eviction), sharded
++    /// by patch 0033 (M24-shard-lru — per-shard LRU +
++    /// configurable cap).
+     ///
+     /// Per-destination push-drop counter, keyed by the DST face's
+     /// `ZenohIdProto`. Bumped at the same site as `push_drops` in
+     /// `route_data` — every downstream drop event bumps both the flat
+     /// `push_drops` aggregate and this per-subscriber map.
+     ///
+-    /// Bounded to `BoundedDropsBySubscriber::CAP` (256) entries via
+-    /// LRU eviction. When a fresh ZID would overflow the cap, the
+-    /// least-recently-incremented entry is dropped and the eviction
++    /// Bounded to `BoundedDropsBySubscriber::CAP` (256 default,
++    /// configurable via `FaceStateBuilder::drops_by_subscriber_cap`)
++    /// entries via LRU eviction across
++    /// `BoundedDropsBySubscriber::SHARDS` (16) shards keyed on the
++    /// DST ZID's first byte. When a fresh ZID would overflow its
++    /// shard's cap-per-shard bound, the shard-local least-recently-
++    /// incremented entry is dropped and the aggregate eviction
+     /// counter (`self.push_drops_by_subscriber.evicted_count()`) is
+     /// bumped. Wrapper consumers surface the counter via
+     /// `PutStats.dropsBySubscriberEvicted` so a rising value flags
+     /// that the cap is too low for the workload's subscriber
+     /// cardinality.
+     ///
+-    /// Concurrency: the container serializes increments through a
+-    /// single `Mutex` (patch 0031 tradeoff — the pre-M23 shape used
+-    /// a per-entry `Arc<AtomicU64>` under `RwLock` so warm-map
+-    /// increments were lock-free; the LRU book-keeping needs the
+-    /// tick-counter update and the entries HashMap to move atomically,
+-    /// so a single `Mutex` is the simplest correct shape). Under
+-    /// normal (low-drop) traffic the mutex is uncontended; under a
+-    /// drop-storm it becomes a hot spot — but the map is written on
+-    /// the DROP path, not the fast success path, so contention is
+-    /// bounded by drop rate rather than put rate. See
+-    /// docs/milestone-23-lru.md §Concurrency for the full tradeoff
+-    /// analysis and the sharding fallback path.
++    /// Concurrency: the container serializes each increment through
++    /// a per-shard `Mutex` (patch 0033 — reduces the M23-lru single-
++    /// mutex hot spot by ~16× under uniform ZID distribution while
++    /// keeping the LRU book-keeping simple per shard). See the
++    /// `BoundedDropsBySubscriber` type-level doc and
++    /// docs/milestone-24-shard-lru.md for the shard-count and shard-
++    /// cap rounding rationale.
+     ///
+     /// Surfaced to the wasm session's `putStats().dropsBySubscriber`
+     /// map via `Primitives::drops_by_subscriber` on the owning `Face`.
+@@ -551,6 +671,29 @@ impl FaceStateBuilder {
+         self
+     }
+ 
++    /// Patch 0033 (M24-shard-lru — configurable cap): override
++    /// the default `DEFAULT_CAP` (256) total cap on this face's
++    /// per-subscriber drop map. Callers wanting a wider cap for
++    /// high-cardinality workloads pass `Some(1024)` (or larger);
++    /// `None` keeps the default. The per-shard cap is
++    /// `cap.div_ceil(SHARDS)` — see the
++    /// `BoundedDropsBySubscriber` type-level doc for the
++    /// rounding rationale.
++    ///
++    /// Not currently plumbed from a top-level config knob (the
++    /// M24 MVP surfaces the API on the builder; the plumbing
++    /// through `zenoh::Config` or the wasm session-open path is
++    /// an M25 followup). Existing call sites in
++    /// `net::routing::gateway` skip this method and get the
++    /// default cap, preserving backward-compat.
++    #[allow(dead_code)]
++    pub(crate) fn drops_by_subscriber_cap(mut self, cap: Option<usize>) -> Self {
++        if let Some(cap) = cap {
++            self.0.push_drops_by_subscriber = Arc::new(BoundedDropsBySubscriber::with_cap(cap));
++        }
++        self
++    }
++
+     pub(crate) fn build(self) -> FaceState {
+         self.0
+     }
+@@ -1135,16 +1278,24 @@ impl Primitives for Face {
+     }
+ 
+     /// Patch 0029 (M20-upstream — per-subscriber drop breakdown),
+-    /// bounded by patch 0031 (M23-lru): snapshot the per-destination
+-    /// push-drop counter map. Delegates to the bounded LRU
+-    /// container's `snapshot()` — briefly takes the internal mutex,
+-    /// materializes into a `Vec`, releases. Cap is 256 entries;
+-    /// entries evicted by the LRU policy do NOT appear in the
+-    /// snapshot (consumers see the eviction count via
+-    /// `drops_by_subscriber_evicted` below to know when the cap was
+-    /// hit). See the field doc on `FaceState.push_drops_by_subscriber`
+-    /// and `BoundedDropsBySubscriber` for the ownership /
+-    /// concurrency model.
++    /// bounded by patch 0031 (M23-lru), sharded by patch 0033
++    /// (M24-shard-lru): snapshot the per-destination push-drop
++    /// counter map. Delegates to the bounded LRU container's
++    /// `snapshot()` — walks all shards sequentially, briefly locking
++    /// each shard mutex, materializes into a `Vec`, releases. Cap
++    /// is `BoundedDropsBySubscriber::CAP` (256 default,
++    /// configurable per-face); entries evicted by the LRU policy
++    /// do NOT appear in the snapshot (consumers see the eviction
++    /// count via `drops_by_subscriber_evicted` below to know when
++    /// the cap was hit). See the field doc on
++    /// `FaceState.push_drops_by_subscriber` and
++    /// `BoundedDropsBySubscriber` for the ownership / concurrency
++    /// model.
++    ///
++    /// Iteration order is not stable across calls — the M24 shard
++    /// walk visits shards in index order but each shard's
++    /// HashMap-iteration order is randomized, and cross-call
++    /// stability was not an invariant in the pre-M24 shape either.
+     fn drops_by_subscriber(&self) -> Vec<(ZenohIdProto, u64)> {
+         self.state.push_drops_by_subscriber.snapshot()
+     }
+@@ -1335,13 +1486,15 @@ impl Primitives for Face {
+     }
+ }
+ 
+-// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map): unit
+-// tests for the BoundedDropsBySubscriber container. The e2e
+-// cap-exhaustion probe in
++// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map),
++// extended by patch 0033 (M24-shard-lru — per-shard LRU +
++// configurable cap): unit tests for the BoundedDropsBySubscriber
++// container. The e2e cap-exhaustion probe in
+ // `crates/zenoh-wasm-npm-package/examples/lru-cap-probe.mjs` needs a
+ // natural drop-storm to fire, which is unreliable on a healthy
+-// loopback setup — these Rust-side tests are the primary verification
+-// path for the LRU semantics.
++// loopback setup — these Rust-side tests are the primary
++// verification path for both the LRU semantics AND the M24 shard-
++// distribution / shard-cap-rounding semantics.
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1351,6 +1504,11 @@ mod tests {
+         // buffer is filled with `byte` so every test ZID is unique
+         // by value; the specific bit pattern is irrelevant to the
+         // LRU test — only equality + Hash matter.
++        //
++        // M24-shard-lru note: the shard for a ZID is
++        // `bytes[0] & 0xF` = `byte & 0xF` for this helper. So
++        // `zid(0..16)` distributes one entry per shard;
++        // `zid(0..256)` distributes 16 entries per shard.
+         let mut buf = [0u8; 16];
+         buf[0] = byte;
+         // Salt a second byte so a byte==0 test ZID doesn't collide
+@@ -1376,6 +1534,9 @@ mod tests {
+     #[test]
+     fn bounded_at_cap_reuse_no_evictions() {
+         let m = BoundedDropsBySubscriber::new();
++        // With M24 sharding: bytes 0..256 distribute 16 per shard
++        // (byte & 0xF cycles every 16), matching cap_per_shard=16.
++        // Every shard fills exactly to its cap; no evictions.
+         for i in 0..BoundedDropsBySubscriber::CAP as u16 {
+             m.bump(&zid(i as u8));
+             // Bump each entry twice to test the update path.
+@@ -1388,41 +1549,49 @@ mod tests {
+     #[test]
+     fn bounded_overflow_evicts_lru() {
+         let m = BoundedDropsBySubscriber::new();
+-        // Fill to CAP with tick order 1..=CAP.
++        // Fill to CAP. With M24 sharding, bytes 0..256 distribute
++        // 16 per shard, filling every shard to its cap.
+         for i in 0..BoundedDropsBySubscriber::CAP as u16 {
+             m.bump(&zid((i & 0xFF) as u8));
+         }
+-        // Note: zid(i) for i in 0..256 gives distinct ZIDs because
+-        // buf[0]=byte varies AND buf[15]=byte^0xFF also varies.
+         assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
+         assert_eq!(m.evicted_count(), 0);
+ 
+-        // Touch entry 0 so it becomes the most-recently-used.
+-        // Every other entry is now older than entry 0.
++        // Touch entry 0 (shard 0) so it becomes the most-recently-
++        // used within shard 0. Shard 0's other entries (zid(16),
++        // zid(32), ..., zid(240)) are now older than zid(0).
+         m.bump(&zid(0));
+ 
+-        // Insert a fresh ZID (byte=CAP would collide; use a
+-        // distinct 16-byte pattern by using a 2-byte-varying
+-        // helper).
++        // Insert a fresh ZID whose shard is 0 (buf[0]=0 → shard
++        // 0). The distinct pattern uses buf[1]=0x42 to differ from
++        // any zid(byte).
+         let fresh_zid = {
+             let mut buf = [0u8; 16];
+             buf[1] = 0x42;
+             ZenohIdProto::try_from(&buf[..]).unwrap()
+         };
++        assert_eq!(BoundedDropsBySubscriber::shard_idx(&fresh_zid), 0);
+         m.bump(&fresh_zid);
+ 
+         assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
+         assert_eq!(m.evicted_count(), 1);
+ 
+         let snap: HashMap<ZenohIdProto, u64> = m.snapshot().into_iter().collect();
+-        // Entry 0 was touched last → must still be present.
+-        assert!(snap.contains_key(&zid(0)), "recently-touched entry must survive");
++        // Entry 0 was touched last within shard 0 → must survive.
++        assert!(
++            snap.contains_key(&zid(0)),
++            "recently-touched entry must survive",
++        );
+         // Fresh entry inserted → must be present.
+-        assert!(snap.contains_key(&fresh_zid), "freshly-inserted entry must be present");
+-        // Some other entry must be gone (the LRU victim). We don't
+-        // assert which specific one — the min_by_key over equal
+-        // ties is HashMap-iteration-order-dependent — but exactly
+-        // one must be missing given len()==CAP and one insert.
++        assert!(
++            snap.contains_key(&fresh_zid),
++            "freshly-inserted entry must be present",
++        );
++        // Exactly one shard-0 entry must be gone (the LRU victim
++        // within shard 0). We don't assert which specific one —
++        // the min_by_key over equal ties is HashMap-iteration-
++        // order-dependent — but exactly one must be missing given
++        // len()==CAP and one insert.
+         let missing = (0..BoundedDropsBySubscriber::CAP as u16)
+             .filter(|&i| !snap.contains_key(&zid((i & 0xFF) as u8)))
+             .count();
+@@ -1434,8 +1603,15 @@ mod tests {
+ 
+     #[test]
+     fn bounded_300_insertions_caps_and_counts_evictions() {
+-        // This mirrors the e2e probe's assertion — after 300
+-        // unique ZIDs the map is at CAP and evicted >= 300-CAP.
++        // Mirrors the e2e probe's assertion — after 300 unique
++        // ZIDs the map is at CAP and evicted >= 300-CAP.
++        //
++        // M24-shard-lru note: with buf[0] varying as i&0xFF, the
++        // shard for i is `i & 0xF` — 300 items distribute as
++        // shards 0..11 getting 19 items each (=> 3 evictions
++        // each), shards 12..15 getting 18 items each (=> 2
++        // evictions each). Total evictions = 12*3 + 4*2 = 44,
++        // matching 300-256. Total len = 16*16 = 256 = CAP.
+         let m = BoundedDropsBySubscriber::new();
+         for i in 0..300u16 {
+             // Use 2-byte varying to get 300 distinct ZIDs.
+@@ -1479,5 +1655,151 @@ mod tests {
+         assert_eq!(m.len(), 0);
+         assert_eq!(m.evicted_count(), 0);
+         assert!(m.snapshot().is_empty());
++        // M24-shard-lru: reset must clear every shard, not just
++        // the ones that saw activity. Walk each shard explicitly.
++        for i in 0..BoundedDropsBySubscriber::SHARDS {
++            assert_eq!(
++                m.shard_len(i),
++                0,
++                "shard {} not cleared by reset",
++                i,
++            );
++        }
++    }
++
++    // ------------------------------------------------------------
++    // Patch 0033 (M24-shard-lru): new tests exercising sharding
++    // and configurable-cap semantics.
++    // ------------------------------------------------------------
++
++    #[test]
++    fn m24_uniform_zids_balance_across_shards() {
++        // 16 ZIDs, one per shard-first-byte value 0..16 → every
++        // shard sees exactly one entry. No evictions.
++        let m = BoundedDropsBySubscriber::new();
++        for i in 0..16u8 {
++            m.bump(&zid(i));
++        }
++        assert_eq!(m.len(), 16);
++        assert_eq!(m.evicted_count(), 0);
++        for shard_idx in 0..BoundedDropsBySubscriber::SHARDS {
++            assert_eq!(
++                m.shard_len(shard_idx),
++                1,
++                "shard {} expected 1 entry, got {}",
++                shard_idx,
++                m.shard_len(shard_idx),
++            );
++        }
++    }
++
++    #[test]
++    fn m24_skewed_zids_cap_per_shard() {
++        // Insert 100 distinct ZIDs that ALL hash to the same
++        // shard (shard 0). All variance is in bytes 1..15 so
++        // shard_idx = 0 for every ZID. Shard 0's cap =
++        // ceil(256/16) = 16, so we should end at len == 16 and
++        // evicted == 100 - 16 = 84.
++        let m = BoundedDropsBySubscriber::new();
++        let cap_per_shard = m.cap_per_shard();
++        assert_eq!(cap_per_shard, 16, "default cap-per-shard = 256/16");
++        for i in 0..100u8 {
++            let mut buf = [0u8; 16];
++            // buf[0]=0 → shard 0 for every ZID
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            assert_eq!(BoundedDropsBySubscriber::shard_idx(&z), 0);
++            m.bump(&z);
++        }
++        assert_eq!(m.len(), cap_per_shard, "only shard 0 filled to its cap");
++        assert_eq!(m.shard_len(0), cap_per_shard);
++        for shard_idx in 1..BoundedDropsBySubscriber::SHARDS {
++            assert_eq!(m.shard_len(shard_idx), 0, "shard {} untouched", shard_idx);
++        }
++        assert_eq!(m.evicted_count(), 100 - cap_per_shard as u64);
++    }
++
++    #[test]
++    fn m24_configurable_cap_widens_capacity() {
++        // with_cap(1024) → cap_per_shard = 1024/16 = 64. Insert
++        // 500 ZIDs (2-byte varying → ~32 per shard) — no shard
++        // hits its 64-cap, so evicted == 0 and len == 500.
++        let m = BoundedDropsBySubscriber::with_cap(1024);
++        assert_eq!(m.cap_per_shard(), 64);
++        for i in 0..500u16 {
++            let mut buf = [0u8; 16];
++            buf[0] = (i & 0xFF) as u8;
++            buf[1] = ((i >> 8) & 0xFF) as u8;
++            buf[15] = 0xAA ^ (i as u8);
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.len(), 500);
++        assert_eq!(m.evicted_count(), 0);
++    }
++
++    #[test]
++    fn m24_configurable_cap_shrinks_capacity() {
++        // with_cap(32) → cap_per_shard = ceil(32/16) = 2.
++        // Insert 8 distinct ZIDs into shard 0 (buf[0]=0, buf[1]
++        // varies) — first 2 fit, next 6 each evict. Evicted = 6.
++        let m = BoundedDropsBySubscriber::with_cap(32);
++        assert_eq!(m.cap_per_shard(), 2);
++        for i in 0..8u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 2);
++        assert_eq!(m.evicted_count(), 6);
++    }
++
++    #[test]
++    fn m24_shard_idx_stable_low_nibble() {
++        // Sanity: shard_idx uses the low nibble of the first
++        // byte. Verify a handful of ZIDs go where we expect.
++        let cases: &[(u8, usize)] = &[
++            (0x00, 0),
++            (0x0F, 15),
++            (0x10, 0),
++            (0x1A, 10),
++            (0xFF, 15),
++        ];
++        for &(byte, expected_shard) in cases {
++            let mut buf = [0u8; 16];
++            buf[0] = byte;
++            buf[15] = 0xAA ^ byte;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            assert_eq!(
++                BoundedDropsBySubscriber::shard_idx(&z),
++                expected_shard,
++                "byte 0x{:02x} expected shard {}",
++                byte,
++                expected_shard,
++            );
++        }
++    }
++
++    #[test]
++    fn m24_with_cap_zero_clamps_to_one_per_shard() {
++        // with_cap(0) is a degenerate case; the constructor
++        // clamps to 1 per shard so the container is still
++        // usable (each shard evicts on every insert past 1).
++        let m = BoundedDropsBySubscriber::with_cap(0);
++        assert_eq!(m.cap_per_shard(), 1);
++        // Insert 3 ZIDs into shard 0 → first fits, next two
++        // each evict.
++        for i in 0..3u8 {
++            let mut buf = [0u8; 16];
++            buf[1] = i;
++            buf[15] = 0xAA ^ i;
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert_eq!(m.shard_len(0), 1);
++        assert_eq!(m.evicted_count(), 2);
+     }
+ }

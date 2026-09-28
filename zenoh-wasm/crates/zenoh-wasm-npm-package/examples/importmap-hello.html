@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Live end-to-end test for pkg/importmap.snippet.html — Shape B
+    (locally installed via npm install). Verifies that a plain
+    <script type="importmap"> with the entries the snippet documents
+    is sufficient for a bundler-less consumer to open a session, put,
+    and receive via local echo.
+
+    Run with the m18-bundlers-e2e.sh script (which points the
+    docroot at the package root so `/dist/` and
+    `/node_modules/@bytecodealliance/preview2-shim/` resolve).
+
+    NOTE the fs.allow / docroot invariant: the HTTP server MUST expose
+    the package root at `/`, and the wrapper's runtime siblings must
+    be reachable relative to `dist/index.js`. This mirrors the
+    layout every consumer sees after `npm install @tegmentum/zenoh-wasm`.
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>zenoh-wasm — importmap (bundler-less)</title>
+    <script type="importmap">
+        {
+            "imports": {
+                "@tegmentum/zenoh-wasm": "/dist/index.js",
+                "@bytecodealliance/preview2-shim/cli": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/cli.js",
+                "@bytecodealliance/preview2-shim/clocks": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/clocks.js",
+                "@bytecodealliance/preview2-shim/filesystem": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/filesystem.js",
+                "@bytecodealliance/preview2-shim/io": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/io.js",
+                "@bytecodealliance/preview2-shim/random": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/random.js"
+            }
+        }
+    </script>
+    <style>
+        body { font: 14px/1.4 system-ui, sans-serif; margin: 2rem; }
+        pre  { background: #f4f4f4; padding: 1rem; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <h1>zenoh-wasm — importmap (bundler-less)</h1>
+    <pre id="log">loading…</pre>
+    <script type="module">
+        import { Session, payloadAsString } from '@tegmentum/zenoh-wasm';
+
+        const params = new URLSearchParams(location.search);
+        const WS_URL = params.get('ws') || 'ws://127.0.0.1:7447/';
+        const KEY = 'demo/importmap/echo';
+        const SEL = 'demo/importmap/**';
+        const PAYLOAD = 'hello from importmap';
+
+        const logEl = document.getElementById('log');
+        const lines = [];
+        function log(msg) {
+            lines.push(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
+            logEl.textContent = lines.join('\n');
+        }
+        function setStatus(val) {
+            const s = document.createElement('span');
+            s.id = 'status';
+            s.textContent = val;
+            document.body.appendChild(s);
+        }
+
+        try {
+            log(`ws url: ${WS_URL}`);
+            log('Session.open …');
+            const sess = await Session.open({
+                mode: 'client',
+                connect: { endpoints: [`ext/${WS_URL}`] },
+            });
+            log('session opened');
+
+            const sub = await sess.subscribe(SEL);
+            log(`subscribed to ${SEL}`);
+            await sess.put(KEY, PAYLOAD);
+            log(`put "${PAYLOAD}" on ${KEY}`);
+
+            for await (const sample of sub) {
+                const echoed = payloadAsString(sample);
+                log(`received: key=${sample.keyExpr} payload="${echoed}"`);
+                if (echoed !== PAYLOAD) {
+                    throw new Error(`payload mismatch: expected "${PAYLOAD}", got "${echoed}"`);
+                }
+                break;
+            }
+
+            await sub.close();
+            await sess.close();
+            log('closed cleanly');
+            document.title = 'OK — importmap roundtrip';
+            setStatus('ok');
+        } catch (err) {
+            log(`FAIL: ${err && err.stack ? err.stack : err}`);
+            document.title = `FAIL: ${err}`;
+            setStatus('fail');
+        }
+    </script>
+</body>
+</html>

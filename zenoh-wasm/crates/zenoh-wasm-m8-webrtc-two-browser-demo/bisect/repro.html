@@ -1,0 +1,138 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>M8 WS+RTC suppression bisection</title>
+</head>
+<body>
+    <h1>M8 WS+RTC suppression bisection</h1>
+    <pre id="log">initialising...</pre>
+    <script>
+        // Sequence:
+        //   1. Open WebSocket ws://host:port/echo.
+        //   2. Send "hello", expect "reply-1".  [PRE-RTC]
+        //   3. Construct RTCPeerConnection (do nothing else with it).
+        //   4. Send "trigger" — server waits 250ms then sends "reply-2".
+        //      This is the exact ordering that M7 identified as the
+        //      Firefox failure mode: WS message arrives AFTER
+        //      RTCPeerConnection ctor, and Firefox's onmessage never
+        //      fires.
+        //   5. Send "third", expect "reply-3" as an extra check.
+        //   6. POST { afterCtor: true|false, receivedCount, log } to
+        //      /report and let the server exit.
+
+        const log = document.getElementById('log');
+        const messages = [];
+        function push(s) {
+            const stamp = new Date().toISOString().slice(11, 23);
+            const line = `[${stamp}] ${s}`;
+            messages.push(line);
+            log.textContent = messages.join('\n');
+            console.log(line);
+        }
+        window.__log = messages;
+
+        (async () => {
+            let ws;
+            let receivedPre = 0;
+            let receivedPost = 0;
+            let receivedThird = 0;
+            const REPORT = { started: false, afterCtor: false, thirdOk: false, receivedCount: 0 };
+            try {
+                const wsUrl = `ws://${location.host}/echo`;
+                push(`opening ${wsUrl}`);
+                ws = new WebSocket(wsUrl);
+                ws.binaryType = 'arraybuffer';
+                await new Promise((resolve, reject) => {
+                    ws.addEventListener('open', () => resolve(), { once: true });
+                    ws.addEventListener('error', () => reject(new Error('WS open error')), { once: true });
+                });
+                push('WS open');
+
+                ws.addEventListener('message', (evt) => {
+                    const data = typeof evt.data === 'string' ? evt.data : '<binary>';
+                    push(`WS msg: ${data}`);
+                    REPORT.receivedCount++;
+                    if (data === 'reply-1') receivedPre++;
+                    else if (data === 'reply-2') { receivedPost++; REPORT.afterCtor = true; }
+                    else if (data === 'reply-3') { receivedThird++; REPORT.thirdOk = true; }
+                });
+                ws.addEventListener('close', () => push(`WS close (state=${ws.readyState})`));
+                ws.addEventListener('error', () => push(`WS error`));
+
+                // (2) Baseline: message arrives BEFORE RTCPeerConnection ctor.
+                push('send "hello"');
+                ws.send('hello');
+                // Wait up to 2s for reply-1.
+                const waitPre = Date.now();
+                while (receivedPre === 0 && Date.now() - waitPre < 2000) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                push(`pre-RTC: receivedPre=${receivedPre}`);
+
+                // (3) Construct RTCPeerConnection. NEVER use it. Just
+                // let it exist. This is what M7 identified as the
+                // trigger for Firefox suppression.
+                push('constructing RTCPeerConnection');
+                let pc = null;
+                try {
+                    pc = new RTCPeerConnection({ iceServers: [] });
+                    push(`pc constructed (connectionState=${pc.connectionState})`);
+                    window.__pc = pc; // hold ref, don't GC
+                } catch (e) {
+                    push(`pc construct failed: ${e}`);
+                }
+
+                // Give the browser a chance to fully wire up whatever
+                // RTCPeerConnection init entails.
+                await new Promise((r) => setTimeout(r, 100));
+
+                // (4) POST-RTC: server-side reply that arrives after
+                // RTCPeerConnection exists.
+                push('send "trigger"');
+                ws.send('trigger');
+
+                // Wait up to 3s for reply-2. (Server delays 250ms, so
+                // 3s is generous.)
+                const waitPost = Date.now();
+                while (receivedPost === 0 && Date.now() - waitPost < 3000) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                push(`post-RTC: receivedPost=${receivedPost}`);
+
+                // (5) Extra sanity: another exchange.
+                push('send "third"');
+                ws.send('third');
+                const waitThird = Date.now();
+                while (receivedThird === 0 && Date.now() - waitThird < 2000) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                push(`third: receivedThird=${receivedThird}`);
+
+                REPORT.started = true;
+                REPORT.receivedPre = receivedPre;
+                REPORT.receivedPost = receivedPost;
+                REPORT.receivedThird = receivedThird;
+                REPORT.wsReadyState = ws.readyState;
+                REPORT.log = messages.join('\n');
+            } catch (e) {
+                REPORT.error = String(e && e.stack ? e.stack : e);
+                push(`ERROR: ${REPORT.error}`);
+                REPORT.log = messages.join('\n');
+            } finally {
+                try { if (ws) ws.close(); } catch (_) {}
+                try {
+                    await fetch('/report', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify(REPORT),
+                    });
+                } catch (e) {
+                    push(`POST /report failed: ${e}`);
+                }
+                document.title = REPORT.afterCtor ? 'RECV-OK' : 'RECV-SUPPRESSED';
+            }
+        })();
+    </script>
+</body>
+</html>

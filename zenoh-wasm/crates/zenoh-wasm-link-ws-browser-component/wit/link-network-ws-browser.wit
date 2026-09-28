@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Per-crate WIT for the ws-browser link component. Lives here rather
+// than in the workspace-root wit/ directory because cargo-component
+// parses every .wit file it finds under a target path — putting the
+// ws-browser world alongside the shared interfaces would force the
+// other components (memory, wasi-tcp, clock, random) to declare a
+// dependency on zenoh:host too, just so their WIT loaders don't
+// choke on the ws-browser world's `import zenoh:host/websocket`.
+// See ../Cargo.toml for the full explanation.
+//
+// The package name is intentionally distinct from zenoh:runtime
+// (which lives in ../../wit/*.wit) so cargo-component treats this
+// crate's target as a fresh package that *depends on* zenoh:runtime
+// rather than as a competing definition of it.
+package zenoh:link-ws-browser@0.1.0;
+
+/// Composite world for the browser-WebSocket link component. Same
+/// shape as `world link-network-component` in link-network.wit —
+/// exports the shared `interface link` (per-endpoint methods) and the
+/// address-dial factory `interface link-network` — but with an
+/// additional `import zenoh:host/websocket` because the browser
+/// WebSocket capability has no WASI analog and must be supplied by
+/// the JS host at jco transpile / instantiate time.
+///
+/// Why a separate world rather than adding the import to the shared
+/// `world link-network-component`:
+///
+///   * The wasi-tcp component (Phase 2a) targets
+///     `world link-network-component` and imports only wasi:sockets.
+///     Adding `import zenoh:host/websocket` there would force wasi-tcp
+///     to declare (and its wasmtime host to satisfy) an import it does
+///     not need.
+///   * The Phase 2b split retro claimed a future ws-browser component
+///     would target `world link-network-component` unchanged. That
+///     claim was optimistic: it assumed the Rust guest could reach
+///     `web_sys::WebSocket` directly (as the M4c
+///     `zenoh-wasm-link-ws-browser` crate does on
+///     wasm32-unknown-unknown). Under the Component Model the guest
+///     lives on wasm32-wasip2 and cannot touch `web_sys` — it can only
+///     see the world through WIT imports. So a distinct world with
+///     the bespoke host import is unavoidable.
+///
+/// The exported interfaces are unchanged (`link` + `link-network`),
+/// which is the load-bearing invariant: a downstream consumer of
+/// `zenoh:runtime/link-network` gets byte-identical shape from a
+/// wasi-tcp or a ws-browser component. Only the import surface —
+/// invisible to that consumer — differs.
+world link-network-ws-browser-component {
+    import zenoh:host/websocket@0.1.0;
+    // Fully-qualified because these interfaces live in a *dependency*
+    // package (zenoh:runtime@0.1.0), not the current file's package.
+    // When the world lived in the workspace-root `wit/` directory
+    // alongside the interfaces, `export link;` was enough — the
+    // interfaces were in the same package. After moving the world
+    // into this crate's local `wit/` (see Cargo.toml comment for the
+    // reason), the interface refs must name the package explicitly.
+    export zenoh:runtime/link@0.1.0;
+    export zenoh:runtime/link-network@0.1.0;
+}

@@ -1,0 +1,10 @@
+node_modules/
+tests/
+examples/
+scripts/
+src/
+tsconfig.json
+tsconfig.tsbuildinfo
+*.log
+*.tgz
+.gitignore

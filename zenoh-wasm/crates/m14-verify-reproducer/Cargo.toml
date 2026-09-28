@@ -1,0 +1,59 @@
+#
+# Milestone 14-verify — targeted reproducer for the wasip2
+# "no cross-thread unpark" hypothesis (M13 doc §H6).
+#
+# Standalone workspace root — see any of the crates/*-demo/Cargo.toml
+# headers for the rust-lang/cargo#14645 rationale. This crate does NOT
+# depend on upstream/zenoh at all, only bare `tokio` (matching the
+# session component's featureset: `rt`, `time`, `macros`), so the
+# workspace-inheritance bug does not apply here — the crate is
+# standalone purely so that the outer workspace doesn't pick up a
+# transient tokio dep. Add the crate to the outer workspace's
+# `workspace.exclude` list to keep discovery quiet.
+#
+# Build:
+#   cargo build --release --target wasm32-wasip2 \
+#     --manifest-path crates/m14-verify-reproducer/Cargo.toml \
+#     --bin variant1
+#
+# Run (wasm):
+#   wasmtime crates/m14-verify-reproducer/target/wasm32-wasip2/release/variant1.wasm
+#
+# Run (native control):
+#   cargo run --release --manifest-path crates/m14-verify-reproducer/Cargo.toml \
+#     --bin variant1
+
+[workspace]
+
+[package]
+name = "m14-verify-reproducer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "variant1"
+path = "src/bin/variant1.rs"
+
+[[bin]]
+name = "variant3"
+path = "src/bin/variant3.rs"
+
+[[bin]]
+name = "variant4"
+path = "src/bin/variant4.rs"
+
+[[bin]]
+name = "variant5"
+path = "src/bin/variant5.rs"
+
+[[bin]]
+name = "variant6"
+path = "src/bin/variant6.rs"
+
+[dependencies]
+# Match the session-component featureset exactly (see
+# crates/zenoh-wasm-session-component/Cargo.toml). `rt` is the
+# single-threaded current-thread runtime; `time` provides
+# `tokio::time::sleep`; `macros` gives us `tokio::main` and friends.
+tokio = { version = "=1.51.0", default-features = false, features = ["rt", "time", "macros", "sync"] }

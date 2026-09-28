@@ -1,0 +1,49 @@
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+index d4b7963c3..fc3322db5 100644
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -213,9 +213,11 @@ impl Runtime {
+     // socket-binding paths (`Runtime::bind_mcast_port`,
+     // `Runtime::bind_ucast_port`, `Runtime::connect_first`,
+     // `Runtime::responder`) are cfg-gated to native and unreachable
+-    // here. If the config requests scouting we surface a clean error;
+-    // otherwise the path is the same as native's else-branch (explicit
+-    // connect to configured peers).
++    // here. Mirrors native's else-branch semantics: when explicit peers
++    // are configured we use them and skip scouting (warning if scouting
++    // was enabled in config, because the caller may not realise the
++    // default `scouting.multicast.enabled = true` is inert on wasm).
++    // Only bail when there is nothing to try.
+     #[cfg(target_family = "wasm")]
+     async fn start_client(&self) -> ZResult<()> {
+         let (listeners, peers, scouting) = {
+@@ -237,15 +239,22 @@ impl Runtime {
+             )
+         };
+         self.bind_listeners(&listeners).await?;
+-        if scouting {
+-            bail!("Multicast scouting is not available on wasm targets");
+-        }
+-        if peers.is_empty() {
++        if !peers.is_empty() {
++            if scouting {
++                tracing::warn!(
++                    "Multicast scouting is not available on wasm targets; \
++                     falling back to explicit peers"
++                );
++            }
++            self.connect_peers(&peers, true).await
++        } else if scouting {
+             bail!(
+-                "No peer specified and multicast scouting is not available on wasm targets"
+-            );
++                "Multicast scouting is not available on wasm targets and no explicit \
++                 peer specified in `connect.endpoints`"
++            )
++        } else {
++            bail!("No peer specified and multicast scouting deactivated!")
+         }
+-        self.connect_peers(&peers, true).await
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]

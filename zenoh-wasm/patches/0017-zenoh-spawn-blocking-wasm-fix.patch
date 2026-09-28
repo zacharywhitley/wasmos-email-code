@@ -1,0 +1,81 @@
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+index b3c18386d..72d057a83 100644
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -497,10 +497,36 @@ impl TransportManager {
+         link: Link,
+     ) -> ZResult<()> {
+         if let Some(callback) = transport.get_callback() {
++            // Native: offload the (sync) callback onto tokio's blocking pool
++            // so a slow user callback cannot stall the async worker thread.
++            // Wasm: tokio's blocking pool is a `rt-multi-thread`-only feature
++            // that requires spawning OS worker threads — wasip2 has no
++            // pthreads, so `spawn_blocking` panics at runtime with
++            // "OS can't spawn worker thread: Not supported (os error 58)".
++            // This panic is the second wasm-hostility class the M4b end-to-
++            // end demo surfaces after the nested-`block_on` pattern patch
++            // 0016 eliminated. See
++            // `docs/milestone-4b-nested-block-on-audit.md` §4.2 for the
++            // live signal and `docs/milestone-4b-spawn-blocking-audit.md`
++            // for the full follow-up audit (patch 0017).
++            //
++            // Fix shape (a) inline: `TransportPeerEventHandler::new_link` is
++            // declared sync (`fn new_link(&self, src: Link)` at
++            // `io/zenoh-transport/src/lib.rs:120`) and the trait already
++            // requires `Send + Sync`, so calling it directly here has the
++            // same observable effect as `spawn_blocking(...).await?` — the
++            // caller waited for completion in either case. On a single-
++            // threaded wasm runtime there is no separate worker thread to
++            // offload onto anyway; the callback would eventually run on the
++            // one and only thread regardless.
++            #[cfg(not(target_family = "wasm"))]
+             tokio::task::spawn_blocking(move || {
+                 callback.new_link(link);
+             })
+             .await?;
++
++            #[cfg(target_family = "wasm")]
++            callback.new_link(link);
+         }
+ 
+         Ok(())
+diff --git a/io/zenoh-transport/src/unicast/universal/transport.rs b/io/zenoh-transport/src/unicast/universal/transport.rs
+index acbc1cca9..752beec2e 100644
+--- a/io/zenoh-transport/src/unicast/universal/transport.rs
++++ b/io/zenoh-transport/src/unicast/universal/transport.rs
+@@ -164,6 +164,16 @@ impl TransportUnicastUniversal {
+         let cb = zread!(self.callback).clone();
+         if let Some(callback) = cb {
+             let associated_link = associated_link.clone();
++            // Same reasoning as `notify_new_link_unicast` in
++            // `io/zenoh-transport/src/unicast/manager.rs`: on wasm tokio has
++            // no blocking pool (rt-multi-thread is unavailable in wasip2),
++            // so `spawn_blocking` panics with "OS can't spawn worker thread".
++            // `TransportPeerEventHandler::del_link` is sync (declared at
++            // `io/zenoh-transport/src/lib.rs:121`) and the trait requires
++            // `Send + Sync`, so inlining the call is semantically identical
++            // to `spawn_blocking(...).await?` on a single-threaded runtime.
++            // Native impl is unchanged.
++            #[cfg(not(target_family = "wasm"))]
+             tokio::task::spawn_blocking(move || {
+                 callback.del_link(link);
+                 if let Some(asl) = &associated_link {
+@@ -175,6 +185,18 @@ impl TransportUnicastUniversal {
+                 }
+             })
+             .await?;
++
++            #[cfg(target_family = "wasm")]
++            {
++                callback.del_link(link);
++                if let Some(asl) = &associated_link {
++                    callback.del_link(Link::new_unicast(
++                        &asl.link.link,
++                        asl.link.config.priorities.clone(),
++                        asl.link.config.reliability,
++                    ));
++                }
++            }
+         }
+ 
+         // Associated link must also be closed. run both close calls, return whichever failed first

@@ -1,0 +1,443 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Nightly throttled-loopback M35-stress probe (M37-throttled-runs).
+#
+# `scripts/m36-throttled-stress-e2e.sh` (M36-throttled-stress) wraps
+# the M35 remote-drop stress probe (`crates/zenoh-wasm-npm-package/
+# examples/m35-remote-drop-stress-probe.mjs`) with the same
+# platform-detected `tc netem` (Linux) / `pfctl + dnctl` (macOS)
+# kernel-throttle plumbing that M32-throttle-probe introduced. That
+# milestone landed WITHOUT actually running the throttled variant
+# because setting up `tc netem` (Linux) or `pfctl + dnctl` (macOS)
+# requires root, and the maintainer worktree environment did not
+# have non-interactive `sudo`.
+#
+# This workflow closes that gap — a nightly Linux runner with
+# passwordless `sudo`, `tc` (iproute2) preinstalled, and the M33 +
+# M34 (+ M36-initsyn-bit) patch stack, runs the wrapper with
+# `M36_SETUP_THROTTLE=1` and captures the per-iteration
+# `PutStats.remoteDropped` totals into a JSON artifact + the job
+# step summary.
+#
+# Chain being empirically tested:
+#
+#   M22-upstream-drops -> M33-dropnotice -> M34-dropnotice-wire
+#   -> M35-stress-probe -> M36-throttled-stress -> M37-throttled-runs
+#
+# Interpretation of the emitted per-iteration classification,
+# mirroring the M37 landing doc's result table:
+#
+#   * `path=canonical` (remoteDropped > 0) — CANONICAL PATH REACHED.
+#     Kernel-level backpressure over the 100 Kbit/s + 50 ms throttled
+#     loopback propagates back to zenohd's per-face TX queue, the
+#     M33 remote-drop path fires, the M34 flush cadence emits at
+#     least one `OAM(OAM_DROP_NOTICE)`, and the publisher's
+#     `PutStats.remoteDropped` bumps above zero. The M22 -> M34
+#     chain is empirically closed on wasm live traffic.
+#
+#   * `path=degraded-loopback` (remoteDropped == 0) — Even under the
+#     kernel throttle, the router's per-face TX queue drained faster
+#     than the publisher filled it. Would require probe re-tuning
+#     (raise M36_PUBLISH_RATE, drop M36_SUB_POLL_SLEEP_MS, lower
+#     throttle bandwidth). The M36 wrapper's gate defaults to
+#     `M36_CANONICAL_GATE=1` when the throttle is applied and fails
+#     the run (rc=1) if fewer than `M36_CANONICAL_MIN=1` of the
+#     three iterations reach canonical.
+#
+# Cadence — daily at 05:00 UTC:
+#   * Sits one hour after `throttle-probe.yml`'s 04:00 UTC fire, so
+#     the two throttled-probe workflows never compete for a runner
+#     slot. Both are Linux + tc netem shape, so a shared kernel-
+#     module or iproute2 regression would surface in both jobs the
+#     same night rather than being masked by scheduling.
+#   * Lands well before `nightly-status.yml`'s 10:00 UTC roll-up so
+#     the same-day M37 conclusion is visible when the M38-throttle-
+#     nightly roll-up section queries this workflow's last 7
+#     scheduled runs (downloads the `throttled-stress-result`
+#     artifact per run and folds each into the primary "N/M green"
+#     badge count).
+#   * Stays clear of `toolchain-check.yml`'s Monday 06:00 UTC weekly
+#     fire, matching the same "don't stack scheduled jobs on shared
+#     runners" rule the M29-ci-polish cadence calibration documented.
+#
+# Sudo strategy on `ubuntu-latest`:
+#   * GitHub-hosted `ubuntu-latest` runners ship passwordless `sudo`
+#     for the `runner` user by default. Preflight step below asserts
+#     `sudo -n true` succeeds; if a future runner-image change breaks
+#     that, the preflight fails loudly rather than the wrapper
+#     running unprivileged and reporting a misleading
+#     `envThrottled=0`.
+#   * `tc` (iproute2) is preinstalled on `ubuntu-latest`; the M36
+#     script's preflight also checks for it. `sch_netem` is a
+#     built-in kernel module on Ubuntu images.
+#   * The wrapper is invoked as
+#     `sudo env PATH=$PATH HOME=$HOME M36_SETUP_THROTTLE=1 ... bash
+#     scripts/m36-throttled-stress-e2e.sh`. Explicit `PATH`/`HOME`
+#     preservation is required because the M36 script's preflight
+#     runs `command -v cargo node npm` — root's default PATH would
+#     miss `~/.cargo/bin` and the setup-node toolcache — and its
+#     `npm install` step writes to `$HOME/.npm`, which we want
+#     pointed at the runner's cache (populated by the pre-sudo
+#     `npm ci` step above), not root's home.
+#
+# Timeout — 45 minutes:
+#   * Warm rust-cache zenohd build: ~5 min.
+#   * npm install + tsc build of the wrapper package: ~1 min.
+#   * Wrapper's three throttled iterations: each iteration runs a
+#     12-second publish + ~2s settle + ~2s inter-iteration cooldown
+#     under a 100 Kbit/s throttle = ~50s wall × 3 = ~2.5 min.
+#   * Cold cache zenohd build worst case: ~25-30 min.
+#   * 45 min headroom covers a cold-cache run plus jitter without
+#     letting a legitimately stuck probe run indefinitely.
+
+name: throttled-stress
+
+on:
+    # Daily at 05:00 UTC — one hour after `throttle-probe.yml`'s
+    # 04:00 UTC fire and five hours before `nightly-status.yml`'s
+    # 10:00 UTC roll-up. See header for the full cadence rationale.
+    schedule:
+        - cron: "0 5 * * *"
+    # Manual dispatch for maintainer testing (e.g. after a patch bump
+    # that touches the M33 -> M36 chain) without waiting for the
+    # nightly fire.
+    workflow_dispatch:
+
+concurrency:
+    # Serialise scheduled + manual dispatches; a manual dispatch
+    # landing on top of the scheduled fire waits rather than losing
+    # its result to a race. Do NOT cancel-in-progress — an in-flight
+    # throttled run is expensive to redo (~5-10 min warm, up to 30
+    # cold).
+    group: throttled-stress-${{ github.workflow }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    throttled-stress:
+        name: M36 throttled remote-drop stress probe (Linux sudo + tc netem)
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        env:
+            RUST_LOG: info,zenoh_transport=warn
+            # Pin the M36 script's log dir to a predictable path so the
+            # post-run extract step can find `probe-iter-*.log`
+            # deterministically. World-writable via `chmod 777` below
+            # so the pre-sudo `tee` can write `e2e.log` next to the
+            # root-created per-iteration probe logs without needing a
+            # second `sudo`.
+            LOG_DIR: /tmp/m37-throttled-stress-logs
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # M41-throttle-canary-fix: 4-way state check per patch.
+              # The pre-M41 shape (`git -C upstream/zenoh apply --check
+              # "$p" 2>/dev/null`) suppressed stderr, so a real
+              # unclean-apply looked identical to the "already applied"
+              # happy path and the loop silently skipped both. Under
+              # the pre-M41 shape the M40 nightly badge live-validation
+              # (2026-08-02T16:51Z) surfaced this as
+              # `patch 0050 (M33-dropnotice) not applied (drop_notice
+              # module canary missing)` from the M36 wrapper's own
+              # canary, exit 3, seven minutes into the run.
+              #
+              # The M41 shape distinguishes three states per patch:
+              #   1. `git apply --check` clean → apply the patch.
+              #   2. `git apply --reverse --check` clean → the patch
+              #      is already applied against the current tree;
+              #      skip.
+              #   3. neither clean → the patch does NOT apply against
+              #      the current tree; fail loudly with a rc=1 exit
+              #      so the run stops here rather than seven minutes
+              #      later in the M36 canary.
+              #
+              # `--directory=upstream/zenoh/` (vs the pre-M41
+              # `git -C upstream/zenoh`) keeps the patch path CWD-
+              # relative — `-C` changes git's CWD, which makes
+              # `patches/00xx.patch` resolve inside the submodule
+              # rather than at the repo root.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  # Cache key includes the patch set so a patch change
+                  # busts the zenohd cache (otherwise a stale build
+                  # could hide a patch regression) — mirrors ci.yml
+                  # and throttle-probe.yml.
+                  key: throttled-stress-zenohd-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Build zenohd (release)
+              # Build as the runner user with the cargo cache above.
+              # The M36 script honours `M36_ZENOHD_BIN` and skips its
+              # own `cargo build` when the binary already exists (see
+              # script step 4).
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Install npm-package deps (runner user)
+              working-directory: crates/zenoh-wasm-npm-package
+              # Populate node_modules AND the runner's ~/.npm cache
+              # before the sudo probe run so the script's own
+              # `npm install` inside the sudo shell can be served
+              # entirely from the cache (via preserved HOME).
+              run: npm ci --no-audit --no-fund
+
+            - name: Build npm package (tsc)
+              working-directory: crates/zenoh-wasm-npm-package
+              # The M36 script re-runs `npm install` + `npm run build`
+              # inside its own step 3; doing it here too keeps a tsc
+              # regression surfaced as its own workflow step rather
+              # than buried inside the wrapper log tail.
+              run: npm run build
+
+            - name: Preflight — passwordless sudo + tc availability
+              # Assert the two runner-image assumptions this job
+              # depends on. If a future ubuntu-latest image change
+              # breaks either, we want a red preflight step, not a
+              # wrapper that runs unprivileged and reports a
+              # misleading `envThrottled=0`.
+              #
+              # `sudo -n true`   — passwordless sudo works.
+              # `sudo -n which tc` — root's PATH resolves `tc` (from
+              #                      iproute2). ubuntu-latest ships tc
+              #                      at /usr/sbin/tc; secure_path in
+              #                      /etc/sudoers includes /usr/sbin.
+              run: |
+                  sudo -n true
+                  echo "sudo: passwordless sudo works"
+                  sudo -n which tc
+                  echo "tc: $(sudo -n which tc)"
+
+            - name: Prep log dir (world-writable so pre-sudo tee can write)
+              # LOG_DIR is passed through sudo below and used by both
+              # the root-run M36 script (writes probe-iter-*.log,
+              # zenohd.log) and the pre-sudo `tee` capturing the
+              # script's own stdout (writes e2e.log). Creating it 777
+              # up front lets the runner-user tee coexist with root-
+              # created files. The post-run reclaim step chowns
+              # everything back to the runner before artifact upload.
+              run: |
+                  mkdir -p "$LOG_DIR"
+                  chmod 777 "$LOG_DIR"
+
+            - name: Run throttled stress (sudo + M36_SETUP_THROTTLE=1)
+              # `set -o pipefail` so a wrapper failure propagates
+              # through `tee`. Under sudo we pass the essentials
+              # explicitly via `env` — see workflow header for the
+              # full PATH/HOME preservation rationale.
+              #
+              # `tee` captures the whole script's stdout+stderr to
+              # e2e.log so a probe failure has a searchable transcript
+              # in the artifact even when the run step's own log tail
+              # scrolls off.
+              run: |
+                  set -o pipefail
+                  ZENOHD_BIN="$(pwd)/upstream/zenoh/target/release/zenohd"
+                  test -x "$ZENOHD_BIN"
+                  sudo env \
+                      "PATH=$PATH" \
+                      "HOME=$HOME" \
+                      M36_SETUP_THROTTLE=1 \
+                      M36_ZENOHD_BIN="$ZENOHD_BIN" \
+                      LOG_DIR="$LOG_DIR" \
+                      RUST_LOG="$RUST_LOG" \
+                      bash scripts/m36-throttled-stress-e2e.sh \
+                      2>&1 | tee "$LOG_DIR/e2e.log"
+
+            - name: Reclaim log dir ownership from root
+              # sudo left probe-iter-*.log / zenohd.log owned by root;
+              # chown back to the runner so the extract step can read
+              # them without a second sudo and so the artifact-upload
+              # step doesn't hit permission errors on the tar.
+              if: always()
+              run: |
+                  sudo chown -R "$USER:$USER" "$LOG_DIR" || true
+
+            - name: Extract per-iteration results into JSON
+              # Parse each iteration's success line
+              #   `m35-remote-drop-stress-probe OK: puts=N
+              #    remoteDropped=Xn remoteNotices=Yn subReceived=Z
+              #    warmupReceived=3/3 path=<canonical|degraded-loopback>`
+              # from the per-iteration probe log, and emit a JSON
+              # artifact carrying the arrays + canonical count for
+              # downstream consumers (see M37 landing doc's "Result
+              # JSON schema" section).
+              #
+              # Missing per-iteration file / OK line yields empty
+              # arrays and canonicalCount=0. The wrapper's own gate
+              # already made the run red in that case.
+              if: always()
+              run: |
+                  set +e
+                  RESULT_JSON="$LOG_DIR/throttled-stress-result.json"
+                  CANONICAL_COUNT=0
+                  ITERATIONS=0
+                  ENV_THROTTLED=""
+                  THROTTLE_DESC=""
+                  DROPPED_ARR="[]"
+                  NOTICES_ARR="[]"
+                  # M36 script defaults: 3 iterations, log files
+                  # named probe-iter-1.log ... probe-iter-3.log.
+                  DROPPED_LIST=""
+                  NOTICES_LIST=""
+                  for i in 1 2 3; do
+                      PROBE_LOG="$LOG_DIR/probe-iter-${i}.log"
+                      if [[ ! -f "$PROBE_LOG" ]]; then
+                          continue
+                      fi
+                      ITERATIONS=$((ITERATIONS + 1))
+                      OK_LINE="$(grep -m1 'm35-remote-drop-stress-probe OK:' "$PROBE_LOG" || true)"
+                      if [[ -z "$OK_LINE" ]]; then
+                          DROPPED_LIST="${DROPPED_LIST}${DROPPED_LIST:+,}0"
+                          NOTICES_LIST="${NOTICES_LIST}${NOTICES_LIST:+,}0"
+                          continue
+                      fi
+                      DROPPED="$(echo "$OK_LINE" | sed -n 's/.*remoteDropped=\([0-9]*\)n.*/\1/p')"
+                      NOTICES="$(echo "$OK_LINE" | sed -n 's/.*remoteNotices=\([0-9]*\)n.*/\1/p')"
+                      PATH_CLASS="$(echo "$OK_LINE" | sed -n 's/.*path=\([a-z-]*\).*/\1/p')"
+                      DROPPED_LIST="${DROPPED_LIST}${DROPPED_LIST:+,}${DROPPED:-0}"
+                      NOTICES_LIST="${NOTICES_LIST}${NOTICES_LIST:+,}${NOTICES:-0}"
+                      if [[ "$PATH_CLASS" == "canonical" ]]; then
+                          CANONICAL_COUNT=$((CANONICAL_COUNT + 1))
+                      fi
+                  done
+                  DROPPED_ARR="[${DROPPED_LIST}]"
+                  NOTICES_ARR="[${NOTICES_LIST}]"
+                  # Aggregate summary (step 7 in the wrapper) also
+                  # includes envThrottled and throttle description.
+                  E2E_LOG="$LOG_DIR/e2e.log"
+                  if [[ -f "$E2E_LOG" ]]; then
+                      SUMMARY_LINE="$(grep -m1 'environment:.*envThrottled=' "$E2E_LOG" || true)"
+                      ENV_THROTTLED="$(echo "$SUMMARY_LINE" | sed -n 's/.*envThrottled=\([0-9]*\).*/\1/p')"
+                      THROTTLE_DESC="$(echo "$SUMMARY_LINE" | sed -n 's/.*throttle="\([^"]*\)".*/\1/p')"
+                  fi
+                  RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+                  NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                  # `jq -Rs .` JSON-encodes the raw throttle desc as
+                  # a string literal, preserving embedded quotes /
+                  # spaces without hand-rolled escaping. Empty desc
+                  # stays as "".
+                  THROTTLE_DESC_JSON="$(printf '%s' "${THROTTLE_DESC}" | jq -Rs .)"
+                  cat > "$RESULT_JSON" <<EOF
+                  {
+                    "schemaVersion": 1,
+                    "canonicalCount": ${CANONICAL_COUNT},
+                    "iterations": ${ITERATIONS},
+                    "canonicalGate": "1",
+                    "canonicalMin": "1",
+                    "envThrottled": "${ENV_THROTTLED}",
+                    "remoteDroppedPerIter": ${DROPPED_ARR},
+                    "remoteNoticesPerIter": ${NOTICES_ARR},
+                    "throttleDesc": ${THROTTLE_DESC_JSON},
+                    "runUrl": "${RUN_URL}",
+                    "runId": "${GITHUB_RUN_ID}",
+                    "workflow": "throttled-stress.yml",
+                    "lastRun": "${NOW_ISO}"
+                  }
+                  EOF
+                  echo "=== throttled-stress result ==="
+                  cat "$RESULT_JSON"
+
+            - name: Write step summary
+              # Render the classification + per-iteration numbers to
+              # the run's step summary (visible in the Actions UI's
+              # run detail page). This is the primary human-readable
+              # output — maintainers who click through from the M38-
+              # throttle-nightly nightly-status tracking issue land
+              # here first.
+              if: always()
+              run: |
+                  RESULT_JSON="$LOG_DIR/throttled-stress-result.json"
+                  if [[ ! -f "$RESULT_JSON" ]]; then
+                      echo "No result JSON — wrapper never produced output" >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                  fi
+                  CANONICAL="$(jq -r .canonicalCount "$RESULT_JSON")"
+                  ITERATIONS="$(jq -r .iterations "$RESULT_JSON")"
+                  DROPPED="$(jq -r '.remoteDroppedPerIter | @csv' "$RESULT_JSON")"
+                  NOTICES="$(jq -r '.remoteNoticesPerIter | @csv' "$RESULT_JSON")"
+                  ENV="$(jq -r .envThrottled "$RESULT_JSON")"
+                  THROTTLE="$(jq -r .throttleDesc "$RESULT_JSON")"
+                  {
+                      echo "## M37 throttled-stress (Linux sudo + tc netem)"
+                      echo ""
+                      echo "- **canonicalCount:** \`${CANONICAL}\` / \`${ITERATIONS}\`"
+                      echo "- **remoteDropped per iter:** \`[${DROPPED}]\`"
+                      echo "- **remoteNotices per iter:** \`[${NOTICES}]\`"
+                      echo "- **envThrottled:** \`${ENV}\`"
+                      echo "- **throttle:** \`${THROTTLE}\`"
+                      echo ""
+                      if [[ "$CANONICAL" -ge 1 ]]; then
+                          echo "**CANONICAL PATH REACHED.** Kernel-level backpressure over the"
+                          echo "throttled loopback propagated back to zenohd's per-face TX queue;"
+                          echo "the M33 remote-drop path fired; the M34 flush cadence emitted at"
+                          echo "least one \`OAM(OAM_DROP_NOTICE)\`; the publisher's"
+                          echo "\`PutStats.remoteDropped\` bumped above zero. The M22 -> M34 chain"
+                          echo "is empirically closed on wasm live traffic."
+                      else
+                          echo "**No canonical iteration.** Even under the kernel throttle, no"
+                          echo "iteration observed \`remoteDropped > 0\`. Would require probe"
+                          echo "re-tuning — raise \`M36_PUBLISH_RATE\`, drop"
+                          echo "\`M36_SUB_POLL_SLEEP_MS\`, lower \`M36_THROTTLE_BW\`."
+                      fi
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload probe result JSON
+              # Small, structured artifact for programmatic consumers.
+              # Kept separate from the full-log artifact below so a
+              # future nightly-status consumer that only wants the
+              # per-iteration numbers doesn't have to unpack the log
+              # tarball.
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: throttled-stress-result
+                  path: /tmp/m37-throttled-stress-logs/throttled-stress-result.json
+                  if-no-files-found: warn
+                  retention-days: 30
+
+            - name: Upload probe logs
+              # Full log dir — zenohd.log, probe-iter-*.log, e2e.log
+              # — for debugging a red run. 14 day retention matches
+              # `throttle-probe.yml`'s pattern.
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: throttled-stress-logs
+                  path: /tmp/m37-throttled-stress-logs/
+                  if-no-files-found: warn
+                  retention-days: 14

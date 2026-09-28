@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Per-crate WIT for the webrtc link component. Lives here rather
+// than in the workspace-root wit/ directory for the same reason the
+// ws-browser world does: cargo-component parses every .wit file it
+// finds under a target path, and putting the webrtc world alongside
+// the shared interfaces would force the other components (memory,
+// wasi-tcp, clock, random) to declare a dependency on zenoh:host
+// too, just so their WIT loaders don't choke on the webrtc world's
+// `import zenoh:host/webrtc`. See ../Cargo.toml for the full
+// explanation and the ws-browser component's wit/link-network-ws-
+// browser.wit for the sibling precedent.
+//
+// The package name is intentionally distinct from zenoh:runtime
+// (which lives in ../../wit/*.wit) so cargo-component treats this
+// crate's target as a fresh package that *depends on* zenoh:runtime
+// rather than as a competing definition of it.
+package zenoh:link-webrtc@0.1.0;
+
+/// Composite world for the browser-WebRTC link component. Same
+/// shape as `world link-network-ws-browser-component` (M5 P2b-ws) —
+/// exports the shared `interface link` (per-endpoint methods) and
+/// the address-dial factory `interface link-network` — but with the
+/// import switched from `zenoh:host/websocket` to
+/// `zenoh:host/webrtc`.
+///
+/// The `link-network::connect(address)` this world exports treats
+/// `address` as an opaque signalling-token string that the host's
+/// `DataChannel::connect(signalling-token)` uses to look up a
+/// preregistered RTCDataChannel. In practice the M7 driver uses
+/// URL-shaped tokens of the form `<sig-ws-url>#<pair-token>` so an
+/// operator can trace the signalling round-trip in browser
+/// devtools; the shape is impl-defined per the `link-network`
+/// contract.
+///
+/// Why a separate world rather than adding the import to the shared
+/// `world link-network-component` (or reusing the ws-browser
+/// world): symmetric reasoning to the ws-browser case. The wasi-tcp
+/// and memory components target other worlds and would be forced to
+/// declare an import they do not need. The webrtc component is the
+/// third concrete link impl; each new bespoke host-capability
+/// import mints its own world. The shared interfaces stay pristine.
+///
+/// The exported interfaces are unchanged (`link` + `link-network`),
+/// which is the load-bearing invariant: a downstream consumer of
+/// `zenoh:runtime/link-network` gets byte-identical shape from a
+/// wasi-tcp, a ws-browser, or a webrtc component. Only the import
+/// surface — invisible to that consumer — differs.
+world link-network-webrtc-component {
+    import zenoh:host/webrtc@0.1.0;
+    // Fully-qualified because these interfaces live in a *dependency*
+    // package (zenoh:runtime@0.1.0), not the current file's package.
+    // See the ws-browser world for the sibling precedent and the
+    // explanation of why the shared workspace-root wit/ can't hold
+    // both worlds without churn on unrelated components.
+    export zenoh:runtime/link@0.1.0;
+    export zenoh:runtime/link-network@0.1.0;
+}

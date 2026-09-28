@@ -1,0 +1,338 @@
+diff --git a/commons/zenoh-util/Cargo.toml b/commons/zenoh-util/Cargo.toml
+index daef3ac91..85af33aae 100644
+--- a/commons/zenoh-util/Cargo.toml
++++ b/commons/zenoh-util/Cargo.toml
+@@ -38,20 +38,37 @@ test = []
+ async-trait = { workspace = true }
+ const_format = { workspace = true }
+ flume = { workspace = true }
+-home = { workspace = true }
+ humantime = { workspace = true }
+ lazy_static = { workspace = true }
+-libloading = { workspace = true }
+ schemars = { workspace = true }
+ serde = { workspace = true, features = ["default"] }
+ serde_json = { workspace = true }
+-shellexpand = { workspace = true }
+-tokio = { workspace = true, features = ["net", "time"] }
+ tracing = { workspace = true }
+ tracing-subscriber = { workspace = true }
+ zenoh-core = { workspace = true }
+ zenoh-result = { workspace = true, features = ["default"] }
+ 
++# Native-only dependencies:
++#   * tokio's `net` feature (wasm cannot enable it — see tokio's
++#     compile_error! at tokio/src/lib.rs),
++#   * home-dir discovery (home), dynamic library loading (libloading), and
++#     shell/path expansion (shellexpand). Wasm client-mode builds excise the
++#     code paths that consume these, and the `timer` module (which uses
++#     tokio APIs beyond `time`) is cfg-gated out of the crate on wasm.
++#     See docs/milestone-1c-zenoh-util-restructuring.md.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++tokio = { workspace = true, features = ["net", "time"] }
++home = { workspace = true }
++libloading = { workspace = true }
++shellexpand = { workspace = true }
++
++# Wasm targets keep only tokio's timer driver. Anything reaching for
++# `tokio::net`, `tokio::sync`, `tokio::task`, or `tokio::runtime::Handle`
++# must be cfg-gated out on wasm (the `timer` module falls into that
++# category and is excluded at the crate root — see src/lib.rs).
++[target.'cfg(target_family = "wasm")'.dependencies]
++tokio = { workspace = true, features = ["time"] }
++
+ [target.'cfg(windows)'.dependencies]
+ winapi = { workspace = true }
+ 
+diff --git a/commons/zenoh-util/src/lib.rs b/commons/zenoh-util/src/lib.rs
+index 0ec07fce6..53a5c0028 100644
+--- a/commons/zenoh-util/src/lib.rs
++++ b/commons/zenoh-util/src/lib.rs
+@@ -26,7 +26,14 @@ pub mod net;
+ pub mod time_range;
+ 
+ pub use lib_loader::*;
++// Timer builds on tokio's `sync::Mutex`, `task::spawn`, `select!`, and
++// `runtime::Handle`, none of which are available in tokio's wasm featureset
++// (`time` only). Gate the whole module out on wasm; downstream consumers
++// that reach for `Timer` / `Timed*` will need matching cfg-gates in later
++// milestones. See docs/milestone-1c-zenoh-util-restructuring.md.
++#[cfg(not(target_family = "wasm"))]
+ pub mod timer;
++#[cfg(not(target_family = "wasm"))]
+ pub use timer::*;
+ pub mod log;
+ pub use lib_search_dirs::*;
+@@ -38,6 +45,13 @@ pub const ZENOH_HOME_ENV_VAR: &str = "ZENOH_HOME";
+ const DEFAULT_ZENOH_HOME_DIRNAME: &str = ".zenoh";
+ 
+ /// Return the path to the ${ZENOH_HOME} directory (~/.zenoh by default).
++///
++/// On wasm targets there is no OS-provided home-directory concept, so the
++/// fallback collapses to `DEFAULT_ZENOH_HOME_DIRNAME` when `ZENOH_HOME` is
++/// not set. Wasm consumers that actually need config on disk are expected
++/// to set `ZENOH_HOME` explicitly (via the wasip2 environment) or to feed
++/// configuration in through non-filesystem means; the `home`/`dirs` crate
++/// pair has no wasm/wasip2 backend.
+ pub fn zenoh_home() -> &'static std::path::Path {
+     use std::path::PathBuf;
+     lazy_static! {
+@@ -45,12 +59,19 @@ pub fn zenoh_home() -> &'static std::path::Path {
+             if let Some(dir) = std::env::var_os(ZENOH_HOME_ENV_VAR) {
+                 PathBuf::from(dir)
+             } else {
+-                match home::home_dir() {
+-                    Some(mut dir) => {
+-                        dir.push(DEFAULT_ZENOH_HOME_DIRNAME);
+-                        dir
++                #[cfg(not(target_family = "wasm"))]
++                {
++                    match home::home_dir() {
++                        Some(mut dir) => {
++                            dir.push(DEFAULT_ZENOH_HOME_DIRNAME);
++                            dir
++                        }
++                        None => PathBuf::from(DEFAULT_ZENOH_HOME_DIRNAME),
+                     }
+-                    None => PathBuf::from(DEFAULT_ZENOH_HOME_DIRNAME),
++                }
++                #[cfg(target_family = "wasm")]
++                {
++                    PathBuf::from(DEFAULT_ZENOH_HOME_DIRNAME)
+                 }
+             }
+         };
+diff --git a/commons/zenoh-util/src/lib_loader.rs b/commons/zenoh-util/src/lib_loader.rs
+index 732ec920a..59d0f7c59 100644
+--- a/commons/zenoh-util/src/lib_loader.rs
++++ b/commons/zenoh-util/src/lib_loader.rs
+@@ -13,14 +13,19 @@
+ //
+ use std::{
+     env::consts::{DLL_PREFIX, DLL_SUFFIX},
+-    ffi::OsString,
+-    ops::Deref,
+     path::PathBuf,
+ };
++#[cfg(not(target_family = "wasm"))]
++use std::{ffi::OsString, ops::Deref};
+ 
++#[cfg(not(target_family = "wasm"))]
+ use libloading::Library;
++#[cfg(not(target_family = "wasm"))]
+ use tracing::{debug, warn};
+-use zenoh_core::{zconfigurable, zerror};
++use zenoh_core::zconfigurable;
++#[cfg(not(target_family = "wasm"))]
++use zenoh_core::zerror;
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_result::{bail, ZResult};
+ 
+ use crate::LibSearchDirs;
+@@ -47,6 +52,7 @@ impl LibLoader {
+     /// Creates a new [LibLoader] with a set of paths where the libraries will be searched for.
+     /// If `exe_parent_dir`is true, the parent directory of the current executable is also added
+     /// to the set of paths for search.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn new(dirs: LibSearchDirs) -> LibLoader {
+         let mut search_paths = Vec::new();
+ 
+@@ -62,6 +68,17 @@ impl LibLoader {
+         }
+     }
+ 
++    /// On wasm, [`LibLoader`] has no `libloading` backend and the search-path
++    /// resolution machinery (shell expansion, `env::current_exe`, filesystem
++    /// canonicalization) is not compiled in. `new` accepts the configured
++    /// [`LibSearchDirs`] for API parity but returns an empty loader; callers
++    /// that reach [`search_and_load`], [`load_file`], or [`load_all_with_prefix`]
++    /// on wasm will not find those symbols and must be cfg-gated separately.
++    #[cfg(target_family = "wasm")]
++    pub fn new(_dirs: LibSearchDirs) -> LibLoader {
++        LibLoader { search_paths: None }
++    }
++
+     /// Return the list of search paths used by this [LibLoader]
+     pub fn search_paths(&self) -> Option<&[PathBuf]> {
+         self.search_paths.as_deref()
+@@ -74,6 +91,7 @@ impl LibLoader {
+     /// This function calls [libloading::Library::new()](https://docs.rs/libloading/0.7.0/libloading/struct.Library.html#method.new)
+     /// which is unsafe.
+     /// The library should be valid, or it might cause the undefined behavior.
++    #[cfg(not(target_family = "wasm"))]
+     pub unsafe fn load_file(path: &str) -> ZResult<(Library, PathBuf)> {
+         let path = Self::str_to_canonical_path(path)?;
+ 
+@@ -97,6 +115,7 @@ impl LibLoader {
+     /// This function calls [libloading::Library::new()](https://docs.rs/libloading/0.7.0/libloading/struct.Library.html#method.new)
+     /// which is unsafe.
+     /// The library should be valid, or it might cause the undefined behavior.
++    #[cfg(not(target_family = "wasm"))]
+     pub unsafe fn search_and_load(&self, name: &str) -> ZResult<Option<(Library, PathBuf)>> {
+         let filename = format!("{}{}{}", *LIB_PREFIX, name, *LIB_SUFFIX);
+         let filename_ostr = OsString::from(&filename);
+@@ -139,6 +158,7 @@ impl LibLoader {
+     /// This function calls [libloading::Library::new()](https://docs.rs/libloading/0.7.0/libloading/struct.Library.html#method.new)
+     /// which is unsafe.
+     /// The library should be valid, or it might cause the undefined behavior.
++    #[cfg(not(target_family = "wasm"))]
+     pub unsafe fn load_all_with_prefix(
+         &self,
+         prefix: Option<&str>,
+@@ -213,6 +233,7 @@ impl LibLoader {
+         Self::_plugin_name(path.as_ref())
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn str_to_canonical_path(s: &str) -> ZResult<PathBuf> {
+         let cow_str = shellexpand::full(s)?;
+         Ok(PathBuf::from(cow_str.deref()).canonicalize()?)
+diff --git a/commons/zenoh-util/src/lib_search_dirs.rs b/commons/zenoh-util/src/lib_search_dirs.rs
+index 58046ff3a..a5a5923dc 100644
+--- a/commons/zenoh-util/src/lib_search_dirs.rs
++++ b/commons/zenoh-util/src/lib_search_dirs.rs
+@@ -11,7 +11,9 @@
+ // Contributors:
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
+-use std::{env, error::Error, fmt::Display, path::PathBuf, str::FromStr};
++use std::{error::Error, fmt::Display, path::PathBuf};
++#[cfg(not(target_family = "wasm"))]
++use std::{env, str::FromStr};
+ 
+ use serde::{
+     de::{value::MapAccessDeserializer, Visitor},
+@@ -130,6 +132,7 @@ pub struct LibSearchSpec {
+ }
+ 
+ impl LibSearchSpec {
++    #[cfg(not(target_family = "wasm"))]
+     fn into_path(self) -> Result<PathBuf, InvalidLibSearchDir> {
+         fn error_from_source<T: Error>(spec: &LibSearchSpec, err: T) -> InvalidLibSearchDir {
+             InvalidLibSearchDir {
+@@ -181,6 +184,19 @@ impl LibSearchSpec {
+             }
+         }
+     }
++
++    /// Wasm stub: path resolution requires `shellexpand` (which transitively
++    /// pulls in `dirs`/`home` for `~` expansion) and `env::current_exe`
++    /// canonicalization against a real filesystem. Neither is available in a
++    /// meaningful form under `target_family = "wasm"`. The wasm client never
++    /// calls this (see [`crate::LibLoader::new`]) but it must still compile.
++    #[cfg(target_family = "wasm")]
++    fn into_path(self) -> Result<PathBuf, InvalidLibSearchDir> {
++        Err(InvalidLibSearchDir {
++            found: LibSearchDir::Spec(self),
++            source: "library-search-path resolution is not supported on wasm targets".into(),
++        })
++    }
+ }
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize, Eq, Hash, PartialEq)]
+diff --git a/commons/zenoh-util/src/net/mod.rs b/commons/zenoh-util/src/net/mod.rs
+index de6f3f715..84c4793c4 100644
+--- a/commons/zenoh-util/src/net/mod.rs
++++ b/commons/zenoh-util/src/net/mod.rs
+@@ -17,11 +17,18 @@ use std::net::{IpAddr, Ipv6Addr};
+ use lazy_static::lazy_static;
+ #[cfg(unix)]
+ use pnet_datalink::NetworkInterface;
++// `tokio::net::{TcpSocket, UdpSocket}` require tokio's `net` feature, which
++// is not one of the wasm-supported tokio features. They are only used by the
++// `set_bind_to_device_*_socket` helpers below, which no wasm client-mode
++// caller reaches (they live in transport crates gated out on wasm).
++#[cfg(not(target_family = "wasm"))]
+ use tokio::net::{TcpSocket, UdpSocket};
+ use zenoh_core::zconfigurable;
+ #[cfg(unix)]
+ use zenoh_result::zerror;
+-use zenoh_result::{bail, ZResult};
++#[cfg(not(target_family = "wasm"))]
++use zenoh_result::bail;
++use zenoh_result::ZResult;
+ 
+ zconfigurable! {
+     static ref WINDOWS_GET_ADAPTERS_ADDRESSES_BUF_SIZE: u32 = 8192;
+@@ -72,6 +79,11 @@ unsafe fn get_adapters_addresses(af_spec: i32) -> ZResult<Vec<u8>> {
+     Ok(buffer)
+ }
+ pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {
++    #[cfg(target_family = "wasm")]
++    {
++        let _ = name;
++        Ok(None)
++    }
+     #[cfg(unix)]
+     {
+         for iface in IFACES.iter() {
+@@ -135,6 +147,10 @@ pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {
+ 
+ /// Get the network interface to bind the UDP sending port to when not specified by user
+ pub fn get_multicast_interfaces() -> Vec<IpAddr> {
++    #[cfg(target_family = "wasm")]
++    {
++        Vec::new()
++    }
+     #[cfg(unix)]
+     {
+         IFACES
+@@ -159,6 +175,11 @@ pub fn get_multicast_interfaces() -> Vec<IpAddr> {
+ }
+ 
+ pub fn get_local_addresses(interface: Option<&str>) -> ZResult<Vec<IpAddr>> {
++    #[cfg(target_family = "wasm")]
++    {
++        let _ = interface;
++        Ok(Vec::new())
++    }
+     #[cfg(unix)]
+     {
+         Ok(IFACES
+@@ -209,6 +230,10 @@ pub fn get_local_addresses(interface: Option<&str>) -> ZResult<Vec<IpAddr>> {
+ 
+ /// Get the network interface to bind the UDP sending port to when not specified by user
+ pub fn get_unicast_addresses_of_multicast_interfaces() -> Vec<IpAddr> {
++    #[cfg(target_family = "wasm")]
++    {
++        Vec::new()
++    }
+     #[cfg(unix)]
+     {
+         IFACES
+@@ -232,6 +257,11 @@ pub fn get_unicast_addresses_of_multicast_interfaces() -> Vec<IpAddr> {
+ }
+ 
+ pub fn get_unicast_addresses_of_interface(name: &str) -> ZResult<Vec<IpAddr>> {
++    #[cfg(target_family = "wasm")]
++    {
++        let _ = name;
++        Ok(Vec::new())
++    }
+     #[cfg(unix)]
+     {
+         match IFACES.iter().find(|iface| iface.name == name) {
+@@ -286,6 +316,11 @@ pub fn get_unicast_addresses_of_interface(name: &str) -> ZResult<Vec<IpAddr>> {
+ }
+ 
+ pub fn get_index_of_interface(addr: IpAddr) -> ZResult<u32> {
++    #[cfg(target_family = "wasm")]
++    {
++        let _ = addr;
++        Err(zenoh_result::zerror!("no network interfaces on wasm target").into())
++    }
+     #[cfg(unix)]
+     {
+         IFACES
+@@ -322,6 +357,11 @@ pub fn get_index_of_interface(addr: IpAddr) -> ZResult<u32> {
+ }
+ 
+ pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {
++    #[cfg(target_family = "wasm")]
++    {
++        let _ = addr;
++        Ok(Vec::new())
++    }
+     #[cfg(unix)]
+     {
+         if addr.is_unspecified() {

@@ -1,0 +1,358 @@
+diff --git a/io/zenoh-link/src/lib.rs b/io/zenoh-link/src/lib.rs
+index c03a7a3f7..0ca03e34f 100644
+--- a/io/zenoh-link/src/lib.rs
++++ b/io/zenoh-link/src/lib.rs
+@@ -394,6 +394,33 @@ impl LinkManagerBuilderUnicast {
+     pub fn make(
+         _manager: NewLinkChannelSender,
+         endpoint: &EndPoint,
++    ) -> ZResult<LinkManagerUnicast> {
++        Self::make_with_external_registry(
++            _manager,
++            endpoint,
++            #[cfg(feature = "transport_external")]
++            None,
++        )
++    }
++
++    /// Same as `make`, but permits a caller-supplied per-instance
++    /// [`external::ExternalLinkRegistry`] for the `ext/` scheme. When
++    /// `None`, the shared process-wide registry is used (backwards-
++    /// compatible behaviour — patch 0007 §3). When `Some`, the returned
++    /// `LinkManagerUnicastExternal` looks up its links in the given
++    /// registry only, so two `TransportManager`s in the same process can
++    /// observe disjoint external-link namespaces. See patch 0019 for the
++    /// rationale (multi-session hosts: browser tabs, wasmtime hosts
++    /// with more than one session component instance).
++    ///
++    /// The `#[cfg]`-gated extra parameter keeps the ABI change confined
++    /// to callers that already enabled `transport_external`.
++    pub fn make_with_external_registry(
++        _manager: NewLinkChannelSender,
++        endpoint: &EndPoint,
++        #[cfg(feature = "transport_external")] _external_registry: Option<
++            external::ExternalLinkRegistry,
++        >,
+     ) -> ZResult<LinkManagerUnicast> {
+         #[allow(unused_imports)]
+         use zenoh_link_commons::LocatorInspector;
+@@ -423,9 +450,14 @@ impl LinkManagerBuilderUnicast {
+             #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+             LinkKind::Vscock => Ok(std::sync::Arc::new(LinkManagerUnicastVsock::new(_manager))),
+             #[cfg(feature = "transport_external")]
+-            LinkKind::External => Ok(std::sync::Arc::new(LinkManagerUnicastExternal::new(
+-                _manager,
+-            ))),
++            LinkKind::External => match _external_registry {
++                Some(registry) => Ok(std::sync::Arc::new(
++                    LinkManagerUnicastExternal::with_registry(_manager, registry),
++                )),
++                None => Ok(std::sync::Arc::new(LinkManagerUnicastExternal::new(
++                    _manager,
++                ))),
++            },
+             #[allow(unreachable_patterns)]
+             _ => unreachable!(),
+         }
+diff --git a/io/zenoh-transport/src/manager.rs b/io/zenoh-transport/src/manager.rs
+index 03638b755..e21370847 100644
+--- a/io/zenoh-transport/src/manager.rs
++++ b/io/zenoh-transport/src/manager.rs
+@@ -171,6 +171,14 @@ pub struct TransportManagerBuilder {
+     shm: zenoh_config::ShmConf,
+     #[cfg(feature = "shared-memory")]
+     shm_reader: Option<ShmReader>,
++    // Patch 0019: optional per-manager external-link registry override.
++    // When `Some`, `new_link_manager_unicast` builds the External link
++    // manager against this registry instead of the process-wide
++    // `ExternalLinkRegistry::shared()`. See `LinkManagerBuilderUnicast::
++    // make_with_external_registry` for the dispatch and
++    // `TransportManagerBuilder::external_link_registry` for the setter.
++    #[cfg(feature = "transport_external")]
++    external_link_registry: Option<zenoh_link::external::ExternalLinkRegistry>,
+ }
+ 
+ impl TransportManagerBuilder {
+@@ -293,6 +301,24 @@ impl TransportManagerBuilder {
+         self
+     }
+ 
++    /// Patch 0019: attach a per-manager
++    /// [`zenoh_link::external::ExternalLinkRegistry`] so that a
++    /// `TransportManager` built by this builder resolves `ext/` locators
++    /// against the given registry instead of the process-wide
++    /// `ExternalLinkRegistry::shared()`. Enables multi-session hosts
++    /// (browser tabs, wasmtime hosts, native tests running multiple
++    /// concurrent sessions) to observe disjoint external-link namespaces.
++    /// Callers keep the `ExternalLinkRegistry::shared()` behaviour by
++    /// not calling this setter.
++    #[cfg(feature = "transport_external")]
++    pub fn external_link_registry(
++        mut self,
++        registry: zenoh_link::external::ExternalLinkRegistry,
++    ) -> Self {
++        self.external_link_registry = Some(registry);
++        self
++    }
++
+     pub async fn from_config(
+         mut self,
+         config: &ExpandedConfig,
+@@ -409,11 +435,16 @@ impl TransportManagerBuilder {
+ 
+         let params = TransportManagerParams { config, state };
+ 
++        #[cfg(feature = "transport_external")]
++        let external_link_registry = self.external_link_registry;
++
+         Ok(TransportManager::new(
+             params,
+             prng,
+             #[cfg(feature = "stats")]
+             stats,
++            #[cfg(feature = "transport_external")]
++            external_link_registry,
+         ))
+     }
+ 
+@@ -464,6 +495,9 @@ impl Default for TransportManagerBuilder {
+             shm: zenoh_config::ShmConf::default(),
+             #[cfg(feature = "shared-memory")]
+             shm_reader: None,
++            // Patch 0019: default = None → fall back to `shared()`.
++            #[cfg(feature = "transport_external")]
++            external_link_registry: None,
+         }
+     }
+ }
+@@ -479,6 +513,11 @@ pub struct TransportManager {
+     #[cfg(feature = "stats")]
+     pub(crate) stats: zenoh_stats::StatsRegistry,
+     pub(crate) task_controller: TaskController,
++    // Patch 0019: optional per-manager external-link registry override.
++    // Cloned into every `new_link_manager_unicast` dispatch to the `ext/`
++    // scheme so a session sees only its own registered links.
++    #[cfg(feature = "transport_external")]
++    pub(crate) external_link_registry: Option<zenoh_link::external::ExternalLinkRegistry>,
+ }
+ 
+ impl TransportManager {
+@@ -486,6 +525,9 @@ impl TransportManager {
+         params: TransportManagerParams,
+         mut prng: PseudoRng,
+         #[cfg(feature = "stats")] stats: zenoh_stats::StatsRegistry,
++        #[cfg(feature = "transport_external")] external_link_registry: Option<
++            zenoh_link::external::ExternalLinkRegistry,
++        >,
+     ) -> TransportManager {
+         // Initialize the Cipher
+         let mut key = [0_u8; BlockCipher::BLOCK_SIZE];
+@@ -505,6 +547,8 @@ impl TransportManager {
+             #[cfg(feature = "stats")]
+             stats,
+             task_controller: TaskController::default(),
++            #[cfg(feature = "transport_external")]
++            external_link_registry,
+         };
+ 
+         // @TODO: this should be moved into the unicast module
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+index fa3db5d0a..62f437939 100644
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -346,8 +346,19 @@ impl TransportManager {
+         if let Some(lm) = w_guard.get(&key) {
+             Ok(lm.clone())
+         } else {
+-            let lm =
+-                LinkManagerBuilderUnicast::make(self.new_unicast_link_sender.clone(), endpoint)?;
++            // Patch 0019: thread this manager's per-instance external
++            // registry override (if any) into `make`. Non-external link
++            // kinds ignore the field; the External branch chooses
++            // between `ExternalLinkRegistry::shared()` (None) and the
++            // supplied per-instance registry (Some). Backwards
++            // compatible: without the setter the field is None and the
++            // behaviour matches pre-0019 exactly.
++            let lm = LinkManagerBuilderUnicast::make_with_external_registry(
++                self.new_unicast_link_sender.clone(),
++                endpoint,
++                #[cfg(feature = "transport_external")]
++                self.external_link_registry.clone(),
++            )?;
+             w_guard.insert(key, lm.clone());
+             Ok(lm)
+         }
+diff --git a/zenoh/src/api/builders/session.rs b/zenoh/src/api/builders/session.rs
+index 134459aeb..51cb6087c 100644
+--- a/zenoh/src/api/builders/session.rs
++++ b/zenoh/src/api/builders/session.rs
+@@ -50,6 +50,14 @@ where
+     config: TryIntoConfig,
+     #[cfg(feature = "shared-memory")]
+     shm_clients: Option<Arc<ShmClientStorage>>,
++    // Patch 0019: optional per-session external-link registry override.
++    // When set, `Session::new` threads this into `RuntimeBuilder::
++    // external_link_registry`, which threads it into `TransportManager`.
++    // The session then resolves `ext/…` locators against this registry
++    // instead of the process-wide `ExternalLinkRegistry::shared()`.
++    // Unset preserves pre-0019 behaviour (shared registry).
++    #[cfg(feature = "transport_external")]
++    external_link_registry: Option<zenoh_link::external::ExternalLinkRegistry>,
+ }
+ 
+ impl<TryIntoConfig> OpenBuilder<TryIntoConfig>
+@@ -62,10 +70,37 @@ where
+             config,
+             #[cfg(feature = "shared-memory")]
+             shm_clients: None,
++            #[cfg(feature = "transport_external")]
++            external_link_registry: None,
+         }
+     }
+ }
+ 
++/// Patch 0019: setter for the per-session external-link registry.
++/// Public and feature-gated on `transport_external`; callers that want
++/// isolated `ext/…` namespaces (browser tabs, wasmtime hosts with
++/// multiple concurrent session components, native tests) construct a
++/// fresh [`zenoh_link::external::ExternalLinkRegistry`], register their
++/// links against it, and hand it to this setter before `.await`.
++///
++/// See patch 0019 header for the design rationale and
++/// `zenoh_link::external::ExternalLinkRegistry::new` for the
++/// per-instance constructor.
++#[cfg(feature = "transport_external")]
++impl<TryIntoConfig> OpenBuilder<TryIntoConfig>
++where
++    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
++    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
++{
++    pub fn external_link_registry(
++        mut self,
++        registry: zenoh_link::external::ExternalLinkRegistry,
++    ) -> Self {
++        self.external_link_registry = Some(registry);
++        self
++    }
++}
++
+ #[cfg(feature = "shared-memory")]
+ impl<TryIntoConfig> OpenBuilder<TryIntoConfig>
+ where
+@@ -100,6 +135,8 @@ where
+             config,
+             #[cfg(feature = "shared-memory")]
+             self.shm_clients,
++            #[cfg(feature = "transport_external")]
++            self.external_link_registry,
+         )
+         .wait()
+     }
+@@ -159,6 +196,8 @@ where
+                 config,
+                 #[cfg(feature = "shared-memory")]
+                 self.shm_clients,
++                #[cfg(feature = "transport_external")]
++                self.external_link_registry,
+             )
+             .await
+         })
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 7c85139f7..d99af58a2 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1493,6 +1493,13 @@ impl Session {
+     pub(super) fn new(
+         config: Config,
+         #[cfg(feature = "shared-memory")] shm_clients: Option<Arc<ShmClientStorage>>,
++        // Patch 0019: optional per-session external-link registry override
++        // threaded down to `RuntimeBuilder::external_link_registry`. When
++        // `None`, the runtime falls back to the process-wide
++        // `ExternalLinkRegistry::shared()` — pre-0019 behaviour.
++        #[cfg(feature = "transport_external")] external_link_registry: Option<
++            zenoh_link::external::ExternalLinkRegistry,
++        >,
+     ) -> impl Resolve<ZResult<Session>> {
+         ResolveFuture::new(async move {
+             tracing::debug!("Config: {:?}", &config);
+@@ -1504,6 +1511,10 @@ impl Session {
+             {
+                 runtime = runtime.shm_clients(shm_clients);
+             }
++            #[cfg(feature = "transport_external")]
++            if let Some(reg) = external_link_registry {
++                runtime = runtime.external_link_registry(reg);
++            }
+             let mut runtime = runtime.build().await?;
+ 
+             let session = Self::init(
+diff --git a/zenoh/src/net/runtime/mod.rs b/zenoh/src/net/runtime/mod.rs
+index ab562a492..bc686bf52 100644
+--- a/zenoh/src/net/runtime/mod.rs
++++ b/zenoh/src/net/runtime/mod.rs
+@@ -650,6 +650,11 @@ pub struct RuntimeBuilder {
+     subregions: Option<Vec<Region>>,
+     #[cfg(test)]
+     disable_async_tree_computation: bool,
++    // Patch 0019: optional per-runtime external-link registry override
++    // threaded down into `TransportManagerBuilder::external_link_registry`.
++    // Populated via `RuntimeBuilder::external_link_registry`.
++    #[cfg(feature = "transport_external")]
++    external_link_registry: Option<zenoh_link::external::ExternalLinkRegistry>,
+ }
+ 
+ impl RuntimeBuilder {
+@@ -664,9 +669,27 @@ impl RuntimeBuilder {
+             subregions: None,
+             #[cfg(test)]
+             disable_async_tree_computation: false,
++            #[cfg(feature = "transport_external")]
++            external_link_registry: None,
+         }
+     }
+ 
++    /// Patch 0019: install a per-runtime
++    /// [`zenoh_link::external::ExternalLinkRegistry`] override. When set,
++    /// the runtime's underlying `TransportManager` resolves `ext/` locators
++    /// against the given registry instead of the process-wide
++    /// `ExternalLinkRegistry::shared()`. See patch 0019 header and
++    /// `TransportManagerBuilder::external_link_registry` for the
++    /// rationale (multi-session hosts).
++    #[cfg(feature = "transport_external")]
++    pub fn external_link_registry(
++        mut self,
++        registry: zenoh_link::external::ExternalLinkRegistry,
++    ) -> Self {
++        self.external_link_registry = Some(registry);
++        self
++    }
++
+     #[cfg(all(feature = "plugins", feature = "internal"))]
+     pub fn plugins_manager<T: Into<Option<PluginsManager>>>(mut self, plugins_manager: T) -> Self {
+         self.plugins_manager = plugins_manager.into();
+@@ -704,6 +727,8 @@ impl RuntimeBuilder {
+             subregions,
+             #[cfg(test)]
+             disable_async_tree_computation,
++            #[cfg(feature = "transport_external")]
++            external_link_registry,
+         } = self;
+ 
+         tracing::debug!("Zenoh Rust API {}", GIT_VERSION);
+@@ -757,6 +782,16 @@ impl RuntimeBuilder {
+         let transport_manager_builder =
+             transport_manager_builder.shm_reader(shm_clients.map(ShmReader::new));
+ 
++        // Patch 0019: thread the per-runtime external-link registry into
++        // the transport-manager builder. When `external_link_registry`
++        // is `None`, no setter is invoked and the transport manager falls
++        // back to `ExternalLinkRegistry::shared()` — pre-0019 behaviour.
++        #[cfg(feature = "transport_external")]
++        let transport_manager_builder = match external_link_registry {
++            Some(reg) => transport_manager_builder.external_link_registry(reg),
++            None => transport_manager_builder,
++        };
++
+         let transport_manager = transport_manager_builder.build(
+             handler.clone(),
+             #[cfg(feature = "stats")]

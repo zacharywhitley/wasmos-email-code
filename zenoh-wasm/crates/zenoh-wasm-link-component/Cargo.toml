@@ -1,0 +1,66 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 1 — WIT round-trip proof.
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/link` interface, backed by
+# `zenoh-wasm-link-memory::MemoryLink`. The point of the crate is to prove
+# that the WIT surface for the portable `Link` trait round-trips through
+# the component model — see docs/milestone-5-p1-link-wit-round-trip.md.
+#
+# NOT a workspace member: cargo-component drives its own build; keeping it
+# out of the outer workspace avoids the workspace-resolver interactions
+# already documented for the m4a/m4b/m4c demos. Empty `[workspace]` below
+# claims this manifest as its own workspace root — same trick m4b/m4c use.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-link-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/link, backed by MemoryLink (Milestone 5 Phase 1)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# The Rust trait and its memory-backed reference impl. Both compile on
+# wasm32-wasip2 out of the box.
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+zenoh-wasm-link-memory = { path = "../zenoh-wasm-link-memory", default-features = false }
+# Component-model bindings runtime. cargo-component emits code against this.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# Poll-and-block executor. WIT 0.2 exports are synchronous from the guest's
+# perspective, but our MemoryLink methods are async_trait futures. Since
+# MemoryLink only awaits in-process async-channel operations (never a host
+# import), we can drive those futures to completion with a trivial single-
+# thread executor without needing tokio.
+# Needs the `std` feature for `block_on`. wasm32-wasip2 has std.
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+
+[package.metadata.component]
+# The `world` we implement. `link-memory-component` is defined in
+# ../../wit/link-memory.wit and exports the shared `interface link`
+# plus the in-process pair factory `interface link-memory`. See
+# docs/milestone-5-p2b-wit-split.md for why memory and network are
+# split into distinct factory interfaces (and distinct worlds); the
+# short version is that the merged Phase-1 world forced the wasi-tcp
+# component to trap on `create-pair`, which the split eliminates.
+package = "zenoh:runtime"
+
+[package.metadata.component.target]
+# Point at the workspace-root WIT package. Every downstream component
+# consuming zenoh:runtime — memory (this crate), wasi-tcp,
+# clock / random / session in later phases — resolves against the same
+# directory. The package spans multiple .wit files; cargo-component
+# picks the world named below out of the combined package view.
+path = "../../wit"
+world = "link-memory-component"

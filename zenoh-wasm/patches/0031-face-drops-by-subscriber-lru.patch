@@ -1,0 +1,700 @@
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 341a3403b..7229c0997 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1071,11 +1071,34 @@ impl Session {
+         Ok(primitives.drops_by_reason())
+     }
+ 
++    /// Patch 0031 (M23-lru — LRU eviction counter): snapshot the
++    /// eviction count from this session's source face's bounded
++    /// per-subscriber drop map. See
++    /// `Primitives::drops_by_subscriber_evicted` for the semantics.
++    /// A non-zero return means the workload's unique-subscriber-
++    /// with-drops cardinality exceeded the cap
++    /// (`BoundedDropsBySubscriber::CAP`, currently 256) since the
++    /// last `reset_put_stats()`; consumers surface this via the
++    /// wasm wrapper's `PutStats.dropsBySubscriberEvicted` field
++    /// so a rising value flags the cap needs widening for the
++    /// workload.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. Lock-free once inside the Face impl
++    /// (`AtomicU64::load(Relaxed)`).
++    pub fn drops_by_subscriber_evicted(&self) -> ZResult<u64> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.drops_by_subscriber_evicted())
++    }
++
+     /// Patch 0029 (M20-upstream — reset semantics): zero every
+     /// M18 / M19 / M20 push-drop counter on this session's source
+     /// face — the flat `push_drops` / `rebroadcast_drops` aggregates,
+     /// the per-reason counter array, and the per-subscriber
+-    /// breakdown map.
++    /// breakdown map. Patch 0031 (M23-lru) also resets the
++    /// per-subscriber map's eviction counter (`drops_by_subscriber_
++    /// evicted` returns 0 until the next overflow after this call).
+     ///
+     /// Returns `Err(SessionClosedError)` if the session has been
+     /// closed. The reset is NOT atomic vs. a concurrent
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index eb0b52d12..c310969a7 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -192,13 +192,32 @@ pub trait Primitives: Send + Sync {
+         [0; DropReason::COUNT]
+     }
+ 
++    /// Patch 0031 (M23-lru — LRU eviction counter): number of
++    /// per-subscriber drop-map entries that have been evicted since
++    /// the last `reset_put_stats()` call. Default returns 0 — only
++    /// `Face` overrides (the per-subscriber drop map is bounded to
++    /// `BoundedDropsBySubscriber::CAP` and evicts LRU entries on
++    /// overflow — see the `BoundedDropsBySubscriber` doc-comment in
++    /// `net::routing::dispatcher::face`). Consumers observing a
++    /// non-zero value know the workload's unique-subscriber-with-drops
++    /// cardinality exceeded the cap and per-subscriber drop counts
++    /// for the evicted subscribers are lost for this observation
++    /// window (though the aggregate `push_drop_count()` still
++    /// includes them). Reset by `reset_put_stats()`.
++    #[inline(always)]
++    fn drops_by_subscriber_evicted(&self) -> u64 {
++        0
++    }
++
+     /// Patch 0029 (M20-upstream — reset semantics): zero every M18 /
+     /// M19 / M20 push-drop counter on the source face (`push_drops`,
+     /// `rebroadcast_drops`, `drops_by_reason` array, and the
+-    /// per-subscriber breakdown map). Default is a no-op — only
+-    /// `Face` overrides. Callers use this to carve counter timeseries
+-    /// into observability windows without diffing snapshots across
+-    /// their own timer.
++    /// per-subscriber breakdown map). Patch 0031 (M23-lru) also
++    /// resets the per-subscriber map's eviction counter (semantics
++    /// are "since last reset" for the eviction count too). Default
++    /// is a no-op — only `Face` overrides. Callers use this to
++    /// carve counter timeseries into observability windows without
++    /// diffing snapshots across their own timer.
+     ///
+     /// Reset is NOT epoch-tagged: a `reset_put_stats()` call issued
+     /// concurrently with a live `route_data` fan-out may race with
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index e6e92fc92..44385fbc7 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -17,7 +17,7 @@ use std::{
+     fmt::{self, Debug},
+     sync::{
+         atomic::{AtomicU64, Ordering},
+-        Arc, RwLock, Weak,
++        Arc, Mutex, Weak,
+     },
+     time::Duration,
+ };
+@@ -115,6 +115,236 @@ impl PartialEq<RemoteInterest> for InterestState {
+ 
+ pub(crate) type FaceId = usize;
+ 
++/// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map).
++///
++/// Bounded per-destination push-drop counter store: caps entries at
++/// `CAP` (256) and evicts the LEAST-RECENTLY-INCREMENTED entry on
++/// overflow. Replaces the pre-M23 `RwLock<HashMap<ZenohIdProto,
++/// Arc<AtomicU64>>>` whose growth was unbounded — a long-running
++/// router handling churny clients (short-lived mobile / browser /
++/// IoT sessions with unique ZIDs) could accumulate thousands to
++/// millions of entries and never shrink.
++///
++/// # Cap choice
++///
++/// 256 is chosen as the default because it comfortably covers a
++/// small-to-medium fleet (a router serving ~100 concurrent
++/// subscribers with a modest amount of churn) while keeping the
++/// memory footprint tiny (~40 bytes per entry × 256 ≈ 10 KiB max
++/// per source face). Consumers observing a non-zero
++/// `PutStats.dropsBySubscriberEvicted` know their workload has a
++/// higher subscriber cardinality than the cap and can plan the M24
++/// followup ("configurable cap or per-shard cap").
++///
++/// # Eviction policy
++///
++/// LRU by "last-incremented tick": every `bump` bumps a monotonic
++/// tick counter and stamps the touched entry with the new tick
++/// value; on overflow the entry with the minimum tick is evicted.
++/// Scan is O(N) per eviction but eviction is only triggered when
++/// the map is at capacity AND a fresh ZID needs to be inserted —
++/// i.e., only under drop-storms that also exhaust the subscriber
++/// namespace. The hand-rolled scan avoids a doubly-linked-list
++/// dependency; at CAP=256 the linear scan cost is negligible
++/// (~256 u64 comparisons per victim, versus the millisecond-scale
++/// cost of the drop event itself).
++///
++/// # Concurrency
++///
++/// Single `Mutex` (patch 0031 tradeoff). The pre-M23 shape used a
++/// per-entry `Arc<AtomicU64>` under `RwLock` so warm-map bumps
++/// were lock-free; the LRU tick book-keeping requires the tick
++/// counter increment, the entry's tick stamp, and (on overflow)
++/// the eviction to all appear atomic — a single `Mutex` is the
++/// simplest correct shape. Under normal (low-drop) traffic the
++/// mutex is uncontended; under a drop-storm it becomes a hot spot,
++/// but the map is written on the DROP path (not the success
++/// path), so contention is bounded by drop rate rather than put
++/// rate. See docs/milestone-23-lru.md §Concurrency for the full
++/// tradeoff analysis and the sharding fallback path.
++///
++/// # Evicted counter
++///
++/// `evicted` is a lifetime-since-last-reset counter — bumped once
++/// per victim eviction, snapshot via `evicted_count()`. Sits
++/// outside the `Mutex` (plain `AtomicU64`) so `evicted_count()` is
++/// lock-free and non-contending with `bump()`. Zeroed by `reset()`
++/// alongside the entries.
++pub struct BoundedDropsBySubscriber {
++    inner: Mutex<BoundedDropsBySubscriberInner>,
++    /// Lifetime-since-last-reset eviction counter. Bumped once per
++    /// victim eviction. Read from outside the mutex so a snapshot
++    /// call never contends with a live drop-bump.
++    evicted: AtomicU64,
++}
++
++struct BoundedDropsBySubscriberInner {
++    /// Per-ZID drop entry: count + last-touched tick. Bounded to
++    /// `BoundedDropsBySubscriber::CAP` entries; a fresh ZID that
++    /// would overflow the cap evicts the min-tick victim.
++    entries: HashMap<ZenohIdProto, BoundedDropEntry>,
++    /// Monotonic tick counter. Bumped on every `bump`; the new
++    /// value becomes the touched entry's `last_tick` stamp so a
++    /// subsequent eviction scan can find the LRU victim by
++    /// `min_by_key(last_tick)`.
++    ///
++    /// Wraps at u64::MAX (won't happen in any realistic run — at
++    /// 1M bumps/sec that's still ~584 000 years). If it did wrap
++    /// the LRU order would briefly invert; the counter would then
++    /// re-cross the entries' tick values and the scan would pick a
++    /// "wrong" victim for a bounded window. Acceptable degradation
++    /// of an observability primitive.
++    tick: u64,
++}
++
++#[derive(Clone, Copy)]
++struct BoundedDropEntry {
++    /// Drop count charged to this destination ZID since the last
++    /// `reset()`. Saturates at `u64::MAX` (unreachable in
++    /// practice; see the `BoundedDropsBySubscriberInner::tick`
++    /// note).
++    count: u64,
++    /// Value of `BoundedDropsBySubscriberInner::tick` at the last
++    /// time this entry was bumped. Used to select the eviction
++    /// victim: on overflow, the entry with the smallest
++    /// `last_tick` is dropped.
++    last_tick: u64,
++}
++
++impl BoundedDropsBySubscriber {
++    /// Maximum number of tracked subscriber ZIDs. Chosen as a
++    /// compromise between memory footprint (~40 bytes × CAP ≈ 10
++    /// KiB per source face) and workload coverage (comfortably
++    /// covers a small-to-medium fleet). Consumers whose
++    /// `PutStats.dropsBySubscriberEvicted` rises non-trivially can
++    /// plan the M24 followup — configurable cap or per-shard cap.
++    pub const CAP: usize = 256;
++
++    pub fn new() -> Self {
++        Self {
++            inner: Mutex::new(BoundedDropsBySubscriberInner {
++                entries: HashMap::new(),
++                tick: 0,
++            }),
++            evicted: AtomicU64::new(0),
++        }
++    }
++
++    /// Bump the drop counter for `dst_zid` by one. On first sight
++    /// of a fresh ZID, allocates a new entry; if the map is at
++    /// `CAP` a victim is evicted (least-recently-incremented) and
++    /// the eviction counter is bumped.
++    ///
++    /// Concurrency: the entire operation is inside one mutex
++    /// acquisition — see the type-level doc-comment for the
++    /// tradeoff rationale.
++    pub fn bump(&self, dst_zid: &ZenohIdProto) {
++        let mut inner = self.inner.lock().expect(
++            "BoundedDropsBySubscriber mutex poisoned — a previous bump panicked",
++        );
++        // Advance the tick counter first so the touched entry
++        // (or freshly-inserted entry) stamps the newest tick.
++        inner.tick = inner.tick.wrapping_add(1);
++        let tick = inner.tick;
++
++        if let Some(entry) = inner.entries.get_mut(dst_zid) {
++            entry.count = entry.count.saturating_add(1);
++            entry.last_tick = tick;
++            return;
++        }
++
++        // Fresh ZID — check cap before inserting.
++        if inner.entries.len() >= Self::CAP {
++            // Find the LRU victim (smallest last_tick). Scan is
++            // O(CAP); acceptable at CAP=256, and only triggered
++            // when the map is saturated AND a fresh drop arrives.
++            let victim = inner
++                .entries
++                .iter()
++                .min_by_key(|(_, e)| e.last_tick)
++                .map(|(zid, _)| *zid);
++            if let Some(victim_zid) = victim {
++                inner.entries.remove(&victim_zid);
++                let n = self.evicted.fetch_add(1, Ordering::Relaxed) + 1;
++                tracing::trace!(
++                    target: "zenoh::drops_by_subscriber",
++                    evicted_zid = %victim_zid,
++                    evicted_total = n,
++                    "M23-lru: evicted LRU subscriber from bounded drops-by-subscriber map",
++                );
++            }
++        }
++
++        inner.entries.insert(
++            *dst_zid,
++            BoundedDropEntry {
++                count: 1,
++                last_tick: tick,
++            },
++        );
++    }
++
++    /// Snapshot every `(dst_zid, count)` pair. Materializes into a
++    /// `Vec` under the mutex and releases before returning — the
++    /// caller iterates freely without holding the lock over the
++    /// wire-format conversion.
++    pub fn snapshot(&self) -> Vec<(ZenohIdProto, u64)> {
++        let inner = self
++            .inner
++            .lock()
++            .expect("BoundedDropsBySubscriber mutex poisoned");
++        inner
++            .entries
++            .iter()
++            .map(|(zid, e)| (*zid, e.count))
++            .collect()
++    }
++
++    /// Number of victim evictions since the last `reset()`. Read
++    /// lock-free (plain `AtomicU64::load(Relaxed)`) — sits outside
++    /// the entries mutex so it never contends with `bump()`.
++    /// Surfaced to the wasm wrapper as
++    /// `PutStats.dropsBySubscriberEvicted`.
++    pub fn evicted_count(&self) -> u64 {
++        self.evicted.load(Ordering::Relaxed)
++    }
++
++    /// Zero the entries map, the tick counter, AND the eviction
++    /// counter. Called from `FaceState::reset_push_drop_counters`.
++    /// The eviction counter is deliberately reset alongside the
++    /// entries — semantics are "since last reset", matching the
++    /// other drop counters in `reset_put_stats`. Consumers that
++    /// want a lifetime-of-session eviction total can snapshot
++    /// before the reset.
++    pub fn reset(&self) {
++        let mut inner = self
++            .inner
++            .lock()
++            .expect("BoundedDropsBySubscriber mutex poisoned");
++        inner.entries.clear();
++        inner.tick = 0;
++        self.evicted.store(0, Ordering::Relaxed);
++    }
++
++    /// Test-only: number of tracked ZID entries currently held.
++    /// Used by the M23-lru unit test to verify the cap behavior
++    /// without exposing the internal map.
++    #[cfg(test)]
++    fn len(&self) -> usize {
++        self.inner
++            .lock()
++            .expect("BoundedDropsBySubscriber mutex poisoned")
++            .entries
++            .len()
++    }
++}
++
++impl Default for BoundedDropsBySubscriber {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
+ pub struct FaceState {
+     pub(crate) id: FaceId,
+     pub(crate) zid: ZenohIdProto,
+@@ -173,26 +403,43 @@ pub struct FaceState {
+     /// `Arc<AtomicU64>` for the same ownership + lock-free-read reason
+     /// as `push_drops` above.
+     pub(crate) rebroadcast_drops: Arc<AtomicU64>,
+-    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
+-    /// per-destination push-drop counter, keyed by the DST face's
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown),
++    /// bounded by patch 0031 (M23-lru — LRU eviction).
++    ///
++    /// Per-destination push-drop counter, keyed by the DST face's
+     /// `ZenohIdProto`. Bumped at the same site as `push_drops` in
+     /// `route_data` — every downstream drop event bumps both the flat
+-    /// `push_drops` aggregate and this per-subscriber map. Existing
+-    /// entries are updated under a shared read-lock (uncontended,
+-    /// `AtomicU64::fetch_add` is lock-free); new subscribers cause a
+-    /// brief write-lock acquisition on their first drop. The map is
+-    /// unbounded in the general case — a future revision may need an
+-    /// LRU eviction policy for pathological subscriber sets. See the
+-    /// M19-upstream doc's "What's still missing → Per-subscriber
+-    /// granularity" section for the policy trade-off.
++    /// `push_drops` aggregate and this per-subscriber map.
++    ///
++    /// Bounded to `BoundedDropsBySubscriber::CAP` (256) entries via
++    /// LRU eviction. When a fresh ZID would overflow the cap, the
++    /// least-recently-incremented entry is dropped and the eviction
++    /// counter (`self.push_drops_by_subscriber.evicted_count()`) is
++    /// bumped. Wrapper consumers surface the counter via
++    /// `PutStats.dropsBySubscriberEvicted` so a rising value flags
++    /// that the cap is too low for the workload's subscriber
++    /// cardinality.
++    ///
++    /// Concurrency: the container serializes increments through a
++    /// single `Mutex` (patch 0031 tradeoff — the pre-M23 shape used
++    /// a per-entry `Arc<AtomicU64>` under `RwLock` so warm-map
++    /// increments were lock-free; the LRU book-keeping needs the
++    /// tick-counter update and the entries HashMap to move atomically,
++    /// so a single `Mutex` is the simplest correct shape). Under
++    /// normal (low-drop) traffic the mutex is uncontended; under a
++    /// drop-storm it becomes a hot spot — but the map is written on
++    /// the DROP path, not the fast success path, so contention is
++    /// bounded by drop rate rather than put rate. See
++    /// docs/milestone-23-lru.md §Concurrency for the full tradeoff
++    /// analysis and the sharding fallback path.
+     ///
+     /// Surfaced to the wasm session's `putStats().dropsBySubscriber`
+     /// map via `Primitives::drops_by_subscriber` on the owning `Face`.
+-    /// `Arc<RwLock<...>>` because the map has to be read from
++    /// `Arc<...>` because the map has to be read from
+     /// `Primitives::drops_by_subscriber` (which takes `&self`) while
+     /// being mutated from the `route_data` fan-out closure that only
+     /// has a `&FaceState`.
+-    pub(crate) push_drops_by_subscriber: Arc<RwLock<HashMap<ZenohIdProto, Arc<AtomicU64>>>>,
++    pub(crate) push_drops_by_subscriber: Arc<BoundedDropsBySubscriber>,
+     /// Patch 0029 (M20-upstream — drop-reason enum): per-reason
+     /// push-drop counter. Array position matches the `DropReason`
+     /// discriminant (see `primitives::DropReason`). Today only
+@@ -242,7 +489,12 @@ impl FaceStateBuilder {
+             stats: None,
+             push_drops: Arc::new(AtomicU64::new(0)),
+             rebroadcast_drops: Arc::new(AtomicU64::new(0)),
+-            push_drops_by_subscriber: Arc::new(RwLock::new(HashMap::new())),
++            // Patch 0031 (M23-lru): bounded LRU container in
++            // place of the pre-M23 `RwLock<HashMap<...>>`. See
++            // the field doc + the BoundedDropsBySubscriber
++            // type-level doc for the cap-choice + concurrency
++            // rationale.
++            push_drops_by_subscriber: Arc::new(BoundedDropsBySubscriber::new()),
+             // Explicit AtomicU64::new(0) per slot rather than
+             // `[Default::default(); N]` — AtomicU64 is !Copy so the
+             // copy-init syntax doesn't compile; a `from_fn` closure
+@@ -441,33 +693,14 @@ impl FaceState {
+         // offset into the pinned array.
+         self.drops_by_reason[reason.as_index()].fetch_add(1, Ordering::Relaxed);
+ 
+-        // Per-subscriber counter — read-lock fast path for the
+-        // already-present case (the common case once a subscriber
+-        // has dropped once). Promote to write-lock only on first
+-        // sight of a new dst_zid.
+-        {
+-            let map = self
+-                .push_drops_by_subscriber
+-                .read()
+-                .expect("push_drops_by_subscriber RwLock poisoned");
+-            if let Some(counter) = map.get(dst_zid) {
+-                counter.fetch_add(1, Ordering::Relaxed);
+-                return;
+-            }
+-        }
+-        // Slow path: promote to write-lock and re-check (another
+-        // concurrent bump may have inserted while we were between
+-        // locks). The read-then-write pattern is safe because
+-        // subsequent readers see the inserted atomic via the
+-        // RwLock's release-on-drop; the atomic counter is
+-        // independently synchronized on `fetch_add`.
+-        let mut map = self
+-            .push_drops_by_subscriber
+-            .write()
+-            .expect("push_drops_by_subscriber RwLock poisoned");
+-        map.entry(*dst_zid)
+-            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+-            .fetch_add(1, Ordering::Relaxed);
++        // Per-subscriber counter — patch 0031 (M23-lru) bounded
++        // LRU. The container serializes all updates through a
++        // single mutex (drop path only — mutex contention is
++        // bounded by drop rate, not put rate). On overflow the
++        // least-recently-incremented entry is evicted and the
++        // eviction counter is bumped; consumers see the count via
++        // `PutStats.dropsBySubscriberEvicted`.
++        self.push_drops_by_subscriber.bump(dst_zid);
+     }
+ 
+     /// Patch 0029 (M20-upstream — reset semantics): zero every
+@@ -482,16 +715,17 @@ impl FaceState {
+         for slot in self.drops_by_reason.iter() {
+             slot.store(0, Ordering::Relaxed);
+         }
+-        // Clear the per-subscriber map wholesale rather than iterating
+-        // and zeroing individual atomics — a subsequent drop
+-        // re-inserts on demand, and the write-lock is briefly-held.
+-        // Consumers reading `drops_by_subscriber()` during the reset
+-        // window may see either the pre-reset snapshot or an empty
+-        // map; both are valid observability-primitive views.
+-        self.push_drops_by_subscriber
+-            .write()
+-            .expect("push_drops_by_subscriber RwLock poisoned")
+-            .clear();
++        // Patch 0031 (M23-lru): reset the bounded LRU container
++        // — clears entries, the tick counter, AND the eviction
++        // counter. Semantics are "since last reset" for the
++        // eviction count too, matching the other drop counters
++        // in this reset method.
++        //
++        // Race semantics unchanged: consumers reading
++        // `drops_by_subscriber()` during the reset window may see
++        // either the pre-reset snapshot or an empty map; both
++        // are valid observability-primitive views.
++        self.push_drops_by_subscriber.reset();
+     }
+ }
+ 
+@@ -870,23 +1104,36 @@ impl Primitives for Face {
+         self.state.rebroadcast_drops.load(Ordering::Relaxed)
+     }
+ 
+-    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown):
+-    /// snapshot the per-destination push-drop counter map. Takes a
+-    /// brief shared read-lock on the source face's map, materializes
+-    /// each `(ZenohIdProto, u64)` pair, and releases before returning
+-    /// — the caller can iterate freely without holding a lock over
+-    /// the wire-format conversion. See the field doc on
+-    /// `FaceState.push_drops_by_subscriber` for the ownership /
++    /// Patch 0029 (M20-upstream — per-subscriber drop breakdown),
++    /// bounded by patch 0031 (M23-lru): snapshot the per-destination
++    /// push-drop counter map. Delegates to the bounded LRU
++    /// container's `snapshot()` — briefly takes the internal mutex,
++    /// materializes into a `Vec`, releases. Cap is 256 entries;
++    /// entries evicted by the LRU policy do NOT appear in the
++    /// snapshot (consumers see the eviction count via
++    /// `drops_by_subscriber_evicted` below to know when the cap was
++    /// hit). See the field doc on `FaceState.push_drops_by_subscriber`
++    /// and `BoundedDropsBySubscriber` for the ownership /
+     /// concurrency model.
+     fn drops_by_subscriber(&self) -> Vec<(ZenohIdProto, u64)> {
+-        let map = self
+-            .state
+-            .push_drops_by_subscriber
+-            .read()
+-            .expect("push_drops_by_subscriber RwLock poisoned");
+-        map.iter()
+-            .map(|(zid, counter)| (*zid, counter.load(Ordering::Relaxed)))
+-            .collect()
++        self.state.push_drops_by_subscriber.snapshot()
++    }
++
++    /// Patch 0031 (M23-lru — LRU eviction counter): number of
++    /// destination-ZID entries that have been evicted from the
++    /// bounded per-subscriber drop map since the last
++    /// `reset_put_stats()` call. Zero on any pre-M23 upstream via
++    /// the trait default. A non-zero value means the workload's
++    /// unique-subscriber-with-drops cardinality exceeded the
++    /// container's cap (`BoundedDropsBySubscriber::CAP`, currently
++    /// 256) and per-subscriber drop counts for the evicted
++    /// subscribers are LOST for this observation window (they were
++    /// counted in the aggregate `push_drops` before eviction).
++    ///
++    /// Lock-free (`AtomicU64::load(Relaxed)`). Reset by
++    /// `reset_put_stats()` alongside every other drop counter.
++    fn drops_by_subscriber_evicted(&self) -> u64 {
++        self.state.push_drops_by_subscriber.evicted_count()
+     }
+ 
+     /// Patch 0029 (M20-upstream — drop-reason enum): snapshot the
+@@ -1039,3 +1286,150 @@ impl Primitives for Face {
+         self
+     }
+ }
++
++// Patch 0031 (M23-lru — LRU-bounded per-subscriber drop map): unit
++// tests for the BoundedDropsBySubscriber container. The e2e
++// cap-exhaustion probe in
++// `crates/zenoh-wasm-npm-package/examples/lru-cap-probe.mjs` needs a
++// natural drop-storm to fire, which is unreliable on a healthy
++// loopback setup — these Rust-side tests are the primary verification
++// path for the LRU semantics.
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn zid(byte: u8) -> ZenohIdProto {
++        // Construct a distinct-per-`byte` ZenohIdProto. The 16-byte
++        // buffer is filled with `byte` so every test ZID is unique
++        // by value; the specific bit pattern is irrelevant to the
++        // LRU test — only equality + Hash matter.
++        let mut buf = [0u8; 16];
++        buf[0] = byte;
++        // Salt a second byte so a byte==0 test ZID doesn't collide
++        // with the all-zero ZID upstream might reserve.
++        buf[15] = byte ^ 0xFF;
++        ZenohIdProto::try_from(&buf[..]).expect("valid 16-byte ZID")
++    }
++
++    #[test]
++    fn bounded_below_cap_no_evictions() {
++        let m = BoundedDropsBySubscriber::new();
++        for i in 0..16u8 {
++            m.bump(&zid(i));
++        }
++        assert_eq!(m.len(), 16);
++        assert_eq!(m.evicted_count(), 0);
++        let snap: HashMap<ZenohIdProto, u64> = m.snapshot().into_iter().collect();
++        for i in 0..16u8 {
++            assert_eq!(snap.get(&zid(i)).copied(), Some(1));
++        }
++    }
++
++    #[test]
++    fn bounded_at_cap_reuse_no_evictions() {
++        let m = BoundedDropsBySubscriber::new();
++        for i in 0..BoundedDropsBySubscriber::CAP as u16 {
++            m.bump(&zid(i as u8));
++            // Bump each entry twice to test the update path.
++            m.bump(&zid(i as u8));
++        }
++        assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
++        assert_eq!(m.evicted_count(), 0);
++    }
++
++    #[test]
++    fn bounded_overflow_evicts_lru() {
++        let m = BoundedDropsBySubscriber::new();
++        // Fill to CAP with tick order 1..=CAP.
++        for i in 0..BoundedDropsBySubscriber::CAP as u16 {
++            m.bump(&zid((i & 0xFF) as u8));
++        }
++        // Note: zid(i) for i in 0..256 gives distinct ZIDs because
++        // buf[0]=byte varies AND buf[15]=byte^0xFF also varies.
++        assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
++        assert_eq!(m.evicted_count(), 0);
++
++        // Touch entry 0 so it becomes the most-recently-used.
++        // Every other entry is now older than entry 0.
++        m.bump(&zid(0));
++
++        // Insert a fresh ZID (byte=CAP would collide; use a
++        // distinct 16-byte pattern by using a 2-byte-varying
++        // helper).
++        let fresh_zid = {
++            let mut buf = [0u8; 16];
++            buf[1] = 0x42;
++            ZenohIdProto::try_from(&buf[..]).unwrap()
++        };
++        m.bump(&fresh_zid);
++
++        assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
++        assert_eq!(m.evicted_count(), 1);
++
++        let snap: HashMap<ZenohIdProto, u64> = m.snapshot().into_iter().collect();
++        // Entry 0 was touched last → must still be present.
++        assert!(snap.contains_key(&zid(0)), "recently-touched entry must survive");
++        // Fresh entry inserted → must be present.
++        assert!(snap.contains_key(&fresh_zid), "freshly-inserted entry must be present");
++        // Some other entry must be gone (the LRU victim). We don't
++        // assert which specific one — the min_by_key over equal
++        // ties is HashMap-iteration-order-dependent — but exactly
++        // one must be missing given len()==CAP and one insert.
++        let missing = (0..BoundedDropsBySubscriber::CAP as u16)
++            .filter(|&i| !snap.contains_key(&zid((i & 0xFF) as u8)))
++            .count();
++        assert_eq!(
++            missing, 1,
++            "exactly one pre-existing entry must have been evicted",
++        );
++    }
++
++    #[test]
++    fn bounded_300_insertions_caps_and_counts_evictions() {
++        // This mirrors the e2e probe's assertion — after 300
++        // unique ZIDs the map is at CAP and evicted >= 300-CAP.
++        let m = BoundedDropsBySubscriber::new();
++        for i in 0..300u16 {
++            // Use 2-byte varying to get 300 distinct ZIDs.
++            // uhlc::ID rejects the all-zero buffer with
++            // `SizeError(0)` (effective-size == 0 after leading-
++            // zero-stripping) — force byte 15 non-zero via XOR
++            // with 0xAA so every i in 0..300 gives a valid ZID.
++            let mut buf = [0u8; 16];
++            buf[0] = (i & 0xFF) as u8;
++            buf[1] = ((i >> 8) & 0xFF) as u8;
++            buf[15] = 0xAA ^ (i as u8);
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert!(
++            m.len() <= BoundedDropsBySubscriber::CAP,
++            "size must not exceed CAP; got {}",
++            m.len(),
++        );
++        assert_eq!(m.len(), BoundedDropsBySubscriber::CAP);
++        assert_eq!(
++            m.evicted_count(),
++            300 - BoundedDropsBySubscriber::CAP as u64,
++            "expected evicted = 300 - CAP",
++        );
++    }
++
++    #[test]
++    fn bounded_reset_clears_everything() {
++        let m = BoundedDropsBySubscriber::new();
++        for i in 0..300u16 {
++            let mut buf = [0u8; 16];
++            buf[0] = (i & 0xFF) as u8;
++            buf[1] = ((i >> 8) & 0xFF) as u8;
++            buf[15] = 0xAA ^ (i as u8);
++            let z = ZenohIdProto::try_from(&buf[..]).unwrap();
++            m.bump(&z);
++        }
++        assert!(m.evicted_count() > 0);
++        m.reset();
++        assert_eq!(m.len(), 0);
++        assert_eq!(m.evicted_count(), 0);
++        assert!(m.snapshot().is_empty());
++    }
++}
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index 271a2cb02..0048628bf 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -156,10 +156,21 @@ impl Primitives for Namespace {
+         self.primitives.drops_by_reason()
+     }
+ 
++    /// Patch 0031 (M23-lru — LRU eviction counter): forward the
++    /// bounded per-subscriber drop map's eviction count. Same
++    /// forwarding shape as the other counters above — a
++    /// Namespace-wrapped session must still surface the underlying
++    /// Face's eviction counter to `PutStats.dropsBySubscriberEvicted`.
++    fn drops_by_subscriber_evicted(&self) -> u64 {
++        self.primitives.drops_by_subscriber_evicted()
++    }
++
+     /// Patch 0029 (M20-upstream — reset semantics): forward the
+     /// counter reset to the wrapped Face. Same idempotent no-race
+     /// semantics as calling reset on the Face directly (see the
+     /// `Primitives::reset_put_stats` doc-comment for the race note).
++    /// Patch 0031 (M23-lru): the wrapped Face's reset also zeroes
++    /// the per-subscriber drop map's eviction counter.
+     fn reset_put_stats(&self) {
+         self.primitives.reset_put_stats();
+     }

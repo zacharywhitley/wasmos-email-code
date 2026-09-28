@@ -1,0 +1,101 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Reverse of `zenoh-native-link-adapter`: wraps our portable
+# `zenoh_wasm_link::Link` as upstream Zenoh's `LinkUnicastTrait`, so the
+# transport layer above `zenoh-link-commons` can consume portable links.
+# See docs/milestone-3-outer-reverse-adapter.md for the decision record.
+#
+# Milestone 3 caller pattern:
+#
+#   let (a, b) = MemoryLink::pair();
+#   let wrapped: Arc<dyn LinkUnicastTrait> =
+#       Arc::new(PortableLink::new(a)?);
+#   zenoh_link_external::ExternalLinkRegistry::shared()
+#       .register("ext/pair-42", wrapped);
+#
+# `zenoh-link-external` is introduced by patch 0007 (Agent A). This crate
+# does NOT depend on `zenoh-link-external` — the LinkUnicastTrait impl is
+# the whole payload; the caller wires the registry.
+#
+# ---------------------------------------------------------------------------
+# Standalone workspace (same rationale as M2c — see
+# `crates/zenoh-native-link-adapter/Cargo.toml` header for the full story).
+# In brief: cargo 1.97.1 (rust-lang/cargo#14645) mishandles
+# `{ workspace = true }` inheritance in path deps under
+# `[target.'cfg(not(target_family = "wasm"))'.dependencies]` when the
+# current package is a member of an outer workspace and the path dep is
+# itself a member of a *different* workspace (the pinned upstream/zenoh
+# submodule). The workaround: standalone-workspace this crate + optional
+# deps under a plain `[dependencies]` block + a default `native` feature
+# that turns them on.
+#
+# The outer workspace root at `../../Cargo.toml` adds this path to
+# `workspace.exclude`; check the crate standalone via
+# `cargo check --manifest-path crates/zenoh-wasm-link-external/Cargo.toml`.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-link-external"
+version = "0.0.0"
+description = "Adapter presenting zenoh-wasm-link::Link as upstream Zenoh's LinkUnicastTrait (M3 reverse of the M2c native adapter)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# `send` — forwarded to zenoh-wasm-link. Upstream `LinkUnicastTrait` is
+# unconditionally `Send + Sync`, so wrapping our `Link` in it requires our
+# `Link`'s async methods to also return `Send` futures — i.e. our `send`
+# feature must be on. `lib.rs` surfaces a `compile_error!` if it isn't.
+#
+# `native` — enables the upstream deps (`zenoh-link-commons`,
+# `zenoh-protocol`, `zenoh-result`). Default on. Historically was
+# incompatible with `target_family = "wasm"`; patches 0003 / 0007 /
+# 0008 taught the upstream deps to build on wasm, and `native` now
+# composes cleanly with both `wasm32-wasip2` and `wasm32-unknown-
+# unknown`. Consumers that still want the empty-doc-only shape can
+# opt out via `--no-default-features --features send`, but there is
+# no compile-time reason to do so.
+default = ["send", "native"]
+send = ["zenoh-wasm-link/send"]
+native = [
+    "dep:async-trait",
+    "dep:zenoh-link-commons",
+    "dep:zenoh-protocol",
+    "dep:zenoh-result",
+]
+
+[dependencies]
+# Our portable Link trait. `send` is forwarded via the outer feature above.
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+
+# Native upstream deps. All optional and pulled in by the `native` feature
+# via the `dep:` syntax above. Path deps into the pinned upstream/zenoh
+# submodule; `optional` avoids the cargo workspace-inheritance bug
+# (rust-lang/cargo#14645) documented at the top of this file.
+async-trait = { version = "0.1", optional = true }
+zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
+zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
+zenoh-result = { path = "../../upstream/zenoh/commons/zenoh-result", optional = true }
+
+# M15 wake-injection yield: PortableLink::read absorbs would-block by
+# yielding via tokio::task::yield_now(). Cfg-gated at the call site to
+# wasm-only, so on native builds the dep is present but unused (tokio
+# is already in the dep tree via zenoh-link-commons — no size cost).
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
+# Native-only dev-deps for the roundtrip tests. Target-cfg is safe here —
+# tokio and zenoh-wasm-link-memory don't hit the `{ workspace = true }`
+# path-dep bug. `zenoh-wasm-link-memory` supplies a concrete `Link` impl
+# (paired in-memory channels) for exercising the adapter round-trip.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }
+zenoh-wasm-link-memory = { path = "../zenoh-wasm-link-memory" }

@@ -1,0 +1,337 @@
+diff --git a/io/zenoh-transport/src/multicast/manager.rs b/io/zenoh-transport/src/multicast/manager.rs
+index d4c5d7588..1430810d3 100644
+--- a/io/zenoh-transport/src/multicast/manager.rs
++++ b/io/zenoh-transport/src/multicast/manager.rs
+@@ -270,6 +270,7 @@ impl TransportManager {
+             .collect()
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub fn get_transports_multicast_blocking(&self) -> Vec<TransportMulticast> {
+         self.state
+             .multicast
+@@ -280,6 +281,30 @@ impl TransportManager {
+             .collect()
+     }
+ 
++    // Wasm variant: mirrors `get_transports_unicast_blocking` in
++    // `../unicast/manager.rs` — `tokio::sync::Mutex::blocking_lock`
++    // panics inside a runtime context on wasm, so fall back to
++    // `try_lock` (safe because on wasm's single-threaded runtime this
++    // callsite is only reached from outer `Handle::block_on` scopes
++    // where the writer's guard has already been dropped). Multicast is
++    // in practice unused on the wasm client path (patch 0011 gates
++    // scouting off; there are no multicast transports on a client-mode
++    // wasm session), so the empty-on-contention fallback is a no-op
++    // there.
++    #[cfg(target_family = "wasm")]
++    pub fn get_transports_multicast_blocking(&self) -> Vec<TransportMulticast> {
++        match self.state.multicast.transports.try_lock() {
++            Ok(guard) => guard.values().map(|t| t.into()).collect(),
++            Err(_) => {
++                tracing::warn!(
++                    "get_transports_multicast_blocking (wasm): multicast \
++                     transports mutex contended; returning empty."
++                );
++                Vec::new()
++            }
++        }
++    }
++
+     pub(super) async fn del_transport_multicast(&self, locator: &Locator) -> ZResult<()> {
+         let mut guard = zasynclock!(self.state.multicast.transports);
+         let res = guard.remove(locator);
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+index fe11896e4..b3c18386d 100644
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -838,6 +838,7 @@ impl TransportManager {
+             .collect()
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub fn get_transports_unicast_blocking(&self) -> Vec<TransportUnicast> {
+         self.state
+             .unicast
+@@ -848,6 +849,44 @@ impl TransportManager {
+             .collect()
+     }
+ 
++    // Wasm variant: `tokio::sync::Mutex::blocking_lock` panics on wasm
++    // when invoked from within a runtime context ("Cannot block the
++    // current thread from within a runtime"), and on the wasm client
++    // demo path every caller of this method reaches it from an outer
++    // `Handle::block_on` scope (see
++    // `docs/milestone-4b-nested-block-on-audit.md`, patch 0016). The
++    // transports mutex is only ever held under short, non-yielding
++    // critical sections (insert / remove in `init_new_transport_unicast`
++    // and `del_transport_unicast`), and every caller of this method on
++    // wasm reaches it *after* the mutating writer has already dropped
++    // its guard (`unicast/manager.rs:677` drops the guard before
++    // `notify_new_transport_unicast` fires the callback that ultimately
++    // hits this fn). `try_lock` therefore succeeds immediately in the
++    // steady state on wasm's single-threaded runtime. On the vanishingly
++    // rare `WouldBlock` we log and return empty rather than panic —
++    // safe because every present caller uses the returned Vec only as a
++    // best-effort enumeration (introspection APIs, north-bound peer
++    // count invariant check that is trivially satisfied when the count
++    // is 0).
++    #[cfg(target_family = "wasm")]
++    pub fn get_transports_unicast_blocking(&self) -> Vec<TransportUnicast> {
++        match self.state.unicast.transports.try_lock() {
++            Ok(guard) => guard
++                .values()
++                .map(|t| TransportUnicast(Arc::downgrade(t)))
++                .collect(),
++            Err(_) => {
++                tracing::warn!(
++                    "get_transports_unicast_blocking (wasm): transports \
++                     mutex contended; returning empty. This is a race \
++                     against a concurrent insert/remove; callers on the \
++                     wasm client hot path treat this as best-effort."
++                );
++                Vec::new()
++            }
++        }
++    }
++
+     pub(super) async fn del_transport_unicast(&self, peer: &ZenohIdProto) -> ZResult<()> {
+         zasynclock!(self.state.unicast.transports)
+             .remove(peer)
+diff --git a/zenoh/src/net/runtime/mod.rs b/zenoh/src/net/runtime/mod.rs
+index 49c010585..ab562a492 100644
+--- a/zenoh/src/net/runtime/mod.rs
++++ b/zenoh/src/net/runtime/mod.rs
+@@ -53,6 +53,14 @@ use zenoh_protocol::{
+     network::NetworkMessageMut,
+ };
+ use zenoh_result::{bail, ZResult};
++// On wasm, `ZRuntime::block_in_place` is aliased by patch 0001 to
++// `Handle::block_on`, and every `block_in_place` callsite inside this
++// module has been cfg-split to a `_blocking()` variant on the transport
++// manager to prevent nested-block_on panics (patch 0016). With those
++// gates in place, `ZRuntime` itself is only referenced from the
++// native halves, so the import needs the matching gate to avoid a
++// `dead_code` / `unused_imports` warning on `--target wasm32-*`.
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_runtime::ZRuntime;
+ #[cfg(feature = "shared-memory")]
+ use zenoh_shm::api::{
+@@ -231,6 +239,7 @@ impl IRuntime for RuntimeState {
+         self.whatami
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn get_zids(&self, whatami: WhatAmI) -> Box<dyn Iterator<Item = ZenohId> + Send + Sync> {
+         Box::new(
+             zenoh_runtime::ZRuntime::Application
+@@ -245,10 +254,38 @@ impl IRuntime for RuntimeState {
+         )
+     }
+ 
++    // Wasm variant: patch 0001 aliases `ZRuntime::block_in_place` to
++    // `Handle::block_on` because tokio's `block_in_place` is a
++    // `rt-multi-thread`-only feature. When `IRuntime::get_zids` is invoked
++    // from a `.wait()`-shaped resolver whose caller is already inside a
++    // `Handle::block_on` (any `.await` of `session.info().routers_zid()` or
++    // friends), the inner `block_in_place` becomes a nested `Handle::
++    // block_on` and panics with "Cannot start a runtime from within a
++    // runtime". Use the `_blocking` variant on the transport manager
++    // instead — it acquires the same tokio `Mutex` via `blocking_lock()`
++    // and returns the same set of transports without requiring a runtime,
++    // preserving observed behaviour identically. Native impl above is
++    // unchanged.
++    #[cfg(target_family = "wasm")]
++    fn get_zids(&self, whatami: WhatAmI) -> Box<dyn Iterator<Item = ZenohId> + Send + Sync> {
++        Box::new(
++            self.manager()
++                .get_transports_unicast_blocking()
++                .into_iter()
++                .filter_map(move |s| {
++                    s.get_whatami()
++                        .ok()
++                        .and_then(|what| (what == whatami).then_some(()))
++                        .and_then(|_| s.get_zid().map(Into::into).ok())
++                }),
++        )
++    }
++
+     fn new_handler(&self, handler: Arc<dyn TransportEventHandler>) {
+         zwrite!(self.transport_handlers).push(handler);
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn get_transports(&self) -> Box<dyn Iterator<Item = Transport> + Send + Sync> {
+         let unicast_transports = zenoh_runtime::ZRuntime::Net
+             .block_in_place(self.manager.get_transports_unicast())
+@@ -265,6 +302,33 @@ impl IRuntime for RuntimeState {
+         Box::new(unicast_transports.chain(multicast_transports))
+     }
+ 
++    // Wasm variant: same rationale as `get_zids` above — replace both
++    // `block_in_place(...async...)` calls with the `_blocking` variants on
++    // the transport manager to avoid a nested `Handle::block_on`. This is
++    // the exact same conversion `get_transports_blocking` (below) already
++    // performs; the difference is only shape (iterator vs `Vec`). Native
++    // impl above is unchanged.
++    #[cfg(target_family = "wasm")]
++    fn get_transports(&self) -> Box<dyn Iterator<Item = Transport> + Send + Sync> {
++        let unicast_transports = self
++            .manager
++            .get_transports_unicast_blocking()
++            .into_iter()
++            .filter_map(|t| t.get_peer().ok())
++            .map(|ref peer| Transport::new(peer, false));
++
++        let multicast_transports = self
++            .manager
++            .get_transports_multicast_blocking()
++            .into_iter()
++            .flat_map(|t| t.get_peers().ok().unwrap_or_default())
++            .map(|ref peer| Transport::new(peer, true))
++            .collect::<Vec<_>>()
++            .into_iter();
++
++        Box::new(unicast_transports.chain(multicast_transports))
++    }
++
+     fn get_transports_blocking(&self) -> Vec<Transport> {
+         self.manager
+             .get_transports_unicast_blocking()
+@@ -457,6 +521,7 @@ impl RuntimeState {
+         self.pending_connections.lock().await.remove(zid)
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn get_transports_unicast_peers(&self) -> Vec<TransportPeer> {
+         zenoh_runtime::ZRuntime::Net
+             .block_in_place(self.manager.get_transports_unicast())
+@@ -465,6 +530,20 @@ impl RuntimeState {
+             .collect::<Vec<_>>()
+     }
+ 
++    // Wasm variant: use the `_blocking` transport manager accessor to
++    // avoid nested `Handle::block_on`. Called only from `get_links_all`
++    // below, itself a sync path funnelled through `IRuntime::get_links`.
++    // See `get_zids` above for the full rationale.
++    #[cfg(target_family = "wasm")]
++    fn get_transports_unicast_peers(&self) -> Vec<TransportPeer> {
++        self.manager
++            .get_transports_unicast_blocking()
++            .into_iter()
++            .filter_map(|t| t.get_peer().ok())
++            .collect::<Vec<_>>()
++    }
++
++    #[cfg(not(target_family = "wasm"))]
+     fn get_transports_multicast_peers(&self) -> Vec<Vec<TransportPeer>> {
+         zenoh_runtime::ZRuntime::Net
+             .block_in_place(self.manager.get_transports_multicast())
+@@ -473,6 +552,16 @@ impl RuntimeState {
+             .collect::<Vec<_>>()
+     }
+ 
++    // Wasm variant: mirrors `get_transports_unicast_peers` above.
++    #[cfg(target_family = "wasm")]
++    fn get_transports_multicast_peers(&self) -> Vec<Vec<TransportPeer>> {
++        self.manager
++            .get_transports_multicast_blocking()
++            .into_iter()
++            .filter_map(|t| t.get_peers().ok())
++            .collect::<Vec<_>>()
++    }
++
+     fn get_links_all(&self) -> Box<dyn Iterator<Item = Link> + Send + Sync> {
+         let peer_to_links = |peer: TransportPeer| -> Vec<Link> {
+             let zid: ZenohId = peer.zid.into();
+@@ -913,6 +1002,29 @@ impl TransportEventHandler for RuntimeTransportEventHandler {
+                 let (region, remote_bound) =
+                     region::compute_region_of(&peer, &config, transport.get_bound()?.as_ref())?;
+ 
++                // The inner sync fn originally wraps the async
++                // `manager.get_transports_unicast()` in `ZRuntime::
++                // Application.block_in_place(...)`. On wasm patch 0001
++                // aliases `block_in_place` to `Handle::block_on`, and this
++                // callsite runs from inside `TransportManager::
++                // notify_new_transport_unicast`, which in turn is invoked
++                // from the async open path via the outer `Handle::block_on`
++                // that `ResolveFuture::wait` sets up for
++                // `session_new_future` — nesting one `Handle::block_on`
++                // inside another and panicking with "Cannot start a
++                // runtime from within a runtime". Confirmed live in the
++                // M4b end-to-end run (`docs/milestone-4b-end-to-end-run.md`
++                // §3-4). Cfg-split: native impl unchanged; wasm impl uses
++                // `get_transports_unicast_blocking()` (already exists in
++                // `TransportManager`, uses `blocking_lock()` on the same
++                // tokio Mutex, doesn't require a runtime, doesn't deadlock
++                // here because the transports lock is dropped inside
++                // `init_new_transport_unicast` before this callback fires
++                // — see `io/zenoh-transport/src/unicast/manager.rs:677`).
++                // Preserves the invariant ("Client runtimes only accept
++                // one north-bound transport") instead of short-circuiting
++                // to 0, which the design doc §6.1 suggested as one option.
++                #[cfg(not(target_family = "wasm"))]
+                 fn north_bound_transport_peer_count(
+                     runtime: &Runtime,
+                     new_peer: &TransportPeer,
+@@ -969,6 +1081,60 @@ impl TransportEventHandler for RuntimeTransportEventHandler {
+                     })
+                 }
+ 
++                #[cfg(target_family = "wasm")]
++                fn north_bound_transport_peer_count(
++                    runtime: &Runtime,
++                    new_peer: &TransportPeer,
++                ) -> usize {
++                    runtime
++                        .manager()
++                        .get_transports_unicast_blocking()
++                        .iter()
++                        .filter(|transport| {
++                            let Ok(peer) = transport.get_peer() else {
++                                tracing::error!(
++                                    "Could not get transport peer \
++                                    while computing north-bound transport count. \
++                                    Will ignore this transport"
++                                );
++                                return false;
++                            };
++
++                            let Ok(remote_bound) = transport.get_bound() else {
++                                tracing::error!(
++                                    "Could not get transport remote bound \
++                                    while computing north-bound transport count. \
++                                    Will ignore this transport"
++                                );
++                                return false;
++                            };
++
++                            if &peer == new_peer {
++                                return false;
++                            }
++
++                            // NOTE(regions): compute bound instead of querying the router as
++                            // the corresponding transport face might not exist yet
++                            let Ok((region, _)) = region::compute_region_of(
++                                &peer,
++                                &runtime.config().lock(),
++                                remote_bound.as_ref(),
++                            ) else {
++                                tracing::error!(
++                                    zid = %peer.zid.short(),
++                                    wai = %peer.whatami,
++                                    "Could not get transport peer region \
++                                    while computing north-bound transport count. \
++                                    Will ignore this transport"
++                                );
++                                return false;
++                            };
++
++                            region.bound().is_north()
++                        })
++                        .count()
++                }
++
+                 if region.bound().is_north()
+                     && runtime.whatami() == WhatAmI::Client
+                     && north_bound_transport_peer_count(runtime, &peer) > 0

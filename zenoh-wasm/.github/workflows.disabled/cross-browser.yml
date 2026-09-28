@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Cross-browser `IndexedDBReplayStorage` smoke matrix (M25).
+#
+# Fans out `scripts/m24-cross-browser-e2e.sh` across the three
+# Playwright-supported engines (Chromium, Firefox, WebKit) in parallel
+# matrix cells so PR checks colour per engine. Wall-clock per cell is
+# ~30-60 s once the browser is cached (vs. 12-14 s sequential for all
+# three locally — the CI runners are ~2-4x slower than a warm laptop,
+# and each cell pays for `npm ci` + tsc on top of the Playwright run).
+#
+# Split from `ci.yml` deliberately:
+#   * ci.yml gates the merge — Rust build + M7 npm-package round-trip.
+#     Adding a browser matrix there would confuse "did the merge gate
+#     pass?" with "did the storage smoke pass on every engine?".
+#   * This workflow is the follow-on: same triggers, own matrix, own
+#     required-check status per engine.
+#
+# All three engines run on `ubuntu-latest`:
+#   * Chromium + Firefox — first-party Linux support.
+#   * WebKit — Playwright ships a patched WebKit-linux build. `--with-deps`
+#     pulls the GStreamer / libwoff / libharfbuzz-icu bundle it needs.
+#     This is the same recipe Playwright's own CI uses; the macOS runner
+#     is 10x more expensive per minute and only useful if a future
+#     divergence traces to a Safari-only WebCore path.
+#
+# Cache strategy:
+#   * `~/.cache/ms-playwright/` keyed on runner OS + browser name +
+#     package-lock.json hash. The lockfile hash busts the cache when
+#     `@playwright/test` is upgraded (the browser binaries are pinned
+#     to the Playwright version, so an upgrade must re-download).
+#   * Restore-keys walk back to the newest cache for this browser
+#     regardless of lockfile version, so a devDeps churn that leaves
+#     Playwright at the same major usually still hits.
+#   * `M24_SKIP_PLAYWRIGHT_INSTALL=1` tells the e2e script to trust
+#     the workflow-managed install instead of running its own
+#     `npx playwright install` (which would still be idempotent but
+#     costs one extra network round-trip per cell).
+#
+# Timeouts: individual scenarios complete in <15 s (M23_BROWSER_TIMEOUT_MS
+# default). The whole matrix cell gets 10 min for `apt-get install`
+# jitter + tsc + first-run browser download. A stuck cell is a real bug,
+# not a timeout to bump.
+
+name: Cross-browser IDB smoke
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    # M29-followup — nightly schedule at 03:00 UTC. The M28
+    # fail-only rolling buffer means green nightlies produce zero
+    # `.webm` artifact bytes, so we can leave `M27_VIDEO=on`
+    # unconditionally for scheduled fires and pay for the video
+    # capture only when a nightly regression actually breaks. Chose
+    # 03:00 UTC to (a) sit in a low-traffic window for the maintainer
+    # inbox, (b) stay well clear of `toolchain-check.yml`'s Monday
+    # 06:00 UTC weekly fire so a shared-runner queue does not stack
+    # two long jobs at the same wall-clock, and (c) land the nightly
+    # result before a European-morning triage sweep.
+    schedule:
+        - cron: "0 3 * * *"
+    # M27 — a workflow_dispatch re-run gets an opt-in checkbox to also
+    # capture per-scenario WebM videos.
+    # M28 — the driver now runs a rolling buffer and only writes .webm
+    # artifacts for FAILED scenarios (passing scenarios record + delete
+    # inside the same tick). A green re-run with enable_video ticked
+    # therefore uploads nothing, and a red re-run uploads exactly the
+    # scenarios that failed. The knob stays default-off on
+    # workflow_dispatch to preserve the "maintainers explicitly opt in"
+    # UX from M27; see docs/milestone-28-video-failonly.md for the
+    # rationale. M29-followup activates the deferred "scheduled runs
+    # default video on" path via the `schedule:` trigger above and the
+    # `M27_VIDEO` expression below.
+    workflow_dispatch:
+        inputs:
+            enable_video:
+                description: "Capture WebM video for FAILED scenarios (M28 rolling buffer; opt-in)"
+                default: false
+                type: boolean
+
+concurrency:
+    group: cross-browser-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    cross-browser:
+        name: M24 smoke — ${{ matrix.browser }}
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 10
+        strategy:
+            # Don't let one engine's failure hide the others — the whole
+            # point of the matrix is per-engine visibility.
+            fail-fast: false
+            matrix:
+                include:
+                    - browser: chromium
+                      os: ubuntu-latest
+                    - browser: firefox
+                      os: ubuntu-latest
+                    - browser: webkit
+                      os: ubuntu-latest
+        env:
+            M24_BROWSERS: ${{ matrix.browser }}
+            # The install step below manages the Playwright browser cache
+            # per matrix cell, so the e2e script can skip its own
+            # idempotent `npx playwright install` re-check.
+            M24_SKIP_PLAYWRIGHT_INSTALL: "1"
+            # M26 — always record per-scenario Playwright traces. Cost
+            # analysis: ~30-80 KB per trace zip × 4 scenarios × 1 browser
+            # per cell = <400 KB per matrix cell. GitHub Actions artifact
+            # storage is free up to 500 MB per repo and traces are only
+            # kept 7 days (retention-days below), so always-on beats the
+            # complexity of a failure-only trace mode (which Playwright's
+            # `trace-on-first-retry` implies retries — this smoke is a
+            # single shot, not a retryable test-runner suite).
+            # Traces land in $LOG_DIR (see wrapper) and open at
+            # https://trace.playwright.dev/ or via `npx playwright show-trace`.
+            M26_TRACE: "on"
+            # M27 — opt-in per-scenario WebM video capture. Only ON when
+            # a maintainer manually re-runs via workflow_dispatch and
+            # ticks `enable_video`. Push / pull_request builds skip
+            # video (github.event.inputs.enable_video is empty on
+            # non-dispatch triggers, which evaluates to false). Videos
+            # land in $LOG_DIR/videos/ (see wrapper) and get their own
+            # upload-artifact step below so the video payload doesn't
+            # bloat the always-uploaded trace/log artifact.
+            # M28 — with video ON, the driver only writes friendly-named
+            # `.webm` files for FAILED scenarios; passing scenarios
+            # round-trip through a rolling buffer that gets cleared
+            # inline. A green re-run with the box ticked therefore
+            # uploads zero videos and the second upload-artifact step
+            # below quietly no-ops.
+            # M29-followup — scheduled fires (nightly cron above) turn
+            # video ON unconditionally. Green nightlies stay zero-byte
+            # thanks to the M28 fail-only buffer; red nightlies capture
+            # frame-accurate playback for free. push / pull_request
+            # remain video-off; workflow_dispatch continues to honour
+            # `enable_video`.
+            M27_VIDEO: ${{ (github.event_name == 'schedule' || github.event.inputs.enable_video == 'true') && 'on' || '' }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Install package deps
+              working-directory: crates/zenoh-wasm-npm-package
+              run: npm ci --no-audit --no-fund
+
+            - name: Build package (tsc)
+              working-directory: crates/zenoh-wasm-npm-package
+              # The e2e script would rebuild if dist/ is missing, but doing
+              # it here keeps the script's log clean and lets a tsc failure
+              # surface as its own workflow step.
+              run: npm run build
+
+            - name: Cache Playwright browser (${{ matrix.browser }})
+              id: playwright-cache
+              uses: actions/cache@v4
+              with:
+                  # Default Playwright browser cache on Linux runners.
+                  path: ~/.cache/ms-playwright
+                  key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('crates/zenoh-wasm-npm-package/package-lock.json') }}
+                  restore-keys: |
+                      playwright-${{ runner.os }}-${{ matrix.browser }}-
+
+            - name: Install Playwright browser + OS deps (${{ matrix.browser }})
+              working-directory: crates/zenoh-wasm-npm-package
+              # `--with-deps` installs the OS packages Playwright needs
+              # (GStreamer + libwoff for WebKit-linux in particular).
+              # OS packages live outside ~/.cache/ms-playwright so they
+              # must be installed each run regardless of cache hit, but
+              # `apt-get install` is fast when the packages are already
+              # present in the runner image. On cache hit for the browser
+              # binary itself, `playwright install` short-circuits the
+              # download.
+              run: npx playwright install --with-deps ${{ matrix.browser }}
+
+            - name: Run M24 cross-browser smoke (${{ matrix.browser }})
+              run: bash scripts/m24-cross-browser-e2e.sh
+
+            - name: Upload smoke logs + traces on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m24-${{ matrix.browser }}-logs
+                  # The e2e script writes each run's logs to a mktemp'd
+                  # /tmp/m24-cross-browser-<rand>/ directory. With M26
+                  # trace recording enabled (see M26_TRACE=on above)
+                  # the same directory now also contains
+                  # `trace-<browser>-<scenario>.zip` per scenario, which
+                  # opens at https://trace.playwright.dev/ (or via
+                  # `npx playwright show-trace <file>`) to step through
+                  # the failing page interaction.
+                  #
+                  # M27 note: the `videos/` subdirectory is excluded
+                  # here — a separate upload-artifact step below packs
+                  # it into `m27-<browser>-videos` so the video payload
+                  # (heavier, opt-in) stays out of this always-uploaded
+                  # trace/log artifact.
+                  path: |
+                      /tmp/m24-cross-browser-*/
+                      !/tmp/m24-cross-browser-*/videos/**
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+            # M27 — separate video artifact so re-runs that opt in via
+            # workflow_dispatch produce a distinct download.
+            # M28 — the driver now filters to failed scenarios inside
+            # the smoke, so this artifact only contains .webm files for
+            # scenarios that actually broke (passing scenarios' buffered
+            # recordings are deleted before this step runs). The path
+            # excludes the hidden `.buffer-*` subdirectory the driver
+            # uses as its rolling buffer — on a clean run it is already
+            # empty, but exclusion is cheap insurance against ever
+            # uploading an orphaned hash-named .webm from a mid-scenario
+            # crash. `if-no-files-found: ignore` keeps the step silent
+            # when a red re-run happens to break somewhere other than
+            # the scenario loop.
+            - name: Upload per-scenario videos on failure (M27/M28)
+              if: failure() && env.M27_VIDEO == 'on'
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m27-${{ matrix.browser }}-videos
+                  path: |
+                      /tmp/m24-cross-browser-*/videos/
+                      !/tmp/m24-cross-browser-*/videos/.buffer-*/**
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+    # A single downstream job gives branch protection one required check
+    # to gate merges on, instead of asking the maintainer to tick three
+    # separate matrix-cell checks in the settings UI. If any browser cell
+    # failed, `needs.cross-browser.result` is not "success" and this job
+    # fails the workflow.
+    cross-browser-summary:
+        name: Cross-browser matrix summary
+        needs: cross-browser
+        if: always()
+        runs-on: ubuntu-latest
+        steps:
+            - name: Verify all matrix cells passed
+              run: |
+                  result="${{ needs.cross-browser.result }}"
+                  echo "matrix aggregate result: $result"
+                  if [[ "$result" != "success" ]]; then
+                      echo "::error::one or more browser cells failed"
+                      exit 1
+                  fi

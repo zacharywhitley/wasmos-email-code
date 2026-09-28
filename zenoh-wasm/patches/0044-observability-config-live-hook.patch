@@ -1,0 +1,417 @@
+Patch 0043 — observability config live hook (M28-live-config-hook).
+
+Completes the M27-live-config partial. Patch 0040 landed the container
+primitive `BoundedDropsBySubscriber::resize_cap` and extended
+`TablesLock::update_config` to walk faces and resize their per-face
+`push_drops_by_subscriber` caps in place — but left the "how does an
+operator trigger update_config?" question as an M28 followup. This
+patch is that followup: the missing plumbing from an admin-space PUT
+(or a direct `notifier.insert_json5(...)` call) all the way to
+`TablesLock::update_config`.
+
+Three changes:
+
+  1. `zenoh/src/api/config.rs` — widen the `Notifier::insert_json5`
+     live-mutable allow-list to accept `observability/**` alongside
+     `plugins/**`. The insert_json5 wrapping still fires `self.notify(key)`
+     as before, so widening the allow-list is what makes the whole
+     admin-space -> notifier chain reachable for observability keys.
+
+     Also drops the `#[cfg(feature = "plugins")]` gate on
+     `Notifier::subscribe` so the hook below (which lives in
+     `Runtime::build` and is unconditional) can subscribe on a build
+     that turns `plugins` off — the wasm build's exact configuration.
+     The underlying `subscribers` field on `NotifierInner` is
+     unconditional, so exposing this method has zero code-gen impact
+     on non-plugin builds.
+
+  2. `zenoh/src/net/runtime/mod.rs` — installs the observability
+     subscriber task inside `Runtime::build` (after the RuntimeState is
+     built, before AdminSpace starts). Task holds a `WeakRuntime` and
+     runs an infinite `recv_async().await` loop; on each notification
+     it filters for `observability/*` keys, snapshots the (already-
+     updated) config under the notifier's mutex, and invokes
+     `TablesLock::update_config(&config)`. The task exits cleanly when
+     the runtime's last strong ref is dropped (notifier's flume sender
+     drops, channel closes, `recv_async` returns `Err`).
+
+     Independence from `plugins` / `runtime_plugins` / `adminspace`:
+     the existing plugin-reload subscriber in `AdminSpace::start` is
+     gated on `plugins` + `runtime_plugins` + `start_admin_space`; this
+     observability hook is unconditional so a routing-only build with
+     adminspace disabled still gets live-tuning via a direct
+     `Session::config().insert_json5(...)` call.
+
+  3. `zenoh/src/tests/live_config.rs` — new integration test file
+     (registered from `tests/mod.rs`). Exercises the full public path
+     an operator would use: `Notifier::insert_json5("observability/…")`
+     -> hook fires -> `TablesData::push_drops_by_subscriber_cap`
+     reflects the new value. Covers None -> Some(N) -> Some(M) -> None
+     transitions, plus a negative control asserting that non-allow-
+     listed keys are still rejected.
+
+Wrapper surface (`Session.updateConfig({...})` on the wasm/js side)
+deferred to M29 — see `docs/milestone-28-live-config-hook.md` §M29
+followup. Reason: the WIT + jco + wrapper-js + probe lift is not
+in scope for the "get observability keys to update_config" MVP, and
+the admin-space path this patch wires is already the operator-facing
+surface for a running zenohd.
+
+Verification:
+  * `cargo check -p zenoh` (native, default features) — clean.
+  * `cargo check -p zenoh --no-default-features --features link-memory
+    --target wasm32-wasip2` — clean.
+  * `cargo test -p zenoh --features "internal,unstable" --lib
+    tests::live_config` — new test passes (1/1).
+  * `cargo test -p zenoh --lib routing::dispatcher::face::tests` —
+    all 19 M23/M24/M25/M27 face tests still pass.
+
+--- a/zenoh/src/api/config.rs
++++ b/zenoh/src/api/config.rs
+@@ -219,7 +219,14 @@ impl Notifier<ExpandedConfig> {
+         }
+     }
+
+-    #[cfg(feature = "plugins")]
++    // Patch 0043 (M28-live-config-hook): the `plugins` feature gate
++    // was removed here so the live-config hook installed in
++    // `Runtime::build` can subscribe to `observability/*` key changes
++    // even when the crate is built without the plugin infrastructure
++    // (the wasm build turns `plugins` off but still needs the hook
++    // for parity with native). The underlying `subscribers` field on
++    // `NotifierInner` is unconditional, so exposing this method has
++    // no code-gen impact on non-plugin builds.
+     pub fn subscribe(&self) -> flume::Receiver<Notification> {
+         let (tx, rx) = flume::unbounded();
+         self.lock_subscribers().push(tx);
+@@ -268,10 +275,27 @@ impl Notifier<ExpandedConfig> {
+     }
+
+     pub fn insert_json5(&self, key: &str, value: &str) -> ZResult<()> {
+-        if !key.starts_with("plugins/") {
++        // Patch 0043 (M28-live-config-hook): widen the live-mutable
++        // allow-list to also accept `observability/**` keys. Patch
++        // 0040 (M27-live-config) landed the plumbing that lets
++        // `TablesLock::update_config` resize the per-face
++        // `drops_by_subscriber` LRU on the fly; the `Runtime::build`
++        // hook installed in the same M28 patch subscribes to the
++        // notifier and fires `update_config` on any `observability/*`
++        // notification. Both prefixes exit through the same
++        // `self.notify(key)` at the bottom of this function, so the
++        // live-mutation surface is: `plugins/*` (existing —
++        // adminspace.rs plugin-reload subscriber) OR
++        // `observability/*` (new — Runtime observability-hook
++        // subscriber). Every other top-level field is still load-once
++        // at boot; changing them via `insert_json5` on the notifier
++        // would silently NOT propagate to the running transport /
++        // scouting / etc. — hence the guard.
++        if !(key.starts_with("plugins/") || key.starts_with("observability/")) {
+             bail!(
+-                "Error inserting conf value {} : updating config is only \
+-                    supported for keys starting with `plugins/`",
++                "Error inserting conf value {} : updating config via the \
++                    notifier is only supported for keys starting with \
++                    `plugins/` or `observability/`",
+                 key
+             );
+         }
+--- a/zenoh/src/net/runtime/mod.rs
++++ b/zenoh/src/net/runtime/mod.rs
+@@ -837,6 +837,101 @@
+         *handler.runtime.write().unwrap() = Runtime::downgrade(&runtime);
+         get_mut_unchecked(&mut runtime.state.router.clone()).init_hats(runtime.clone())?;
+
++        // Patch 0043 (M28-live-config-hook): live-config observability
++        // hook. Patch 0040 (M27-live-config) landed
++        // `BoundedDropsBySubscriber::resize_cap` + a
++        // `TablesLock::update_config` walk that honours a change to
++        // `observability.drops_by_subscriber_cap` on running faces,
++        // but left the "how does an operator trigger it?" question
++        // as an M28 followup. This block wires the missing piece:
++        // subscribe to the `Notifier<ExpandedConfig>`, filter for
++        // `observability/*` keys, snapshot the (now-updated) config,
++        // and dispatch to `TablesLock::update_config`. Combined with
++        // patch 0043's widened `Notifier::insert_json5` allow-list
++        // (adds `observability/*` alongside `plugins/*`), the flow
++        // an admin-space PUT to
++        // `@/{zid}/{whatami}/config/observability/drops_by_subscriber_cap`
++        // arrives at is:
++        //
++        //   AdminSpace::send_push_consume  (adminspace.rs)
++        //     -> Notifier::insert_json5    (api/config.rs — allow-list widened)
++        //       -> ExpandedConfig::insert_json5 (writes new value)
++        //       -> Notifier::notify(key)   (fires flume send)
++        //     -> this task's `cfg_rx.recv_async()` returns
++        //     -> TablesLock::update_config(&config)
++        //       -> face walk / resize_cap  (patch 0040)
++        //
++        // Independence from `plugins` / `runtime_plugins`: the plugin-
++        // reload subscriber in `AdminSpace::start` is gated on both
++        // features AND on `start_admin_space` being enabled; this hook
++        // is unconditional. That mirrors the operator story — even a
++        // routing-only build with adminspace disabled can be driven
++        // via a direct `Session::config().insert_json5(...)` call to
++        // flip the observability cap, and this task fires either way.
++        //
++        // Task lifetime: holds a `WeakRuntime`, so the runtime can
++        // drop cleanly even though the task is nominally infinite —
++        // when the runtime state's last strong ref goes away, the
++        // notifier's flume sender is dropped along with it, the
++        // channel closes, `recv_async()` returns `Err`, and the loop
++        // exits.
++        {
++            let cfg_rx = runtime.state.config.subscribe();
++            let runtime_weak = Runtime::downgrade(&runtime);
++            zenoh_runtime::ZRuntime::Net.spawn(async move {
++                while let Ok(change) = cfg_rx.recv_async().await {
++                    // Mirror the plugin-reload subscriber's leading-
++                    // slash normalization so a caller that inserts
++                    // `/observability/foo` (with or without the
++                    // leading slash) is handled the same way.
++                    let change = change.strip_prefix('/').unwrap_or(&change);
++                    if !change.starts_with("observability/")
++                        && change != "observability"
++                    {
++                        continue;
++                    }
++                    let Some(runtime) = runtime_weak.upgrade() else {
++                        break;
++                    };
++                    // Snapshot the notifier's config under its own
++                    // lock, then invoke `update_config` in the same
++                    // sync block — the `MutexGuard` from
++                    // `std::sync::Mutex` is `!Send` and cannot cross
++                    // an `.await`. `update_config` itself acquires
++                    // the routing `TablesLock` write lock, but it
++                    // does not call back into the config notifier,
++                    // so no deadlock is possible. Deref coerces
++                    // `&ExpandedConfig` (via `ExpandedConfig: Deref<Target = Config>`)
++                    // to the `&Config` the routing side expects.
++                    let result = {
++                        let cfg_guard = runtime.state.config.lock();
++                        runtime.state.router.tables.update_config(&cfg_guard)
++                    };
++                    if let Err(e) = result {
++                        tracing::warn!(
++                            target: "zenoh::live_config",
++                            key = %change,
++                            error = %e,
++                            "M28-live-config-hook: TablesLock::update_config \
++                             failed for observability key change",
++                        );
++                    } else {
++                        tracing::debug!(
++                            target: "zenoh::live_config",
++                            key = %change,
++                            "M28-live-config-hook: dispatched observability \
++                             key change to TablesLock::update_config",
++                        );
++                    }
++                }
++                tracing::debug!(
++                    target: "zenoh::live_config",
++                    "M28-live-config-hook: observability subscriber task exiting \
++                     (runtime dropped or notifier closed)",
++                );
++            });
++        }
++
+         // Admin space
+         if start_admin_space {
+             AdminSpace::start(&runtime).await;
+--- a/zenoh/src/tests/mod.rs
++++ b/zenoh/src/tests/mod.rs
+@@ -14,6 +14,10 @@
+
+ mod interceptor_cache;
+ mod link_weights;
++// Patch 0043 (M28-live-config-hook): admin-space -> notifier ->
++// TablesLock::update_config integration test for the observability
++// live-mutable key path.
++mod live_config;
+
+ mod query_reply;
+ mod session;
+--- /dev/null
++++ b/zenoh/src/tests/live_config.rs
+@@ -0,0 +1,180 @@
++//
++// Copyright (c) 2025 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++// Patch 0043 (M28-live-config-hook) — integration test covering the
++// full admin-space -> notifier -> `TablesLock::update_config` -> face
++// `resize_cap` flow that patches 0037/0040/0043 build in three steps.
++//
++// The M27 primitive tests in
++// `zenoh/src/net/routing/dispatcher/face.rs`'s `#[cfg(test)] mod tests`
++// pin the container-level resize semantics; this test exercises the
++// PUBLIC path an operator would use — a `Notifier::insert_json5` call
++// on the `observability/*` allow-list (patch 0043) — and asserts that
++// after a bounded wait for the observability subscriber task to fire,
++// `TablesData::push_drops_by_subscriber_cap` reflects the new value.
++//
++// The subscriber task runs on `zenoh_runtime::ZRuntime::Net`; the test
++// polls the tables cap in a bounded loop rather than sleeping a fixed
++// wall-clock duration so it stays robust under CI load.
++#![cfg(feature = "internal")]
++
++use std::{str::FromStr, time::Duration};
++
++use zenoh_config::{Config, ZenohId};
++use zenoh_core::{ztimeout, zread};
++
++use crate::{config::WhatAmI, init_log_from_env_or, open};
++
++const TIMEOUT: Duration = Duration::from_secs(60);
++const SETUP_SLEEP: Duration = Duration::from_secs(1);
++// The observability-hook task is fire-and-forget from the `insert_json5`
++// caller's perspective — poll `TablesData` for the expected value for
++// up to `PROPAGATION_WAIT` (ample slack for a CI runner under load; the
++// happy path completes in single-digit milliseconds).
++const PROPAGATION_WAIT: Duration = Duration::from_secs(5);
++const POLL_INTERVAL: Duration = Duration::from_millis(25);
++
++async fn get_basic_router_config(port: u16) -> Config {
++    let mut config = Config::default();
++    config.set_mode(Some(WhatAmI::Router)).unwrap();
++    config
++        .listen
++        .endpoints
++        .set(vec![format!("tcp/127.0.0.1:{port}").parse().unwrap()])
++        .unwrap();
++    config.scouting.multicast.set_enabled(Some(false)).unwrap();
++    config
++}
++
++/// Read `TablesData::push_drops_by_subscriber_cap` under the router's
++/// tables read-lock. Encapsulates the (crate-internal) accessor path
++/// so the test body reads top-to-bottom.
++fn read_tables_cap(runtime: &crate::net::runtime::Runtime) -> Option<usize> {
++    let router = runtime.router();
++    let tables = zread!(router.tables.tables);
++    tables.data.push_drops_by_subscriber_cap
++}
++
++async fn wait_for_cap(
++    runtime: &crate::net::runtime::Runtime,
++    expected: Option<usize>,
++) -> Result<Option<usize>, Option<usize>> {
++    let deadline = std::time::Instant::now() + PROPAGATION_WAIT;
++    loop {
++        let current = read_tables_cap(runtime);
++        if current == expected {
++            return Ok(current);
++        }
++        if std::time::Instant::now() >= deadline {
++            return Err(current);
++        }
++        tokio::time::sleep(POLL_INTERVAL).await;
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn m28_observability_key_reaches_tables_lock_update_config() {
++    init_log_from_env_or("error");
++
++    // Router with observability config left at its defaults (None).
++    // Patch 0037 (M25-shard-cap-config) resolves None -> DEFAULT_CAP
++    // when constructing faces, but `TablesData::push_drops_by_subscriber_cap`
++    // stores the raw config value (None) — the M27 hook compares
++    // Option-for-Option to detect a change, so we can flip
++    // None -> Some(N) -> Some(M) -> None and check the stored value
++    // moves each time.
++    let router_id = ZenohId::from_str("b1").unwrap();
++    let mut config_router = get_basic_router_config(27801).await;
++    config_router.set_id(Some(router_id)).unwrap();
++
++    let router = ztimeout!(open(config_router)).unwrap();
++    tokio::time::sleep(SETUP_SLEEP).await;
++    let runtime = router.static_runtime().unwrap().clone();
++
++    // (1) Baseline: `None` (no observability block in the config we
++    //     handed to `open`).
++    assert_eq!(
++        read_tables_cap(&runtime),
++        None,
++        "pre-condition: tables cap starts at None when no observability \
++         block was present in the initial config"
++    );
++
++    // (2) Flip to `Some(512)` via the notifier. This is the exact
++    //     shape an adminspace PUT to
++    //     `@/{zid}/router/config/observability/drops_by_subscriber_cap`
++    //     resolves to after `send_push_consume` strips the prefix
++    //     (see `upstream/zenoh/zenoh/src/net/runtime/adminspace.rs`).
++    let notifier = runtime.config();
++    notifier
++        .insert_json5("observability/drops_by_subscriber_cap", "512")
++        .expect(
++            "M28-live-config-hook: `observability/*` MUST be on the \
++             `Notifier::insert_json5` allow-list (patch 0043)",
++        );
++    match wait_for_cap(&runtime, Some(512)).await {
++        Ok(_) => {}
++        Err(current) => panic!(
++            "M28-live-config-hook: tables cap did not reach Some(512) \
++             within {:?} — last observed value: {:?}. Either the \
++             observability subscriber task in Runtime::build did not \
++             spawn / receive the notification, or TablesLock::update_config \
++             failed to update TablesData::push_drops_by_subscriber_cap.",
++            PROPAGATION_WAIT, current,
++        ),
++    }
++
++    // (3) Flip to `Some(1024)` — a second update through the same
++    //     path exercises re-entry into the subscriber task's
++    //     recv_async loop.
++    notifier
++        .insert_json5("observability/drops_by_subscriber_cap", "1024")
++        .unwrap();
++    match wait_for_cap(&runtime, Some(1024)).await {
++        Ok(_) => {}
++        Err(current) => panic!(
++            "M28-live-config-hook: second update did not land — last \
++             observed value: {:?} (expected Some(1024))",
++            current,
++        ),
++    }
++
++    // (4) Reset back to `null` (JSON5 for `None`) — this exercises
++    //     the None-arm of the hook's cap comparison (the M27 patch's
++    //     `None -> DEFAULT_CAP` resolution triggers a shrink from
++    //     1024 to the container default on live faces, but the
++    //     stored config value in `TablesData` goes back to None).
++    notifier
++        .insert_json5("observability/drops_by_subscriber_cap", "null")
++        .unwrap();
++    match wait_for_cap(&runtime, None).await {
++        Ok(_) => {}
++        Err(current) => panic!(
++            "M28-live-config-hook: reset-to-None did not land — last \
++             observed value: {:?} (expected None)",
++            current,
++        ),
++    }
++
++    // (5) Negative control: a non-allow-listed prefix must still be
++    //     rejected by `Notifier::insert_json5`. Patches must not
++    //     accidentally widen the surface to arbitrary top-level keys.
++    let non_allow_listed = notifier.insert_json5("adminspace/enabled", "true");
++    assert!(
++        non_allow_listed.is_err(),
++        "M28-live-config-hook: `insert_json5` allow-list must still reject \
++         non-observability, non-plugins prefixes — got Ok for `adminspace/enabled`",
++    );
++
++    router.close().await.unwrap();
++}

@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# CI for zenoh-wasm.
+#
+# Two gates + one full-suite job:
+#
+#   package        — package tsc build + `npm pack --dry-run` (always, ~1 min).
+#                    Catches: broken TypeScript, missing files in `files[]`,
+#                    package.json regressions.
+#
+#   e2e-node       — M7 npm-package Node-only round-trip (always, ~5 min after
+#                    warm rust-cache; ~10 min cold). Skips Firefox. Catches:
+#                    wasm bundle regressions, session component behavior
+#                    regressions, TS wrapper regressions, transport wiring.
+#
+#   e2e-browser    — Full M7 npm-package round-trip incl. Firefox headless
+#                    (main-push only, ~7 min after warm). Catches: browser-
+#                    specific JSPI issues, geckodriver/WebDriver protocol
+#                    drift, browser-side WebSocket lifecycle regressions.
+#
+# Ubuntu-latest chosen because:
+#   * Firefox stable ships in the runner image (geckodriver via a v4 action).
+#   * 1x cost vs. 10x for macOS.
+#   * Consistent tooling (apt-installable) and reliable cache backend.
+#
+# The four prior wasmtime-hosted round-trips (m5p1/m5p2a-*) and the fuller
+# session e2e suite (m5p4, m5p5, m6, m7-deno, m7-webrtc) require a heavier
+# tool stack (cargo-component + wac + jco + Deno + Firefox). They live in a
+# workflow_dispatch-only "full" job below so a maintainer can run them
+# on demand without paying the cost on every commit.
+
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_dispatch:
+
+concurrency:
+    group: ci-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    regen-canary:
+        # M25-regen-canary — cheap fingerprint check that fails when
+        # patches/*.patch or wit/session.wit moved without the
+        # transpiled runtime under crates/zenoh-wasm-npm-package/runtime/wasm/
+        # being regenerated. Catches the M23-epoch-reset baseline gap
+        # (silent-stale runtime for multiple commits) at PR time
+        # instead of milestones later. Runs in seconds (no cargo, no
+        # npm, no submodule checkout) so it can gate every event.
+        name: regen canary (runtime baseline fingerprint)
+        runs-on: ubuntu-latest
+        timeout-minutes: 2
+        steps:
+            - uses: actions/checkout@v4
+            - name: Check wasm baseline is current
+              run: bash scripts/regen-canary.sh
+
+    package:
+        name: package (tsc + pack dry-run)
+        runs-on: ubuntu-latest
+        needs: regen-canary
+        defaults:
+            run:
+                working-directory: crates/zenoh-wasm-npm-package
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Install package deps
+              run: npm ci --no-audit --no-fund
+
+            - name: tsc build
+              run: npm run build
+
+            - name: Sanity — dist artifacts present
+              run: |
+                  test -f dist/index.js
+                  test -f dist/index.d.ts
+                  test -f dist/session.js
+                  test -f dist/raw.js
+
+            - name: npm pack --dry-run
+              run: npm pack --dry-run
+
+    e2e-node:
+        name: M7 npm-package e2e (Node only)
+        runs-on: ubuntu-latest
+        needs: regen-canary
+        timeout-minutes: 30
+        env:
+            RUST_LOG: info
+            SKIP_BROWSER: "1"
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..0019
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  # Cache key includes the patch set so a patch change busts
+                  # the zenohd cache (otherwise a stale build could hide a
+                  # patch regression).
+                  key: zenohd-patches-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Build zenohd (release)
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Run M7 npm-package e2e (Node only)
+              run: bash scripts/m7-npm-package-e2e.sh
+
+            - name: Upload logs on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: e2e-node-logs
+                  path: /tmp/m7-e2e-*/
+                  if-no-files-found: ignore
+
+    e2e-browser:
+        name: M7 npm-package e2e (Node + Firefox)
+        runs-on: ubuntu-latest
+        needs: regen-canary
+        # Skip on PRs — browser adds ~5 min and rarely regresses independently
+        # of the shared wasm + wrapper path the Node lane already exercises.
+        # Kept for main pushes and workflow_dispatch so a real regression can
+        # never slip past a merge.
+        if: github.event_name != 'pull_request'
+        timeout-minutes: 45
+        env:
+            RUST_LOG: info
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..0019
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                  key: zenohd-patches-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Install Firefox (latest stable — JSPI needs 141+)
+              uses: browser-actions/setup-firefox@v1
+              with:
+                  firefox-version: latest
+
+            - name: Install geckodriver
+              uses: browser-actions/setup-geckodriver@latest
+
+            - name: Build zenohd (release)
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Run M7 npm-package e2e (Node + Firefox)
+              run: bash scripts/m7-npm-package-e2e.sh
+
+            - name: Upload logs on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: e2e-browser-logs
+                  path: /tmp/m7-e2e-*/
+                  if-no-files-found: ignore
+
+    full-round-trips:
+        name: All e2e round-trips (opt-in / on-demand)
+        # Only when a maintainer explicitly asks — installs the full component
+        # + jco + wac + Deno toolchain, runs every m*-e2e script serially.
+        # Roughly 25-40 min on a cold cache. Not a required check.
+        if: github.event_name == 'workflow_dispatch'
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        env:
+            RUST_LOG: info
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..0019
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
+              run: |
+                  set -e
+                  for p in patches/00*.patch; do
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
+                      else
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable)
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-wasip2,wasm32-unknown-unknown
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      upstream/zenoh
+                      crates/zenoh-wasm-link-ws-browser-component
+                      crates/zenoh-wasm-session-component
+                      crates/zenoh-wasm-link-webrtc-component
+                      crates/zenoh-wasm-link-wasi-tcp-component
+                      crates/zenoh-runtime-clock-component
+                      crates/zenoh-runtime-random-component
+                      crates/zenoh-wasm-link-component
+                  key: full-round-trips-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Install cargo-component + wac + wasm-tools + wasm-bindgen-cli
+              run: |
+                  cargo install --locked cargo-component
+                  cargo install --locked wac-cli
+                  cargo install --locked wasm-tools
+                  cargo install --locked wasm-bindgen-cli
+
+            - name: Install Firefox (latest stable)
+              uses: browser-actions/setup-firefox@v1
+              with:
+                  firefox-version: latest
+
+            - name: Install geckodriver
+              uses: browser-actions/setup-geckodriver@latest
+
+            - name: Setup Deno
+              uses: denoland/setup-deno@v2
+              with:
+                  deno-version: v2.x
+
+            - name: Build zenohd (release)
+              run: cargo build --release --package zenohd --manifest-path upstream/zenoh/Cargo.toml
+
+            - name: Wasmtime host — m5p1 link
+              run: cargo run --release --manifest-path crates/zenoh-wasm-m5p1-host/Cargo.toml
+
+            - name: Wasmtime host — m5p2a clock
+              run: cargo run --release --manifest-path crates/zenoh-wasm-m5p2a-clock-host/Cargo.toml
+
+            - name: Wasmtime host — m5p2a random
+              run: cargo run --release --manifest-path crates/zenoh-wasm-m5p2a-random-host/Cargo.toml
+
+            - name: Wasmtime host — m5p2a wasi-tcp
+              run: cargo run --release --manifest-path crates/zenoh-wasm-m5p2a-wasi-tcp-host/Cargo.toml
+
+            - name: E2E — m5p2b ws-browser link
+              run: bash scripts/m5p2b-ws-e2e.sh
+
+            - name: E2E — m5p4 session (wasmtime)
+              run: bash scripts/m5p4-session-e2e.sh
+
+            - name: E2E — m5p5 browser session
+              run: bash scripts/m5p5-browser-session-e2e.sh
+
+            - name: E2E — m6 node session
+              run: bash scripts/m6-node-session-e2e.sh
+
+            - name: E2E — m7 npm package (node + browser)
+              run: bash scripts/m7-npm-package-e2e.sh
+
+            - name: E2E — m7 deno session
+              run: bash scripts/m7-deno-session-e2e.sh
+
+            - name: E2E — m7 webrtc
+              run: bash scripts/m7-webrtc-session-e2e.sh
+
+            - name: Upload logs on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: full-round-trips-logs
+                  path: |
+                      /tmp/m*-e2e-*/
+                      /tmp/m*-*/
+                  if-no-files-found: ignore

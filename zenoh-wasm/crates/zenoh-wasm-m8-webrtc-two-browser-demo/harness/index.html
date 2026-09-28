@@ -1,0 +1,65 @@
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 8 — two-browser WebRTC session round-trip harness page.
+
+    This page runs in TWO independent Chromium windows (via CDP).
+    Each is loaded with ?role=A or ?role=B and a shared ?token so
+    the signalling server can pair them. driver.js runs the
+    signalling handshake, RTCPeerConnection setup, then loads the
+    composed session+webrtc component (jco-transpiled with JSPI)
+    and drives either a publisher or subscriber role in the Zenoh
+    session round-trip.
+
+    Structural note: the importmap block is identical to
+    crates/zenoh-wasm-m7-webrtc-demo/harness/index.html and
+    crates/zenoh-wasm-m5p5-browser-session-demo/harness/index.html
+    — jco's transpiled bindings need @bytecodealliance/preview2-shim
+    resolved to a local vendor copy since Chrome's strict CSP
+    (or a strict importmap) blocks CDN loads.
+-->
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>zenoh-wasm-m8-webrtc-two-browser-demo</title>
+    <script type="importmap">
+    {
+      "imports": {
+        "@bytecodealliance/preview2-shim/cli": "./vendor/preview2-shim/cli.js",
+        "@bytecodealliance/preview2-shim/filesystem": "./vendor/preview2-shim/filesystem.js",
+        "@bytecodealliance/preview2-shim/io": "./vendor/preview2-shim/io.js",
+        "@bytecodealliance/preview2-shim/clocks": "./vendor/preview2-shim/clocks.js",
+        "@bytecodealliance/preview2-shim/random": "./vendor/preview2-shim/random.js"
+      }
+    }
+    </script>
+</head>
+<body>
+    <h1>m8 webrtc two-browser session roundtrip</h1>
+    <pre id="log">initialising...</pre>
+    <pre id="errors"></pre>
+    <script>
+        // Global error / unhandled rejection sink. Same shape as
+        // M5 P5 / M7 harness — module load errors fire window.error
+        // before any driver-side try/catch runs, so capture here and
+        // let the orchestrator snarf via CDP Runtime.evaluate on
+        // window.__errors.
+        window.__errors = [];
+        window.addEventListener('error', (e) => {
+            const msg = `error: ${e.message}\n  at ${e.filename}:${e.lineno}:${e.colno}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+        window.addEventListener('unhandledrejection', (e) => {
+            const reason = e.reason && e.reason.stack ? e.reason.stack : String(e.reason);
+            const msg = `unhandledrejection: ${reason}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+    </script>
+    <script type="module" src="./driver.js"></script>
+</body>
+</html>

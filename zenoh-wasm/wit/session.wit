@@ -1,0 +1,1451 @@
+package zenoh:runtime@0.1.0;
+
+// Sibling file to zenoh-runtime.wit — WIT allows one package to be split
+// across multiple files in one directory. Only zenoh-runtime.wit carries
+// the canonical package-level doc-comment block; this file's `package`
+// line is bare (comments must not immediately precede it) so wasm-tools
+// does not see two competing package-level docs. See
+// docs/milestone-5-p3-session-component-design.md for the Phase 3 design
+// record and docs/milestone-5-p4-session-component.md for the Phase 4
+// landing record. SPDX: EPL-2.0 OR Apache-2.0.
+
+/// The Zenoh session surface. Corresponds to `zenoh::Session` in the
+/// upstream Rust API, narrowed to the "prove pub/sub through the
+/// protocol" shape of Phase 3 (see design record §A option A1+).
+/// Callers open a session (which internally invokes the imported
+/// `link-network::connect` for every `ext/…` endpoint in the config —
+/// P1.2 resolution 2026-07-30), publish samples, declare subscribers
+/// that produce samples via a poll interface (§G option G1), and close.
+///
+/// # Async story
+///
+/// Every method is synchronous from the guest's ABI perspective. The
+/// guest's tokio runtime (bundled per §D option D1, feature set
+/// established by patches 0001+) drives upstream Zenoh's async
+/// primitives; each WIT export wraps its body in
+/// `futures_executor::block_on` (NOT `tokio::runtime::Runtime::block_on`
+/// — see the m4b demo `wasip2_main.rs` module header and the P4 landing
+/// doc's nested-`block_on` section for why the top-level executor must
+/// not itself establish a tokio runtime context).
+///
+/// # `sample` fields
+///
+/// Per P1.1 resolution 2026-07-30, `sample` carries the FULL Zenoh
+/// sample shape: `key-expr`, `payload`, `encoding` (mime-ish string),
+/// `timestamp-ns` (Unix nanos when present), `source-info` (ZID + SN of
+/// the originating publisher when present). Deferred to a follow-up:
+/// `sample.kind` (Put / Delete), `sample.priority`,
+/// `sample.congestion-control`, and `sample.express` — Phase 3 uses
+/// upstream defaults and doesn't surface them in the WIT.
+interface session {
+    use link.{link, link-error};
+
+    /// Errors reported by any session-level operation. Stringly-typed
+    /// for Phase 3 — upstream Zenoh's own `zenoh_result::Error =
+    /// Box<dyn IError + Send + Sync>` is stringly-typed too, and a
+    /// caller has no more actionable information than a message. A
+    /// future @0.2.0 can promote well-known cases (invalid-config,
+    /// no-router, key-parse-error, closed) to typed variants without
+    /// breaking existing callers that only look at Display. See design
+    /// record §H for the transient-vs-permanent taxonomy.
+    variant session-error {
+        /// Malformed JSON5, unknown config key, invalid value range,
+        /// or (Phase 4) a malformed `connect.endpoints` entry that the
+        /// session component could not route to a supported factory.
+        /// Recoverable: fix the config and retry.
+        config-parse(string),
+        /// The session component invoked the imported
+        /// `link-network::connect(address)` for an `ext/…` endpoint and
+        /// the host-side factory returned an error, OR the Zenoh
+        /// Init/Open handshake on the returned link failed (peer wrong
+        /// version, transport error, timeout). String message includes
+        /// the failing endpoint. Sometimes transient (peer not up yet,
+        /// timeout); sometimes permanent (wrong peer version).
+        connect-failed(string),
+        /// The session has already been closed by a prior `close` (or
+        /// by `Drop` on the resource). Subsequent calls report this
+        /// variant instead of doing nothing.
+        already-closed,
+        /// KeyExpr syntax error (raised by `put` / `subscribe` /
+        /// `declare-publisher`). Recoverable: fix the key.
+        invalid-key-expr(string),
+        /// Any other upstream Zenoh error — internal state, protocol
+        /// mismatch, subscription channel disconnect. Not actionable
+        /// per case; callers retry or give up.
+        other(string),
+    }
+
+    /// Publisher-origin metadata attached to samples originating from a
+    /// remote publisher. Absent on samples the local session generated
+    /// itself (`session::put` echoing back to a local subscriber, for
+    /// example). ZID is hex-encoded (upstream convention).
+    record source-info {
+        /// The publisher's Zenoh ID as a hex string (same shape
+        /// `zenoh::session::ZenohId::to_string` produces).
+        source-id: string,
+        /// Sequence number assigned by the publisher's session for
+        /// causal ordering. Wraps at `u64::MAX`.
+        source-sn: u64,
+    }
+
+    /// Milestone 45 — the kind of a Zenoh sample. Put samples carry
+    /// a payload; Delete samples signal the absence of a value at
+    /// the key. Mirrors upstream `zenoh::sample::SampleKind`.
+    enum sample-kind {
+        put,
+        delete,
+    }
+
+    /// One Zenoh Sample as delivered to a subscriber. Full field set
+    /// per P1.1 resolution 2026-07-30 (M45: added `kind` field).
+    record sample {
+        /// The concrete key expression this sample was published on.
+        /// May be a subset of the subscriber's `key-expr` (subscribers
+        /// take a wildcard; samples arrive with the concrete key).
+        key-expr: string,
+        /// Milestone 45 — sample kind (`put` or `delete`). Delete
+        /// samples carry an empty `payload`; consumers should switch
+        /// on this field before interpreting the payload.
+        kind: sample-kind,
+        /// The published payload as raw bytes. Interpretation is
+        /// application-defined; see `encoding` for the advertised MIME.
+        /// Empty for `kind: delete` samples.
+        payload: list<u8>,
+        /// Encoding advertised by the publisher (mime-ish string, e.g.
+        /// `"text/plain"`, `"application/json"`, `"application/octet-
+        /// stream"`). Empty string when no encoding was set — upstream
+        /// Zenoh's default. Kept as `string` (not a typed enum) because
+        /// upstream's encoding registry is open-ended.
+        encoding: string,
+        /// Sample timestamp as nanoseconds since the Unix epoch, or
+        /// `None` if the publisher did not attach one. Upstream Zenoh
+        /// attaches timestamps only when `timestamping.enabled` is set
+        /// on the source session, so `None` is common.
+        timestamp-ns: option<u64>,
+        /// Publisher-origin metadata (see `source-info`), or `None` for
+        /// locally-generated samples.
+        source-info: option<source-info>,
+        /// Milestone 46 — user-attachment payload, or `None` if the
+        /// publisher did not attach one. Interpretation is
+        /// application-defined; upstream Zenoh treats it as opaque
+        /// bytes carried alongside the primary payload.
+        attachment: option<list<u8>>,
+        /// Milestone 66 — QoS express flag as advertised by the
+        /// publisher. When true the sender bypassed the batcher for
+        /// lower latency.
+        express: bool,
+        /// Milestone 66 — priority class the publisher used.
+        priority: priority,
+        /// Milestone 76 — congestion-control policy the publisher
+        /// used, narrowed to the receive-side 2-value shape
+        /// (`block` / `drop`). BlockFirst is Drop-on-timeout at the
+        /// wire — indistinguishable from a plain Drop once the sample
+        /// arrives — so the receive-side enum deliberately collapses
+        /// it into `drop`. Transmit-side callers (put /
+        /// put-with-options / declare-publisher-with-options / get-
+        /// with-options / declare-querier) keep the 3-valued
+        /// `congestion-control` variant.
+        congestion-control: received-congestion-control,
+    }
+
+    /// A live subscription. Poll shape per §G option G1: caller invokes
+    /// `next-sample` in a loop with cooperative yield between calls
+    /// (`std::thread::sleep` under wasmtime, `setTimeout(0)` under jco).
+    /// Under WASI 0.3, this becomes a `stream<sample>` on the resource;
+    /// the caller mental model stays the same.
+    resource subscription {
+        /// Take the next inbound sample, if one is buffered. Returns
+        /// `None` if none is currently ready — the caller should yield
+        /// and call again. Does NOT block. On subscription close (peer
+        /// disconnect, session close, `close` on this resource) a
+        /// subsequent call will keep returning `None`; observe the
+        /// close explicitly via the session's close status or by
+        /// treating a persistent `None` beyond a caller-defined
+        /// deadline as end-of-stream.
+        next-sample: func() -> option<sample>;
+
+        /// Milestone 17-bc — drain up to `max-count` buffered samples
+        /// in a single WIT call. Returns immediately with whatever is
+        /// currently ready; NEVER blocks/waits for more. Returns an
+        /// empty list when no samples are buffered (equivalent to the
+        /// `None` case of `next-sample`).
+        ///
+        /// Motivation: M16-a friction #3 — with the one-sample-per-
+        /// WIT-call design and the ~800ms wake-window bound, the
+        /// per-subscription throughput ceiling was ~10 samples/sec.
+        /// A single WIT crossing that drains up to N samples amortizes
+        /// the mutex-acquire and JSPI-boundary costs across N samples,
+        /// unlocking a ~10× throughput ceiling for the same wake budget.
+        ///
+        /// Behaviour:
+        ///   * `max-count == 0` → returns an empty list without polling
+        ///     the underlying channel (defensive; upstream Zenoh accepts
+        ///     zero-length drain but we short-circuit).
+        ///   * `max-count >= 1` → loops upstream `FifoChannelHandler::
+        ///     try_recv()` up to `max-count` times, appending each
+        ///     buffered sample to the returned list; stops early when
+        ///     the channel returns `Ok(None)` (no more currently
+        ///     buffered) or when the subscription has been closed.
+        ///   * On subscription close (session torn down, `close`
+        ///     called), returns whatever was drained before the close,
+        ///     including an empty list. Subsequent calls keep returning
+        ///     empty lists — same close-observation policy as
+        ///     `next-sample`.
+        ///
+        /// Recommended `max-count`: 64. Larger values increase peak
+        /// batch size but each additional slot costs one channel
+        /// try_recv plus one sample-to-WIT copy (roughly one alloc per
+        /// sample); the amortization curve flattens around 32-64.
+        next-sample-batch: func(max-count: u32) -> list<sample>;
+
+        /// Explicit close of the subscription. Idempotent. Dropping the
+        /// resource without calling `close` also closes; `close` is
+        /// here for callers that want an explicit teardown signal.
+        close: func();
+    }
+
+    // -----------------------------------------------------------------
+    // Get / Queryable / Reply (Milestone 7 — closes P2.3 from
+    // docs/milestone-5-p3-open-questions.md).
+    //
+    // Same poll-model as `subscription` above: the guest's channel
+    // handler buffers upstream messages, and the caller polls with
+    // `next-query` / `next-reply` from JSPI (jco) or wasmtime. All
+    // async work inside the guest runs under `futures_executor::block_on`
+    // for the same nested-block_on reasons documented above.
+    // -----------------------------------------------------------------
+
+    /// Query-consolidation strategy, mirrors upstream
+    /// `zenoh::query::ConsolidationMode` (Auto / None / Monotonic /
+    /// Latest). Stringly-typed so a caller doesn't have to import a
+    /// separate enum type just to pass "auto"; unknown values fall back
+    /// to Auto (which is upstream's own default).
+    record query-consolidation {
+        /// One of "auto" | "none" | "monotonic" | "latest"
+        /// (case-insensitive). Any other value is treated as "auto".
+        mode: string,
+    }
+
+    /// Milestone 58 — full reply-error surface. Carries the raw
+    /// error payload + advertised encoding. UTF-8-decoded string
+    /// form is exposed via the `message` field convenience.
+    record reply-err {
+        /// Raw error payload bytes as sent by the queryable.
+        payload: list<u8>,
+        /// Advertised encoding of the payload (e.g.
+        /// `"text/plain"`, `"application/json"`).
+        encoding: string,
+        /// Convenience — UTF-8 decode of `payload`, or
+        /// `"<N bytes, non-utf8 payload>"` sentinel if the payload
+        /// wasn't valid UTF-8.
+        message: string,
+    }
+
+    /// Envelope around one entry in the reply stream. Mirrors upstream
+    /// `zenoh::query::Reply::into_result()` returning
+    /// `Result<Sample, ReplyError>` — the successful arm IS a `sample`.
+    /// Milestone 75 — collapsed: the M7-vintage separate `record reply`
+    /// duplicated every field on `sample` (plus M46's `attachment`) and
+    /// the "leaves room for future reply-only metadata" rationale never
+    /// materialized in five milestones; `ok` now carries `sample`
+    /// directly. Milestone 58 widened `err` from a bare `string` to a
+    /// full `reply-err` record carrying payload + encoding +
+    /// UTF-8-decoded message convenience.
+    variant reply-result {
+        ok(sample),
+        err(reply-err),
+    }
+
+    /// One inbound query, delivered to a queryable. The resource owns
+    /// the upstream `Query` and forwards `reply` / `reply-error` calls
+    /// back to the querier. Multi-reply queryables call `reply` more
+    /// than once; single-reply queryables call it exactly once. Dropping
+    /// the resource without any reply is a valid "no answer" outcome
+    /// (upstream's own Query::Drop is a no-op in that case).
+    resource query {
+        /// The concrete key expression this query addresses. May differ
+        /// from the queryable's own key expression (which can be a glob).
+        key-expr: func() -> string;
+        /// Selector parameters (the querystring-shaped `?…` suffix of a
+        /// zenoh Selector, empty when none). Callers parse as URL-form.
+        parameters: func() -> string;
+        /// Query payload, if the querier attached one. Absent for
+        /// payloadless GETs (the common case for KV-shaped queries).
+        payload: func() -> option<list<u8>>;
+        /// Encoding of the payload the querier advertised. Absent when
+        /// the querier didn't set one OR the query has no payload.
+        encoding: func() -> option<string>;
+
+        /// Send one successful reply to the querier. Multiple calls
+        /// allowed; each becomes a separate `Reply` on the querier's
+        /// reply stream. The reply carries the queryable's own key
+        /// expression (upstream convention — see z_queryable.rs).
+        /// `encoding` follows the same mime-ish convention as `sample`
+        /// (empty string ⇒ upstream default).
+        reply: func(key-expr: string, payload: list<u8>, encoding: string) -> result<_, session-error>;
+
+        /// Milestone 52 — reply with builder options: attachment,
+        /// express, timestamp.
+        ///
+        /// Milestone 68 — cleaned up. Upstream deprecated
+        /// `ReplyBuilder::priority` + `ReplyBuilder::congestion_control`
+        /// because replies always inherit the query's values; those
+        /// params were previously accepted and silently discarded, so
+        /// they were dropped from the WIT signature. Timestamp gained
+        /// a wired implementation: pass `Some(timestamp)` (from
+        /// `session.new-timestamp`) to override reply timestamping.
+        reply-with-options: func(
+            key-expr: string,
+            payload: list<u8>,
+            encoding: option<string>,
+            attachment: option<list<u8>>,
+            express: option<bool>,
+            timestamp: option<timestamp>,
+        ) -> result<_, session-error>;
+
+        /// Milestone 52 — reply with a Delete sample. Semantically
+        /// distinct from `reply` with an empty payload — Delete
+        /// signals absence of a value.
+        reply-del: func(
+            key-expr: string,
+            attachment: option<list<u8>>,
+        ) -> result<_, session-error>;
+
+        /// Send one error reply to the querier. The `message` is
+        /// UTF-8-encoded as the reply-error payload; encoding is left
+        /// at the upstream default (application/text-ish).
+        reply-error: func(message: string) -> result<_, session-error>;
+
+        /// Milestone 52 — reply-error with explicit encoding for
+        /// the error payload (e.g. `"application/json"` if the
+        /// message is JSON-encoded structured error info).
+        reply-error-with-encoding: func(
+            message: string,
+            encoding: option<string>,
+        ) -> result<_, session-error>;
+
+        /// Explicit finalization; also happens on Drop. Kept for
+        /// callers that want an explicit "no more replies coming"
+        /// signal; upstream's Query has no observable finalize step, so
+        /// this is a no-op today (documented so a future upstream
+        /// change can add real semantics without an ABI break).
+        finish: func();
+    }
+
+    /// A live queryable. Poll shape identical to `subscription`:
+    /// `next-query` drains the internal fifo non-blockingly.
+    resource queryable {
+        /// Take the next inbound query, if one is buffered. Returns
+        /// `None` when no query is ready; the caller yields and polls
+        /// again. Does NOT block. Returned `query` resources are
+        /// independent — the caller may reply on them out of order
+        /// (upstream's Query is Clone + Send + Sync).
+        next-query: func() -> option<query>;
+
+        /// Explicit close (undeclare) of the queryable. Idempotent.
+        /// Dropping the resource without calling `close` also
+        /// undeclares (via upstream's Queryable::Drop).
+        close: func();
+    }
+
+    /// The reply stream for a `session.get(...)` call. Poll shape
+    /// identical to `subscription`. A single-reply queryable yields
+    /// one entry then the stream stays empty (upstream considers the
+    /// call complete when the last responder closes the channel).
+    resource reply-stream {
+        /// Take the next reply or reply-error, if one is buffered.
+        /// Returns `None` when nothing is ready right now; the caller
+        /// yields and polls again. Does NOT block. Persistent `None`
+        /// past a caller-defined deadline signals "no more replies".
+        next-reply: func() -> option<reply-result>;
+
+        /// Explicit close of the reply stream. Idempotent. Dropping the
+        /// resource without calling `close` also closes.
+        close: func();
+    }
+
+    /// Milestone 67 — streamed matching-status observer for a
+    /// publisher or querier. Poll-based like `subscription` /
+    /// `queryable`: `next-status` returns the next buffered status
+    /// transition (matching -> unmatching or vice versa), or None
+    /// when nothing is buffered.
+    resource matching-listener {
+        /// Take the next buffered matching-status change, if any.
+        /// Returns None immediately when nothing is buffered.
+        next-status: func() -> option<bool>;
+
+        /// Explicit undeclare. Idempotent.
+        undeclare: func();
+    }
+
+    /// Milestone 60 — a live querier for repeat `get` on a fixed key
+    /// expression. Publisher's read-side analog: caches the resolved
+    /// key + query defaults (target, consolidation, timeout, etc.)
+    /// so repeat gets on the same key skip the per-call resolve.
+    resource querier {
+        /// Milestone 62 — this querier's key expression.
+        key-expr: func() -> string;
+
+        /// Milestone 62 — this querier's EntityGlobalId as "zid/eid" hex.
+        id: func() -> string;
+
+        /// Issue a query on this querier's key with the configured
+        /// defaults. Optional per-call payload attaches to the query.
+        get: func(payload: option<list<u8>>) -> result<reply-stream, session-error>;
+
+        /// Snapshot matching-status — true when at least one queryable
+        /// matches this querier's key.
+        matching-status: func() -> result<bool, session-error>;
+
+        /// Milestone 67 — declare a matching-listener on this querier.
+        declare-matching-listener: func() -> result<matching-listener, session-error>;
+
+        /// Explicit undeclare. Idempotent.
+        undeclare: func();
+    }
+
+    /// Milestone 50 — a live liveliness token whose lifetime signals
+    /// the session's aliveness on the key expression. Wraps upstream
+    /// `zenoh::liveliness::LivelinessToken`. Liveliness subscribers
+    /// on matching keys observe a Put sample when a token is declared
+    /// and a Delete sample when it's undeclared (or when the owning
+    /// session terminates without an explicit undeclare).
+    resource liveliness-token {
+        /// Explicit undeclare. Idempotent. Dropping the resource
+        /// without calling `undeclare` also undeclares (via upstream's
+        /// LivelinessToken::Drop).
+        undeclare: func();
+    }
+
+    /// Milestone 44 — a live publisher for repeat put/delete on a fixed
+    /// key expression. Wraps upstream `zenoh::pubsub::Publisher`, which
+    /// caches the resolved key-expression WireExpr so subsequent
+    /// publish calls skip the per-call key-expr resolve that
+    /// `session.put(...)` would repeat.
+    ///
+    /// Publisher-scoped builder options (congestion-control, priority,
+    /// express, reliability, encoding, allowed-destination) are
+    /// followup milestones — this MVP resource ships put + delete +
+    /// undeclare only, and inherits upstream Zenoh defaults for
+    /// everything else.
+    resource publisher {
+        /// Milestone 62 — this publisher's key expression.
+        key-expr: func() -> string;
+
+        /// Milestone 62 — this publisher's EntityGlobalId as "zid/eid"
+        /// hex string.
+        id: func() -> string;
+
+        /// Publish a payload sample on this publisher's key. Awaits
+        /// upstream `Publisher::put(payload).await`. Fire-and-forget
+        /// from the caller's view; upstream returns once the sample
+        /// is queued for wire delivery.
+        put: func(payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 51 — publish with per-call attachment + encoding.
+        /// Publisher-scoped defaults (set at `declare-publisher-with-options`
+        /// time) still apply for priority / congestion-control /
+        /// reliability / express; the caller can override attachment
+        /// and encoding per publish.
+        put-with-options: func(
+            payload: list<u8>,
+            attachment: option<list<u8>>,
+            encoding: option<string>,
+        ) -> result<_, session-error>;
+
+        /// Publish a Delete sample on this publisher's key. Subscribers
+        /// receive a `sample` with `kind` `SampleKind::Delete` (upstream
+        /// semantics). No payload — the delete IS the signal.
+        delete: func() -> result<_, session-error>;
+
+        /// Milestone 51 — publish a Delete with per-call attachment.
+        delete-with-options: func(
+            attachment: option<list<u8>>,
+        ) -> result<_, session-error>;
+
+        /// Milestone 54 — snapshot the publisher's matching status.
+        /// Returns `true` if at least one subscriber is currently
+        /// matched on this publisher's key expression, `false`
+        /// otherwise. Useful for deciding whether to skip expensive
+        /// payload preparation when nobody's listening.
+        matching-status: func() -> result<bool, session-error>;
+
+        /// Milestone 67 — declare a matching-listener on this
+        /// publisher. Returns a resource that streams matching-status
+        /// transitions via `next-status`.
+        declare-matching-listener: func() -> result<matching-listener, session-error>;
+
+        /// Explicit undeclare. Idempotent. Dropping the resource without
+        /// calling `undeclare` also undeclares (via upstream's
+        /// `Publisher::Drop`).
+        undeclare: func();
+    }
+
+    /// Milestone 17-bc — publisher-side congestion observability.
+    ///
+    /// A snapshot of what THIS session's `put` calls have done since
+    /// session open. Populated at the WRAPPER layer — upstream Zenoh
+    /// 1.9.0 does not expose per-session queue-depth or drop counters
+    /// on `zenoh::Session`, so the fields below are what we can
+    /// actually observe from the session-component:
+    ///
+    ///   * `total-puts` — every `put(...)` call that reached the
+    ///     component increments this, whether it succeeded or errored
+    ///     at the ABI level.
+    ///   * `put-errors` — subset of `total-puts` where the returned
+    ///     `Result` was `Err` (upstream `Session::put` returned an
+    ///     error before or during enqueue: closed session, malformed
+    ///     key-expr, transport-manager failure). Note: this does NOT
+    ///     count messages dropped at the router because router-side
+    ///     congestion is silent from the publisher (M16-a friction #4).
+    ///   * `last-put-timestamp-ns` — wall-clock nanoseconds since the
+    ///     Unix epoch at the most recent successful `put`, or `None`
+    ///     if no successful `put` has happened yet. Callers use this
+    ///     to detect "puts have stopped flowing" without polling
+    ///     `total-puts` diffs across their own timer.
+    ///
+    /// What this record does NOT include (upstream limitation, would
+    /// require a Zenoh 1.10+ or a patch adding session-level stats):
+    ///
+    ///   * `router-dropped` — samples the router dropped due to
+    ///     congestion_control = drop. Neither upstream `Session::put`
+    ///     nor `TransportManager` surface a per-put drop signal to the
+    ///     application; router drops are visible only in `zenohd` logs
+    ///     (`RUST_LOG=zenoh_transport=debug`).
+    ///   * `transport-queue-depth` — the underlying batch-priority
+    ///     queue that `zenoh_transport::unicast::pipeline` maintains.
+    ///     There is no public accessor as of 1.9.0.
+    ///
+    /// See `docs/milestone-17bc-backpressure-batch.md` for the analysis
+    /// of what a real "put_with_ack" API would need, and why we
+    /// deliberately deferred that in favour of this poll-based
+    /// observability primitive.
+    record put-stats {
+        /// Total `put` calls that reached this session since open.
+        /// Monotonically increasing until close. Wraps at u64::MAX
+        /// (won't happen in any realistic run — at 1M puts/sec that's
+        /// still ~584 000 years).
+        total-puts: u64,
+        /// Subset of `total-puts` whose result was `Err`. A rising
+        /// `put-errors / total-puts` ratio suggests the session is
+        /// unhealthy (disconnected, closed, mis-configured key-expr);
+        /// it does NOT track router-side drops.
+        put-errors: u64,
+        /// Wall-clock nanoseconds since Unix epoch of the most recent
+        /// successful `put`. `None` if no successful `put` yet.
+        last-put-timestamp-ns: option<u64>,
+        /// Milestone 18-upstream — count of Push messages that were
+        /// dropped by the CLIENT-SIDE outbound transport pipeline
+        /// (this session's own transport queue to the router filled
+        /// up and refused the message). Sourced from the upstream
+        /// patch 0026 counter (`Face::push_drop_count`); zero when
+        /// running against a pre-0026 upstream. Note this does NOT
+        /// track ROUTER-SIDE re-broadcast drops (those happen on the
+        /// remote router when re-fanning-out to subscribers and are
+        /// not visible to the publisher without an application-level
+        /// ack channel). See docs/milestone-18-upstream-router-drop.md
+        /// for the distinction and what a per-key breakdown would
+        /// need.
+        dropped: u64,
+        /// Milestone 19-upstream — count of Push messages that were
+        /// dropped downstream WHILE being fanned-out to MORE THAN ONE
+        /// destination — i.e., the router-side re-broadcast case:
+        /// this session's Push reached the local mini-router, the
+        /// route contained multiple subscribers, and at least one of
+        /// those subscribers' faces refused the fanned-out copy.
+        /// Sourced from the upstream patch 0027 counter
+        /// (`Face::rebroadcast_drop_count`); zero when running
+        /// against a pre-0027 upstream or when no fan-out ever
+        /// happened (single-destination routes drop into `dropped`
+        /// above only).
+        ///
+        /// Invariant: `subscriber-drops <= dropped` — every fan-out
+        /// drop also increments `dropped`. Callers can derive the
+        /// pure single-destination client-outbound drop count as
+        /// `dropped - subscriber-drops`. See
+        /// docs/milestone-19-upstream-rebroadcast-drop.md for the
+        /// full analysis, including what a per-subscriber breakdown
+        /// or a drop-reason enum would still require.
+        subscriber-drops: u64,
+        /// Milestone 20-upstream — per-reason drop breakdown. Every
+        /// downstream drop event that bumps `dropped` above ALSO
+        /// bumps exactly one slot of this record. After milestone
+        /// 22-upstream (patch 0030) three slots were populated by
+        /// the router-side `route_data` increment site: `queue-full`
+        /// (transport pipeline refused), `face-closed` (destination
+        /// transport arc dropped between route capture and send),
+        /// and `other` (interceptor chain or namespace filter
+        /// rejected the message). Milestone 29 (patch 0045)
+        /// additionally populates `timeout` by widening the
+        /// transport-layer schedule return type to a `SendOutcome`
+        /// discriminant that distinguishes a
+        /// `CongestionControl::BlockFirst` `wait_before_drop`
+        /// deadline expiry from an ordinary queue-full drop. Only
+        /// `unknown-subscriber` remains reserved: a publish with no
+        /// matching subscribers is not a drop in Zenoh's push model
+        /// but a routing no-op. Sourced from upstream patch 0029
+        /// (adds `Face::drops_by_reason: [AtomicU64; 5]` and
+        /// exposes it through `Primitives::drops_by_reason()`)
+        /// enriched by patch 0030 (adds
+        /// `EPrimitives::send_push_with_reason`) and patch 0045
+        /// (adds `TransportUnicastTrait::schedule_outcome`); all
+        /// slots are zero when running against a pre-M20 upstream.
+        ///
+        /// Invariant when all patches are present:
+        /// `sum(drops-by-reason) == dropped` (concurrent increments
+        /// use Relaxed ordering — a snapshot mid-put may show a
+        /// tiny transient inequality; the counters converge).
+        drops-by-reason: drops-by-reason,
+        /// Milestone 20-upstream — per-subscriber drop breakdown.
+        /// One entry per destination `ZenohIdProto` that has EVER
+        /// seen at least one drop; subscribers with zero drops are
+        /// elided so the list length scales with the fanout width
+        /// that actually experienced congestion, not the whole peer
+        /// set. `zid` is the destination face's ZID rendered as its
+        /// canonical lowercase-hex string (matches
+        /// `ZenohIdProto::short()` shape used elsewhere in the WIT
+        /// surface). Sourced from upstream patch 0029 (adds
+        /// `Face::push_drops_by_subscriber: RwLock<HashMap<zid, ...>>`
+        /// and exposes it through
+        /// `Primitives::drops_by_subscriber()`); empty when running
+        /// against a pre-M20 upstream.
+        ///
+        /// Invariant when all patches are present:
+        /// `sum(entries.count) == dropped`.
+        drops-by-subscriber: list<drops-by-subscriber-entry>,
+        /// Milestone 23-lru — number of destination-ZID entries that
+        /// have been evicted from the per-subscriber drop map since
+        /// the last `reset-put-stats` call. The map is bounded to
+        /// 256 entries with an LRU eviction policy (patch 0031); a
+        /// non-zero value here means the workload's unique-subscriber-
+        /// with-drops cardinality exceeded the cap and per-subscriber
+        /// drop counts for the evicted subscribers are LOST for the
+        /// current observation window. The aggregate `dropped` counter
+        /// still includes drops attributed to evicted subscribers, so
+        /// `sum(drops-by-subscriber.count) + drops-attributed-to-
+        /// evicted-subscribers == dropped` — but the second term is
+        /// unobservable per-ZID; you only see it in the aggregate.
+        ///
+        /// Consumers observing a rising `drops-by-subscriber-evicted`
+        /// know the cap is too low for the workload and can plan the
+        /// M24 followup (configurable cap or per-shard cap). Zero
+        /// when running against a pre-M23 upstream whose WIT record
+        /// has no `drops-by-subscriber-evicted` field.
+        drops-by-subscriber-evicted: u64,
+
+        /// Milestone 23-epoch-reset — cursor stamped by the most
+        /// recent `reset-put-stats-at-epoch` call, or `0` when
+        /// either `reset-put-stats-at-epoch` has never been called
+        /// or only the unstamped `reset-put-stats` variant was
+        /// used (that variant deliberately leaves this slot alone,
+        /// so a consumer that mixes both variants gets a `0`
+        /// snapshot for the plain reset). Sourced from upstream
+        /// patch 0032 (adds `Face::reset_epoch: AtomicU64` +
+        /// `Session::reset_epoch()`). Consumers pair this with
+        /// `dropped` / `drops-by-reason` / `drops-by-subscriber`
+        /// to distinguish "counters since session open" from
+        /// "counters since epoch N".
+        ///
+        /// Convention: `0` is the "unset" sentinel — callers that
+        /// need to distinguish "epoch 0 was explicitly stamped"
+        /// from "no epoch stamped" MUST NOT use `0` as a live
+        /// epoch (same convention `last-put-timestamp-ns` uses
+        /// for its `None`).
+        reset-epoch: u64,
+
+        /// Milestone 30-wit-observability — the effective total cap
+        /// on this session's source-face
+        /// `push_drops_by_subscriber` LRU container. Sourced from
+        /// `Primitives::push_drops_by_subscriber_cap()` on the
+        /// source face, which is
+        /// `cap_per_shard * BoundedDropsBySubscriber::SHARDS`
+        /// (16). Reflects any `update-config` that has resized the
+        /// cap since session open (patch 0044 /
+        /// M28-live-config-hook + patch 0040 /
+        /// `BoundedDropsBySubscriber::resize_cap`).
+        ///
+        /// The reported value can differ slightly from the value
+        /// passed to `update-config` because the total cap is
+        /// rounded up to a per-shard multiple via
+        /// `cap.div_ceil(SHARDS) * SHARDS` — e.g. an update to
+        /// `500` reports back as `512` (16 * 32). See the
+        /// `BoundedDropsBySubscriber` type-level doc in
+        /// `upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs`
+        /// for the rounding rationale.
+        ///
+        /// Zero when running against a pre-M30 upstream whose
+        /// `Primitives` trait has no `push_drops_by_subscriber_cap`
+        /// accessor (the trait default returns 0). Consumers
+        /// distinguish "cap not exposed" from "cap explicitly 0"
+        /// via version detection at the wrapper layer.
+        drops-by-subscriber-cap: u64,
+    }
+
+    /// Milestone 20-upstream — per-reason drop breakdown record,
+    /// enriched by M22-upstream (patch 0030). Slot names match
+    /// `net::primitives::DropReason` upstream — see that enum's
+    /// doc-comment for the per-variant semantics.
+    record drops-by-reason {
+        /// Downstream face's TX pipeline refused the msg because the
+        /// transport queue was full (`congestion_control = drop`
+        /// with a saturated priority queue). Sourced from the
+        /// `Ok(false)` return of the transport-layer
+        /// `TransportUnicast::schedule` / `TransportMulticast::schedule`.
+        queue-full: u64,
+        /// M22-upstream (patch 0030): the destination transport's
+        /// `Weak<Transport…Trait>` failed to `upgrade` at the moment
+        /// the router tried to schedule the msg — i.e., the
+        /// underlying transport was closed / torn down between the
+        /// point the route was resolved and the send call. Also
+        /// bumped when an `ENamespace`-wrapped destination's
+        /// namespace filter rejected the msg (namespace-scoped ACL
+        /// / prefix drop). Zero when running against a pre-M22
+        /// upstream.
+        face-closed: u64,
+        /// Reserved: no matching subscriber for the msg's
+        /// key-expression. Zero: a publish with no subscribers is
+        /// not a drop in Zenoh's push model but a routing no-op —
+        /// the `route_data` short-circuit at `route.is_empty()`
+        /// intentionally does not bump any counter to preserve the
+        /// `sum(drops-by-reason) == dropped` invariant. Kept in the
+        /// record for stability of the wire shape.
+        unknown-subscriber: u64,
+        /// M29-widen-schedule (patch 0045): send-side wait deadline
+        /// expired. Sourced exclusively from
+        /// `TransportUnicastUniversal`'s
+        /// `CongestionControl::BlockFirst` `wait_before_drop`
+        /// branch — the transport layer's `internal_schedule` used
+        /// to collapse this into `queue-full`; patch 0045 widens
+        /// the schedule return to `SendOutcome` and
+        /// `Mux::send_push_with_reason` maps `SendOutcome::Timeout`
+        /// to `DropReason::Timeout`. Only surfaced with the
+        /// `unstable` feature enabled (BlockFirst is unstable);
+        /// zero on lowlatency transport, multicast, or any pre-M29
+        /// upstream. Under load with BlockFirst publishers a
+        /// non-zero delta here means the `wait_before_drop` config
+        /// is too tight for the workload's tail congestion.
+        timeout: u64,
+        /// M22-upstream (patch 0030): interceptor chain rejected
+        /// the msg before it reached the transport pipeline
+        /// (typical trigger: an ACL / QoS / access-control
+        /// interceptor). Also the catch-all for any drop reason the
+        /// router-side layer cannot classify further. Zero when
+        /// running against a pre-M22 upstream.
+        other: u64,
+    }
+
+    /// Milestone 20-upstream — one entry of the per-subscriber drop
+    /// breakdown. `zid` is the destination face's `ZenohIdProto`
+    /// rendered as lowercase hex; `count` is the drop count charged
+    /// to that subscriber, monotonically increasing until the
+    /// consumer calls `reset-put-stats` on the session.
+    record drops-by-subscriber-entry {
+        zid: string,
+        count: u64,
+    }
+
+    /// Milestone 30-wit-observability — congestion-control strategy
+    /// applied on the wire for a single `put` call. Mirrors upstream
+    /// `zenoh_protocol::core::CongestionControl`; used by
+    /// `session.put-with-options` to override the session default on
+    /// a per-put basis. See patch 0046 (M29-widen-schedule) for the
+    /// `SendOutcome::Timeout` -> `DropReason::Timeout` mapping that
+    /// makes the `block-first` variant observable through
+    /// `put-stats.drops-by-reason.timeout`.
+    variant congestion-control {
+        /// BLOCK — publisher waits when the downstream queue is
+        /// full; no drop, no timeout. Highest latency under
+        /// congestion but never surfaces a drop.
+        block,
+        /// DROP (upstream default for Push) — publisher discards
+        /// the sample if the downstream queue is full. Charges
+        /// `put-stats.drops-by-reason.queue-full`.
+        drop,
+        /// BLOCK-FIRST — publisher waits up to a transport-side
+        /// `wait_before_drop` deadline (upstream config knob
+        /// `qos.publication.congestion_control.drop.wait_before_drop`),
+        /// then drops if the queue is still full. Timeout drops
+        /// charge `put-stats.drops-by-reason.timeout`. The `u32`
+        /// argument is retained in the ABI for a future upstream
+        /// extension that promotes `wait_before_drop` from a
+        /// session-wide config knob to a per-put override;
+        /// upstream 1.9.0 does not consume it (the actual wait
+        /// budget comes from the transport manager). Callers that
+        /// want an explicit deadline should configure it via the
+        /// zenohd config; the argument is documented as a hint
+        /// only. Pass `0` when the wait time is left to the
+        /// transport default.
+        block-first(u32),
+    }
+
+    /// Milestone 76 — receive-side congestion-control observation on
+    /// an inbound `sample`. Narrower than the transmit-side
+    /// `congestion-control` variant above: at the receive side we
+    /// can only ever observe `block` or `drop`. The transmit-side
+    /// `block-first(u32)` variant is a Drop-on-timeout policy at the
+    /// wire — by the time a sample reaches a subscriber, a
+    /// BlockFirst-published sample is indistinguishable from a
+    /// plain Drop-published sample, and the wire-level Drop that
+    /// would have expired the BlockFirst deadline never produces a
+    /// sample at all. Rather than surface a variant a subscriber
+    /// can never actually produce (the M66 shape did), the receive
+    /// side gets its own 2-value enum and BlockFirst collapses to
+    /// `drop` in the conversion layer (see
+    /// `sample_convert::sample_to_wit`). M68 scope-cleanup flagged
+    /// the M66 overreach; M76 fixes it.
+    enum received-congestion-control {
+        /// Publisher used BLOCK — the sender waited on downstream
+        /// queue congestion rather than dropping.
+        block,
+        /// Publisher used DROP or BLOCK-FIRST — from the receive
+        /// side these are indistinguishable (a BlockFirst-timed-out
+        /// sample never arrives; a BlockFirst-delivered sample is
+        /// wire-shape-identical to a Drop-delivered one).
+        drop,
+    }
+
+    /// Milestone 56 — where a subscriber/queryable accepts data from
+    /// or where a publisher sends to. Mirrors upstream
+    /// `zenoh::sample::Locality`. `any` is upstream default.
+    enum locality {
+        /// Only entities in the same session (in-process).
+        session-local,
+        /// Only remote entities (excludes same-session).
+        remote,
+        /// Both local and remote (upstream default).
+        any,
+    }
+
+    /// Milestone 49 — how many queryables a `get` reaches. Mirrors
+    /// upstream `QueryTarget`. `best-matching` is upstream's default.
+    enum query-target {
+        /// Route to the best-matching queryable(s) Zenoh selects.
+        best-matching,
+        /// Deliver the query to ALL matching queryables.
+        all,
+        /// Deliver only to matching queryables declared as `complete`.
+        all-complete,
+    }
+
+    /// Milestone 53 — HLC timestamp from `session.new-timestamp()`.
+    /// Mirrors upstream `uhlc::Timestamp`. Consumers pass this back
+    /// to `put-with-options` / `publisher.put-with-timestamp` to
+    /// attach an explicit timestamp on a published sample.
+    record timestamp {
+        /// NTP64-encoded time value. High 32 bits = seconds since
+        /// NTP epoch (1900-01-01), low 32 bits = fractional seconds.
+        /// Upstream's `Timestamp::get_time().as_u64()`.
+        ntp64: u64,
+        /// Source session's ZenohId (hex-encoded).
+        zid: string,
+    }
+
+    /// Milestone 48 — snapshot of session identity + connected peers.
+    /// Mirrors upstream `zenoh::info::SessionInfo` accessors (zid,
+    /// routers_zid, peers_zid) flattened to a single WIT record so
+    /// consumers get the state in one call rather than three async
+    /// awaits.
+    ///
+    /// ZenohId values are hex-encoded (upstream's Display impl).
+    /// `routers` is populated when this session is connected to one
+    /// or more Zenoh routers; empty in pure peer meshes. `peers` is
+    /// populated for peer-mode sessions with active peer transports.
+    record session-info {
+        zid: string,
+        routers: list<string>,
+        peers: list<string>,
+    }
+
+    /// Milestone 47 — QoS priority class for outbound user messages.
+    /// Mirrors upstream `zenoh::qos::Priority` (which omits the
+    /// protocol-level `Control` class reserved for internal
+    /// signalling). The transport orders emission across priority
+    /// classes; higher classes preempt lower. `data` is the upstream
+    /// default when no priority is set.
+    enum priority {
+        real-time,
+        interactive-high,
+        interactive-low,
+        data-high,
+        data,
+        data-low,
+        background,
+    }
+
+    /// Milestone 47 — transport reliability class. Mirrors upstream
+    /// `zenoh_protocol::core::Reliability`. `reliable` is the
+    /// upstream default.
+    enum reliability {
+        best-effort,
+        reliable,
+    }
+
+    /// A live Zenoh session. State — including the tokio runtime, the
+    /// per-session `ExternalLinkRegistry` (patch 0019), and every open
+    /// `subscription` — lives inside the resource; dropping it closes
+    /// the session and cascades to every open subscription.
+    resource session {
+        /// Publish `payload` on `key-expr`. Equivalent to
+        /// `session.put(key_expr, payload).await`. Blocks until the
+        /// message enters the local send queue; does NOT wait for peer
+        /// acknowledgement.
+        put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 53 — mint a fresh HLC timestamp from this
+        /// session's Hybrid Logical Clock. Fails when the runtime
+        /// was not initialized with `timestamping.enabled=true`.
+        new-timestamp: func() -> result<timestamp, session-error>;
+
+        /// Milestone 59 — this session's own ZenohId (hex-encoded).
+        /// Cheaper than `info().zid` when only the id is needed —
+        /// no await for routers/peers enumeration.
+        zid: func() -> result<string, session-error>;
+
+        /// Milestone 59 — is this session closed?
+        is-closed: func() -> bool;
+
+        /// Milestone 59 — declare a compiled key expression on this
+        /// session. Returns the concrete key-expression string that
+        /// upstream will use for subsequent operations on this key.
+        /// Currently a pass-through — upstream's compiled-KE cache is
+        /// used implicitly by publishers/subscribers; explicit
+        /// declaration lets a caller pre-warm it.
+        declare-keyexpr: func(key-expr: string) -> result<string, session-error>;
+
+        /// Milestone 61 — read this session's current config as a
+        /// JSON string. `key = ""` returns the whole config; a
+        /// dotted-path (e.g. `"transport.link.tls"`) returns the
+        /// subtree at that key.
+        get-config: func(key: string) -> result<string, session-error>;
+
+        /// Milestone 48 — snapshot session identity + connected
+        /// peers. Awaits upstream's `session.info().zid().await`,
+        /// `.routers_zid().await`, and `.peers_zid().await` and
+        /// returns them as a single WIT record.
+        info: func() -> result<session-info, session-error>;
+
+        /// Milestone 45 — publish a Delete sample on `key-expr`.
+        /// Wraps upstream `Session::delete(key_expr).await`. Subscribers
+        /// on a matching key-expr receive a `sample` with
+        /// `kind: delete` and an empty payload. Semantically distinct
+        /// from a `put` with empty payload — Delete signals absence,
+        /// not "empty value".
+        delete: func(key-expr: string) -> result<_, session-error>;
+
+        /// Milestone 30-wit-observability — companion to `put` that
+        /// accepts a per-call `congestion-control` override. Kept as
+        /// a dedicated method (rather than widening `put`'s ABI) so
+        /// the M5+ shape of `put` stays byte-stable — every
+        /// wrapper / driver / benchmark that touched `put(key,
+        /// payload) -> result<_, session-error>` continues to
+        /// compile with zero changes.
+        ///
+        /// When `congestion-control` is `none`, the semantics are
+        /// exactly `put(key-expr, payload)` — upstream Zenoh
+        /// applies its own default (`CongestionControl::Drop` for
+        /// Push traffic; see
+        /// `zenoh_protocol::core::CongestionControl::DEFAULT_PUSH`).
+        /// Callers who want the default behaviour should prefer
+        /// `put` (fewer bytes on the wire; no ABI cost for the
+        /// option variant).
+        ///
+        /// When `congestion-control` is `some(block-first(_))`, the
+        /// resulting DropReason charge changes from `queue-full`
+        /// to `timeout` if the transport-layer `wait_before_drop`
+        /// deadline expires. See the `congestion-control`
+        /// variant's doc for the transport-side wiring and the
+        /// `put-stats.drops-by-reason.timeout` doc for the
+        /// observability path.
+        put-with-options: func(
+            key-expr: string,
+            payload: list<u8>,
+            congestion-control: option<congestion-control>,
+            attachment: option<list<u8>>,
+            /// Milestone 47 — QoS priority for this put. `None`
+            /// keeps upstream's default (`Priority::Data`).
+            priority: option<priority>,
+            /// Milestone 47 — reliability class for this put.
+            /// `None` keeps upstream's default (`Reliable`).
+            reliability: option<reliability>,
+            /// Milestone 47 — express flag. `true` bypasses the
+            /// batcher for lower-latency emission. `None` = false.
+            express: option<bool>,
+            /// Milestone 47 — encoding mime-ish string. Empty
+            /// `None` keeps upstream's default; `Some("text/plain")`
+            /// / `Some("application/json")` etc override.
+            encoding: option<string>,
+        ) -> result<_, session-error>;
+
+        /// Milestone 17-bc — read the current put stats snapshot for
+        /// this session. Cheap: reads two atomic counters and one
+        /// atomic timestamp; no lock, no async work. Callers poll this
+        /// periodically (e.g. every 500ms) and diff between snapshots
+        /// to compute rate.
+        ///
+        /// Returns the same stats regardless of session state (open,
+        /// closed, reconnecting) — the counters keep their last-known
+        /// values after close. That way a diagnostic caller can inspect
+        /// the final counters after a `close` without having to snapshot
+        /// them beforehand.
+        put-stats: func() -> put-stats;
+
+        /// Milestone 20-upstream — zero the M18/M19/M20 push-drop
+        /// counters on this session's source face.
+        ///
+        /// # What CLEARS
+        ///
+        /// Every drop-side counter in `put-stats` returns to zero on
+        /// the NEXT `put-stats()` call after this returns:
+        ///
+        ///   * `dropped` — the aggregate downstream-drop counter
+        ///     (client-outbound + router-side re-broadcast).
+        ///   * `subscriber-drops` — the router-side re-broadcast
+        ///     subset.
+        ///   * `drops-by-reason.queue-full` and every reserved slot
+        ///     (`face-closed`, `unknown-subscriber`, `timeout`,
+        ///     `other`).
+        ///   * `drops-by-subscriber` — the per-ZID
+        ///     `push_drops_per_subscriber` map is drained; entries
+        ///     re-materialize on the first fresh drop for that ZID.
+        ///
+        /// # What does NOT CLEAR
+        ///
+        /// The wrapper-only "since-session-open" counters are
+        /// deliberately preserved — consumers expect them
+        /// monotonically increasing across the whole session
+        /// lifetime, and monotonicity is load-bearing for the
+        /// wrapper's `put-backoff` advance-detection heuristic:
+        ///
+        ///   * `total-puts` — running lifetime count of `put` calls.
+        ///   * `put-errors` — running lifetime count of `put`
+        ///     rejections.
+        ///   * `last-put-timestamp-ns` — wall-clock ns of the most
+        ///     recent successful `put`.
+        ///
+        /// If a caller needs to zero those too, they must capture
+        /// them BEFORE `reset-put-stats` and subtract on subsequent
+        /// reads. There is no "full reset" variant.
+        ///
+        /// # Race semantics (NOT ATOMIC)
+        ///
+        /// Reset is NOT atomic with respect to concurrent `put`
+        /// calls; the wrapper documents the same contract at the
+        /// TypeScript layer:
+        ///
+        ///   * A Push arriving on the wire between the reset call
+        ///     and the atomic-store completion may race and bump a
+        ///     counter that then reads slightly non-zero on the
+        ///     next `put-stats()` call. The window is bounded by
+        ///     the number of concurrent puts straddling the reset
+        ///     — usually a handful, sometimes zero.
+        ///   * A `put-stats()` call issued between the reset
+        ///     scheduling and the atomic-store completion MAY read
+        ///     pre-reset values.
+        ///
+        /// A strict atomic snapshot-reset would need a lock over
+        /// the increment site — that would perturb the per-put
+        /// latency budget the counters were designed to stay out
+        /// of. The observability primitive is intentionally
+        /// best-effort.
+        ///
+        /// # Recommended usage
+        ///
+        ///   * Call `reset-put-stats` at known-quiescent points
+        ///     (application-controlled epochs, e.g. end of a
+        ///     workload phase) so the race window is empty.
+        ///   * For windowed rates over a live workload, use the
+        ///     wrapper's `PutStatsRateReporter` (or a
+        ///     consumer-owned diff loop over `put-stats()`) — that
+        ///     avoids the reset race entirely by diffing snapshots
+        ///     instead of zeroing.
+        ///   * Do NOT rely on `reset-put-stats` as a fence for
+        ///     put-side traffic. Nothing about the reset affects
+        ///     in-flight or subsequent `put` semantics.
+        ///
+        /// # Return
+        ///
+        /// Idempotent — a second call on an already-zero counter
+        /// set is a no-op that returns `Ok(())`. Returns
+        /// `already-closed` if the session has been closed.
+        ///
+        /// # When to use this vs. `reset-put-stats-at-epoch`
+        ///
+        /// This plain variant is fine for the "one-shot reset at
+        /// application startup" or "wipe counters before the next
+        /// benchmark phase" use-case. It does NOT stamp any
+        /// epoch — the next `put-stats()` snapshot's
+        /// `reset-epoch` slot stays at whatever value the last
+        /// epoch-anchored reset left there (or `0` if none was
+        /// ever issued). Callers that need to correlate a reset
+        /// with an application epoch — a timestamp, sequence
+        /// number, workload-phase index — should use the M23
+        /// `reset-put-stats-at-epoch` companion below.
+        reset-put-stats: func() -> result<_, session-error>;
+
+        /// Milestone 23-epoch-reset — cursor-anchored variant of
+        /// `reset-put-stats` above. Performs the same counter
+        /// clear AND stamps `epoch` on the source face's
+        /// monotonic reset-cursor slot; subsequent `put-stats()`
+        /// snapshots surface it back via `put-stats.reset-epoch`.
+        ///
+        /// # Epoch semantics
+        ///
+        /// The `epoch` argument is an opaque `u64` chosen by the
+        /// caller — wall-clock milliseconds, seconds-since-
+        /// startup, an application-defined logical clock —
+        /// interpreted only by the caller's own diff logic.
+        /// Monotonically-increasing convention is recommended
+        /// but not enforced upstream: a caller passing a
+        /// decreasing epoch stores the smaller value. The
+        /// wrapper does not clamp either — a decreasing epoch is
+        /// treated as intentional.
+        ///
+        /// `0` is the "unset" sentinel on the read side — a
+        /// caller that reads `put-stats.reset-epoch == 0` cannot
+        /// tell from that alone whether "epoch 0 was stamped" or
+        /// "no epoch was ever stamped." Callers who need the
+        /// distinction MUST NOT use `0` as a live epoch (same
+        /// convention `last-put-timestamp-ns` uses for `None`).
+        ///
+        /// # Idempotency
+        ///
+        /// Calling `reset-put-stats-at-epoch(N)` twice in a row
+        /// with the same `N` is idempotent — the counter clear
+        /// on the second call is a no-op on already-zero
+        /// counters, and the epoch store re-stamps the same
+        /// value. Returns `Ok(())` both times.
+        ///
+        /// # Race semantics
+        ///
+        /// Identical to `reset-put-stats` (see above): the
+        /// counter clear is NOT atomic vs. concurrent `put`
+        /// calls, and the epoch store is a plain Relaxed
+        /// atomic — a `put` in flight during the reset may bump
+        /// a counter that then reads slightly non-zero on the
+        /// next snapshot. Use at application-controlled
+        /// quiescent points for best-effort atomicity.
+        ///
+        /// Returns `already-closed` if the session has been
+        /// closed.
+        reset-put-stats-at-epoch: func(epoch: u64) -> result<_, session-error>;
+
+        /// Declare a subscription on `key-expr` (a possibly-wildcarded
+        /// selector, e.g. `demo/**`). Returns a `subscription` resource
+        /// whose `next-sample` yields incoming samples. See design §G
+        /// for the poll model and backpressure trade-off.
+        subscribe: func(key-expr: string) -> result<subscription, session-error>;
+
+        /// Milestone 56 — subscribe with extended builder options.
+        /// `allowed-origin` restricts which sources trigger this
+        /// subscriber's callbacks (Any / SessionLocal / Remote).
+        subscribe-with-options: func(
+            key-expr: string,
+            allowed-origin: option<locality>,
+        ) -> result<subscription, session-error>;
+
+        /// Declare a queryable on `key-expr` (a possibly-wildcarded
+        /// selector, e.g. `demo/query/*`). Returns a `queryable`
+        /// resource whose `next-query` yields incoming queries.
+        /// Milestone 7 — Get/Queryable functional completeness.
+        declare-queryable: func(key-expr: string) -> result<queryable, session-error>;
+
+        /// Milestone 56 — declare queryable with builder options.
+        /// `complete` marks the queryable as capable of serving
+        /// every query matching its key (used by `AllComplete`
+        /// query-target routing). `allowed-origin` restricts which
+        /// queriers can reach it.
+        declare-queryable-with-options: func(
+            key-expr: string,
+            complete: option<bool>,
+            allowed-origin: option<locality>,
+        ) -> result<queryable, session-error>;
+
+        /// Milestone 60 — declare a querier on `key-expr`. Cheaper
+        /// than repeated `get(...)` on the same key. All builder
+        /// options (target, consolidation, timeout, cc, priority,
+        /// express, allowed-destination) as defaults for this
+        /// querier's issued gets.
+        declare-querier: func(
+            key-expr: string,
+            target: option<query-target>,
+            consolidation: option<query-consolidation>,
+            timeout-ms: option<u64>,
+            congestion-control: option<congestion-control>,
+            priority: option<priority>,
+            express: option<bool>,
+            allowed-destination: option<locality>,
+        ) -> result<querier, session-error>;
+
+        /// Milestone 50 — declare a liveliness token on `key-expr`.
+        /// The token is alive as long as the returned resource is alive;
+        /// dropping it (or calling `undeclare`) publishes a Delete
+        /// sample to liveliness subscribers matching the key.
+        liveliness-declare-token: func(key-expr: string) -> result<liveliness-token, session-error>;
+
+        /// Milestone 50 — declare a liveliness subscriber on `key-expr`.
+        /// Yields Put samples when tokens matching the key are
+        /// declared, Delete samples when they're undeclared or when
+        /// the owning session terminates without explicit undeclare.
+        /// Returns a plain `subscription` (same poll shape as
+        /// `subscribe`); use the sample's `kind` field to distinguish
+        /// alive-token vs dead-token events.
+        liveliness-declare-subscriber: func(key-expr: string) -> result<subscription, session-error>;
+
+        /// Milestone 50 — query the current set of matching liveliness
+        /// tokens. Returns a `reply-stream` where each reply's key-expr
+        /// identifies a currently-alive token; the stream completes
+        /// once every reachable token has been enumerated.
+        liveliness-get: func(key-expr: string, timeout-ms: option<u64>) -> result<reply-stream, session-error>;
+
+        /// Milestone 44 — declare a publisher on `key-expr`. Returns a
+        /// `publisher` resource whose `put` / `delete` publish to that
+        /// key. Cheaper than repeated `session.put(...)` on the same
+        /// key because upstream caches the resolved WireExpr on the
+        /// Publisher.
+        declare-publisher: func(key-expr: string) -> result<publisher, session-error>;
+
+        /// Milestone 51 — declare a publisher with full builder
+        /// defaults. Every publish through the returned resource
+        /// applies these defaults; per-call overrides are on the
+        /// `publisher.put-with-options` variant.
+        declare-publisher-with-options: func(
+            key-expr: string,
+            congestion-control: option<congestion-control>,
+            priority: option<priority>,
+            reliability: option<reliability>,
+            express: option<bool>,
+            encoding: option<string>,
+            /// Milestone 57 — restrict where publications are delivered
+            /// (session-local / remote / any).
+            allowed-destination: option<locality>,
+        ) -> result<publisher, session-error>;
+
+        /// Issue a query against `selector` (key-expression + optional
+        /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
+        /// consolidation strategy match upstream `Session::get(...)`.
+        /// Returns a `reply-stream` resource whose `next-reply` yields
+        /// each matching queryable's response (or reply-error).
+        /// Milestone 7 — Get/Queryable functional completeness.
+        get: func(selector: string, payload: option<list<u8>>, consolidation: query-consolidation) -> result<reply-stream, session-error>;
+
+        /// Milestone 49 — extended `get` with the full upstream builder
+        /// option surface: target (which queryables to reach), timeout
+        /// (per-call deadline), attachment, priority, congestion-control,
+        /// express, encoding. All optional; `None` keeps upstream defaults.
+        get-with-options: func(
+            selector: string,
+            payload: option<list<u8>>,
+            consolidation: query-consolidation,
+            target: option<query-target>,
+            timeout-ms: option<u64>,
+            attachment: option<list<u8>>,
+            priority: option<priority>,
+            congestion-control: option<congestion-control>,
+            express: option<bool>,
+            encoding: option<string>,
+            /// Milestone 57 — restrict which queryables the query
+            /// reaches (session-local / remote / any).
+            allowed-destination: option<locality>,
+        ) -> result<reply-stream, session-error>;
+
+        /// Close the session and every subscription / queryable /
+        /// reply-stream declared on it. Idempotent — a second call
+        /// returns `already-closed`. Dropping the resource without
+        /// calling `close` also closes.
+        ///
+        /// This is the fast-path close: it routes through the wasm
+        /// `Drop for Session` (patch 0012) which fires-and-forgets the
+        /// upstream close task onto the current tokio Handle. The
+        /// method returns as soon as the drop is scheduled — the peer
+        /// may still receive the close frame slightly after this
+        /// returns (or, on JS driver teardown, potentially not at all
+        /// if the runtime tears down before the spawned task runs).
+        /// Callers that need "peer definitely observed close" should
+        /// prefer `close-async` (see below).
+        close: func() -> result<_, session-error>;
+        /// Block until upstream Zenoh has driven the close future to
+        /// completion (peer close frame sent, transport RX loop
+        /// stopped, tasks terminated) or until `timeout-ms` elapses,
+        /// whichever comes first. Introduced by Milestone 8 as the
+        /// awaitable counterpart of `close`.
+        ///
+        /// `timeout-ms == 0` means "wait forever" (upstream Zenoh's
+        /// own CloseBuilder default is 10s; that budget is what the
+        /// wasm current-thread runtime will still enforce underneath).
+        /// A non-zero `timeout-ms` wraps the close future in
+        /// `tokio::time::timeout(...)` so the WIT export can return
+        /// `session-error::other("close-timeout")` deterministically
+        /// even under an unresponsive peer.
+        ///
+        /// Trade-offs vs. `close`:
+        ///   * `close-async` gives peer-ack semantics — the WIT method
+        ///     does NOT return until upstream Zenoh has actually
+        ///     driven the close frame onto the wire (or timed out).
+        ///   * `close-async` costs one additional tokio time-driver
+        ///     scope (we enter the ZRuntime handle so
+        ///     `CloseBuilder::IntoFuture`'s `tokio::time::timeout`
+        ///     wrapper can find the reactor) and one full runtime
+        ///     poll of the close future.
+        ///   * Consumers who don't care about peer-ack should keep
+        ///     using `close` — same fire-and-forget semantics as
+        ///     Milestone 5..7 with zero overhead.
+        ///
+        /// Idempotency: a second call on the same session (whether
+        /// `close` or `close-async`) returns `already-closed`,
+        /// matching `close`'s contract.
+        ///
+        /// Errors:
+        ///   * `already-closed` — a prior `close` / `close-async` (or
+        ///     resource Drop) already tore this session down.
+        ///   * `other("close-timeout")` — the close did not complete
+        ///     within `timeout-ms`.
+        ///   * `other(...)` — any other upstream error surfaced by
+        ///     the close future (transport error, task-cancellation
+        ///     bookkeeping mismatch).
+        close-async: func(timeout-ms: u32) -> result<_, session-error>;
+
+        /// Milestone 14 — persistent scheduler pump.
+        ///
+        /// Enter `Runtime::block_on(&ZRuntime::Application, sleep(park-ms))`
+        /// so upstream Zenoh's per-link `write_loop` / `read_loop` tasks,
+        /// the `keep_alive_tracker` background timer, and any pending
+        /// resolves get real scheduler time between WIT-export calls.
+        /// Without this pump on wasm current-thread + JSPI, the router
+        /// closes the transport after ~10s (lease-expiry) because no
+        /// KeepAlive frames get sent. See
+        /// `docs/milestone-13-stall-investigation.md` §H4.
+        ///
+        /// Idempotent; safe to call repeatedly. Callers should invoke
+        /// ~2-5 times per second (200ms park + 500ms interval → 4 pumps
+        /// per 2500ms KeepAlive window). The JS wrapper wires this up
+        /// automatically via `setInterval` on session open (M14).
+        pump: func(park-ms: u32) -> result<_, session-error>;
+
+        /// Milestone 29-wrapper-update-config — apply a runtime config
+        /// update to this session. The upstream Zenoh 1.9.0 admin-space
+        /// exposes `insert_json5` as the operator-facing entry point;
+        /// this WIT method is the wasm/browser-mode equivalent for
+        /// deployments where there is no live adminspace socket.
+        ///
+        /// Currently the only live-mutable prefix upstream honours is
+        /// `observability/**` (patch 0043 / M28-live-config-hook):
+        /// notifications for any leaf under that prefix funnel into
+        /// `TablesLock::update_config`, which resizes the per-face
+        /// `drops_by_subscriber` LRU cap without tearing down the
+        /// session. Any other prefix is rejected upstream with the
+        /// same error shape the notifier itself uses (see
+        /// `Notifier::insert_json5` in `upstream/zenoh/zenoh/src/api/
+        /// config.rs`), surfaced back through `session-error::other`.
+        ///
+        /// # Payload shape
+        ///
+        /// A JSON5 document mirroring the top-level config tree, e.g.:
+        ///
+        /// ```json5
+        /// { observability: { drops_by_subscriber_cap: 512 } }
+        /// ```
+        ///
+        /// The guest walks the object to its leaves and feeds each
+        /// `<path/from/root>` + leaf JSON pair to
+        /// `session.config().insert_json5(path, value)` in document
+        /// order. A single failed leaf aborts the walk and returns the
+        /// upstream error; leaves inserted before the failure are NOT
+        /// rolled back (upstream `insert_json5` has no transactional
+        /// wrapper). Callers who need atomicity should stage one leaf
+        /// per `update-config` call.
+        ///
+        /// # Errors
+        ///
+        /// * `config-parse(...)` — malformed JSON5 payload.
+        /// * `already-closed` — the session was closed before or
+        ///   during the call.
+        /// * `other(...)` — upstream `Notifier::insert_json5` rejected
+        ///   a leaf (non-allow-listed prefix, malformed value shape).
+        update-config: func(config-json5: string) -> result<_, session-error>;
+    }
+
+    /// Open a Zenoh session against the supplied JSON5 config string.
+    ///
+    /// The config is parsed by upstream Zenoh (`Config::insert_json5`);
+    /// for each `ext/…` entry in `connect.endpoints`, the session
+    /// component invokes the imported `link-network::connect(address)`
+    /// where `address` is the substring following `ext/` (mapping is
+    /// documented in the Phase 4 landing doc's "config-parsing +
+    /// link-registration flow" section). Each returned WIT link is
+    /// wrapped as a portable `zenoh_wasm_link::Link` (via
+    /// `zenoh-wasm-wit-link-adapter`), then wrapped as an upstream
+    /// `LinkUnicastTrait` (via `zenoh-wasm-link-external::PortableLink`),
+    /// and registered in a per-session `ExternalLinkRegistry` (patch
+    /// 0019 — per-session isolation, no more process-wide singleton).
+    ///
+    /// The per-session registry threads through the patched
+    /// `OpenBuilder::external_link_registry` setter into
+    /// `TransportManager`, so this session's `ext/…` locators are
+    /// resolved against ONLY the links this session registered — two
+    /// concurrent session components in the same wasm host see
+    /// disjoint namespaces.
+    ///
+    /// P1.2 resolution 2026-07-30: `open` takes NO `list<link>` — the
+    /// session component itself owns the link factory dispatch. This
+    /// removes the endpoint/link-list ordering trap the original design
+    /// (§A sketch) had, at the cost of coupling the session component
+    /// to the network-factory shape (memory factory needs a distinct
+    /// composition world; see design §I).
+    open: func(config-json5: string) -> result<session, session-error>;
+
+    // Milestone 68 — scope-cleanup deleted the M64 scout WIT surface.
+    // Upstream `zenoh::scouting` is `#[cfg(not(target_family = "wasm"))]`
+    // so the wasm target cannot implement it. Rather than ship a
+    // WIT surface that always errored, dropped entirely. Consumers
+    // needing discovery must use explicit `connect.endpoints` in
+    // session config.
+
+    /// Milestone 65 — upstream Zenoh version constants. `git-version`
+    /// returns the git commit + tag of the built-in zenoh library
+    /// (e.g. `"1.9.0"` or `"1.9.0-dirty"`). `features` returns the
+    /// space-separated list of cargo features enabled at build time.
+    zenoh-git-version: func() -> string;
+    zenoh-features: func() -> string;
+
+    /// Milestone 55 — validate `key` as a Zenoh key expression
+    /// per the KEL grammar. Returns `true` when valid; `false`
+    /// when the string violates the KE syntax. Pure — no session
+    /// required.
+    keyexpr-is-valid: func(key: string) -> bool;
+
+    /// Milestone 55 — canonize `key` in-place (upstream's
+    /// `autocanonize`). Returns the canonicalized form. Errors
+    /// (via `session-error::invalid-key-expr`) when the input
+    /// is not a valid key expression.
+    keyexpr-canonize: func(key: string) -> result<string, session-error>;
+
+    /// Milestone 55 — does key expression `a` intersect `b`?
+    /// Wildcard-aware: `demo/*` intersects `demo/x`. Two invalid
+    /// key-exprs return `false` (fail-safe).
+    keyexpr-intersects: func(a: string, b: string) -> bool;
+
+    /// Milestone 55 — does key expression `a` include `b`?
+    /// Wildcard-aware: `demo/*` includes `demo/x` but `demo/x`
+    /// does NOT include `demo/*`.
+    keyexpr-includes: func(a: string, b: string) -> bool;
+}
+
+/// The composed session world. Imports `link` (the shared resource +
+/// error variants) and `link-network` (the address-based factory the
+/// session component invokes for each `ext/…` endpoint). Exports
+/// `session`. Concrete deployments (§I) compose this world against a
+/// concrete link provider (wasi-tcp under wasmtime; ws-browser under
+/// jco) and — optionally — the clock/random capability components.
+///
+/// Clock/random are NOT imported by name here: upstream Zenoh reaches
+/// wasi:clocks/monotonic-clock and wasi:random/random through Rust std
+/// + the tokio time/random driver, so the session component's imports
+/// are the union of Rust std's WASI 0.2 usage plus the explicit
+/// `link` / `link-network` imports below. See the Phase 4 landing
+/// doc's composition section for the full import list surfaced by
+/// wasm-tools on the built component.
+world session-component {
+    import link;
+    import link-network;
+    export session;
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 20 — browser IndexedDBReplayStorage smoke.
+
+    Not driven by the M20 e2e (needs a browser to run); ships as a
+    reference for consumers who want to wire the storage backend into
+    a page. Same scenarios as `indexeddb-storage-example.mjs`.
+
+    Usage: serve the package's `dist/` and this file from the same
+    origin (e.g. `python3 -m http.server`), navigate to the page, watch
+    the console.
+-->
+<head>
+    <meta charset="utf-8">
+    <title>M20 IndexedDBReplayStorage example</title>
+</head>
+<body>
+    <h1>M20 IndexedDBReplayStorage</h1>
+    <p>Open DevTools console for output.</p>
+    <pre id="out"></pre>
+    <script type="module">
+        import { IndexedDBReplayStorage } from '../dist/replay-storage-indexeddb.js';
+
+        const out = document.getElementById('out');
+        function log(msg) {
+            console.log(msg);
+            out.textContent += msg + '\n';
+        }
+
+        function mkSample(keyExpr, body) {
+            return {
+                keyExpr,
+                payload: new TextEncoder().encode(body),
+                encoding: 'text/plain',
+            };
+        }
+        async function drain(iter) {
+            const out = [];
+            for await (const e of iter) out.push(e);
+            return out;
+        }
+
+        (async () => {
+            try {
+                const s = new IndexedDBReplayStorage(`m20-browser-${Date.now()}`);
+                for (let i = 1; i <= 5; i++) {
+                    await s.save(BigInt(i), mkSample(`demo/x/${i}`, `msg-${i}`));
+                }
+                const size = await s.size();
+                const latest = await s.latestSeq();
+                log(`round-trip: size=${size} latestSeq=${latest}`);
+                const entries = await drain(s.loadSince(2n));
+                log(`entries past cursor=2: ${entries.length} (first payload=${new TextDecoder().decode(entries[0].sample.payload)})`);
+                await s.destroy();
+                log('indexeddb-example browser OK');
+            } catch (e) {
+                log('FAIL: ' + (e && e.stack ? e.stack : e));
+            }
+        })();
+    </script>
+</body>
+</html>

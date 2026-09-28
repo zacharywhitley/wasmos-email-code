@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 16-a — distributed presence board (browser side).
+
+    Post-M15, cross-session pub/sub through the router actually works,
+    so this page opens ONE browser wasm session and subscribes to
+    heartbeats emitted by N separate Node publisher processes. Nothing
+    is simulated in-browser this time.
+
+    The panel adds:
+      * a 60 s rolling message-rate chart (samples/sec, all users)
+      * per-user rate + last-seen ago (in tile)
+      * a router-churn tolerance indicator (missed windows count)
+      * live debugConcurrency warning tail
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Distributed presence board — M16-a</title>
+    <script type="importmap">
+        {
+            "imports": {
+                "@tegmentum/zenoh-wasm": "/vendor/zenoh-wasm/dist/index.js",
+                "@bytecodealliance/preview2-shim/cli": "/vendor/preview2-shim/lib/browser/cli.js",
+                "@bytecodealliance/preview2-shim/clocks": "/vendor/preview2-shim/lib/browser/clocks.js",
+                "@bytecodealliance/preview2-shim/filesystem": "/vendor/preview2-shim/lib/browser/filesystem.js",
+                "@bytecodealliance/preview2-shim/io": "/vendor/preview2-shim/lib/browser/io.js",
+                "@bytecodealliance/preview2-shim/random": "/vendor/preview2-shim/lib/browser/random.js"
+            }
+        }
+    </script>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --tile-bg: #f4f6fa;
+            --tile-border: #d0d5df;
+            --tile-stale: #ffe9a8;
+            --tile-offline: #f5c9c9;
+            --text: #1a1a1a;
+            --muted: #666;
+            --chart-bar: #4a90e2;
+            --chart-grid: #d0d5df;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --tile-bg: #1e2028;
+                --tile-border: #3a3f4b;
+                --tile-stale: #4a3e18;
+                --tile-offline: #4a1e1e;
+                --text: #eaeaea;
+                --muted: #999;
+                --chart-bar: #74a9e4;
+                --chart-grid: #3a3f4b;
+            }
+        }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 1040px;
+            margin: 1rem auto;
+            padding: 0 1rem;
+            color: var(--text);
+        }
+        h1 { margin: 0 0 0.25rem; font-size: 1.4rem; }
+        .status-row {
+            display: flex; flex-wrap: wrap; gap: 0.75rem 1rem;
+            align-items: center; margin-bottom: 0.75rem;
+            font-size: 0.9rem; color: var(--muted);
+        }
+        .conn { padding: 0.15rem 0.5rem; border-radius: 3px; font-weight: 600; }
+        .conn.open { background: #c8e6c9; color: #1b5e20; }
+        .conn.disconnected { background: #ffe0b2; color: #e65100; }
+        .conn.reconnecting { background: #ffcdd2; color: #b71c1c; }
+        .conn.closed { background: #cfd8dc; color: #263238; }
+        @media (prefers-color-scheme: dark) {
+            .conn.open { background: #1b5e20; color: #c8e6c9; }
+            .conn.disconnected { background: #e65100; color: #ffe0b2; }
+            .conn.reconnecting { background: #b71c1c; color: #ffcdd2; }
+            .conn.closed { background: #37474f; color: #cfd8dc; }
+        }
+        #tiles {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 0.75rem;
+            margin-bottom: 1rem;
+        }
+        .tile {
+            background: var(--tile-bg);
+            border: 1px solid var(--tile-border);
+            border-radius: 6px;
+            padding: 0.75rem;
+            transition: background 0.4s;
+        }
+        .tile.stale { background: var(--tile-stale); }
+        .tile.offline { background: var(--tile-offline); opacity: 0.7; }
+        .tile .name { font-weight: 600; margin-bottom: 0.25rem; }
+        .tile .id, .tile .row { font-size: 0.8rem; color: var(--muted); }
+        .tile .row { margin-top: 0.15rem; }
+        .chart-wrap {
+            border: 1px solid var(--tile-border);
+            border-radius: 6px;
+            padding: 0.5rem;
+            margin: 0.75rem 0;
+            background: var(--tile-bg);
+        }
+        .chart-hd {
+            display: flex; justify-content: space-between;
+            font-size: 0.85rem; color: var(--muted); margin-bottom: 0.35rem;
+        }
+        #chart {
+            width: 100%; height: 120px; display: block;
+        }
+        details.log-panel {
+            margin-top: 0.5rem;
+        }
+        details.log-panel > summary {
+            cursor: pointer; font-size: 0.85rem; color: var(--muted);
+            padding: 0.25rem 0;
+        }
+        #log, #warn {
+            max-height: 22vh; overflow-y: auto;
+            font-family: ui-monospace, monospace;
+            font-size: 0.72rem; color: var(--muted);
+            padding: 0.5rem;
+            border: 1px solid var(--tile-border);
+            border-radius: 4px;
+            white-space: pre-wrap;
+            background: var(--tile-bg);
+        }
+        #warn { color: #b26a00; }
+        @media (prefers-color-scheme: dark) {
+            #warn { color: #ffc266; }
+        }
+        .empty { color: var(--muted); font-style: italic; }
+    </style>
+</head>
+<body>
+    <h1>Distributed presence board (M16-a)</h1>
+    <div class="status-row">
+        <span>Connection: <span id="conn" class="conn open">…</span></span>
+        <span>Tiles: <span id="tile-count">0</span></span>
+        <span>Samples: <span id="sample-count">0</span></span>
+        <span>Rate: <span id="rate-avg">0.0</span> /s (5 s avg)</span>
+        <span>Router: <span id="router">…</span></span>
+        <span>Reconnects: <span id="reconnect-count">0</span></span>
+        <span data-testid="ready-marker" id="ready">not-ready</span>
+    </div>
+
+    <div class="chart-wrap">
+        <div class="chart-hd">
+            <span>Samples per 500 ms bucket (60 s window)</span>
+            <span id="chart-max-lbl">peak 0</span>
+        </div>
+        <canvas id="chart" width="1000" height="120" aria-label="message rate chart"></canvas>
+    </div>
+
+    <div id="tiles"><div class="empty">Waiting for the first heartbeat from a remote publisher…</div></div>
+
+    <details class="log-panel">
+        <summary>debugConcurrency warning tail</summary>
+        <div id="warn">(none yet)</div>
+    </details>
+    <details class="log-panel" open>
+        <summary>event log</summary>
+        <div id="log">loading…</div>
+    </details>
+    <script type="module" src="/distributed.js"></script>
+</body>
+</html>

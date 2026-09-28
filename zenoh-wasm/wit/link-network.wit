@@ -1,0 +1,58 @@
+package zenoh:runtime@0.1.0;
+
+// Sibling file to zenoh-runtime.wit — WIT allows one package to be
+// split across multiple files in one directory. Only zenoh-runtime.wit
+// carries the canonical package-level doc-comment block; this file's
+// `package` line is bare (comments must not immediately precede it) so
+// wasm-tools does not see two competing package-level docs. See
+// docs/milestone-5-p2b-wit-split.md for the Phase 2b design record.
+// SPDX: EPL-2.0 OR Apache-2.0.
+
+/// Address-based `link` factory. Network-style transports export this
+/// (wasi-tcp today; browser-ws next). `connect` takes an impl-defined
+/// address string and returns a live `link` resource — the same
+/// `resource link` type declared in `interface link`, imported here
+/// via `use link.{link, link-error}`.
+///
+/// The `use link.{link, link-error}` re-export is the wasm-tools 1.254
+/// (WIT 0.2) mechanism for saying "the `link` type in my signatures is
+/// the same type as `link` in the sibling `link` interface". Without
+/// it wit-parser would either fail to resolve `link` inside this
+/// file or (worse) mint a fresh, incompatible resource type; with it,
+/// the canonical ABI represents both interfaces' `link` handles by the
+/// same resource-table entry.
+///
+/// Kept as its own interface — rather than merging `connect` back into
+/// `interface link` — so a memory-transport component can export
+/// `interface link` without also having to declare `connect` and stub
+/// it with `link-error::other`. That was the Phase 2a
+/// trap-stub anti-pattern this split eliminates. See
+/// docs/milestone-5-p2b-wit-split.md §2.
+interface link-network {
+    use link.{link, link-error};
+
+    /// Open a link to a caller-supplied address string. The address
+    /// grammar is impl-defined; hosts document what they accept.
+    /// Mirrors the shape of `Link::connect(addr)` on each impl.
+    ///
+    /// The wasi-tcp component (Phase 2a) accepts
+    /// `std::net::ToSocketAddrs`-shaped inputs (`host:port`,
+    /// `[::1]:port`, ...). A future browser-ws component would accept
+    /// `ws://…` / `wss://…` URLs. The interface stays neutral because
+    /// downstream consumers may know only the transport-agnostic
+    /// address form the session component passes through.
+    connect: func(address: string) -> result<link, link-error>;
+}
+
+/// Composite world for network-style link components. Exports the
+/// shared `interface link` (so callers get the resource type + method
+/// set) and the address-dial factory `interface link-network`. The
+/// Phase 2a wasi-tcp component targets this world; a future
+/// browser-ws component would target the same world unchanged — that
+/// portability is the whole reason `interface link-network` is its
+/// own interface rather than a method on the network component's
+/// world alone.
+world link-network-component {
+    export link;
+    export link-network;
+}

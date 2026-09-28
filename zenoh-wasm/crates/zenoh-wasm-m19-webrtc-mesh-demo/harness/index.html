@@ -1,0 +1,50 @@
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 19 — N-browser WebRTC MESH session round-trip harness.
+
+    Same importmap shape as M8: jco-transpiled bindings need
+    @bytecodealliance/preview2-shim resolved to a local vendor copy
+    since Chrome's strict CSP blocks CDN loads. Vendor directory is
+    symlinked from ../../zenoh-wasm-m8-webrtc-two-browser-demo/harness/vendor.
+-->
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>zenoh-wasm-m19-webrtc-mesh-demo</title>
+    <script type="importmap">
+    {
+      "imports": {
+        "@bytecodealliance/preview2-shim/cli": "./vendor/preview2-shim/cli.js",
+        "@bytecodealliance/preview2-shim/filesystem": "./vendor/preview2-shim/filesystem.js",
+        "@bytecodealliance/preview2-shim/io": "./vendor/preview2-shim/io.js",
+        "@bytecodealliance/preview2-shim/clocks": "./vendor/preview2-shim/clocks.js",
+        "@bytecodealliance/preview2-shim/random": "./vendor/preview2-shim/random.js"
+      }
+    }
+    </script>
+</head>
+<body>
+    <h1>m19 webrtc N-browser mesh</h1>
+    <pre id="log">initialising...</pre>
+    <pre id="errors"></pre>
+    <script>
+        window.__errors = [];
+        window.addEventListener('error', (e) => {
+            const msg = `error: ${e.message}\n  at ${e.filename}:${e.lineno}:${e.colno}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+        window.addEventListener('unhandledrejection', (e) => {
+            const reason = e.reason && e.reason.stack ? e.reason.stack : String(e.reason);
+            const msg = `unhandledrejection: ${reason}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+    </script>
+    <script type="module" src="./driver.js"></script>
+</body>
+</html>

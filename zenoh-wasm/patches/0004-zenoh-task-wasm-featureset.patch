@@ -1,0 +1,30 @@
+diff --git a/commons/zenoh-task/Cargo.toml b/commons/zenoh-task/Cargo.toml
+index 33b89e015..fa5198201 100644
+--- a/commons/zenoh-task/Cargo.toml
++++ b/commons/zenoh-task/Cargo.toml
+@@ -29,8 +29,24 @@ tracing-instrument = ["zenoh-runtime/tracing-instrument"]
+ 
+ [dependencies]
+ futures = { workspace = true }
+-tokio = { workspace = true, features = ["default", "sync"] }
+ tokio-util = { workspace = true, features = ["rt"] }
+ tracing = { workspace = true }
+ zenoh-core = { workspace = true }
+ zenoh-runtime = { workspace = true }
++
++# Native targets keep the original tokio featureset. Note the workspace root
++# disables tokio's default features globally, so `"default"` here is
++# effectively a no-op — kept bit-for-bit to preserve intent.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++tokio = { workspace = true, features = ["default", "sync"] }
++
++# Wasm targets get the subset tokio permits on wasm — a current-thread runtime
++# with macros, sync primitives, timers and io-util. See tokio/src/lib.rs.
++[target.'cfg(target_family = "wasm")'.dependencies]
++tokio = { workspace = true, features = [
++  "io-util",
++  "macros",
++  "rt",
++  "sync",
++  "time",
++] }

@@ -1,0 +1,212 @@
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 4526479e0..593c69ff5 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -999,6 +999,34 @@ impl Session {
+         Ok(primitives.push_drop_count())
+     }
+ 
++    /// Patch 0027 (M19-upstream — router-side re-broadcast drop
++    /// counter): return the monotonically-increasing count of Push
++    /// messages that this session originated AND that were dropped
++    /// downstream WHILE being fanned-out to more than one destination
++    /// (i.e., the router-side subscriber-fanout case, isolated from
++    /// the single-destination client-outbound wire drop that
++    /// `push_drop_count` alone captures on its own). See the
++    /// increment site in `net::routing::dispatcher::pubsub::route_data`'s
++    /// multi-destination fan-out branch and the per-`Face` counter on
++    /// `FaceState.rebroadcast_drops`.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed. Guaranteed `rebroadcast_drop_count() <= push_drop_count()`:
++    /// the same downstream drop event either bumps both counters
++    /// (multi-destination fan-out) or only `push_drops` (single-destination
++    /// direct out). Consumers can derive the pure client-outbound
++    /// drop count as `push_drop_count() - rebroadcast_drop_count()`.
++    ///
++    /// See docs/milestone-19-upstream-rebroadcast-drop.md for the
++    /// full analysis of what this counter surfaces vs. what still
++    /// requires an application-level ack channel (per-subscriber
++    /// breakdown, drop-reason enum).
++    pub fn rebroadcast_drop_count(&self) -> ZResult<u64> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.rebroadcast_drop_count())
++    }
++
+     /// Close the zenoh [`Session`](Session).
+     ///
+     /// Every subscriber and queryable declared will stop receiving data, and further attempts to
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index 4e304f533..4a636c250 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -60,6 +60,25 @@ pub trait Primitives: Send + Sync {
+         0
+     }
+ 
++    /// Patch 0027 (M19-upstream — router-side re-broadcast drop
++    /// counter): number of Push messages that this primitive
++    /// originated AND that were dropped at some downstream face's
++    /// outbound TX pipeline WHILE being fanned-out to more than one
++    /// destination (i.e., the router-side subscriber-fanout case, as
++    /// distinct from a single-destination client-outbound wire drop).
++    /// Same default-0 story as `push_drop_count` above: only `Face`
++    /// (source-side face in the local mini-router) has a real
++    /// counter; `Namespace` forwards; every other impl returns 0.
++    /// Monotonic, per-primitive; callers snapshot deltas. Guaranteed
++    /// `rebroadcast_drop_count() <= push_drop_count()` on any
++    /// primitive because the same drop event either increments both
++    /// (multi-destination fan-out) or only `push_drops`
++    /// (single-destination direct out).
++    #[inline(always)]
++    fn rebroadcast_drop_count(&self) -> u64 {
++        0
++    }
++
+     #[allow(dead_code)]
+     fn as_any(&self) -> &dyn Any;
+ }
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 48d5fb915..e6ca8cac6 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -154,6 +154,25 @@ pub struct FaceState {
+     /// FaceState via `Arc<Face>` and the counter must be readable
+     /// through the `dyn Primitives` handle without a lock.
+     pub(crate) push_drops: Arc<AtomicU64>,
++    /// Patch 0027 (M19-upstream — router-side re-broadcast drop
++    /// counter): monotonically-incrementing count of Push messages
++    /// that this face originated AND that were dropped downstream
++    /// while being fanned-out to MORE THAN ONE destination — i.e.,
++    /// the router-side re-broadcast case (see the increment site in
++    /// `route_data`'s multi-destination fan-out branch in
++    /// dispatcher/pubsub.rs). Distinguished from `push_drops`
++    /// (M18-upstream): `push_drops` bumps on EVERY downstream drop
++    /// regardless of fan-out width; `rebroadcast_drops` bumps ONLY
++    /// when `route.len() > 1` at the moment of drop, isolating the
++    /// per-subscriber re-broadcast failure from the single-destination
++    /// wire-out congestion that `push_drops` captures on its own.
++    /// Consequently `rebroadcast_drops <= push_drops` always, and
++    /// `push_drops - rebroadcast_drops` isolates the pure client-outbound
++    /// drop count. Surfaced to the wasm session's
++    /// `putStats().subscriberDrops` field via `Session::rebroadcast_drop_count`.
++    /// `Arc<AtomicU64>` for the same ownership + lock-free-read reason
++    /// as `push_drops` above.
++    pub(crate) rebroadcast_drops: Arc<AtomicU64>,
+ }
+ 
+ pub(crate) struct FaceStateBuilder(FaceState);
+@@ -189,6 +208,7 @@ impl FaceStateBuilder {
+             #[cfg(feature = "stats")]
+             stats: None,
+             push_drops: Arc::new(AtomicU64::new(0)),
++            rebroadcast_drops: Arc::new(AtomicU64::new(0)),
+         })
+     }
+ 
+@@ -719,6 +739,17 @@ impl Primitives for Face {
+         self.state.push_drops.load(Ordering::Relaxed)
+     }
+ 
++    /// Patch 0027 (M19-upstream): expose the source-face re-broadcast
++    /// drop counter (bumped in `route_data`'s multi-destination
++    /// fan-out branch when a downstream face's outbound TX pipeline
++    /// drops one of our fanned-out Push copies) through the
++    /// `Primitives` handle held by `SessionState.primitives`. See the
++    /// field doc on `FaceState.rebroadcast_drops` for the exact
++    /// distinction from `push_drops`.
++    fn rebroadcast_drop_count(&self) -> u64 {
++        self.state.rebroadcast_drops.load(Ordering::Relaxed)
++    }
++
+     #[tracing::instrument(level = "debug", skip(self), fields(src = %self), ret)]
+     fn send_close(&self) {
+         let mut state = self.state.clone();
+diff --git a/zenoh/src/net/routing/dispatcher/pubsub.rs b/zenoh/src/net/routing/dispatcher/pubsub.rs
+index 9176e8f55..05ebef243 100644
+--- a/zenoh/src/net/routing/dispatcher/pubsub.rs
++++ b/zenoh/src/net/routing/dispatcher/pubsub.rs
+@@ -269,10 +269,19 @@ pub fn route_data(
+         return;
+     }
+ 
+-    let send_push = |dst_face: &FaceState, msg: &mut Push, reliability: Reliability| {
++    // Patch 0027 (M19-upstream — router-side re-broadcast drop
++    // counter): `send_push` now RETURNS the send outcome so the
++    // multi-destination fan-out branch below can additionally bump
++    // `src_face.rebroadcast_drops`. The single-destination branch
++    // ignores the return value — a drop in that branch is a pure
++    // client-outbound wire congestion event (M18-upstream
++    // `push_drops` only). See the field doc on
++    // `FaceState.rebroadcast_drops` for the exact per-face semantics.
++    let send_push = |dst_face: &FaceState, msg: &mut Push, reliability: Reliability| -> bool {
+         if dst_face.primitives.send_push(msg, reliability) {
+             #[cfg(feature = "stats")]
+             payload_observer.observe_payload(zenoh_stats::Tx, dst_face, msg);
++            true
+         } else {
+             // Patch 0026 (M18-upstream — router-drop counter): the
+             // downstream face's outbound TX pipeline refused the
+@@ -292,6 +301,7 @@ pub fn route_data(
+             src_face
+                 .push_drops
+                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            false
+         }
+     };
+ 
+@@ -349,7 +359,7 @@ pub fn route_data(
+ 
+             drop(rtables);
+             for dir in dirs {
+-                send_push(
++                let ok = send_push(
+                     &dir.dst_face,
+                     &mut Push {
+                         wire_expr: dir.wire_expr.clone(),
+@@ -362,6 +372,23 @@ pub fn route_data(
+                     },
+                     reliability,
+                 );
++                // Patch 0027 (M19-upstream — router-side re-broadcast
++                // drop counter): a drop reached while iterating the
++                // multi-destination fan-out route (route.len() > 1) is
++                // by definition a router-side re-broadcast drop —
++                // some subscriber's face-out TX pipeline refused a
++                // copy of the msg being fanned to it. Charge to
++                // `src_face.rebroadcast_drops` in addition to the
++                // `push_drops` bump the closure already recorded, so
++                // the two counters retain the invariant
++                // `rebroadcast_drops <= push_drops` and callers can
++                // derive the pure single-destination drop count as
++                // `push_drops - rebroadcast_drops`.
++                if !ok {
++                    src_face
++                        .rebroadcast_drops
++                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                }
+             }
+         }
+     }
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index b358a7f92..e1092b321 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -130,6 +130,16 @@ impl Primitives for Namespace {
+         self.primitives.push_drop_count()
+     }
+ 
++    /// Patch 0027 (M19-upstream — router-side re-broadcast drop
++    /// counter): mirror of `push_drop_count`'s forwarding shape —
++    /// same rationale (see the M18-upstream comment above): a
++    /// Namespace-wrapped session must still surface the underlying
++    /// Face's `rebroadcast_drops` counter to the wasm wrapper's
++    /// `putStats().subscriberDrops` field.
++    fn rebroadcast_drop_count(&self) -> u64 {
++        self.primitives.rebroadcast_drop_count()
++    }
++
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }

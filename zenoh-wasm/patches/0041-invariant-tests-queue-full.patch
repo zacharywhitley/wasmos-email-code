@@ -1,0 +1,952 @@
+From 0000000000000000000000000000000000000039 Mon Sep 17 00:00:00 2001
+From: m27 <m27@local>
+Date: Sat, 1 Aug 2026 12:00:00 -0400
+Subject: [PATCH] test(m27-invariant-queue): QueueFull + mixed-reason
+ counter-invariant integration tests
+
+Extends M26 (patch 0039) coverage from the FaceClosed-only axis to the
+QueueFull axis and mixed FaceClosed + QueueFull scenarios at the
+`route_data` fan-out layer, closing the M26-followup called out in
+`docs/milestone-26-invariant-test.md`.
+
+The M26 patch stopped at FaceClosed because the mock transport's
+`schedule` method hard-coded `Ok(true)` — there was no way to elicit
+the `Ok(false)` return that `Mux::send_push_with_reason` (patch 0030)
+maps to `DropReason::QueueFull`, and no way to elicit MIXED outcomes
+across faces in the same route_data call.
+
+Design:
+
+* `MockTransportUnicastInner` (patch 0035 helper in
+  `io/zenoh-transport/src/unicast/test_helpers.rs`) gains a new field
+  `schedule_outcome: Arc<dyn Fn() -> ZResult<bool> + Send + Sync>`
+  invoked AFTER the existing `on_schedule` observer callback on every
+  `schedule()` call, and whose return value is what the trait method
+  yields.
+
+  The existing `mock_transport_unicast()` constructor defaults this to
+  `|| Ok(true)` — preserves pre-M27 semantics exactly, so all M25 /
+  M26 tests (Mux unit tests + broken-face integration tests) keep
+  passing unchanged.
+
+  A new `mock_transport_unicast_with_outcome()` constructor accepts a
+  caller-supplied closure. This is Option A from the M27 design (see
+  `docs/milestone-27-invariant-queue.md`) — chosen over Option B
+  (fresh `QueueFullMockTransportUnicastInner` struct) because a single
+  closure covers all four modes (Healthy / Broken / QueueFullAll /
+  QueueFullAlternating) with zero trait-boilerplate cost.
+
+* `FaceDef` in `zenoh/src/net/tests/regions/mod.rs` replaces the M26
+  `broken: bool` field with a `mock_mode: MockScheduleMode` enum whose
+  four variants cover every combination the new pubsub_invariants
+  tests need. `Harness::new_face` dispatches on the variant to build
+  the appropriate `schedule_outcome` closure. `.broken(true)` becomes
+  `.mock_mode(MockScheduleMode::Broken)`; the four M26 tests are
+  updated to match.
+
+* Three new tests in `zenoh/src/net/tests/regions/pubsub_invariants.rs`:
+
+  1. `all_queue_full_face_drops_all_charged_to_queue_full` — symmetric
+     analogue of M26's FaceClosed test. N=100 pushes through the
+     router to a single all-queue-full destination. Asserts
+     `push_drops == 100`, `drops_by_reason[QueueFull] == 100`, every
+     other slot 0, per-subscriber map has one entry at 100.
+
+  2. `mixed_face_closed_and_queue_full` — the primary M27 mixed guard.
+     TWO destinations on the same key: one Broken (FaceClosed), one
+     QueueFullAll. Each push produces 2 drops (one per destination).
+     Asserts `push_drops == 200`, `drops_by_reason[FaceClosed] == 100`
+     AND `drops_by_reason[QueueFull] == 100`, sum invariant holds,
+     per-subscriber map has both ZIDs at 100 each. Catches any future
+     refactor that folds the two DropReason arms of route_data's
+     dispatch into a single slot.
+
+  3. `intermittent_queue_full_races_healthy_deliveries` — a single
+     face alternating `Ok(true)` and `Ok(false)` on Push-parity
+     (setup-time OAM traffic doesn't perturb parity because the
+     counter only increments on `NetworkBody::Push`). Over N=100
+     pushes yields exactly 50 healthy deliveries and 50 QueueFull
+     drops. Asserts the invariant holds under intermittent drops
+     and no unrelated slot bumps.
+
+Verification:
+
+* `cargo test -p zenoh --features test --lib pubsub_invariants` —
+  7/7 PASS (4 pre-existing M26 + 3 new M27).
+* `cargo test -p zenoh --features test --lib` — 95/95 PASS (92
+  pre-existing + 3 new).
+* `cargo check -p zenoh` native (default features) — clean.
+* `cargo check -p zenoh --target wasm32-wasip2 --no-default-features
+  --features link-memory` — clean.
+* Test-only additions (`#[cfg(feature = "test")]` gate on
+  `zenoh_transport::unicast::test_helpers` + on `zenoh::net::tests::
+  regions`). No wasm regeneration needed — no runtime source changed.
+* Baselines untouched — the M11 / M21 / M22 / M23 e2e scripts were
+  not re-run because no source under `crates/zenoh-wasm-*` changed
+  and the patch's blast radius is confined to `#[cfg(feature =
+  "test")]` code. Same reasoning as the M26 landing doc.
+---
+diff --git a/io/zenoh-transport/src/unicast/test_helpers.rs b/io/zenoh-transport/src/unicast/test_helpers.rs
+index e9006bd77..d8ab31a1b 100644
+--- a/io/zenoh-transport/src/unicast/test_helpers.rs
++++ b/io/zenoh-transport/src/unicast/test_helpers.rs
+@@ -40,10 +40,19 @@ use crate::{
+ /// `schedule` converts each incoming [`NetworkMessageMut`] to an owned [`NetworkMessage`] and
+ /// calls the `on_schedule` callback provided at construction time, allowing tests to observe
+ /// every message that the routing layer sends to this face without a real network connection.
++///
++/// Patch 0040 (M27-invariant-queue): the `schedule_outcome` closure is invoked AFTER
++/// `on_schedule` on every `schedule()` call and its return value is what the trait method
++/// yields back to the caller. The default constructor [`mock_transport_unicast`] wires this
++/// to `Ok(true)` (preserves pre-M27 behavior); [`mock_transport_unicast_with_outcome`]
++/// allows callers to configure the outcome — most importantly `Ok(false)` (transport
++/// queue full → `Mux::send_push_with_reason` maps to `DropReason::QueueFull`), or an
++/// alternating / stateful pattern via a closure that consults captured shared state.
+ pub struct MockTransportUnicastInner {
+     zid: ZenohIdProto,
+     whatami: WhatAmI,
+     on_schedule: Arc<dyn Fn(NetworkMessage) + Send + Sync>,
++    schedule_outcome: Arc<dyn Fn() -> ZResult<bool> + Send + Sync>,
+ }
+ 
+ #[async_trait]
+@@ -123,7 +132,10 @@ impl TransportUnicastTrait for MockTransportUnicastInner {
+             body,
+             reliability: msg.reliability,
+         });
+-        Ok(true)
++        // Patch 0040 (M27-invariant-queue): the outcome closure fires AFTER
++        // on_schedule so any counter the outcome consults (e.g. an
++        // alternating-parity Push counter) sees the just-observed message.
++        (self.schedule_outcome)()
+     }
+ 
+     async fn close(&self, _reason: u8) -> ZResult<()> {
+@@ -151,11 +163,42 @@ pub fn mock_transport_unicast(
+     zid: ZenohIdProto,
+     whatami: WhatAmI,
+     on_schedule: Arc<dyn Fn(NetworkMessage) + Send + Sync>,
++) -> (TransportUnicast, Arc<MockTransportUnicastInner>) {
++    // Patch 0040 (M27-invariant-queue): default outcome is Ok(true) — preserves
++    // pre-M27 semantics (every schedule reports the message accepted by the
++    // transport pipeline). Callers wanting Ok(false) or a stateful pattern use
++    // `mock_transport_unicast_with_outcome` below.
++    mock_transport_unicast_with_outcome(zid, whatami, on_schedule, Arc::new(|| Ok(true)))
++}
++
++/// Patch 0040 (M27-invariant-queue): richer constructor that lets tests configure
++/// the return value of `MockTransportUnicastInner::schedule` on each call.
++///
++/// The `schedule_outcome` closure is invoked once per `schedule()` call (AFTER
++/// `on_schedule`, so a counter captured by both sees the just-observed message
++/// before the outcome is decided) and its return value is what the transport
++/// yields back to the router. Combined with `Mux::send_push_with_reason` (patch
++/// 0030), this gives tests a deterministic knob for every `DropReason` axis:
++///
++/// * `|| Ok(true)`  → healthy path, `Ok(())`.
++/// * `|| Ok(false)` → transport pipeline refused → `DropReason::QueueFull`.
++/// * `|| Err(...)`  → transport unicast closed → `DropReason::FaceClosed`
++///   (though `broken_transport_unicast` — the drop-Arc pattern — is the
++///   preferred way to elicit `FaceClosed` because it exercises the same
++///   `Weak::upgrade` failure path a real closed transport would).
++/// * Stateful closure over an `Arc<AtomicU64>` → alternating / mixed patterns
++///   (see `pubsub_invariants` tests for the alternating-queue-full example).
++pub fn mock_transport_unicast_with_outcome(
++    zid: ZenohIdProto,
++    whatami: WhatAmI,
++    on_schedule: Arc<dyn Fn(NetworkMessage) + Send + Sync>,
++    schedule_outcome: Arc<dyn Fn() -> ZResult<bool> + Send + Sync>,
+ ) -> (TransportUnicast, Arc<MockTransportUnicastInner>) {
+     let inner = Arc::new(MockTransportUnicastInner {
+         zid,
+         whatami,
+         on_schedule,
++        schedule_outcome,
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner.clone();
+     let transport = TransportUnicast::from(&erased);
+@@ -190,6 +233,12 @@ pub fn broken_transport_unicast() -> TransportUnicast {
+         on_schedule: Arc::new(|_| {
+             unreachable!("broken_transport_unicast: schedule reached — Weak upgrade unexpectedly succeeded")
+         }),
++        // Patch 0040 (M27-invariant-queue): same panic-guard reasoning — if
++        // this outcome closure ever fires the drop-Arc invariant has already
++        // broken (schedule reached means Weak upgraded).
++        schedule_outcome: Arc::new(|| {
++            unreachable!("broken_transport_unicast: schedule_outcome reached — Weak upgrade unexpectedly succeeded")
++        }),
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner;
+     let transport = TransportUnicast::from(&erased);
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 3d4e2504b..78916e9ec 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -921,46 +921,130 @@ impl Harness {
+ 
+         assert_ne!(cfg.region, Region::Local);
+ 
+-        use zenoh_transport::unicast::test_helpers::mock_transport_unicast;
++        use std::sync::atomic::{AtomicU64, Ordering};
++
++        use zenoh_transport::unicast::test_helpers::{
++            mock_transport_unicast, mock_transport_unicast_with_outcome,
++        };
+ 
+         let rec = recorder.clone();
+-        let on_schedule: Arc<dyn Fn(zenoh_protocol::network::NetworkMessage) + Send + Sync> =
+-            if cfg.broken {
++
++        // Recorder callback shared by every non-Broken variant. Records the
++        // message into the RecordingPrimitives regardless of the outcome
++        // closure's later verdict — for the QueueFull variants the caller
++        // asserts against the source face's push_drops / drops_by_reason
++        // counters (which reflect the outcome), not against the recorder's
++        // pushes() (which reflect only what the router chose to hand to
++        // this transport's schedule).
++        let make_recorder_cb = || -> Arc<dyn Fn(zenoh_protocol::network::NetworkMessage) + Send + Sync> {
++            let rec = rec.clone();
++            Arc::new(move |msg| match msg.body {
++                NetworkBody::Push(mut p) => {
++                    Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
++                }
++                NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
++                NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
++                NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
++                NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
++                NetworkBody::ResponseFinal(mut r) => {
++                    Primitives::send_response_final(&*rec, &mut r)
++                }
++                NetworkBody::OAM(o) => rec.messages.lock().unwrap().push(Message::Oam(o)),
++            })
++        };
++
++        let (mock_transport, mock_inner) = match cfg.mock_mode {
++            MockScheduleMode::Healthy => {
++                mock_transport_unicast(cfg.zid, cfg.mode, make_recorder_cb())
++            }
++            MockScheduleMode::Broken => {
+                 // During `gateway.new_transport_unicast` the router HAT
+-                // sends its initial link-state OAM through the new
+-                // link's `schedule` — the transport MUST still be
+-                // alive at that point (its Weak upgrades successfully)
+-                // otherwise gateway registration itself fails. We
+-                // discard those setup-time messages via a no-op
+-                // callback rather than the tempting `unreachable!()`
+-                // — that panic-guard fires spuriously during OAM
+-                // link-state exchange. The invariant this test
+-                // actually asserts (Push messages sent AFTER the
+-                // strong Arc is dropped yield `FaceClosed`) is
+-                // exercised on the source face's counters, not on
+-                // this recorder — the recorder is only kept to keep
+-                // the shape symmetric with healthy faces (never
+-                // populated for a broken face because every
+-                // post-drop schedule returns `Err(_)` before this
+-                // callback would run).
+-                Arc::new(|_| {})
+-            } else {
+-                Arc::new(move |msg| match msg.body {
+-                    NetworkBody::Push(mut p) => {
+-                        Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
++                // sends its initial link-state OAM through the new link's
++                // `schedule` — the transport MUST still be alive at that
++                // point (its Weak upgrades successfully) otherwise gateway
++                // registration itself fails. We discard those setup-time
++                // messages via a no-op callback rather than the tempting
++                // `unreachable!()` — that panic-guard fires spuriously
++                // during OAM link-state exchange. The invariant this
++                // Broken mode asserts (Push messages sent AFTER the strong
++                // Arc is dropped yield `FaceClosed`) is exercised on the
++                // source face's counters, not on this recorder — the
++                // recorder stays empty because every post-drop schedule
++                // returns `Err(_)` before the callback would run.
++                mock_transport_unicast(cfg.zid, cfg.mode, Arc::new(|_| {}))
++            }
++            MockScheduleMode::QueueFullAll => {
++                // Patch 0040 (M27-invariant-queue): every schedule returns
++                // `Ok(false)` → `Mux::send_push_with_reason` maps to
++                // `Err(DropReason::QueueFull)`. Even the setup-time OAM
++                // schedule calls report queue-full — this is harmless
++                // because peer HAT ignores the boolean return of the
++                // initial OAM push (link-state gossip is best-effort).
++                mock_transport_unicast_with_outcome(
++                    cfg.zid,
++                    cfg.mode,
++                    make_recorder_cb(),
++                    Arc::new(|| Ok(false)),
++                )
++            }
++            MockScheduleMode::QueueFullAlternating => {
++                // Patch 0040 (M27-invariant-queue): alternate `Ok(true)` and
++                // `Ok(false)` based on the parity of a shared Push counter.
++                // The counter is only incremented on Push bodies so
++                // setup-time OAM / Declare traffic (which happens during
++                // gateway registration and subscriber declaration) does
++                // NOT perturb the parity — the first N pushes therefore
++                // yield an exactly-alternating pattern regardless of how
++                // many setup messages preceded them. Starts at 0 → first
++                // push (counter becomes 1) → `Ok(true)` (accepted); second
++                // push (counter becomes 2) → `Ok(false)` (queue-full).
++                let push_counter = Arc::new(AtomicU64::new(0));
++                let counter_for_cb = push_counter.clone();
++                let rec = rec.clone();
++                let on_schedule: Arc<
++                    dyn Fn(zenoh_protocol::network::NetworkMessage) + Send + Sync,
++                > = Arc::new(move |msg| {
++                    if matches!(msg.body, NetworkBody::Push(_)) {
++                        counter_for_cb.fetch_add(1, Ordering::SeqCst);
+                     }
+-                    NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
+-                    NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
+-                    NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
+-                    NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
+-                    NetworkBody::ResponseFinal(mut r) => {
+-                        Primitives::send_response_final(&*rec, &mut r)
++                    match msg.body {
++                        NetworkBody::Push(mut p) => {
++                            Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
++                        }
++                        NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
++                        NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
++                        NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
++                        NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
++                        NetworkBody::ResponseFinal(mut r) => {
++                            Primitives::send_response_final(&*rec, &mut r)
++                        }
++                        NetworkBody::OAM(o) => {
++                            rec.messages.lock().unwrap().push(Message::Oam(o))
++                        }
+                     }
+-                    NetworkBody::OAM(o) => rec.messages.lock().unwrap().push(Message::Oam(o)),
+-                })
+-            };
+-        let (mock_transport, mock_inner) =
+-            mock_transport_unicast(cfg.zid, cfg.mode, on_schedule);
++                });
++                let counter_for_outcome = push_counter.clone();
++                let schedule_outcome: Arc<
++                    dyn Fn() -> zenoh_result::ZResult<bool> + Send + Sync,
++                > = Arc::new(move || {
++                    // on_schedule fires first (see MockTransportUnicastInner::
++                    // schedule) so this load sees the just-bumped counter.
++                    // Non-Push messages leave the counter unchanged, so this
++                    // outcome closure re-uses the current parity for them —
++                    // which happens to yield `Ok(true)` for the initial
++                    // setup OAM (counter still 0). Push-parity is what
++                    // matters; setup messages are irrelevant to the test.
++                    let n = counter_for_outcome.load(Ordering::SeqCst);
++                    Ok(n % 2 == 1)
++                });
++                mock_transport_unicast_with_outcome(
++                    cfg.zid,
++                    cfg.mode,
++                    on_schedule,
++                    schedule_outcome,
++                )
++            }
++        };
+ 
+         let demux = self
+             .gateway
+@@ -973,16 +1057,21 @@ impl Harness {
+         // AFTER gateway registration (which needs the transport alive
+         // to call `get_zid` / `get_whatami`). Post-drop the `Mux`'s
+         // `Weak` fails to upgrade so `schedule` returns
+-        // `Err("Transport unicast closed")` — see the same-milestone
+-        // comment above for the FaceClosed attribution invariant.
+-        let keeper = if cfg.broken {
+-            drop(mock_inner);
+-            None
+-        } else {
+-            // Keep the mock transport inner alive: Mux (inside
+-            // FaceState::primitives) only holds a Weak to the
+-            // transport, so we must maintain a strong Arc here.
+-            Some(mock_inner)
++        // `Err("Transport unicast closed")`. Only the Broken variant
++        // does this — the QueueFull variants keep the Arc alive so
++        // their configured `schedule_outcome` closure can actually
++        // observe each schedule call.
++        let keeper = match cfg.mock_mode {
++            MockScheduleMode::Broken => {
++                drop(mock_inner);
++                None
++            }
++            _ => {
++                // Keep the mock transport inner alive: Mux (inside
++                // FaceState::primitives) only holds a Weak to the
++                // transport, so we must maintain a strong Arc here.
++                Some(mock_inner)
++            }
+         };
+ 
+         MockFace {
+@@ -994,23 +1083,61 @@ impl Harness {
+     }
+ }
+ 
++/// Patch 0040 (M27-invariant-queue): selects one of four deterministic
++/// schedule outcomes for the mock transport backing a [`FaceDef`]. Any
++/// non-Healthy variant is intended for the `pubsub_invariants` tests —
++/// see `pubsub_invariants::*` for the counter-invariant asserted under
++/// each mode.
++///
++/// This enum consolidates the M26 `broken: bool` flag and the M27
++/// QueueFull / mixed-reason additions into a single tagged mode field,
++/// since a face is deterministically ONE of these at construction time
++/// and combining them (e.g. "broken AND queue full") is not meaningful
++/// — the drop-Arc pattern short-circuits at `Weak::upgrade` before the
++/// schedule outcome closure ever runs.
++#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
++pub(crate) enum MockScheduleMode {
++    /// Every `schedule()` returns `Ok(true)`. Default. `Mux::send_push_
++    /// with_reason` yields `Ok(())` — no drop attribution.
++    #[default]
++    Healthy,
++    /// M26 (patch 0038). The sole strong `Arc<MockTransportUnicastInner>`
++    /// is dropped immediately after gateway registration; every
++    /// subsequent `schedule` short-circuits at `TransportUnicast::
++    /// get_inner`'s `Weak::upgrade`, returning `Err(_)` which
++    /// `Mux::send_push_with_reason` maps to
++    /// `Err(DropReason::FaceClosed)`.
++    Broken,
++    /// M27 (patch 0040). Every `schedule()` returns `Ok(false)`;
++    /// `Mux::send_push_with_reason` maps that to
++    /// `Err(DropReason::QueueFull)`. Models a transport pipeline whose
++    /// outbound queue is permanently full.
++    QueueFullAll,
++    /// M27 (patch 0040). Push messages alternate between `Ok(true)` and
++    /// `Ok(false)` based on the parity of a Push-only counter, so the
++    /// first N pushes yield an exactly N/2-way split of accepted vs.
++    /// queue-full drops regardless of any setup traffic that precedes
++    /// them.
++    QueueFullAlternating,
++}
++
+ /// Configures a face added to a [`Harness`] via [`Harness::new_face`].
+ ///
+-/// The `broken` field (patch 0038 / M26-invariant-test) selects a
+-/// deterministically-broken mock transport instead of the default
+-/// healthy mock. See [`Harness::new_face`] for the drop-Arc pattern.
++/// The `mock_mode` field (patch 0038 M26-invariant-test / patch 0040
++/// M27-invariant-queue) selects a specific `MockScheduleMode` — see
++/// that enum's variants and [`Harness::new_face`] for the underlying
++/// mechanism.
+ #[derive(Default, Clone, Copy)]
+ pub(crate) struct FaceDef {
+     pub(crate) region: Region,
+     pub(crate) mode: WhatAmI,
+     pub(crate) remote_bound: Bound,
+     pub(crate) zid: ZenohIdProto,
+-    /// Patch 0038 (M26-invariant-test): swap in a broken mock transport
+-    /// whose `Weak::upgrade` fails after gateway registration, so every
+-    /// `Mux::send_push_with_reason` returns `Err(DropReason::FaceClosed)`.
+-    /// Default `false` — a face with `broken = false` behaves exactly
+-    /// as it did pre-patch.
+-    pub(crate) broken: bool,
++    /// Patch 0038 M26 + patch 0040 M27: selects a deterministic
++    /// schedule outcome for the mock transport backing this face.
++    /// Default `Healthy` — a face with the default mode behaves
++    /// exactly as it did pre-M26.
++    pub(crate) mock_mode: MockScheduleMode,
+ }
+ 
+ impl FaceDef {
+@@ -1034,12 +1161,12 @@ impl FaceDef {
+         self
+     }
+ 
+-    /// Patch 0038 (M26-invariant-test): mark this face as backed by a
+-    /// broken mock transport — every downstream send to this face
+-    /// attributes to `DropReason::FaceClosed`. See [`Harness::new_face`]
+-    /// for the two-phase drop-Arc mechanism.
+-    pub(crate) fn broken(mut self, broken: bool) -> Self {
+-        self.broken = broken;
++    /// Patch 0038 (M26-invariant-test) / patch 0040 (M27-invariant-queue):
++    /// set the mock transport's schedule-outcome mode. See
++    /// [`MockScheduleMode`] for the four variants and
++    /// [`Harness::new_face`] for the wiring.
++    pub(crate) fn mock_mode(mut self, mock_mode: MockScheduleMode) -> Self {
++        self.mock_mode = mock_mode;
+         self
+     }
+ }
+diff --git a/zenoh/src/net/tests/regions/pubsub_invariants.rs b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+index 286d9fc72..1e6918f4e 100644
+--- a/zenoh/src/net/tests/regions/pubsub_invariants.rs
++++ b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+@@ -12,41 +12,48 @@
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
+ 
+-//! Patch 0038 (M26-invariant-test): counter-invariant integration tests
+-//! at the `route_data` fan-out layer.
++//! Patch 0038 (M26-invariant-test) + patch 0040 (M27-invariant-queue):
++//! counter-invariant integration tests at the `route_data` fan-out
++//! layer.
+ //!
+-//! The `Mux::send_push_with_reason -> DropReason::FaceClosed` mapping
+-//! wired by patch 0030 (M22-upstream — drop-reason enrichment) is
+-//! covered in isolation by the deterministic unit tests in
+-//! `zenoh::net::primitives::mux::tests` (patch 0035 / M25-faceclosed-
+-//! test). What was still missing — and is the M25 landing doc's
+-//! M26-followup — is an integration-level assertion that
+-//! `route_data` correctly propagates that `DropReason` all the way to
+-//! the source face's `push_drops` + `drops_by_reason` counters, i.e.
+-//! the invariant
++//! The `Mux::send_push_with_reason` mapping (patch 0030,
++//! M22-upstream — drop-reason enrichment) has three cases:
+ //!
+-//! ```text
+-//! sum(FaceState::drops_by_reason) == FaceState::push_drops
+-//! ```
++//! * `Err(_)`   from `schedule` → `DropReason::FaceClosed`
++//!   (destination transport's `Weak` failed to `upgrade`).
++//! * `Ok(false)` from `schedule` → `DropReason::QueueFull`
++//!   (destination pipeline refused).
++//! * `Ok(true)` from `schedule` → `Ok(())` (healthy).
+ //!
+-//! and, more specifically, that when EVERY downstream destination is
+-//! backed by a broken transport,
++//! M26 (patch 0038) covered the `FaceClosed` axis end-to-end at the
++//! router integration layer using the drop-Arc pattern. M27 (this
++//! patch, 0040) extends the coverage to the `QueueFull` axis and to
++//! MIXED-reason fan-outs (one face backed by a broken transport, one
++//! by a queue-full transport → both `FaceClosed` and `QueueFull`
++//! slots bump in the same route_data call — the invariant
+ //!
+ //! ```text
+-//! push_drops == drops_by_reason[DropReason::FaceClosed as usize]
++//! sum(FaceState::drops_by_reason) == FaceState::push_drops
+ //! ```
+ //!
+-//! Uses the [`super::Harness`] / [`super::FaceDef`] rig with the new
+-//! `broken` flag (also patch 0038) that swaps the healthy mock
+-//! transport for the drop-Arc-after-registration pattern from
+-//! `broken_transport_unicast()` (patch 0035). See
+-//! `docs/milestone-26-invariant-test.md` for the design.
++//! must hold under mixed failure modes, and per-reason slots must not
++//! double-count).
++//!
++//! The M27 additions plug in through the `MockScheduleMode` enum on
++//! `FaceDef` (patch 0040 addition — supersedes the M26 `broken: bool`
++//! flag): `Healthy` / `Broken` / `QueueFullAll` /
++//! `QueueFullAlternating`. Broken uses the drop-Arc pattern from
++//! `broken_transport_unicast()` (patch 0035); the two QueueFull
++//! variants use the new `mock_transport_unicast_with_outcome`
++//! constructor (patch 0040) with a `schedule_outcome` closure that
++//! returns `Ok(false)` (all) or alternates `Ok(true)`/`Ok(false)`.
++//! See `docs/milestone-27-invariant-queue.md` for the design.
+ 
+ use std::sync::atomic::Ordering;
+ 
+ use zenoh_protocol::core::{Region, WhatAmI};
+ 
+-use super::{try_init_tracing_subscriber, FaceDef, HarnessBuilder};
++use super::{try_init_tracing_subscriber, FaceDef, HarnessBuilder, MockScheduleMode};
+ use crate::net::primitives::DropReason;
+ 
+ /// Total number of pushes fired in each test. Small enough that every
+@@ -92,7 +99,7 @@ fn all_broken_face_drops_all_charged_to_face_closed() {
+         FaceDef::default()
+             .mode(WhatAmI::Peer)
+             .region(S2)
+-            .broken(true),
++            .mock_mode(MockScheduleMode::Broken),
+     );
+ 
+     let ke = "invariant/faceclosed";
+@@ -227,7 +234,7 @@ fn mixed_faces_partitions_correctly() {
+         FaceDef::default()
+             .mode(WhatAmI::Peer)
+             .region(S3)
+-            .broken(true),
++            .mock_mode(MockScheduleMode::Broken),
+     );
+ 
+     let ke = "invariant/mixed";
+@@ -326,13 +333,13 @@ fn multi_broken_subscribers_scale_linearly() {
+         FaceDef::default()
+             .mode(WhatAmI::Peer)
+             .region(S2)
+-            .broken(true),
++            .mock_mode(MockScheduleMode::Broken),
+     );
+     let broken_b = g.new_face(
+         FaceDef::default()
+             .mode(WhatAmI::Peer)
+             .region(S3)
+-            .broken(true),
++            .mock_mode(MockScheduleMode::Broken),
+     );
+ 
+     let ke = "invariant/multibroken";
+@@ -459,3 +466,367 @@ fn empty_route_no_matching_subscriber_is_no_op() {
+         "the other-key subscriber must not receive our unrelated pushes",
+     );
+ }
++
++// -----------------------------------------------------------------------------
++// M27-invariant-queue (patch 0040): coverage for the `Ok(false) -> QueueFull`
++// axis and for MIXED (`FaceClosed` + `QueueFull` in the same route_data call)
++// scenarios. The three tests below use the `MockScheduleMode::QueueFullAll` and
++// `QueueFullAlternating` variants added by patch 0040 to
++// `zenoh_transport::unicast::test_helpers::MockTransportUnicastInner` (via the
++// new `schedule_outcome` closure field, wired by `Harness::new_face`).
++// -----------------------------------------------------------------------------
++
++/// Every drop on a fan-out to a single all-queue-full destination must
++/// bump `push_drops` AND `drops_by_reason[QueueFull]` in lockstep, and
++/// no other slot of `drops_by_reason` may bump. Symmetric analogue of
++/// `all_broken_face_drops_all_charged_to_face_closed` above, for the
++/// `Ok(false) → DropReason::QueueFull` branch of
++/// `Mux::send_push_with_reason`.
++///
++/// Guards the M27-followup axis: if `route_data` ever collapses the
++/// `Ok(false)` outcome back into a bool (or into a different reason
++/// slot) `push_drops` would still increment but
++/// `drops_by_reason[QueueFull]` would not — catching such a regression
++/// requires a QueueFull-specific integration test in addition to the
++/// M26 FaceClosed one.
++#[test]
++fn all_queue_full_face_drops_all_charged_to_queue_full() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::QueueFullAll),
++    );
++
++    let ke = "invariant/queuefull";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    // Sanity: no drops before we start.
++    assert_eq!(pub_face.face.state.push_drops.load(Ordering::Relaxed), 0);
++    assert_eq!(
++        pub_face.face.state.drops_by_reason[DropReason::QueueFull.as_index()]
++            .load(Ordering::Relaxed),
++        0
++    );
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let queue_full = pub_face.face.state.drops_by_reason[DropReason::QueueFull.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "every push to an all-queue-full fanout must bump push_drops",
++    );
++    assert_eq!(
++        queue_full, N_PUSHES,
++        "every drop from a queue-full transport must attribute to QueueFull",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant: sum(drops_by_reason) == push_drops",
++    );
++    assert_eq!(
++        rebroadcast, 0,
++        "single-destination fan-out (route.len() == 1) must not bump rebroadcast_drops",
++    );
++
++    // No other DropReason slot should have bumped.
++    for reason in [
++        DropReason::FaceClosed,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++        DropReason::Other,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump when only QueueFull drops occur",
++        );
++    }
++
++    // Per-subscriber breakdown: one entry, keyed by the queue-full
++    // sub_face's ZID, count == N_PUSHES.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one queue-full subscriber → exactly one entry in per-subscriber breakdown"
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(
++        zid, sub_face.face.state.zid,
++        "per-subscriber entry must be keyed by the queue-full destination's ZID"
++    );
++    assert_eq!(
++        count, N_PUSHES,
++        "per-subscriber count must equal push_drops for the sole subscriber"
++    );
++}
++
++/// Two destinations on the same key expression, one broken (`FaceClosed`)
++/// and one queue-full (`QueueFull`). Every push produces exactly TWO
++/// drops (one per destination) — one attributed to `FaceClosed`, one
++/// to `QueueFull`. The invariant
++///
++/// ```text
++/// sum(drops_by_reason) == push_drops
++/// ```
++///
++/// must still hold under mixed reason attribution. Also asserts:
++///
++/// * `drops_by_reason[FaceClosed] == N_PUSHES` (once per push).
++/// * `drops_by_reason[QueueFull] == N_PUSHES` (once per push).
++/// * `push_drops == 2 * N_PUSHES` (both destinations drop each push).
++/// * per-subscriber breakdown has BOTH ZIDs, N each — proving neither
++///   reason slot is stealing attribution from the other's face.
++///
++/// This is the M27 primary guard: a future refactor that folded the
++/// two DropReason arms of `route_data`'s post-`send_push_with_reason`
++/// dispatch into a single slot would leave the M26 all-broken test
++/// green (100 into FaceClosed) but break this one (200 into one slot,
++/// 0 into the other).
++#[test]
++fn mixed_face_closed_and_queue_full() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++    const S3: Region = Region::South {
++        id: 2,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2, S3]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let broken_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let queue_full_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S3)
++            .mock_mode(MockScheduleMode::QueueFullAll),
++    );
++
++    let ke = "invariant/mixed_reasons";
++    broken_sub.declare_subscriber(None, 1, ke);
++    queue_full_sub.declare_subscriber(None, 2, ke);
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let face_closed = pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++        .load(Ordering::Relaxed);
++    let queue_full = pub_face.face.state.drops_by_reason[DropReason::QueueFull.as_index()]
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops,
++        2 * N_PUSHES,
++        "N pushes × 2 failing subs = 2N drops on push_drops",
++    );
++    assert_eq!(
++        face_closed, N_PUSHES,
++        "the broken sub contributes exactly N drops to FaceClosed",
++    );
++    assert_eq!(
++        queue_full, N_PUSHES,
++        "the queue-full sub contributes exactly N drops to QueueFull",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant under mixed reasons: sum(drops_by_reason) == push_drops",
++    );
++
++    // No unrelated slot bumped.
++    for reason in [
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++        DropReason::Other,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump in a FaceClosed+QueueFull-only fan-out",
++        );
++    }
++
++    // Per-subscriber breakdown: both ZIDs at N each. Proves neither
++    // reason axis leaks attribution to the other axis's face.
++    let mut by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    by_sub.sort_by_key(|(z, _)| *z);
++    let mut want = vec![
++        (broken_sub.face.state.zid, N_PUSHES),
++        (queue_full_sub.face.state.zid, N_PUSHES),
++    ];
++    want.sort_by_key(|(z, _)| *z);
++    assert_eq!(
++        by_sub, want,
++        "both failing faces must appear in the per-subscriber breakdown at N each",
++    );
++}
++
++/// A single face configured to alternate `Ok(true)` and `Ok(false)` on
++/// each successive Push. Over N=100 pushes exactly N/2 = 50 must be
++/// accepted (source face sees no drop) and exactly N/2 = 50 must be
++/// dropped and attributed to `QueueFull`. Uses the
++/// `MockScheduleMode::QueueFullAlternating` variant, whose closure
++/// counts Push messages (only) so the alternation is deterministic
++/// even in the presence of setup-time OAM traffic on the transport.
++///
++/// This is the "intermittent" case — the invariant
++/// `sum(drops_by_reason) == push_drops` must hold when the SAME face
++/// oscillates between healthy and lossy, and no drop must leak into
++/// an unrelated reason slot.
++#[test]
++fn intermittent_queue_full_races_healthy_deliveries() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::QueueFullAlternating),
++    );
++
++    let ke = "invariant/intermittent";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let queue_full = pub_face.face.state.drops_by_reason[DropReason::QueueFull.as_index()]
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    // Alternation is Push-parity-based: 1st push (counter → 1) → Ok(true),
++    // 2nd push (counter → 2) → Ok(false), ... so odd-indexed pushes
++    // (1..=N) counted from 1 with odd parity yield Ok(true) and even
++    // parity yield Ok(false). Over N_PUSHES=100 that's exactly 50/50.
++    let expected_drops = N_PUSHES / 2;
++    assert_eq!(
++        queue_full, expected_drops,
++        "alternating queue-full must yield exactly N/2 drops attributed to QueueFull",
++    );
++    assert_eq!(
++        push_drops, expected_drops,
++        "alternating queue-full must yield exactly N/2 push_drops",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "invariant under intermittent drops: sum(drops_by_reason) == push_drops",
++    );
++
++    // No other slot bumped.
++    for reason in [
++        DropReason::FaceClosed,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++        DropReason::Other,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump in an alternating-QueueFull fan-out",
++        );
++    }
++
++    // The healthy fraction actually reached the recorder. Recorder
++    // pushes reflect every message that on_schedule observed — but
++    // schedule_outcome runs AFTER on_schedule, so the recorder sees
++    // ALL N pushes (including the ones later dropped by Ok(false)).
++    // That's expected: the recorder is a router-side observation, not
++    // a real transport's acceptance log. Assert the source-face's
++    // counters are the ground truth for what was delivered vs dropped.
++    assert_eq!(
++        sub_face.recorder().pushes().len() as u64,
++        N_PUSHES,
++        "recorder observes every push handed to schedule (on_schedule fires before outcome)",
++    );
++
++    // Per-subscriber breakdown: the sub face's ZID appears with exactly
++    // N/2 drops. If it had zero entries the drop attribution would
++    // have leaked past the per-sub map; if it had N drops the outcome
++    // closure would not have been consulted.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one alternating subscriber → exactly one entry in per-subscriber breakdown"
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(zid, sub_face.face.state.zid);
++    assert_eq!(
++        count, expected_drops,
++        "per-subscriber count must equal push_drops (== N/2) for the alternating subscriber"
++    );
++}
+-- 
+2.55.0

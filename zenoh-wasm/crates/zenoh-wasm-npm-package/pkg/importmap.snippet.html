@@ -1,0 +1,115 @@
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Copy-paste importmap for @tegmentum/zenoh-wasm consumers who don't
+    want a bundler.
+
+    Two shapes below — pick ONE:
+
+      (A) CDN-hosted, no local install:
+          `<script type="importmap">` that resolves every bare specifier
+          the wrapper needs against jsdelivr. Copy-paste into any HTML
+          page, no `npm install` step. Requires the package to be
+          published to a public npm registry (npmjs.com or one that
+          jsdelivr mirrors).
+
+      (B) Locally-installed via `npm install @tegmentum/zenoh-wasm`:
+          Same specifiers, but pointing at the local `node_modules/`
+          copy. Serve the parent directory over any static HTTP server
+          (http-server, python -m http.server, live-server, …).
+
+    The five `@bytecodealliance/preview2-shim/<subpath>` entries are
+    NOT optional — the jco-transpiled `runtime/wasm/session.js`
+    imports each subpath directly, and modern browsers do not resolve
+    subpath imports through a bare specifier (importmap needs an entry
+    per subpath). The `preview2-shim` version tag is pinned to the
+    minor line the package is verified against; consumers on a
+    different jco version should pin to whatever their wrapper depends
+    on (see `node_modules/@tegmentum/zenoh-wasm/package.json`).
+
+    JSPI is required in every environment that loads this. Browser
+    floor: Chrome 137+ / Firefox 141+ (with the
+    `javascript.options.wasm_js_promise_integration` pref) /
+    Chromium-based Edge 137+. Safari and non-JSPI Firefox will fail
+    at `Session.open()` with "WebAssembly.Suspending is not a
+    constructor".
+-->
+
+<!-- =========================================================
+     Shape A: CDN-hosted (jsdelivr).
+     ========================================================= -->
+
+<script type="importmap">
+    {
+        "imports": {
+            "@tegmentum/zenoh-wasm": "https://cdn.jsdelivr.net/npm/@tegmentum/zenoh-wasm@0.1.0-alpha.2/dist/index.js",
+            "@bytecodealliance/preview2-shim/cli": "https://cdn.jsdelivr.net/npm/@bytecodealliance/preview2-shim@0.17/lib/browser/cli.js",
+            "@bytecodealliance/preview2-shim/clocks": "https://cdn.jsdelivr.net/npm/@bytecodealliance/preview2-shim@0.17/lib/browser/clocks.js",
+            "@bytecodealliance/preview2-shim/filesystem": "https://cdn.jsdelivr.net/npm/@bytecodealliance/preview2-shim@0.17/lib/browser/filesystem.js",
+            "@bytecodealliance/preview2-shim/io": "https://cdn.jsdelivr.net/npm/@bytecodealliance/preview2-shim@0.17/lib/browser/io.js",
+            "@bytecodealliance/preview2-shim/random": "https://cdn.jsdelivr.net/npm/@bytecodealliance/preview2-shim@0.17/lib/browser/random.js"
+        }
+    }
+</script>
+<script type="module">
+    import { Session, payloadAsString } from '@tegmentum/zenoh-wasm';
+
+    const sess = await Session.open({
+        mode: 'client',
+        connect: { endpoints: ['ext/ws://127.0.0.1:7447'] },
+    });
+    const sub = await sess.subscribe('demo/hello/**');
+    await sess.put('demo/hello/world', 'hello from importmap!');
+    for await (const sample of sub) {
+        console.log(sample.keyExpr, payloadAsString(sample));
+        break;
+    }
+    await sub.close();
+    await sess.close();
+</script>
+
+<!-- =========================================================
+     Shape B: locally installed via `npm install @tegmentum/zenoh-wasm`.
+     Assumes the HTML page sits at the project root and the HTTP
+     server exposes `node_modules/` under `/node_modules/`.
+     =========================================================
+
+<script type="importmap">
+    {
+        "imports": {
+            "@tegmentum/zenoh-wasm": "/node_modules/@tegmentum/zenoh-wasm/dist/index.js",
+            "@bytecodealliance/preview2-shim/cli": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/cli.js",
+            "@bytecodealliance/preview2-shim/clocks": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/clocks.js",
+            "@bytecodealliance/preview2-shim/filesystem": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/filesystem.js",
+            "@bytecodealliance/preview2-shim/io": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/io.js",
+            "@bytecodealliance/preview2-shim/random": "/node_modules/@bytecodealliance/preview2-shim/lib/browser/random.js"
+        }
+    }
+</script>
+-->
+
+<!--
+    Caveats:
+
+    * At the time of writing, `@tegmentum/zenoh-wasm@0.1.0-alpha.2`
+      is published to GitHub Packages (`npm.pkg.github.com`), NOT to
+      npmjs.com. The Shape A jsdelivr URLs above will 404 until the
+      package is mirrored to npmjs.com. Until then use Shape B, or
+      fetch the tarball from GitHub releases and serve it locally.
+
+    * The wrapper's transpiled `runtime/wasm/session.js` loads four
+      sibling `session.core*.wasm` files via
+      `new URL('./session.core.wasm', import.meta.url)`. When
+      resolved via jsdelivr, `import.meta.url` becomes
+      `https://cdn.jsdelivr.net/npm/@tegmentum/zenoh-wasm@0.1.0-alpha.2/runtime/wasm/session.js`
+      and the sibling URLs resolve automatically — no extra
+      importmap entries required for the wasm files.
+
+    * If jsdelivr does not have the target package, unpkg
+      (`https://unpkg.com/@tegmentum/zenoh-wasm@0.1.0-alpha.2/dist/index.js`)
+      or esm.sh (`https://esm.sh/@tegmentum/zenoh-wasm@0.1.0-alpha.2`)
+      are drop-in replacements. esm.sh additionally transforms the
+      package into an esm-only build and may rewrite import.meta.url
+      references — verify in a browser dev-tools Network tab before
+      relying on it in production.
+-->

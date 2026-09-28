@@ -1,0 +1,81 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Browser WebSocket-backed Link implementation for zenoh-wasm.
+# See docs/milestone-4c-browser-websocket-link.md for the decision record
+# and docs/milestone-2-link-abstraction.md sec 5.3 for the "future
+# milestone" reservation this crate satisfies.
+#
+# On `wasm32-unknown-unknown` (browser main-thread or dedicated worker)
+# the crate exposes `BrowserWsLink` and `connect`. On every other target
+# the crate is deliberately empty so `cargo check --workspace` still
+# succeeds on native and wasip2. See M2d (wasi-tcp) for the same
+# empty-shim pattern.
+
+[package]
+name = "zenoh-wasm-link-ws-browser"
+version = "0.0.0"
+description = "Browser WebSocket Link implementation for Zenoh (web-sys backed)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Default-on. Propagates the `send` feature through to zenoh-wasm-link
+# so the async_trait-generated futures on our Link impl are Send. Even
+# though the browser executor is single-threaded, downstream trait-object
+# consumers pick either Send or !Send at the workspace level, and this
+# crate must match. See docs/milestone-4c-browser-websocket-link.md sec 3
+# for how the impl keeps futures Send despite the underlying JS types
+# being `!Send` (same trick as BrowserRuntime in zenoh-wasm-runtime).
+default = ["send"]
+send = ["zenoh-wasm-link/send"]
+
+# The Link trait itself is target-independent, so pull it in
+# unconditionally. That keeps the crate's dep graph honest and lets the
+# trait's compile-time invariants (object safety, Send-ness) be checked
+# by every `cargo check`, even when the browser-only impl code is
+# cfg-gated out.
+[dependencies]
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+
+# Browser-only impl deps. Everything below is scoped to
+# `wasm32-unknown-unknown`-style targets (wasm + not wasi) so that
+# native and wasip2 workspace builds don't have to compile them.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
+async-trait = "0.1"
+# Inbound message queue: JS onmessage callback (producer) → async fn
+# read (consumer). Same crate the memory Link and the wasi-tcp Link
+# use, so no new workspace-wide dep.
+async-channel = "2"
+# Guards the receive-side leftover buffer for concurrent read callers.
+# Matches MemoryLink's use.
+async-lock = "3"
+# JS-callback / spawn-local / oneshot machinery. Same set as the
+# BrowserRuntime impl in zenoh-wasm-runtime; see its Cargo.toml for
+# the rationale.
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+futures-channel = "0.3"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "BinaryType",
+  "CloseEvent",
+  "ErrorEvent",
+  "Event",
+  "MessageEvent",
+  "WebSocket",
+] }
+
+# Browser-only dev deps. wasm-bindgen-test compiles under
+# `cargo test --target wasm32-unknown-unknown --no-run` even without a
+# headless-browser runner installed; running the tests needs the runner
+# recipe documented in docs/milestone-4c-browser-websocket-link.md sec 5.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
