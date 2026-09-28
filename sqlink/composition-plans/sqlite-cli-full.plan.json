@@ -1,0 +1,56 @@
+{
+  "_comment": "sys:compose plan replacing composition.wac (sqlite CLI + 4 extensions). Wires sqlite-cli's per-extension slot imports (fts5/json1/rtree/geopoly) to each extension's slot export, and each extension's SPI imports back to the CLI's SPI exports. Root component is sqlite-cli with all its exports as the composition root. Component digests are placeholders — composectl fills them at emit from the actual .component.wasm file digests.",
+  "version": "1",
+  "root": "sqlite-cli",
+  "components": [
+    {
+      "id": "sqlite-cli",
+      "digest": [0]
+    },
+    {
+      "id": "fts5-extension",
+      "digest": [0]
+    },
+    {
+      "id": "json1-extension",
+      "digest": [0]
+    },
+    {
+      "id": "rtree-extension",
+      "digest": [0]
+    },
+    {
+      "id": "geopoly-extension",
+      "digest": [0]
+    }
+  ],
+  "bindings": [
+    { "consumer_id": "fts5-extension",     "import_name": "sqlite:extension/types@0.1.0",   "provider_id": "sqlite-cli", "export_name": "sqlite:extension/types@0.1.0" },
+    { "consumer_id": "fts5-extension",     "import_name": "sqlite:extension/spi@0.1.0",     "provider_id": "sqlite-cli", "export_name": "sqlite:extension/spi@0.1.0" },
+    { "consumer_id": "fts5-extension",     "import_name": "sqlite:extension/logging@0.1.0", "provider_id": "sqlite-cli", "export_name": "sqlite:extension/logging@0.1.0" },
+    { "consumer_id": "fts5-extension",     "import_name": "sqlite:extension/config@0.1.0",  "provider_id": "sqlite-cli", "export_name": "sqlite:extension/config@0.1.0" },
+    { "consumer_id": "json1-extension",    "import_name": "sqlite:extension/types@0.1.0",   "provider_id": "sqlite-cli", "export_name": "sqlite:extension/types@0.1.0" },
+    { "consumer_id": "json1-extension",    "import_name": "sqlite:extension/spi@0.1.0",     "provider_id": "sqlite-cli", "export_name": "sqlite:extension/spi@0.1.0" },
+    { "consumer_id": "json1-extension",    "import_name": "sqlite:extension/logging@0.1.0", "provider_id": "sqlite-cli", "export_name": "sqlite:extension/logging@0.1.0" },
+    { "consumer_id": "json1-extension",    "import_name": "sqlite:extension/config@0.1.0",  "provider_id": "sqlite-cli", "export_name": "sqlite:extension/config@0.1.0" },
+    { "consumer_id": "rtree-extension",    "import_name": "sqlite:extension/types@0.1.0",   "provider_id": "sqlite-cli", "export_name": "sqlite:extension/types@0.1.0" },
+    { "consumer_id": "rtree-extension",    "import_name": "sqlite:extension/spi@0.1.0",     "provider_id": "sqlite-cli", "export_name": "sqlite:extension/spi@0.1.0" },
+    { "consumer_id": "rtree-extension",    "import_name": "sqlite:extension/logging@0.1.0", "provider_id": "sqlite-cli", "export_name": "sqlite:extension/logging@0.1.0" },
+    { "consumer_id": "rtree-extension",    "import_name": "sqlite:extension/config@0.1.0",  "provider_id": "sqlite-cli", "export_name": "sqlite:extension/config@0.1.0" },
+    { "consumer_id": "geopoly-extension",  "import_name": "sqlite:extension/types@0.1.0",   "provider_id": "sqlite-cli", "export_name": "sqlite:extension/types@0.1.0" },
+    { "consumer_id": "geopoly-extension",  "import_name": "sqlite:extension/spi@0.1.0",     "provider_id": "sqlite-cli", "export_name": "sqlite:extension/spi@0.1.0" },
+    { "consumer_id": "geopoly-extension",  "import_name": "sqlite:extension/logging@0.1.0", "provider_id": "sqlite-cli", "export_name": "sqlite:extension/logging@0.1.0" },
+    { "consumer_id": "geopoly-extension",  "import_name": "sqlite:extension/config@0.1.0",  "provider_id": "sqlite-cli", "export_name": "sqlite:extension/config@0.1.0" },
+    { "consumer_id": "sqlite-cli",         "import_name": "sqlite:wasm/fts5-slot@0.1.0",    "provider_id": "fts5-extension",    "export_name": "sqlite:wasm/fts5-slot@0.1.0" },
+    { "consumer_id": "sqlite-cli",         "import_name": "sqlite:wasm/json1-slot@0.1.0",   "provider_id": "json1-extension",   "export_name": "sqlite:wasm/json1-slot@0.1.0" },
+    { "consumer_id": "sqlite-cli",         "import_name": "sqlite:wasm/rtree-slot@0.1.0",   "provider_id": "rtree-extension",   "export_name": "sqlite:wasm/rtree-slot@0.1.0" },
+    { "consumer_id": "sqlite-cli",         "import_name": "sqlite:wasm/geopoly-slot@0.1.0", "provider_id": "geopoly-extension", "export_name": "sqlite:wasm/geopoly-slot@0.1.0" }
+  ],
+  "secrets": [],
+  "policy": {
+    "determinism": "relaxed",
+    "capabilities": [],
+    "limits": {}
+  },
+  "explicit_exports": []
+}

@@ -11,21 +11,36 @@ verifiable plan digest.
 
 ## Files
 
-- `sqlink-runtime.plan.json` — replaces
-  `composition-cli-sqlite-lib.wac` (Tier 1 A1). Composes
+- `sqlink-runtime.plan.json` — replaces `composition-cli-sqlite-lib.wac`
+  (retired 2026-09-28). Composes
   `sqlite-cli` + `sqlite-lib` into the runnable composed runtime
   artifact (`cli_with_sqlite.component.wasm`). Carries
   `explicit_exports` for `sqlite:extension/types@1.0.0` +
   `sqlink:wasm/dispatch-bridge@0.1.0` (the wac recipe's
   load-bearing non-root re-exports).
+- `sqlite-cli-full.plan.json` — replaces `composition.wac` (retired
+  2026-09-28). Composes `sqlite-cli` + the four in-WASM extensions
+  (FTS5, JSON1, R-Tree, GeoPoly) into `sqlite-cli-full.component.wasm`.
+  Each extension consumes `sqlite:extension/{types,spi,logging,config}@0.1.0`
+  from the cli; the cli consumes `sqlite:wasm/{fts5,json1,rtree,geopoly}-slot@0.1.0`
+  from the matching extension. Root is `sqlite-cli` with all its
+  exports as the composition root (no `explicit_exports` needed).
 - `postgis-shim.plan.json` — replaces the `wac plug` recipe in
-  `postgis-sqlink-bridge` (Tier 1 A2). Composes
+  `postgis-sqlink-bridge`. Composes
   `postgis-sqlink-bridge` + `postgis-composed` into
   `postgis-sqlink-loadable.wasm`.
 - `mobilitydb-shim.plan.json` — replaces the `wac plug` recipe in
-  `mobilitydb-sqlink-bridge` (Tier 1 A2). Composes
+  `mobilitydb-sqlink-bridge`. Composes
   `mobilitydb-sqlink-bridge` + `mdb-temporal-wasm` into
   `mobilitydb-sqlink-loadable.wasm`.
+
+## Retired .wac files (2026-09-28)
+
+- `../composition-cli-sqlite-lib.wac` → replaced by `sqlink-runtime.plan.json`
+- `../composition.wac` → replaced by `sqlite-cli-full.plan.json`
+
+Both deleted from git. Consumers who need the old wac recipes can
+recover them from git history.
 
 Upstream substrate gaps that previously blocked emit-side
 cutover are all closed (see
