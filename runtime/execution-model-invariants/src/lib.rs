@@ -8,6 +8,9 @@
 //! for the invariant statement (I13) and the reasoning behind
 //! it.
 
+pub mod live_instance;
+pub use live_instance::{check_live_instance, InstanceCapabilities};
+
 use wasmos_runtime_api::authority::{AuthorityGraph, GrantSource};
 
 /// A capability held by a running instance, as reported by the
