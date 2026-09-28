@@ -809,6 +809,45 @@ fn try_build_memfull_accepts_list_list_scalar() {
     assert_eq!(plan.params_flat_width(), 2);
 }
 
+/// R4.N Phase 4 — `list<list<f32>>` acceptance. Pins the specific
+/// shape called out as the "load-bearing when TVM lane hits a
+/// nested-list crossing" case in the backlog register (batched
+/// f32 tensor rows for a per-sample decoder).  Same recursion as
+/// the `list<list<u32>>` test above but with the shape the TVM
+/// VITS-decoder emits.
+#[test]
+fn try_build_memfull_accepts_list_list_f32() {
+    let mut comp = Component::empty(0);
+    // Inner: list<f32>
+    let inner_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::F32,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let inner_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(inner_ty);
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            inner_idx.0,
+        )));
+    // Outer: list<list<f32>>
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        inner_idx,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let outer_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(outer_ty);
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            outer_idx.0,
+        )));
+    let ft = func_ty(&mut comp, &[("rows", ValType::Ref(outer_idx))], None);
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 4: list<list<f32>> covered (TVM VITS decoder shape)");
+    assert!(plan.requires_memory());
+    assert_eq!(plan.params_flat_width(), 2);
+}
+
 /// R4.N Phase 4 — `list<list<string>>` acceptance. The outer
 /// `ListList` wraps the inner `ListString(encoding)` so a caller
 /// with per-sample metadata (e.g. a batch of tag lists) round-trips.
