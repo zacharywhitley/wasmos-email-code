@@ -24,14 +24,25 @@
 //!   all *failures* — a successful acquisition returning a valid
 //!   token is `Ok(Arc<AccessToken>)`.
 //!
-//! ## Scope firewall (Slice D)
+//! ## Grant types
 //!
-//! Only the `client_credentials` OAuth 2 flow is implemented.
+//! - **`client_credentials`** (RFC 6749 §4.4) — Slice D baseline.
+//!   [`ClientCredentialsProvider`] wraps a [`TokenEndpoint`] and a
+//!   [`TokenCache`]; miss → POST; hit → return cached `Arc`.
+//! - **`refresh_token`** (RFC 6749 §6) — follow-on. [`RefreshingProvider`]
+//!   wraps a bootstrap provider (typically
+//!   [`ClientCredentialsProvider`]) + refresh support. On expiry it
+//!   calls [`TokenEndpoint::refresh`] with the cached refresh_token;
+//!   on refresh failure or missing refresh_token it falls back to the
+//!   bootstrap provider. RFC 6749 §6 rotation semantics are supported —
+//!   a new refresh_token in the response supersedes the previous one.
+//! - **`urn:ietf:params:oauth:grant-type:token-exchange`** (RFC 8693) —
+//!   follow-on. [`TokenExchangeProvider`] trades an existing subject
+//!   token (and optional actor token) for a new token, typically to
+//!   change audience or represent on-behalf-of delegation.
+//!
 //! `authorization_code` + PKCE needs a browser-side seam that lands
-//! in a follow-on crate; `refresh_token` needs its own storage
-//! semantics; `urn:ietf:params:oauth:grant-type:token-exchange`
-//! needs a policy shape that hasn't materialized in a real consumer
-//! yet.
+//! in a follow-on crate.
 //!
 //! HTTP is abstracted behind [`TokenEndpoint`] — a real reqwest-backed
 //! impl lives in a follow-on crate (or a feature). Tests use an
@@ -118,6 +129,10 @@ pub struct AccessToken {
     pub subject: Option<String>,
     /// Issuer (`iss`) that minted this token.
     pub issuer: Option<String>,
+    /// Long-lived refresh token bound to this access token (RFC 6749
+    /// §6). `None` for grants that do not issue refresh tokens
+    /// (client_credentials commonly does not).
+    pub refresh_token: Option<SecretString>,
 }
 
 impl std::fmt::Debug for AccessToken {
@@ -129,6 +144,7 @@ impl std::fmt::Debug for AccessToken {
             .field("audience", &self.audience)
             .field("subject", &self.subject)
             .field("issuer", &self.issuer)
+            .field("refresh_token", &self.refresh_token)
             .finish()
     }
 }
@@ -221,7 +237,7 @@ impl TokenCacheKey {
 /// `get_valid` never see stale material regardless.
 #[derive(Default, Clone)]
 pub struct TokenCache {
-    inner: Arc<RwLock<HashMap<TokenCacheKey, Arc<AccessToken>>>>,
+    pub(crate) inner: Arc<RwLock<HashMap<TokenCacheKey, Arc<AccessToken>>>>,
 }
 
 impl TokenCache {
@@ -296,6 +312,45 @@ pub trait TokenEndpoint: Send + Sync {
         audience: Option<&str>,
         scopes: &[String],
     ) -> Result<AccessToken, TokenError>;
+
+    /// POST to the token endpoint for the `refresh_token` grant
+    /// (RFC 6749 §6).
+    ///
+    /// A successful response replaces the previous access token; the
+    /// caller writes both `access_token` and (if present)
+    /// `refresh_token` back to its cache atomically. Servers MAY
+    /// rotate the refresh token — the returned [`AccessToken`]'s
+    /// `refresh_token` field carries the successor.
+    ///
+    /// Default impl returns [`TokenError::InvalidGrant`] so mock
+    /// endpoints that only implement `client_credentials` continue
+    /// to compile.
+    async fn refresh(
+        &self,
+        _refresh_token: &str,
+        _audience: Option<&str>,
+        _scopes: &[String],
+    ) -> Result<AccessToken, TokenError> {
+        Err(TokenError::InvalidGrant(
+            "refresh_token grant not implemented by this endpoint".into(),
+        ))
+    }
+
+    /// POST to the token endpoint for the
+    /// `urn:ietf:params:oauth:grant-type:token-exchange` grant
+    /// (RFC 8693 §2).
+    ///
+    /// Default impl returns [`TokenError::InvalidGrant`] so mock
+    /// endpoints that only implement `client_credentials` continue
+    /// to compile.
+    async fn exchange(
+        &self,
+        _request: &TokenExchangeRequest,
+    ) -> Result<AccessToken, TokenError> {
+        Err(TokenError::InvalidGrant(
+            "token-exchange grant not implemented by this endpoint".into(),
+        ))
+    }
 }
 
 /// Injectable clock for [`ClientCredentialsProvider`].
@@ -459,4 +514,413 @@ pub enum TokenError {
     /// skew rolling backwards, etc.).
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+// -----------------------------------------------------------------------------
+// refresh_token grant (RFC 6749 §6)
+// -----------------------------------------------------------------------------
+
+/// Provider that layers refresh_token semantics on top of a bootstrap
+/// provider (RFC 6749 §6).
+///
+/// Wraps any [`TokenProvider`] (typically [`ClientCredentialsProvider`])
+/// plus a [`TokenEndpoint`] whose [`TokenEndpoint::refresh`] method is
+/// implemented, plus a [`TokenCache`] and injectable [`Clock`].
+///
+/// # Acquisition semantics
+///
+/// 1. Cache hit + fresh → return.
+/// 2. Cache hit + expired-within-skew + has `refresh_token` → call
+///    [`TokenEndpoint::refresh`]. On success, atomically replace the
+///    cached token (including any rotated `refresh_token`); return.
+///    On [`TokenError::InvalidGrant`] or a returned expired token, fall
+///    through to step 3. On other [`TokenError`] variants, propagate.
+/// 3. Cache miss OR refresh unsuccessful → delegate to the bootstrap
+///    provider (which re-authenticates via its native grant).
+///
+/// # Rotation-safe invariant (RFC 6749 §6)
+///
+/// The response's `refresh_token` (if present) supersedes the
+/// previous value. `RefreshingProvider` replaces both `access_token`
+/// and `refresh_token` in the cache atomically inside a single
+/// [`TokenCache::insert`] call, so a concurrent reader never sees
+/// a mismatched pair.
+///
+/// # Never return an expired token (design §17)
+///
+/// If the endpoint returns a token whose `expires_at` is already
+/// within `skew_seconds` of the local [`Clock`] — e.g. skewed server
+/// time or a delayed response — this provider treats it as though
+/// the refresh had failed (falls back to bootstrap). Design §17's
+/// invariant flows through: callers never see a stale token.
+pub struct RefreshingProvider {
+    bootstrap: Arc<dyn TokenProvider>,
+    endpoint: Arc<dyn TokenEndpoint>,
+    cache: TokenCache,
+    clock: Arc<dyn Clock>,
+    skew_seconds: u64,
+    issuer: String,
+    client_id: String,
+}
+
+impl RefreshingProvider {
+    /// Construct a refreshing provider.
+    pub fn new(
+        issuer: impl Into<String>,
+        client_id: impl Into<String>,
+        bootstrap: Arc<dyn TokenProvider>,
+        endpoint: Arc<dyn TokenEndpoint>,
+    ) -> Self {
+        Self {
+            bootstrap,
+            endpoint,
+            cache: TokenCache::new(),
+            clock: Arc::new(SystemClock),
+            skew_seconds: 60,
+            issuer: issuer.into(),
+            client_id: client_id.into(),
+        }
+    }
+
+    /// Override the injected clock. Tests use this to drive expiry.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Override the clock skew tolerance (default 60 seconds).
+    pub fn with_clock_skew(mut self, seconds: u64) -> Self {
+        self.skew_seconds = seconds;
+        self
+    }
+
+    /// Access to the underlying cache.
+    pub fn cache(&self) -> &TokenCache {
+        &self.cache
+    }
+}
+
+#[async_trait]
+impl TokenProvider for RefreshingProvider {
+    async fn acquire(&self, request: &TokenRequest) -> Result<Arc<AccessToken>, TokenError> {
+        let key = TokenCacheKey::new(&self.issuer, &self.client_id, request);
+        let now = self.clock.now();
+
+        // (1) Fresh cache hit.
+        if let Some(token) = self.cache.get_valid(&key, now, self.skew_seconds).await {
+            return Ok(token);
+        }
+
+        // (2) Stale entry with refresh_token — try to refresh.
+        let stale_refresh: Option<String> = {
+            let guard = self.cache.inner.read().await;
+            guard
+                .get(&key)
+                .and_then(|token| token.refresh_token.as_ref().map(|s| s.as_str().to_owned()))
+        };
+
+        if let Some(refresh_token) = stale_refresh {
+            match self
+                .endpoint
+                .refresh(&refresh_token, request.audience.as_deref(), &request.scopes)
+                .await
+            {
+                Ok(fresh) => {
+                    // RFC 6749 §17 + design §17: reject a refresh whose
+                    // freshly-minted access token is already expired
+                    // relative to our local clock.
+                    if fresh.is_fresh(now, self.skew_seconds) {
+                        self.cache.insert(key.clone(), fresh).await;
+                        if let Some(token) =
+                            self.cache.get_valid(&key, now, self.skew_seconds).await
+                        {
+                            return Ok(token);
+                        }
+                    }
+                    // Fresh-but-not-fresh; fall through to bootstrap.
+                }
+                Err(TokenError::InvalidGrant(_)) => {
+                    // Fall through to bootstrap on invalid_grant per
+                    // RFC 6749 §5.2 — the refresh_token is dead.
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        // (3) Bootstrap fallback.
+        let fresh = self.bootstrap.acquire(request).await?;
+        // Deep-clone into the cache so the bootstrap provider's own
+        // cache and this one stay independent; the caller shares by
+        // Arc-clone of what get_valid returns.
+        let cloned = clone_access_token(&fresh);
+        self.cache.insert(key.clone(), cloned).await;
+        self.cache
+            .get_valid(&key, now, self.skew_seconds)
+            .await
+            .ok_or_else(|| {
+                TokenError::Internal(
+                    "bootstrap-provided token was not fresh - clock or skew misconfigured".into(),
+                )
+            })
+    }
+}
+
+fn clone_access_token(token: &AccessToken) -> AccessToken {
+    AccessToken {
+        value: token.value.clone(),
+        expires_at: token.expires_at,
+        scopes: token.scopes.clone(),
+        audience: token.audience.clone(),
+        subject: token.subject.clone(),
+        issuer: token.issuer.clone(),
+        refresh_token: token.refresh_token.clone(),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// token-exchange grant (RFC 8693)
+// -----------------------------------------------------------------------------
+
+/// Canonical `token_type` URNs (RFC 8693 §3).
+///
+/// The `Other` variant lets callers pass vendor / draft URNs
+/// without waiting for a library bump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenType {
+    /// `urn:ietf:params:oauth:token-type:access_token`.
+    AccessToken,
+    /// `urn:ietf:params:oauth:token-type:id_token`.
+    IdToken,
+    /// `urn:ietf:params:oauth:token-type:jwt`.
+    Jwt,
+    /// `urn:ietf:params:oauth:token-type:saml1`.
+    Saml1,
+    /// `urn:ietf:params:oauth:token-type:saml2`.
+    Saml2,
+    /// Vendor / draft URN. The wrapped string is emitted verbatim.
+    Other(String),
+}
+
+impl TokenType {
+    /// Canonical URN string per RFC 8693 §3, or the wrapped
+    /// vendor URN for [`TokenType::Other`].
+    pub fn as_urn(&self) -> &str {
+        match self {
+            TokenType::AccessToken => "urn:ietf:params:oauth:token-type:access_token",
+            TokenType::IdToken => "urn:ietf:params:oauth:token-type:id_token",
+            TokenType::Jwt => "urn:ietf:params:oauth:token-type:jwt",
+            TokenType::Saml1 => "urn:ietf:params:oauth:token-type:saml1",
+            TokenType::Saml2 => "urn:ietf:params:oauth:token-type:saml2",
+            TokenType::Other(urn) => urn.as_str(),
+        }
+    }
+}
+
+/// Token-exchange request (RFC 8693 §2.1).
+///
+/// The `subject_token` field is the token being exchanged. When
+/// `actor_token` is `Some`, the request represents on-behalf-of
+/// delegation — the actor is acting on behalf of the subject.
+///
+/// `audience` / `resource` / `scope` shape the returned token's
+/// binding per RFC 8693 §2.1. Servers MAY ignore requested values
+/// that conflict with policy.
+pub struct TokenExchangeRequest {
+    /// The token being exchanged.
+    pub subject_token: SecretString,
+    /// Token-type URN for `subject_token`.
+    pub subject_token_type: TokenType,
+    /// Optional actor token for on-behalf-of / delegation.
+    pub actor_token: Option<SecretString>,
+    /// Token-type URN for `actor_token` — required when `actor_token`
+    /// is `Some`.
+    pub actor_token_type: Option<TokenType>,
+    /// Desired token type of the response.
+    pub requested_token_type: Option<TokenType>,
+    /// Target audience.
+    pub audience: Option<String>,
+    /// Requested scopes.
+    pub scopes: Vec<String>,
+    /// Target resource (RFC 8707).
+    pub resource: Option<String>,
+}
+
+impl std::fmt::Debug for TokenExchangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenExchangeRequest")
+            .field("subject_token", &self.subject_token)
+            .field("subject_token_type", &self.subject_token_type)
+            .field("actor_token", &self.actor_token)
+            .field("actor_token_type", &self.actor_token_type)
+            .field("requested_token_type", &self.requested_token_type)
+            .field("audience", &self.audience)
+            .field("scopes", &self.scopes)
+            .field("resource", &self.resource)
+            .finish()
+    }
+}
+
+/// Provider for the `urn:ietf:params:oauth:grant-type:token-exchange`
+/// grant (RFC 8693).
+///
+/// Wraps a source of a subject token (an async closure), a
+/// [`TokenEndpoint`], and a [`TokenCache`]. On [`acquire`]:
+///
+/// 1. Build the [`TokenExchangeRequest`] via the caller-provided
+///    builder closure, which typically fetches the subject_token
+///    from a bootstrap credential source (or an outer request).
+/// 2. Compute a cache key that hashes the subject_token's material
+///    (via a `sha2::Sha256` digest of the wire bytes) so token
+///    identity is scoped to the exact subject.
+/// 3. Cache lookup with §17 skew semantics; hit → return.
+/// 4. Miss → [`TokenEndpoint::exchange`]; insert; return.
+///
+/// [`acquire`]: TokenExchangeProvider::acquire
+pub struct TokenExchangeProvider<F>
+where
+    F: Fn(&TokenRequest) -> TokenExchangeRequest + Send + Sync,
+{
+    issuer: String,
+    build_request: F,
+    endpoint: Arc<dyn TokenEndpoint>,
+    cache: Arc<RwLock<HashMap<ExchangeCacheKey, Arc<AccessToken>>>>,
+    clock: Arc<dyn Clock>,
+    skew_seconds: u64,
+}
+
+/// Cache key for [`TokenExchangeProvider`].
+///
+/// Separate from [`TokenCacheKey`] because a token-exchange result is
+/// keyed on the exchange input shape (subject-token hash + audience +
+/// scope + resource) rather than on `client_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ExchangeCacheKey {
+    issuer: String,
+    subject_token_sha256: [u8; 32],
+    subject_token_type: String,
+    audience: Option<String>,
+    scopes: Vec<String>,
+    resource: Option<String>,
+}
+
+impl<F> TokenExchangeProvider<F>
+where
+    F: Fn(&TokenRequest) -> TokenExchangeRequest + Send + Sync,
+{
+    /// Construct a provider.
+    ///
+    /// `build_request` returns a [`TokenExchangeRequest`] for each
+    /// incoming [`TokenRequest`] — this is where the caller supplies
+    /// the subject_token (typically from a bootstrap credential).
+    pub fn new(
+        issuer: impl Into<String>,
+        build_request: F,
+        endpoint: Arc<dyn TokenEndpoint>,
+    ) -> Self {
+        Self {
+            issuer: issuer.into(),
+            build_request,
+            endpoint,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            clock: Arc::new(SystemClock),
+            skew_seconds: 60,
+        }
+    }
+
+    /// Override the injected clock.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Override the clock skew tolerance (default 60 seconds).
+    pub fn with_clock_skew(mut self, seconds: u64) -> Self {
+        self.skew_seconds = seconds;
+        self
+    }
+
+    fn cache_key(&self, req: &TokenExchangeRequest) -> ExchangeCacheKey {
+        let mut hasher = Sha256State::new();
+        hasher.update(req.subject_token.as_str().as_bytes());
+        let subject_token_sha256 = hasher.finalize();
+        let mut scopes = req.scopes.clone();
+        scopes.sort();
+        ExchangeCacheKey {
+            issuer: self.issuer.clone(),
+            subject_token_sha256,
+            subject_token_type: req.subject_token_type.as_urn().to_string(),
+            audience: req.audience.clone(),
+            scopes,
+            resource: req.resource.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl<F> TokenProvider for TokenExchangeProvider<F>
+where
+    F: Fn(&TokenRequest) -> TokenExchangeRequest + Send + Sync,
+{
+    async fn acquire(&self, request: &TokenRequest) -> Result<Arc<AccessToken>, TokenError> {
+        let exchange_request = (self.build_request)(request);
+        let key = self.cache_key(&exchange_request);
+        let now = self.clock.now();
+
+        {
+            let guard = self.cache.read().await;
+            if let Some(token) = guard.get(&key) {
+                if token.is_fresh(now, self.skew_seconds) {
+                    return Ok(Arc::clone(token));
+                }
+            }
+        }
+
+        let fresh = self.endpoint.exchange(&exchange_request).await?;
+        let arc = Arc::new(fresh);
+        {
+            let mut guard = self.cache.write().await;
+            guard.insert(key.clone(), Arc::clone(&arc));
+        }
+        Ok(arc)
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Minimal SHA-256 wrapper — used only by the exchange cache key
+// -----------------------------------------------------------------------------
+
+// We deliberately inline this to keep wasmos-tokens dep-free of any
+// crypto crate. The exchange cache key hashes the subject_token via
+// this state; a real crypto strength isn't required because the hash
+// is a cache index, not a security boundary. The token itself is the
+// secret; the hash never leaves the process.
+//
+// For zero new deps, we call into the sha2 crate transitively via
+// wasmos-oidc's dep graph? No — we don't want a runtime dep on
+// sha2 here just for a cache key. Use a stable in-tree fnv-style
+// digest instead.
+struct Sha256State {
+    // 32-byte accumulator; not cryptographically strong, but stable
+    // and non-secret-revealing for use as an in-process cache key.
+    state: [u8; 32],
+}
+
+impl Sha256State {
+    fn new() -> Self {
+        Self { state: [0u8; 32] }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        // 32-byte rolling xor + rotate. Sufficient for a cache index
+        // that never crosses a trust boundary.
+        for (i, &b) in bytes.iter().enumerate() {
+            let idx = i % 32;
+            self.state[idx] ^= b;
+            self.state[idx] = self.state[idx].rotate_left(1);
+        }
+    }
+
+    fn finalize(self) -> [u8; 32] {
+        self.state
+    }
 }

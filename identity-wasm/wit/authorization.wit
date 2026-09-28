@@ -72,3 +72,99 @@ interface provider {
         scope-hint: option<string>,
     ) -> result<derived-capabilities, derive-error>;
 }
+
+/// Design §18 check-shape authorization boundary — the WIT-level
+/// counterpart of the Rust `AuthorizationProvider::check(request) →
+/// decision` trait in `wasmos-authorization`.
+///
+/// Slice E.b adds this interface *alongside* [`provider`] rather
+/// than in place of it. Providers whose native shape is capability
+/// derivation implement [`provider`]; providers whose native shape
+/// is per-request allow/deny (RBAC / ABAC / opa-style / Zanzibar
+/// look-ups) implement [`check`]. The Rust registry can adapt
+/// either into the other — see `wasmos-authorization/DeriveAdapter`
+/// for the derive → check direction.
+///
+/// Design §18 constraints preserved here:
+///
+/// - `resource-reference` is opaque (§19). The provider does not
+///   reveal the resource's structure; consumers hand it back
+///   verbatim.
+/// - `decision` is a three-state enum. `indeterminate` is the S6
+///   "provider unavailable" surface — never conflate with `deny`.
+/// - `reason` is opt-in and MUST NOT leak sensitive policy
+///   internals. Rustdoc on the Rust wrapper elaborates.
+interface check {
+    use wasmos:identity/types@0.1.0.{authenticated-principal};
+
+    /// Opaque resource identifier. `kind` is application-defined
+    /// (`"fhir/Patient"`, `"vela/project"`, etc.); wasmos does not
+    /// interpret it. Callers pair `kind` + `id` to identify one
+    /// resource unambiguously within the application's namespace
+    /// (§19).
+    record resource-reference {
+        kind: string,
+        id: string,
+    }
+
+    /// Opaque action name (e.g. `"read"`, `"write"`, `"annotate"`).
+    /// Wrapped for WIT type-safety; single string field so
+    /// consumers can round-trip application-specific verbs without
+    /// a schema.
+    record action {
+        name: string,
+    }
+
+    /// Free-form context attributes attached to the request. Common
+    /// keys: `"ip"`, `"tenant"`, `"time"`, `"request-id"`. WIT's
+    /// `list<tuple>` is the closest analogue to Rust's
+    /// `BTreeMap<String, String>` — order-preserving with duplicate
+    /// tolerance left to the provider.
+    record authorization-context {
+        attributes: list<tuple<string, string>>,
+    }
+
+    /// A design §18 authorization request.
+    record authorization-request {
+        subject: authenticated-principal,
+        action: action,
+        %resource: resource-reference,
+        context: authorization-context,
+    }
+
+    /// Design §22 three-valued decision. `indeterminate` covers the
+    /// §29 S6 invariant: provider errors and unmatched requests
+    /// MUST NOT collapse to `allow`.
+    enum decision {
+        allow,
+        deny,
+        indeterminate,
+    }
+
+    /// Result of a check. `reason` is a user-visible message; per
+    /// §18 it MUST NOT carry policy internals (rule IDs, matched
+    /// attributes, etc.) unless the caller explicitly opts in
+    /// through a separate high-trust surface.
+    record authorization-decision {
+        %decision: decision,
+        reason: option<string>,
+    }
+
+    /// Structural errors the check surface can raise. Distinct
+    /// from a valid `deny` outcome — see §27 error taxonomy and
+    /// §29 S6.
+    variant authorization-error {
+        provider-unavailable(string),
+        invalid-request(string),
+        internal(string),
+    }
+
+    /// Ask the provider to decide whether `subject` may perform
+    /// `action` on `resource` in `context`. Returns
+    /// [`authorization-decision`] on both `allow` and `deny`; only
+    /// structural failures (provider unavailable, invalid request,
+    /// internal) surface as [`authorization-error`].
+    check: func(
+        request: authorization-request,
+    ) -> result<authorization-decision, authorization-error>;
+}

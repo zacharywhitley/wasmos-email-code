@@ -126,6 +126,7 @@ impl JwtBearerEndpoint for MockJwtBearerEndpoint {
             audience: audience.map(str::to_owned),
             subject: Some(sub),
             issuer: Some("wasmos-slice-f-mock-issuer".to_owned()),
+            refresh_token: None,
         })
     }
 }

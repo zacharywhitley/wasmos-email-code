@@ -197,6 +197,7 @@ impl TokenEndpoint for MockTokenEndpoint {
             audience: Some(aud),
             subject: Some(client_id.to_owned()),
             issuer: Some(self.issuer.clone()),
+            refresh_token: None,
         })
     }
 }
@@ -379,6 +380,7 @@ async fn expired_token_never_returned() {
                 audience: Some(TEST_AUDIENCE.to_owned()),
                 subject: None,
                 issuer: Some(TEST_ISSUER.to_owned()),
+                refresh_token: None,
             },
         )
         .await;
@@ -399,6 +401,7 @@ async fn expired_token_never_returned() {
                 audience: Some(TEST_AUDIENCE.to_owned()),
                 subject: None,
                 issuer: Some(TEST_ISSUER.to_owned()),
+                refresh_token: None,
             },
         )
         .await;
@@ -423,6 +426,7 @@ async fn secret_string_never_leaks_via_debug() {
         audience: Some(TEST_AUDIENCE.to_owned()),
         subject: Some("sub".to_owned()),
         issuer: Some(TEST_ISSUER.to_owned()),
+        refresh_token: None,
     };
     let debug_str = format!("{token:?}");
     assert!(

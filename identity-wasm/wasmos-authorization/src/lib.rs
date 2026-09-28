@@ -35,12 +35,32 @@
 //!   migration.
 //! - A distributed authorization cache. Design §35.
 //! - A Zanzibar-style relationship store. Design §35.
-//! - A WIT-level `check(request) → decision` interface. Follow-on if a
-//!   WIT-level consumer materialises; the fortunecookie-derived
-//!   `wasmos:authorization/provider@0.1.0` WIT stays authoritative for
-//!   capability-bundle semantics.
 //! - A WIT-provider-to-Rust-trait adapter (Slice E.a). **Landed
 //!   2026-09-28** — see [`derive_adapter`].
+//!
+//! ## WIT surfaces
+//!
+//! `wasmos:authorization@0.1.0` (at
+//! `identity-wasm/wit/authorization.wit`) carries two interfaces:
+//!
+//! - [`provider`] — fortunecookie-derived
+//!   `derive(principal, scope-hint) → derived-capabilities`. Capability-
+//!   bundle semantics; the Slice E rename preserved verbatim what
+//!   `tegmentum:iam/fortunecookie` previously exposed.
+//! - [`check`] — Slice E.b addition. Design §18 shape:
+//!   `check(request) → decision` with the same `resource-reference`,
+//!   `action`, `authorization-context`, `authorization-request`,
+//!   `decision`, `authorization-decision`, and `authorization-error`
+//!   records this Rust crate exposes. A WIT-level consumer that wants
+//!   the §18 check shape binds this interface directly; the Rust trait
+//!   already ships the same shape, and adapting between them is a
+//!   thin wit-bindgen wrapper (not built here — no consumer yet).
+//!
+//! Both interfaces live under the same package so a component can
+//! implement either or both; consumers select via their world.
+//!
+//! [`provider`]: https://github.com/tegmentum/wasmos/blob/main/identity-wasm/wit/authorization.wit
+//! [`check`]: https://github.com/tegmentum/wasmos/blob/main/identity-wasm/wit/authorization.wit
 
 #![deny(missing_docs)]
 

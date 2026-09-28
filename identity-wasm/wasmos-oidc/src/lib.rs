@@ -49,6 +49,9 @@ pub mod reqwest_client;
 #[cfg(feature = "reqwest")]
 pub use reqwest_client::ReqwestHttpClient;
 
+pub mod pkce;
+pub use pkce::{PkceChallenge, PkceChallengeMethod, PkceVerifier};
+
 use std::hash::{Hash, Hasher};
 
 use async_trait::async_trait;

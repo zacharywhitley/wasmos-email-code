@@ -49,6 +49,11 @@
 
 #![deny(missing_docs)]
 
+#[cfg(feature = "reqwest")]
+pub mod reqwest_endpoint;
+#[cfg(feature = "reqwest")]
+pub use reqwest_endpoint::ReqwestJwtBearerEndpoint;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;

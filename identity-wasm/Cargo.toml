@@ -100,6 +100,12 @@ p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8
 rsa = { version = "0.9", default-features = false, features = ["sha2", "std"] }
 sha2 = "0.10"
 
+# --- external deps for PKCE follow-on ---------------------------------
+# RFC 7636 PKCE code_verifier needs cryptographic randomness at
+# construction. Matches the wasmos root pin so a build that unifies
+# both trees uses one getrandom.
+getrandom = "0.3"
+
 # --- dev-deps ----------------------------------------------------------
 tempfile = "3"
 hex = "0.4"

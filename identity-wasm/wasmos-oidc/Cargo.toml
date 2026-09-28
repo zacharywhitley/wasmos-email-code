@@ -22,6 +22,8 @@ async-trait = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 ed25519-dalek = { workspace = true }
+# PKCE code_verifier randomness (RFC 7636 §4.1).
+getrandom = { workspace = true }
 # Slice D.b — ES256 verify via `p256::ecdsa::VerifyingKey`.
 p256 = { workspace = true }
 # Slice D.a — reqwest-backed HttpClient; opt-in via `reqwest` feature.

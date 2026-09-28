@@ -11,6 +11,13 @@ description = "Workload identity for WasmOS components (design §24, §32 Slice 
 [lib]
 path = "src/lib.rs"
 
+[features]
+# Slice F.a — opt-in reqwest-backed `JwtBearerEndpoint` impl (mirror
+# of `wasmos-oidc/reqwest`). Off by default so wasm-guest consumers
+# stay free of reqwest's native rustls/hyper/tokio graph and plug
+# their own `JwtBearerEndpoint`.
+reqwest = ["dep:reqwest"]
+
 [dependencies]
 async-trait = { workspace = true }
 base64 = { workspace = true }
@@ -18,9 +25,12 @@ bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Slice F.a — reqwest-backed JwtBearerEndpoint; opt-in via `reqwest` feature.
+reqwest = { workspace = true, optional = true }
+url = { workspace = true }
 wasmos-credentials = { workspace = true }
 wasmos-oidc = { workspace = true }
 wasmos-tokens = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
