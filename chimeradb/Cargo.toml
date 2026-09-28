@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+
+# ChimeraDB wasm-side crates. Consolidated into wasmos on
+# 2026-09-28 as a partial extract of tegmentum/chimeradb, mirroring
+# the sqlink + ducklink pattern:
+#
+#   - Wasm-target crates (chimera-orchestrator +
+#     arrow-compression-stub) live HERE. Both are
+#     `wasm32-wasip2` cdylibs that emit .wasm components,
+#     composed with the sqlink + ducklink engine components
+#     into ChimeraDB's runtime artifact via `wac` / `composectl`.
+#   - Native side (chimera-cli, chimera-host, chimera-runner)
+#     remains at ~/git/chimeradb/ as a live repo. Native side
+#     drives the composed .wasm components as subprocesses via
+#     the two engine host binaries, or embeds them via
+#     chimera-host's `inprocess` feature.
+#
+# Cross-boundary: NO Rust deps between the two sides. Shared
+# surface is WIT contracts (wit/deps/{chimera-db,sqlite-extension,
+# duckdb-{component,extension},arrow-wasm,sys-compose,...}).
+# The native side path-reads the built .wasm artifacts at bundle
+# assembly time; wasmos side owns their source.
+#
+# Consumers building the ChimeraDB bundle either (a) build both
+# sides separately + copy artifacts, or (b) use the native repo's
+# `Makefile` bundle recipe which invokes cargo builds under the
+# sibling wasmos/chimeradb/ checkout.
+
+members = [
+    "crates/chimera-orchestrator",
+    "crates/arrow-compression-stub",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+# ADR-consolidation: workspace-local wit-bindgen version pin so
+# both wasm crates resolve to the same bindings generator. Bump
+# in lockstep with wasmos-wide guest updates.
+[workspace.dependencies]
+wit-bindgen = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }

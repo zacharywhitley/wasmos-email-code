@@ -1,0 +1,39 @@
+package chimera:db@0.1.0;
+
+/// The ChimeraDB in-process query surface: a host (or another component) that
+/// composes with the orchestrator calls these instead of driving the CLI. Both
+/// results are value-typed (no resources) so any host can lower them trivially.
+interface query {
+    /// Run one SQL statement against a file-backed SQLite database (the OLTP
+    /// system of record; persists in the runtime's preopened working dir).
+    /// Returns the number of rows changed (0 for queries/DDL).
+    exec: func(db-path: string, sql: string) -> result<u64, string>;
+
+    /// Snapshot the SQLite database into a fresh in-memory DuckDB and run an
+    /// analytic query on it, returning the result as an Arrow IPC stream (the
+    /// interchange the caller consumes). DuckDB is transient — the SQLite file
+    /// is the source of truth.
+    analyze-arrow: func(db-path: string, sql: string) -> result<list<u8>, string>;
+
+    /// One value-typed cell of a result row.
+    variant cell {
+        null,
+        int(s64),
+        float(f64),
+        text(string),
+        blob(u32),   // byte length (binary isn't rendered inline)
+    }
+
+    /// A rendered result set: column names + value-typed rows.
+    record result-set {
+        columns: list<string>,
+        rows: list<list<cell>>,
+    }
+
+    /// The whole ChimeraDB path in one call — ideal for a browser: run `setup-sql`
+    /// (OLTP, possibly several statements) against an in-memory SQLite, snapshot
+    /// every table into a fresh DuckDB, run `analytics-sql` on it, and return the
+    /// value-typed result. Single invocation, so it works on a component instance
+    /// that isn't safe to re-enter.
+    run: func(setup-sql: string, analytics-sql: string) -> result<result-set, string>;
+}

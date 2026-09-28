@@ -1,0 +1,17 @@
+# The ChimeraDB orchestrator, compiled to a wasm32-wasip2 component.
+# Wasm cdylib, member of the wasmos/chimeradb/ nested workspace
+# (2026-09-28 partial-extract split). Imports the engines' interfaces
+# (spi first; duckdb database + arrow io next) and is `wac`-composed
+# with the engine components into one artifact.
+[package]
+name = "chimera-orchestrator"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true
+wit-bindgen-rt.workspace = true

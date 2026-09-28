@@ -343,6 +343,17 @@ exclude = [
     # compile-time as embed shims, so the prune required zero outbound
     # retargeting on the ducklink side.
     "ducklink",
+    # Nested workspace — chimeradb/ carries the WebAssembly side of
+    # ChimeraDB (sqlite-for-OLTP + duckdb-for-analytics orchestrator).
+    # Consolidated 2026-09-28 as a partial extract of
+    # tegmentum/chimeradb, same shape as sqlink/ + ducklink/: the
+    # wasm-target crates (chimera-orchestrator + arrow-compression-stub,
+    # both wasm32-wasip2 cdylibs) live here. Native side (chimera-cli,
+    # chimera-host, chimera-runner) remains at ~/git/chimeradb/. No
+    # Rust deps cross the split — only shared WIT contracts
+    # (chimera-db, sqlite-extension, duckdb-{component,extension},
+    # arrow-wasm, sys-compose).
+    "chimeradb",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

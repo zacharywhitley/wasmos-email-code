@@ -1,0 +1,12 @@
+package chimera:arrow-compression-stub@0.1.0;
+
+/// A no-op provider for arrow-wasm's one non-WASI import,
+/// `tegmentum:compression-multiplexer/compression-dispatcher`. The ChimeraDB
+/// orchestrator only uses arrow-wasm to decode DuckDB's *uncompressed* Arrow IPC
+/// stream, which never invokes the dispatcher. This stub therefore declares no
+/// algorithms available; `store` (pass-through) is honored for completeness and
+/// every real codec declines. Lets arrow-wasm `wac`-compose into a WASI-only
+/// graph with no external compression component.
+world stub {
+    export tegmentum:compression-multiplexer/compression-dispatcher@0.1.0;
+}

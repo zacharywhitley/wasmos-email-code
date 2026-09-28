@@ -1,0 +1,22 @@
+package chimera:orchestrator@0.1.0;
+
+/// The 100%-WebAssembly ChimeraDB orchestrator (spike shape).
+///
+/// Imports the composed engines' interfaces and exports a CLI entry point;
+/// `wac` wires the engine components' exports into these imports. This first
+/// cut drives both SQLite (the composed sqlite-lib's `spi` export) and DuckDB
+/// (the composed ducklink standalone's `database` export) to prove
+/// wasm-drives-wasm across both engines; arrow `io` bridge joins next.
+world orchestrator {
+    include wasi:cli/command@0.2.6;
+    import sqlite:extension/spi@1.0.0;
+    import duckdb:component/database;
+    // Arrow bridge: decode DuckDB's `query-arrow` IPC bytes. `io` parses the
+    // stream into `record-batch` resources; `record-batch`/`types` expose their
+    // methods (num-rows, column-names, schema fields).
+    import arrow:arrow-wasm/io@0.1.0;
+    import arrow:arrow-wasm/record-batch@0.1.0;
+    import arrow:arrow-wasm/types@0.1.0;
+    // In-process query surface for an embedding host (alongside the CLI export).
+    export chimera:db/query@0.1.0;
+}
