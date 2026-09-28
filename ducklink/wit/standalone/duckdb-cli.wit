@@ -1,0 +1,51 @@
+package duckdb:cli;
+
+use duckdb:component/database;
+use wasi:cli/environment@0.2.6;
+use wasi:cli/run@0.2.6;
+use wasi:cli/stderr@0.2.6;
+use wasi:cli/stdin@0.2.6;
+use wasi:cli/stdout@0.2.6;
+use wasi:filesystem/preopens@0.2.6;
+use wasi:filesystem/types@0.2.6;
+
+/// Host-provided dispatch for pluggable dot-command components. The CLI routes
+/// an unknown `.NAME args` here; the host invokes the owning component.
+interface dotcmd-host {
+    /// A session-state change for the CLI to apply (e.g. key "display/mode",
+    /// value "json"). Unknown keys are ignored.
+    record state-delta {
+        key: string,
+        value: string,
+    }
+    /// A handled dot command's result: text to print + state to apply.
+    record outcome {
+        text: string,
+        state-deltas: list<state-delta>,
+    }
+    /// ok(some(outcome)) = handled; ok(none) = no such dot command (CLI falls
+    /// back to its built-ins); err(message) = handled but failed.
+    invoke: func(name: string, args: string) -> result<option<outcome>, string>;
+
+    /// One registered dot command, for `.help`.
+    record command-info {
+        name: string,
+        summary: string,
+        usage: string,
+    }
+    /// Every dot command across all loaded components, sorted by name.
+    list-commands: func() -> list<command-info>;
+}
+
+world duckdb-cli {
+    import duckdb:component/database;
+    import dotcmd-host;
+    import wasi:cli/environment@0.2.6;
+    import wasi:cli/stderr@0.2.6;
+    import wasi:cli/stdin@0.2.6;
+    import wasi:cli/stdout@0.2.6;
+    import wasi:filesystem/preopens@0.2.6;
+    import wasi:filesystem/types@0.2.6;
+
+    export wasi:cli/run@0.2.6;
+}
