@@ -52,6 +52,9 @@ pub use reqwest_client::ReqwestHttpClient;
 pub mod pkce;
 pub use pkce::{PkceChallenge, PkceChallengeMethod, PkceVerifier};
 
+pub mod dpop;
+pub use dpop::{normalize_htu, DpopEnvelope, DpopError, DpopKey};
+
 use std::hash::{Hash, Hasher};
 
 use async_trait::async_trait;
@@ -221,31 +224,31 @@ impl Jwks {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Jwk {
     /// Key ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
     /// Algorithm — `EdDSA`, `ES256`, `RS256`, etc.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alg: Option<String>,
     /// Key type — `OKP` for Ed25519, `EC` for P-256, `RSA` for RSA.
     pub kty: String,
     /// Curve name — `Ed25519` for OKP, `P-256` for EC.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crv: Option<String>,
     /// Public-key material — the Ed25519 point (OKP) or the EC x
     /// coordinate (base64url).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<String>,
     /// EC y coordinate (base64url). Ignored for OKP.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<String>,
     /// RSA modulus (base64url).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<String>,
     /// RSA public exponent (base64url).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e: Option<String>,
     /// Public key use — `sig` or `enc`. Slice D does not enforce it.
-    #[serde(default, rename = "use")]
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
     pub use_: Option<String>,
 }
 

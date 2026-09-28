@@ -35,6 +35,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
+# Slice D.d — the DPoP module builds JWKs + proofs against a
+# credential's signing capability (RFC 9449). wasmos-credentials is
+# consumer-side dep only — no cycle risk (credentials do not depend
+# on OIDC).
+wasmos-credentials = { workspace = true }
 
 [dev-dependencies]
 # Slice D.a smoke test uses a tokio TcpListener + writes a raw

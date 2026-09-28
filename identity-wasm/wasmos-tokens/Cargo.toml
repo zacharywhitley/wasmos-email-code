@@ -16,6 +16,11 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+# Slice D.c — the authorization_code trait method takes an
+# `Option<&PkceVerifier>` argument, so wasmos-oidc becomes a
+# regular runtime dep (was dev-dep only before). The dep direction
+# is design-correct: tokens (§14/§15/§17) sit above OIDC (§16).
+wasmos-oidc = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
@@ -26,4 +31,3 @@ serde_json = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
 wasmos-credentials = { workspace = true }
-wasmos-oidc = { workspace = true }

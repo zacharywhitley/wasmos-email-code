@@ -351,6 +351,40 @@ pub trait TokenEndpoint: Send + Sync {
             "token-exchange grant not implemented by this endpoint".into(),
         ))
     }
+
+    /// POST to the token endpoint for the `authorization_code` grant
+    /// (RFC 6749 §4.1.3, with optional RFC 7636 PKCE `code_verifier`).
+    ///
+    /// Wasmos does NOT own the browser-side redirect / user-consent
+    /// dance — that's application code. This trait method owns the
+    /// exchange of a redemption `code` (from the AS's redirect) for
+    /// an access token at the token endpoint. Callers that ran a
+    /// PKCE flow pass the verifier they generated on the way in.
+    ///
+    /// Implementations MUST send `grant_type=authorization_code`,
+    /// `code=<code>`, `redirect_uri`, and `client_id` in the request
+    /// body. When `code_verifier` is Some, add `code_verifier=<value>`
+    /// too. Non-2xx responses map to [`TokenError`] the same way
+    /// [`Self::client_credentials`] does; an `invalid_grant` reply
+    /// (typical after a code is redeemed once, or a verifier
+    /// mismatch) surfaces as [`TokenError::InvalidGrant`].
+    ///
+    /// Default impl returns [`TokenError::InvalidGrant`] so mock
+    /// endpoints that only implement `client_credentials` continue
+    /// to compile.
+    async fn authorization_code(
+        &self,
+        _code: &str,
+        _redirect_uri: &str,
+        _client_id: &str,
+        _code_verifier: Option<&wasmos_oidc::PkceVerifier>,
+        _audience: Option<&str>,
+        _scopes: &[String],
+    ) -> Result<AccessToken, TokenError> {
+        Err(TokenError::InvalidGrant(
+            "authorization_code grant not implemented by this endpoint".into(),
+        ))
+    }
 }
 
 /// Injectable clock for [`ClientCredentialsProvider`].
@@ -922,5 +956,162 @@ impl Sha256State {
 
     fn finalize(self) -> [u8; 32] {
         self.state
+    }
+}
+
+// -----------------------------------------------------------------------------
+// authorization_code grant (RFC 6749 §4.1.3, RFC 7636 PKCE)
+// -----------------------------------------------------------------------------
+
+/// A pending authorization-code exchange (RFC 6749 §4.1.3).
+///
+/// The browser-side redirect delivered a one-shot `code` to the
+/// application; the application now presents this exchange to a
+/// [`TokenEndpoint`] to trade the code for an access token. When the
+/// caller ran a PKCE flow (RFC 7636), `code_verifier` carries the
+/// original verifier that the AS's `code_challenge` was derived from.
+///
+/// # Zero-leak discipline
+///
+/// `code` is wrapped in [`SecretString`] because it is a one-shot
+/// secret whose presentation to the token endpoint is redemption:
+/// leaking it in a `Debug` log would let an interceptor race the
+/// legitimate holder to the endpoint. The manual `Debug` impl redacts
+/// it. The verifier itself is a secret too — [`wasmos_oidc::PkceVerifier`]
+/// already redacts its own `Debug` output.
+pub struct AuthorizationCodeExchange {
+    /// The one-shot `code` value from the AS's redirect.
+    pub code: SecretString,
+    /// The `redirect_uri` used in the original authorization request.
+    /// Servers MUST reject mismatches per RFC 6749 §4.1.3.
+    pub redirect_uri: String,
+    /// The OAuth client identity making the exchange.
+    pub client_id: String,
+    /// PKCE verifier (RFC 7636). `None` for clients not using PKCE
+    /// — servers MAY refuse in that case per RFC 9700.
+    pub code_verifier: Option<wasmos_oidc::PkceVerifier>,
+    /// Target audience the returned access token should carry.
+    pub audience: Option<String>,
+    /// Scopes the returned access token should be scoped to.
+    pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for AuthorizationCodeExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthorizationCodeExchange")
+            // `.code`'s SecretString redacts on its own; showing it
+            // here keeps len information without leaking the code.
+            .field("code", &self.code)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("client_id", &self.client_id)
+            .field("code_verifier", &self.code_verifier)
+            .field("audience", &self.audience)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
+/// One-shot [`TokenProvider`] wrapping an [`AuthorizationCodeExchange`].
+///
+/// # Semantics
+///
+/// - On the first [`acquire`] the provider calls the wrapped
+///   [`TokenEndpoint`]'s [`authorization_code`] method. On success the
+///   returned [`AccessToken`] is stored in a private [`TokenCache`]
+///   keyed by the exchange's `client_id` + `audience` + sorted-scopes.
+/// - On subsequent [`acquire`] calls the provider returns the cached
+///   `Arc<AccessToken>` until `expires_at`; then [`TokenCache::get_valid`]
+///   surfaces `None` and the provider returns an error.
+/// - The provider does NOT re-run the redirect / user-consent dance.
+///   Authorization codes are single-use; once redeemed and expired
+///   the caller MUST run the browser flow again or wrap this provider
+///   in a [`RefreshingProvider`] (which uses the response's
+///   `refresh_token`, if present, to mint new access tokens without
+///   re-visiting the AS).
+///
+/// [`acquire`]: AuthorizationCodeProvider::acquire
+/// [`authorization_code`]: TokenEndpoint::authorization_code
+pub struct AuthorizationCodeProvider {
+    issuer: String,
+    exchange: AuthorizationCodeExchange,
+    endpoint: Arc<dyn TokenEndpoint>,
+    cache: TokenCache,
+    clock: Arc<dyn Clock>,
+    skew_seconds: u64,
+}
+
+impl AuthorizationCodeProvider {
+    /// Construct a provider around a redeemed authorization code.
+    pub fn new(
+        issuer: impl Into<String>,
+        exchange: AuthorizationCodeExchange,
+        endpoint: Arc<dyn TokenEndpoint>,
+    ) -> Self {
+        Self {
+            issuer: issuer.into(),
+            exchange,
+            endpoint,
+            cache: TokenCache::new(),
+            clock: Arc::new(SystemClock),
+            skew_seconds: 60,
+        }
+    }
+
+    /// Override the injected clock. Tests use this to drive expiry.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Override the clock skew tolerance (default 60 seconds).
+    pub fn with_clock_skew(mut self, seconds: u64) -> Self {
+        self.skew_seconds = seconds;
+        self
+    }
+
+    /// Access to the underlying cache — used by tests + callers that
+    /// want to invalidate on their own signal (e.g. a
+    /// resource-server 401 signalling the token was revoked
+    /// mid-lifetime).
+    pub fn cache(&self) -> &TokenCache {
+        &self.cache
+    }
+}
+
+#[async_trait]
+impl TokenProvider for AuthorizationCodeProvider {
+    async fn acquire(&self, request: &TokenRequest) -> Result<Arc<AccessToken>, TokenError> {
+        let key = TokenCacheKey::new(&self.issuer, &self.exchange.client_id, request);
+        let now = self.clock.now();
+        if let Some(token) = self.cache.get_valid(&key, now, self.skew_seconds).await {
+            return Ok(token);
+        }
+
+        // Cache miss. Redeem the code exactly once — codes are
+        // single-use per RFC 6749 §4.1.2. If a caller reaches this
+        // branch after the endpoint already redeemed the code, the
+        // endpoint will reply `invalid_grant` and we surface that as
+        // [`TokenError::InvalidGrant`], never as a stale token.
+        let fresh = self
+            .endpoint
+            .authorization_code(
+                self.exchange.code.as_str(),
+                &self.exchange.redirect_uri,
+                &self.exchange.client_id,
+                self.exchange.code_verifier.as_ref(),
+                self.exchange.audience.as_deref(),
+                &self.exchange.scopes,
+            )
+            .await?;
+
+        self.cache.insert(key.clone(), fresh).await;
+        self.cache
+            .get_valid(&key, now, self.skew_seconds)
+            .await
+            .ok_or_else(|| {
+                TokenError::Internal(
+                    "freshly redeemed token was not fresh - clock or skew misconfigured".into(),
+                )
+            })
     }
 }
