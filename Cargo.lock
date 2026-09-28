@@ -7722,6 +7722,9 @@ dependencies = [
  "wasmcm-canonical",
  "wasmcm-ir",
  "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-differential",
+ "wasmos-runtime-wasmtime-v48",
 ]
 
 [[package]]

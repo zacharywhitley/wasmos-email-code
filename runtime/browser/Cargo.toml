@@ -93,12 +93,26 @@ path = "../../wasm-cm/crates/wasmcm-ir"
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 bytes = { workspace = true }
+# Path B Slice 4b (2026-09-28) — the in-browser test
+# `differential_snapshot.rs` uses the diff-against-snapshot
+# helper + parse_snapshot to run cross-adapter smoke against
+# a baseline v48 snapshot bundled via include_str!. The
+# native regenerator (`tests/gen_v48_snapshot.rs`) also
+# pulls the v48 adapter to produce the baseline text.
+wasmos-runtime-conformance = { workspace = true }
+wasmos-runtime-differential = { workspace = true }
 
 # Slice 3+ browser-only tests. wasm-bindgen-test runs in-browser
 # via `wasm-pack test --headless --chrome`; Slice 4 wires the CI
 # harness.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"
+
+# Slice 4b baseline regenerator is native-only + needs the
+# multi-thread tokio flavour (v48 conformance runs use it).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmos-runtime-wasmtime-v48 = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [lints]
 workspace = true

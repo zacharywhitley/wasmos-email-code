@@ -783,6 +783,9 @@ wasmos-runtime-bootstrap-host = { path = "runtime/bootstrap-host",              
 # its Runtime impl; failure is the primary gate for accepting the
 # adapter.
 wasmos-runtime-conformance   = { path = "runtime/conformance",                 version = "0.1.0" }
+# Path B Slice 4b (2026-09-28) — differential harness usable from
+# runtime/browser's tests for snapshot-based cross-adapter smoke.
+wasmos-runtime-differential  = { path = "runtime/differential",                version = "0.1.0" }
 # ADR-0029 §6.2 LTS adapter — the ONE crate (with edge + native
 # siblings when they land) that is authorised to depend on `wasmtime`
 # after Phase 5. Downstream services depend on wasmos-runtime-api

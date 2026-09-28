@@ -101,11 +101,20 @@ pub async fn run_conformance_timed<R: Runtime>(
     let mut report = ConformanceReport::new(runtime.metadata().clone());
     let mut timings: Vec<(&'static str, std::time::Duration)> = Vec::with_capacity(11);
 
+    // Path B Slice 4b (2026-09-28): on wasm32-unknown-unknown,
+    // `std::time::Instant::now()` panics because no OS clock
+    // is wired. Record `Duration::ZERO` on wasm32 so the
+    // conformance suite is callable in-browser (the perf
+    // harness that reads these timings runs native-only).
     macro_rules! run_module_timed {
         ($name:literal, $module:path) => {{
+            #[cfg(not(target_arch = "wasm32"))]
             let __start = std::time::Instant::now();
             $module(runtime, &mut report).await;
+            #[cfg(not(target_arch = "wasm32"))]
             timings.push(($name, __start.elapsed()));
+            #[cfg(target_arch = "wasm32")]
+            timings.push(($name, std::time::Duration::ZERO));
         }};
     }
 

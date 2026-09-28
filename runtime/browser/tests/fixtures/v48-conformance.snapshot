@@ -1,0 +1,66 @@
+Conformance report — wasmtime 48.0.1
+Adapter: wasmos-runtime-wasmtime-v48 0.1.0
+API version: 1
+Channel: lts
+
+Total: 59  Passed: 48  Failed: 0  Skipped: 1  Skipped(prereq): 10
+
+  PASS  metadata.reports_nonzero_api_version
+  PASS  metadata.reports_nonempty_implementation_name
+  PASS  metadata.reports_nonempty_implementation_version
+  PASS  metadata.reports_nonempty_adapter_identity
+  PASS  metadata.reports_component_model_capability
+  PASS  metadata.reports_wasi_p2_capability
+  PASS  metadata.reports_wasi_http_capability
+  PASS  metadata.reports_profiling_capability
+  PASS  metadata.reports_pooling_allocator_capability
+  PASS  metadata.reports_shared_memory_capability
+  PASS  capabilities.reports_deterministic_capability_iteration
+  PASS  capabilities.satisfies_self
+  SKIP  capabilities.does_not_declare_wasmos_fuel — runtime declares wasmos:fuel — outside Phase 0 baseline; revisit this check
+  PASS  capabilities.every_declared_capability_is_known
+  PASS  compilation.empty_component_bytes
+  PASS  compilation.empty_module_bytes
+  PASS  compilation.malformed_bytes_yield_compilation_error
+  PASS  compilation.precompiled_cross_runtime_rejected
+  PASS  compile_cache.round_trip_via_cache_hint
+  PASS  instantiation.empty_component_without_wasi
+  PASS  instantiation.empty_component_with_sandboxed_wasi
+  PASS  instantiation.empty_component_preserves_source_name
+  PASS  invocation.call_wasi_command_on_empty_guest_missing_import
+  PASS  invocation.call_export_returns_expected_result
+  PASS  invocation.call_export_missing_name_yields_missing_import
+  PASS  invocation.call_export_round_trips_scalar_argument
+  PASS  invocation.export_handle_round_trips
+  PASS  invocation.call_function_round_trips_core_module_i32
+  PASS  invocation.call_function_round_trips_core_module_i64
+  PASS  invocation.call_function_missing_name_yields_missing_import
+  PASS  invocation.core_imports_dispatch_to_registered_host_fn
+  PASS  limits.memory_growth_is_bounded_when_capped
+  PASS  limits.memory_growth_succeeds_when_uncapped
+  PASS  limits.execution_deadline_traps_infinite_spin
+  PASS  shared_memory.create_and_query_shared_memory
+  PASS  shared_memory.clone_handle_shares_the_backing
+  PASS  shared_memory.invalid_descriptor_is_rejected
+  PASS  shared_memory.host_read_write_round_trip
+  PASS  shared_memory.shared_memory_import_backs_module_memory
+  PASS  shared_memory.girder_shape_composite_end_to_end
+  PASS  preemption.reports_cooperative_preemption_capability
+  PASS  preemption.always_continue_completes_the_guest_call
+  PASS  preemption.request_freeze_yields_preempted_outcome
+  PASS  preemption.non_preemption_trap_yields_trapped_outcome
+  SKIP* cargo_component_fixture.add_component_produced_by_cargo_component_returns_s32_sum — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release` (or set the WASMOS_RUNTIME_FIXTURE_ADD_WASM env var to point at a prebuilt copy).
+  SKIP* cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.divide_round_trips_result_ok_and_err_arms — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.find_round_trips_option_some_and_none_arms — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume — fixture wasm not on disk. Build it with: `cargo component build -p wasmos-runtime-fixture-add --release`.
+  SKIP* cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports — runtime fixture wasm not on disk; build with `just build-runtime-fixture`
+  PASS  component_metadata.imported_instance_names_of_a_no_imports_component_is_empty
+  PASS  component_metadata.imported_instance_names_returns_wit_canonical_names
+  PASS  boundary.error_msg_constructor_reports_unspecified_runtime
+  PASS  boundary.empty_capability_set_is_satisfied_by_anything
+  PASS  boundary.compiled_component_name_is_stable_across_calls
