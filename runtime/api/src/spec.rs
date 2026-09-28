@@ -37,6 +37,7 @@ use crate::component::CompiledComponent;
 use crate::config::ExecutionLimits;
 use crate::context::{ExecutionContext, InstanceGrant, ServiceGrant};
 use crate::error::RuntimeResult;
+use crate::resolution::{self, ResolutionPlan};
 use crate::runtime::{Instance, Runtime};
 use crate::wasi::WasiEnvironment;
 
@@ -185,6 +186,34 @@ impl<'a> ExecutionSpec<'a> {
             authority: _authority,
         } = self;
         runtime.instantiate(component, context).await
+    }
+
+    /// Slice 2 (2026-09-27) — separate the resolution phase
+    /// from instantiation. Walks the component's imports and
+    /// matches each against the current spec state, returning
+    /// an inspectable [`ResolutionPlan`].
+    ///
+    /// Consumers who want to know what will happen before
+    /// committing to instantiate call `resolve()`, inspect the
+    /// plan (`plan.bindings()`, `plan.unsatisfied()`), and
+    /// then call `plan.instantiate()` when satisfied.
+    /// Consumers who don't need the inspection layer call
+    /// `spec.instantiate()` directly.
+    ///
+    /// The `Result` return is future-proofing for Slice 5's
+    /// descriptor-driven resolver, which can fail with
+    /// service-descriptor lookup errors. The Slice 2 resolver
+    /// is total (walks imports, records satisfied/unsatisfied,
+    /// returns `Ok`) — the `Result` is a promise-preserving
+    /// shape for downstream consumers.
+    pub fn resolve(self) -> RuntimeResult<ResolutionPlan<'a>> {
+        let ExecutionSpec {
+            runtime,
+            component,
+            context,
+            authority,
+        } = self;
+        Ok(resolution::resolve(runtime, component, context, authority))
     }
 }
 

@@ -65,6 +65,7 @@ pub mod host_imports;
 pub mod http;
 pub mod metadata;
 pub mod preemption;
+pub mod resolution;
 pub mod resource;
 pub mod runtime;
 pub mod services;
@@ -81,6 +82,7 @@ pub use component::{CompiledComponent, CompiledModule, ComponentSource, Serializ
 pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
 pub use context::{ExecutionContext, InstanceGrant, ServiceGrant};
+pub use resolution::{ResolutionBinding, ResolutionPlan};
 pub use spec::{ExecutionSpec, RuntimeExt};
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
