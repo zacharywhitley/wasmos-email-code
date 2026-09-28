@@ -37,5 +37,5 @@ path = "src/main.rs"
 # imports `wasi:clocks/monotonic-clock`, which is what
 # `wasmtime_wasi::p2::add_to_linker_sync` supplies, so no extra host
 # crates are needed.
-wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
-wasmtime-wasi = "47"
+wasmtime = { version = "48", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "48"

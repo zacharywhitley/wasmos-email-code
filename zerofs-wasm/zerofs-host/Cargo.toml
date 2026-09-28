@@ -25,13 +25,20 @@ s3 = ["object_store/aws"]
 native-zerofs = ["dep:zerofs", "dep:slatedb"]
 
 [dependencies]
-wasmtime = "=47.0.2"
-wasmtime-wasi = "=47.0.2"
+# 2026-09-28 wasmos-consolidation pilot: bumped from `=47.0.2` to match
+# wasmos-runtime-select's LTS pin (48.0.x). This aligns the wasmtime
+# version across the wasmos ecosystem — no more parallel-major
+# resolves when zerofs-wasm is built alongside wasmos-runtime-* crates.
+# Full wasmos-runtime-select migration is deferred (`bindgen!` typed
+# component bindings would need a wasmos-runtime-api equivalent that
+# doesn't exist yet — filed as a follow-on arc).
+wasmtime = "48.0.1"
+wasmtime-wasi = "48.0.1"
 # The `add_to_linker_async` fn for the wasi:io subset -- needed by
 # `build_linker_with_ro_preopens` which composes wasi:filesystem out of our
 # custom shim + wasmtime-wasi's everything-else. wasmtime-wasi's own
 # `add_to_linker_async` bundles filesystem, so we build the linker piecewise.
-wasmtime-wasi-io = "=47.0.2"
+wasmtime-wasi-io = "48.0.1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 object_store = { version = "0.14" }

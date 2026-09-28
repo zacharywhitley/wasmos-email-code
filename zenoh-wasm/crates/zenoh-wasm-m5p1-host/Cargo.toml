@@ -33,8 +33,8 @@ path = "src/main.rs"
 # The `component` and `runtime` features enable the component-model APIs
 # we use (`Component::from_file`, `Linker::new`, `bindgen!`). WASI 0.2
 # host bindings come via `wasmtime-wasi`.
-wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
-wasmtime-wasi = "47"
+wasmtime = { version = "48", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "48"
 # wasmtime v47 uses its own `wasmtime::Error` (not anyhow's `Error`), and
 # re-exports `bail!` / `format_err!` / `Context`. That's why anyhow isn't
 # in this dep list — we compose errors through wasmtime's macros.

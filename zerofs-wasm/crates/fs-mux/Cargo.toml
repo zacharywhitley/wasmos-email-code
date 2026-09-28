@@ -20,8 +20,9 @@ wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
 # Pinned to the same wasmtime version already used by the zerofs-host stack
 # so the compile is a cache hit against the existing workspace build.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-wasmtime = "=47.0.2"
-wasmtime-wasi = "=47.0.2"
+# 2026-09-28: aligned with wasmos-runtime-select's LTS.
+wasmtime = "48.0.1"
+wasmtime-wasi = "48.0.1"
 anyhow = "1"
 tokio = { version = "1", features = ["rt", "macros"] }
 
