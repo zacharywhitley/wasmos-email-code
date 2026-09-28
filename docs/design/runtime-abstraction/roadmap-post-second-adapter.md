@@ -351,7 +351,7 @@ WASI-free workload).
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |
 | ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
-| Path B browser adapter (B1/B2) | **B2 Slices 4a/5/6 CLOSED 2026-09-28** (`d82fc6f19`, `01795503d`); Slice 4b browser-side consumption follow-on tracked as workload-triggered | Slice 0/1/2 landed pre-roadmap; Slice 3 usable state landed 2026-09-27; Slice 4a snapshot parse/diff pipeline `d82fc6f19`; Slice 5 (browser variant in SelectedRuntime) verified landed via earlier commit; Slice 6 native-side v48 snapshot self-diff `01795503d` (proves pipeline end-to-end + acts as format canary) |
+| Path B browser adapter (B1/B2) | **FULLY CLOSED 2026-09-28** — all B2 slices (4a/4b/5/6) landed | Slice 0/1/2 landed pre-roadmap; Slice 3 usable state landed 2026-09-27; Slice 4a snapshot parse/diff pipeline `d82fc6f19`; Slice 4b browser-side wasm_bindgen_test `6b994e789` (baseline snapshot + IntersectionOnly diff runs in-browser); Slice 5 (browser variant in SelectedRuntime) verified landed via earlier commit; Slice 6 native-side v48 snapshot self-diff `01795503d` |
 | Preemption / fuel / deadline (C1) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
 | consumer_state HostImports (C2) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
 | Cross-instance sync reentry (C3) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
