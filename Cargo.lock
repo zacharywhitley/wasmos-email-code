@@ -7708,6 +7708,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-bindgen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "wasmos-runtime-api",
+ "wit-parser 0.254.0",
+]
+
+[[package]]
 name = "wasmos-runtime-bootstrap-host"
 version = "0.1.0"
 dependencies = [

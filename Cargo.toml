@@ -11,6 +11,7 @@ members = [
     # test guests).
     "runtime/api",
     "runtime/api-macros",
+    "runtime/bindgen",
     "runtime/bindgen-spike",
     "runtime/execution-model-invariants",
     "runtime/bootstrap-host",

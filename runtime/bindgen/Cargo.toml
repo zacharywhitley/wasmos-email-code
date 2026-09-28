@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-runtime-bindgen"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Wasmos-native equivalent of wasmtime::component::bindgen! — codegen from WIT to Rust code coupled to wasmos-runtime-api::Runtime + HostImports + Instance::call_export. Cross-adapter by construction. See docs/design/runtime-abstraction/wasmos-bindgen-arc.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# WIT parse + AST types. Bytecode Alliance's canonical
+# implementation; same crate wasmtime's bindgen uses.
+wit-parser = "0.254"
+anyhow = { workspace = true }
+
+[dev-dependencies]
+# Runtime API is only in dev-deps because Slice 1 generates
+# source-code strings + inspects them; nothing runs against a
+# real adapter yet.
+wasmos-runtime-api = { workspace = true }
+async-trait = { workspace = true }
+
+[lints]
+workspace = true

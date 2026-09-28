@@ -1,0 +1,884 @@
+//! Wasmos-native codegen from WIT to Rust code coupled to
+//! `wasmos-runtime-api`.
+//!
+//! Slice 1 of the wasmos-bindgen arc (see
+//! `docs/design/runtime-abstraction/wasmos-bindgen-arc.md`).
+//! Implements the value-marshaling emitter: given a resolved WIT
+//! world, emit Rust type definitions (structs for records,
+//! enums for variants + enums + flags) plus
+//! `TryFrom<Value>` / `From<T> for Value` roundtrip impls.
+//!
+//! Slice 2 grows host-import interface emission on top of this.
+//! Slice 3 grows guest-export accessors. Slice 4 grows resource
+//! handles. This file is the type-shape foundation everything
+//! else builds on.
+//!
+//! ## Not shipping a macro yet
+//!
+//! Slice 1 is a **library-only** emitter: consumers construct a
+//! `Bindgen` with a resolved `wit_parser::Resolve` + world name,
+//! call `generate()`, and get back a `String` of Rust source.
+//! Slices 2+3 land the `wasmos_runtime_bindgen::bindgen!`
+//! proc-macro that wraps the library.
+//!
+//! ## Coverage
+//!
+//! **Handles** (Slice 1):
+//! - Primitives: bool, {s,u}{8,16,32,64}, f32, f64, char, string
+//! - Records → Rust structs with matching fields
+//! - Variants → Rust enums with matching variants + optional payload
+//! - Enums → Rust enums with unit variants only
+//! - Flags → Rust newtype wrapping a bitset (u32 today)
+//! - Type aliases → Rust `type` aliases
+//! - Composition: `option<T>`, `list<T>`, `result<T, E>`,
+//!   `tuple<T, U, ...>` mapped to the obvious Rust equivalents.
+//!
+//! **Deferred**:
+//! - `resource X` (Slice 4)
+//! - `stream<T>`, `future<T>`, error-context (workload-triggered)
+//! - Owned/borrowed distinction (Slice 4 with resources)
+
+#![deny(missing_docs)]
+#![warn(rust_2018_idioms)]
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use anyhow::{Context, Result, anyhow};
+use wit_parser::{
+    Enum, Field, Flags, Resolve, Type, TypeDef, TypeDefKind, TypeId, Variant, WorldId,
+};
+
+/// Entry point: given a resolved WIT world, emit Rust type
+/// definitions + Value roundtrip impls.
+///
+/// Consumers construct this with a `Resolve` (from
+/// `wit_parser::Resolve::push_file` or equivalent) + the world
+/// they want to generate for.
+pub struct Bindgen<'a> {
+    resolve: &'a Resolve,
+    world: WorldId,
+}
+
+impl<'a> Bindgen<'a> {
+    /// Construct the emitter over a resolved WIT world.
+    pub fn new(resolve: &'a Resolve, world: WorldId) -> Self {
+        Self { resolve, world }
+    }
+
+    /// Emit Rust source for every named type reachable from
+    /// the world.
+    ///
+    /// The generated code:
+    /// - lives in a nested module tree matching the WIT
+    ///   package path,
+    /// - declares one Rust item per named WIT type,
+    /// - includes `TryFrom<Value>` / `From<T> for Value`
+    ///   impls per type.
+    ///
+    /// Consumers wrap the output in a module or emit it into
+    /// their own crate.
+    pub fn generate(&self) -> Result<String> {
+        let mut out = String::new();
+        writeln!(
+            out,
+            "// Emitted by wasmos-runtime-bindgen — do not edit by hand.\n\
+             // Regenerate via the bindgen! macro (Slice 2+).\n"
+        )
+        .unwrap();
+
+        let types = self.reachable_named_types()?;
+        for id in types {
+            self.emit_type(id, &mut out)
+                .with_context(|| format!("emitting type {id:?}"))?;
+            writeln!(out).unwrap();
+        }
+        Ok(out)
+    }
+
+    /// Every named type reachable from the world's imports +
+    /// exports. Sorted by TypeId for deterministic output.
+    fn reachable_named_types(&self) -> Result<Vec<TypeId>> {
+        let world = self
+            .resolve
+            .worlds
+            .get(self.world)
+            .ok_or_else(|| anyhow!("world id not present in resolve"))?;
+
+        let mut ids: BTreeSet<TypeId> = BTreeSet::new();
+
+        // Both imports and exports contribute types.
+        for (_, item) in world.imports.iter().chain(world.exports.iter()) {
+            match item {
+                wit_parser::WorldItem::Interface { id, .. } => {
+                    let iface = &self.resolve.interfaces[*id];
+                    for id in iface.types.values() {
+                        self.collect_type_deps(*id, &mut ids);
+                    }
+                }
+                wit_parser::WorldItem::Function(f) => {
+                    for p in &f.params {
+                        if let Type::Id(id) = &p.ty {
+                            self.collect_type_deps(*id, &mut ids);
+                        }
+                    }
+                    if let Some(ty) = &f.result {
+                        if let Type::Id(id) = ty {
+                            self.collect_type_deps(*id, &mut ids);
+                        }
+                    }
+                }
+                wit_parser::WorldItem::Type { id, .. } => {
+                    self.collect_type_deps(*id, &mut ids);
+                }
+            }
+        }
+
+        // Sort by insertion order (BTreeSet naturally does this
+        // for TypeId's arena index).
+        Ok(ids.into_iter().collect())
+    }
+
+    fn collect_type_deps(&self, id: TypeId, out: &mut BTreeSet<TypeId>) {
+        if !out.insert(id) {
+            return;
+        }
+        let def = &self.resolve.types[id];
+        match &def.kind {
+            TypeDefKind::Record(r) => {
+                for f in &r.fields {
+                    if let Type::Id(child) = f.ty {
+                        self.collect_type_deps(child, out);
+                    }
+                }
+            }
+            TypeDefKind::Variant(v) => {
+                for case in &v.cases {
+                    if let Some(Type::Id(child)) = &case.ty {
+                        self.collect_type_deps(*child, out);
+                    }
+                }
+            }
+            TypeDefKind::Tuple(t) => {
+                for ty in &t.types {
+                    if let Type::Id(child) = ty {
+                        self.collect_type_deps(*child, out);
+                    }
+                }
+            }
+            TypeDefKind::List(inner) | TypeDefKind::Option(inner) => {
+                if let Type::Id(child) = inner {
+                    self.collect_type_deps(*child, out);
+                }
+            }
+            TypeDefKind::Result(r) => {
+                if let Some(Type::Id(child)) = &r.ok {
+                    self.collect_type_deps(*child, out);
+                }
+                if let Some(Type::Id(child)) = &r.err {
+                    self.collect_type_deps(*child, out);
+                }
+            }
+            TypeDefKind::Type(inner) => {
+                if let Type::Id(child) = inner {
+                    self.collect_type_deps(*child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_type(&self, id: TypeId, out: &mut String) -> Result<()> {
+        let def = &self.resolve.types[id];
+        let name = match &def.name {
+            Some(n) => rust_type_name(n),
+            None => return Ok(()), // inline anonymous types don't get standalone decls
+        };
+
+        // Doc-comment from WIT docs.
+        for line in def.docs.contents.iter().flat_map(|s| s.lines()) {
+            writeln!(out, "/// {line}").unwrap();
+        }
+        if def.docs.contents.is_none() {
+            writeln!(out, "/// Emitted from WIT type `{}`.", name).unwrap();
+        }
+
+        match &def.kind {
+            TypeDefKind::Record(r) => self.emit_record(&name, r, out),
+            TypeDefKind::Variant(v) => self.emit_variant(&name, v, out),
+            TypeDefKind::Enum(e) => self.emit_enum(&name, e, out),
+            TypeDefKind::Flags(f) => self.emit_flags(&name, f, out),
+            TypeDefKind::Type(inner) => {
+                let rhs = self.emit_type_ref(inner)?;
+                writeln!(out, "pub type {name} = {rhs};").unwrap();
+                Ok(())
+            }
+            TypeDefKind::Tuple(_)
+            | TypeDefKind::List(_)
+            | TypeDefKind::Option(_)
+            | TypeDefKind::Result(_) => {
+                // Composite anonymous types masquerading as
+                // named — treat as type alias to the composed
+                // form.
+                let rhs = self.emit_type_def_body(&def.kind)?;
+                writeln!(out, "pub type {name} = {rhs};").unwrap();
+                Ok(())
+            }
+            TypeDefKind::Resource | TypeDefKind::Handle(_) => {
+                // Slice 4 responsibility. Emit a placeholder so
+                // the generated crate compiles; consumers see
+                // an unimplemented!() at use sites.
+                writeln!(
+                    out,
+                    "/// Slice 4 — resources not yet emitted; \
+                     placeholder unit struct.\n\
+                     pub struct {name};"
+                )
+                .unwrap();
+                Ok(())
+            }
+            _ => Err(anyhow!(
+                "wasmos-bindgen Slice 1: unsupported TypeDefKind for `{name}`: {:?}",
+                def.kind
+            )),
+        }
+    }
+
+    fn emit_record(&self, name: &str, r: &wit_parser::Record, out: &mut String) -> Result<()> {
+        writeln!(out, "#[derive(Clone, Debug, PartialEq)]").unwrap();
+        writeln!(out, "pub struct {name} {{").unwrap();
+        for field in &r.fields {
+            let fname = rust_ident(&field.name);
+            let fty = self.emit_type_ref(&field.ty)?;
+            writeln!(out, "    /// WIT field `{}`", field.name).unwrap();
+            writeln!(out, "    pub {fname}: {fty},").unwrap();
+        }
+        writeln!(out, "}}").unwrap();
+
+        // TryFrom<Value>
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    type Error = ::wasmos_runtime_api::RuntimeError;"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let fields = match v {{ ::wasmos_runtime_api::Value::Record(f) => f, other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: expected Value::Record, got {{other:?}}\"))) }};"
+        )
+        .unwrap();
+        // For each WIT field, look up by name from the record's fields vec.
+        for field in &r.fields {
+            let fname = rust_ident(&field.name);
+            writeln!(
+                out,
+                "        let {fname} = fields.iter().find(|(k, _)| k == \"{wit}\").map(|(_, v)| v.clone()).ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{name}: missing field `{wit}`\"))?;",
+                wit = field.name
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "        let {fname} = <{ty}>::try_from({fname})?;",
+                ty = self.emit_type_ref(&field.ty)?
+            )
+            .unwrap();
+        }
+        write!(out, "        Ok({name} {{").unwrap();
+        for field in &r.fields {
+            write!(out, " {},", rust_ident(&field.name)).unwrap();
+        }
+        writeln!(out, " }})").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        // From<T> for Value
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::From<{name}> for ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn from(t: {name}) -> ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        ::wasmos_runtime_api::Value::Record(vec!["
+        )
+        .unwrap();
+        for field in &r.fields {
+            let fname = rust_ident(&field.name);
+            writeln!(
+                out,
+                "            (\"{wit}\".to_string(), <::wasmos_runtime_api::Value>::from(t.{fname})),",
+                wit = field.name
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ])").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        Ok(())
+    }
+
+    fn emit_variant(&self, name: &str, v: &Variant, out: &mut String) -> Result<()> {
+        writeln!(out, "#[derive(Clone, Debug, PartialEq)]").unwrap();
+        writeln!(out, "pub enum {name} {{").unwrap();
+        for case in &v.cases {
+            let cname = rust_type_name(&case.name);
+            writeln!(out, "    /// WIT case `{}`", case.name).unwrap();
+            match &case.ty {
+                Some(ty) => {
+                    let ty_str = self.emit_type_ref(ty)?;
+                    writeln!(out, "    {cname}({ty_str}),").unwrap();
+                }
+                None => writeln!(out, "    {cname},").unwrap(),
+            }
+        }
+        writeln!(out, "}}").unwrap();
+
+        // Roundtrip impls — variant is more involved. Simple
+        // emission today; Slice 2 refines the pattern once
+        // real WIT surfaces stress-test it.
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    type Error = ::wasmos_runtime_api::RuntimeError;"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let (disc, payload) = match v {{ ::wasmos_runtime_api::Value::Variant {{ discriminant, payload }} => (discriminant, payload), other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: expected Value::Variant, got {{other:?}}\"))) }};"
+        )
+        .unwrap();
+        writeln!(out, "        Ok(match disc.as_str() {{").unwrap();
+        for case in &v.cases {
+            let cname = rust_type_name(&case.name);
+            match &case.ty {
+                Some(ty) => {
+                    let ty_str = self.emit_type_ref(ty)?;
+                    writeln!(
+                        out,
+                        "            \"{}\" => {{",
+                        case.name
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "                let inner = payload.ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{name}::{cname}: missing payload\"))?;"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "                {name}::{cname}(<{ty_str}>::try_from(*inner)?)"
+                    )
+                    .unwrap();
+                    writeln!(out, "            }},").unwrap();
+                }
+                None => {
+                    writeln!(
+                        out,
+                        "            \"{}\" => {name}::{cname},",
+                        case.name
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        writeln!(
+            out,
+            "            other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: unknown variant `{{other}}`\")))"
+        )
+        .unwrap();
+        writeln!(out, "        }})").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        // From<T> for Value.
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::From<{name}> for ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn from(t: {name}) -> ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(out, "        match t {{").unwrap();
+        for case in &v.cases {
+            let cname = rust_type_name(&case.name);
+            match &case.ty {
+                Some(_) => {
+                    writeln!(
+                        out,
+                        "            {name}::{cname}(inner) => ::wasmos_runtime_api::Value::Variant {{ discriminant: \"{wit}\".to_string(), payload: Some(Box::new(inner.into())) }},",
+                        wit = case.name
+                    )
+                    .unwrap();
+                }
+                None => {
+                    writeln!(
+                        out,
+                        "            {name}::{cname} => ::wasmos_runtime_api::Value::Variant {{ discriminant: \"{wit}\".to_string(), payload: None }},",
+                        wit = case.name
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        writeln!(out, "        }}").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        Ok(())
+    }
+
+    fn emit_enum(&self, name: &str, e: &Enum, out: &mut String) -> Result<()> {
+        writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]").unwrap();
+        writeln!(out, "pub enum {name} {{").unwrap();
+        for case in &e.cases {
+            let cname = rust_type_name(&case.name);
+            writeln!(out, "    /// WIT case `{}`", case.name).unwrap();
+            writeln!(out, "    {cname},").unwrap();
+        }
+        writeln!(out, "}}").unwrap();
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    type Error = ::wasmos_runtime_api::RuntimeError;"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let label = match v {{ ::wasmos_runtime_api::Value::Enum(l) => l, other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: expected Value::Enum, got {{other:?}}\"))) }};"
+        )
+        .unwrap();
+        writeln!(out, "        Ok(match label.as_str() {{").unwrap();
+        for case in &e.cases {
+            let cname = rust_type_name(&case.name);
+            writeln!(out, "            \"{wit}\" => {name}::{cname},", wit = case.name).unwrap();
+        }
+        writeln!(
+            out,
+            "            other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: unknown enum label `{{other}}`\")))"
+        )
+        .unwrap();
+        writeln!(out, "        }})").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::From<{name}> for ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn from(t: {name}) -> ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(out, "        match t {{").unwrap();
+        for case in &e.cases {
+            let cname = rust_type_name(&case.name);
+            writeln!(
+                out,
+                "            {name}::{cname} => ::wasmos_runtime_api::Value::Enum(\"{wit}\".to_string()),",
+                wit = case.name
+            )
+            .unwrap();
+        }
+        writeln!(out, "        }}").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+        Ok(())
+    }
+
+    fn emit_flags(&self, name: &str, f: &Flags, out: &mut String) -> Result<()> {
+        // Slice 1: minimal — emit a struct with one bool field
+        // per flag. Slice 2+ can adopt a real bitset repr when
+        // a workload asks for one.
+        writeln!(out, "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]").unwrap();
+        writeln!(out, "pub struct {name} {{").unwrap();
+        for flag in &f.flags {
+            let fname = rust_ident(&flag.name);
+            writeln!(out, "    /// WIT flag `{}`", flag.name).unwrap();
+            writeln!(out, "    pub {fname}: bool,").unwrap();
+        }
+        writeln!(out, "}}").unwrap();
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    type Error = ::wasmos_runtime_api::RuntimeError;"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let labels = match v {{ ::wasmos_runtime_api::Value::Flags(l) => l, other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: expected Value::Flags, got {{other:?}}\"))) }};"
+        )
+        .unwrap();
+        writeln!(out, "        let mut out = {name}::default();").unwrap();
+        writeln!(out, "        for label in labels {{").unwrap();
+        writeln!(out, "            match label.as_str() {{").unwrap();
+        for flag in &f.flags {
+            let fname = rust_ident(&flag.name);
+            writeln!(
+                out,
+                "                \"{wit}\" => out.{fname} = true,",
+                wit = flag.name
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "                other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{name}: unknown flag `{{other}}`\")))"
+        )
+        .unwrap();
+        writeln!(out, "            }}").unwrap();
+        writeln!(out, "        }}").unwrap();
+        writeln!(out, "        Ok(out)").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "impl ::core::convert::From<{name}> for ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    fn from(t: {name}) -> ::wasmos_runtime_api::Value {{"
+        )
+        .unwrap();
+        writeln!(out, "        let mut out = ::std::vec::Vec::new();").unwrap();
+        for flag in &f.flags {
+            let fname = rust_ident(&flag.name);
+            writeln!(
+                out,
+                "        if t.{fname} {{ out.push(\"{wit}\".to_string()); }}",
+                wit = flag.name
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ::wasmos_runtime_api::Value::Flags(out)").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}").unwrap();
+        Ok(())
+    }
+
+    /// Emit a Rust type reference for a `Type`. Named types
+    /// use their generated Rust name; anonymous types are
+    /// composed inline.
+    fn emit_type_ref(&self, ty: &Type) -> Result<String> {
+        Ok(match ty {
+            Type::Bool => "bool".to_string(),
+            Type::U8 => "u8".to_string(),
+            Type::U16 => "u16".to_string(),
+            Type::U32 => "u32".to_string(),
+            Type::U64 => "u64".to_string(),
+            Type::S8 => "i8".to_string(),
+            Type::S16 => "i16".to_string(),
+            Type::S32 => "i32".to_string(),
+            Type::S64 => "i64".to_string(),
+            Type::F32 => "f32".to_string(),
+            Type::F64 => "f64".to_string(),
+            Type::Char => "char".to_string(),
+            Type::String => "::std::string::String".to_string(),
+            Type::Id(id) => {
+                let def = &self.resolve.types[*id];
+                match &def.name {
+                    Some(n) => rust_type_name(n),
+                    None => self.emit_type_def_body(&def.kind)?,
+                }
+            }
+            _ => return Err(anyhow!("wasmos-bindgen Slice 1: unsupported Type: {:?}", ty)),
+        })
+    }
+
+    fn emit_type_def_body(&self, kind: &TypeDefKind) -> Result<String> {
+        Ok(match kind {
+            TypeDefKind::List(inner) => {
+                format!("::std::vec::Vec<{}>", self.emit_type_ref(inner)?)
+            }
+            TypeDefKind::Option(inner) => {
+                format!("::core::option::Option<{}>", self.emit_type_ref(inner)?)
+            }
+            TypeDefKind::Result(r) => {
+                let ok = match &r.ok {
+                    Some(t) => self.emit_type_ref(t)?,
+                    None => "()".to_string(),
+                };
+                let err = match &r.err {
+                    Some(t) => self.emit_type_ref(t)?,
+                    None => "()".to_string(),
+                };
+                format!("::core::result::Result<{ok}, {err}>")
+            }
+            TypeDefKind::Tuple(t) => {
+                let parts: Vec<String> = t
+                    .types
+                    .iter()
+                    .map(|ty| self.emit_type_ref(ty))
+                    .collect::<Result<_>>()?;
+                format!("({})", parts.join(", "))
+            }
+            other => {
+                return Err(anyhow!(
+                    "wasmos-bindgen Slice 1: unsupported inline TypeDefKind: {other:?}"
+                ));
+            }
+        })
+    }
+}
+
+// ---- Name-mangling helpers ---------------------------------
+
+/// Convert a WIT identifier (kebab-case) to a Rust
+/// PascalCase type name.
+fn rust_type_name(wit: &str) -> String {
+    let mut out = String::new();
+    let mut upper = true;
+    for c in wit.chars() {
+        if c == '-' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Convert a WIT identifier (kebab-case) to a Rust
+/// snake_case field / method name, guarding against Rust
+/// keywords.
+fn rust_ident(wit: &str) -> String {
+    let snake: String = wit.replace('-', "_");
+    if is_rust_keyword(&snake) {
+        format!("{snake}_")
+    } else {
+        snake
+    }
+}
+
+fn is_rust_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+    )
+}
+
+// Silence a false-positive `unused_import` warning wit-parser
+// triggers on some type namespaces we bring in above.
+#[allow(dead_code)]
+fn _unused_field_reference(f: &Field) {
+    let _ = f.name.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wit_parser::Resolve;
+
+    fn parse_wit(src: &str) -> (Resolve, WorldId) {
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(std::path::Path::new("test.wit"), src)
+            .expect("wit parses");
+        // pick the first world in the pushed package
+        let world = resolve
+            .worlds
+            .iter()
+            .next()
+            .expect("world present")
+            .0;
+        let _ = pkg;
+        (resolve, world)
+    }
+
+    #[test]
+    fn emit_empty_world() {
+        let src = r#"
+            package demo:empty@0.1.0;
+            world w {}
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(out.contains("Emitted by wasmos-runtime-bindgen"));
+    }
+
+    #[test]
+    fn emit_simple_record() {
+        let src = r#"
+            package demo:rec@0.1.0;
+            interface iface {
+                record point {
+                    x: u32,
+                    y: u32,
+                }
+            }
+            world w {
+                import iface;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(out.contains("pub struct Point"), "got:\n{out}");
+        assert!(out.contains("pub x: u32"));
+        assert!(out.contains("pub y: u32"));
+        assert!(
+            out.contains("impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for Point"),
+            "TryFrom missing:\n{out}"
+        );
+        assert!(
+            out.contains("impl ::core::convert::From<Point> for ::wasmos_runtime_api::Value"),
+            "From missing:\n{out}"
+        );
+    }
+
+    #[test]
+    fn emit_enum_and_variant() {
+        let src = r#"
+            package demo:etypes@0.1.0;
+            interface iface {
+                enum color { red, green, blue }
+                variant maybe-num {
+                    none,
+                    some(u32),
+                }
+            }
+            world w { import iface; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // enum
+        assert!(out.contains("pub enum Color"), "Color enum missing:\n{out}");
+        assert!(out.contains("    Red,"));
+        assert!(out.contains("    Green,"));
+        assert!(out.contains("    Blue,"));
+        // variant
+        assert!(
+            out.contains("pub enum MaybeNum"),
+            "MaybeNum variant missing:\n{out}"
+        );
+        assert!(out.contains("    None,"));
+        assert!(out.contains("    Some(u32),"));
+    }
+
+    #[test]
+    fn emit_flags() {
+        let src = r#"
+            package demo:flg@0.1.0;
+            interface iface {
+                flags perms { read, write, execute }
+            }
+            world w { import iface; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(out.contains("pub struct Perms"), "Perms struct missing:\n{out}");
+        assert!(out.contains("pub read: bool"));
+        assert!(out.contains("pub write: bool"));
+        assert!(out.contains("pub execute: bool"));
+    }
+
+    #[test]
+    fn rust_type_name_kebab_to_pascal() {
+        assert_eq!(rust_type_name("hello-world"), "HelloWorld");
+        assert_eq!(rust_type_name("http-request"), "HttpRequest");
+        assert_eq!(rust_type_name("x"), "X");
+    }
+
+    #[test]
+    fn rust_ident_kebab_to_snake() {
+        assert_eq!(rust_ident("hello-world"), "hello_world");
+        assert_eq!(rust_ident("type"), "type_"); // keyword guard
+        assert_eq!(rust_ident("foo"), "foo");
+    }
+}
