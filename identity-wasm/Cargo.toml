@@ -39,6 +39,7 @@ members = [
     "iam-types",
     "wasmos-identity",
     "wasmos-credentials",
+    "wasmos-credentials-pkcs11",
     "wasmos-oidc",
     "wasmos-tokens",
     "wasmos-authorization",
@@ -58,6 +59,7 @@ authors = ["Tegmentum"]
 iam-types = { path = "iam-types", version = "0.1.0" }
 wasmos-identity = { path = "wasmos-identity", version = "0.1.0" }
 wasmos-credentials = { path = "wasmos-credentials", version = "0.1.0" }
+wasmos-credentials-pkcs11 = { path = "wasmos-credentials-pkcs11", version = "0.1.0" }
 wasmos-oidc = { path = "wasmos-oidc", version = "0.1.0" }
 wasmos-tokens = { path = "wasmos-tokens", version = "0.1.0" }
 wasmos-authorization = { path = "wasmos-authorization", version = "0.1.0" }
@@ -105,6 +107,12 @@ sha2 = "0.10"
 # construction. Matches the wasmos root pin so a build that unifies
 # both trees uses one getrandom.
 getrandom = "0.3"
+
+# --- external deps for Slice C.a (PKCS#11 hardware adapter) -----------
+# Rust binding for the PKCS#11 v3.0 API. Loads a vendor .so at
+# runtime and hands out slot/session/object handles. SoftHSM2 covers
+# tests; deployment swaps in the real HSM's library.
+cryptoki = "0.10"
 
 # --- dev-deps ----------------------------------------------------------
 tempfile = "3"

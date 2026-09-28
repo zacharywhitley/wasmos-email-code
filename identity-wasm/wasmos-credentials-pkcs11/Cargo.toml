@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-credentials-pkcs11"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "PKCS#11 hardware-backed CredentialProvider for wasmos-credentials. Wraps the cryptoki crate to open a session against a PKCS#11 module, find keys by CKA_LABEL, and route sign() calls to the token's signing engine. Ed25519 in Slice C.a; ES256/RS256 as adapter surface widens."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+cryptoki = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt"] }
+wasmos-credentials = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+ed25519-dalek = { workspace = true }
