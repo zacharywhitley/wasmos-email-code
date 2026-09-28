@@ -1,0 +1,340 @@
+# wasmos-bindgen arc (2026-09-28)
+
+**Status:** proposal, awaiting first-slice landing.
+
+**Related arcs:**
+`engine-independence-arc.md` (COMPLETE 2026-09-26) — supplied
+`.grant`, `HostCallContext::{deadline,cancelled,task_id}`,
+`#[doc(hidden)]` ResourceTable, `engine_extension()` escape
+hatch, friction ledger.
+`second-adapter-path-b-arc.md` (COMPLETE 2026-09-27) —
+falsified engine-independence via wamr-cm + browser.
+`wasmos-execution-model.md` (COMPLETE 2026-09-27) — reframed
+`wasmos-runtime-api` from "abstraction over Wasmtime" to
+"execution model Wasmtime implements".
+
+**Motivating driver:** 6 native hosts (`zerofs-host` +
+`zenoh-wasm-m5p{1,2a-{clock,random,wasi-tcp},4-session}-host`)
+that consolidated into wasmos on 2026-09-28 use
+`wasmtime::component::bindgen!` for typed component
+interaction. Migrating them to `wasmos-runtime-select`
+(follow-on `59ce2f1fd`) was **impossible** — the wasmos API
+has no bindgen equivalent, and the only alternatives require
+either (a) rewriting to untyped `Vec<Value>` marshaling, or
+(b) leaking wasmtime types back through the `engine_extension`
+escape hatch. Neither is architecturally acceptable per the
+"execution model" thesis (see
+[architectural-choice-analysis](#architectural-choice-analysis)
+below).
+
+## The gap
+
+`wasmos-runtime-api` exposes:
+
+```rust
+runtime.compile_component(source) → CompiledComponent
+runtime.instantiate(compiled, ctx) → Instance
+instance.call_export(name, Vec<Value>) → Vec<Value>
+```
+
+Untyped. Every call site paying `Value::U32(x)` /
+`Value::String(s)` marshaling costs. Every field extraction
+via `.as_u32().ok_or(...)?`. WIT was designed to eliminate
+that.
+
+Wasmtime supplies typed bindings via `wasmtime::component::bindgen!`:
+
+```rust
+wasmtime::component::bindgen!({ path: "wit", world: "my-world" });
+// Generates: MyWorld::new(&mut store, &component, &linker)
+//            world.interface_a().call_method(&mut store, arg1, arg2) -> Result<Ret>
+```
+
+Cross-adapter is impossible: wasmtime's generated code is
+coupled to `wasmtime::Linker` and `wasmtime::Store`. Consumers
+using it can't run against wamr-cm or browser adapters.
+
+## The proposal
+
+Add a `wasmos-runtime-bindgen` crate that provides
+`wasmos::bindgen!` — a macro producing typed component
+bindings coupled to `wasmos-runtime-api::Runtime` +
+`HostImports` + `Instance::call_export` (used internally).
+
+**Same shape as wasmtime's macro:**
+
+```rust
+wasmos_runtime_bindgen::bindgen!({
+    path: "wit",
+    world: "my-world",
+});
+
+// Generated (illustrative):
+let compiled = runtime.compile_component(source, opts).await?;
+let mut imports = HostImports::new();
+MyWorld::add_to_host_imports(&mut imports, my_host_impl)?;
+let ctx = ExecutionContext::new().with_host_imports(imports);
+let instance = runtime.instantiate(&compiled, ctx).await?;
+let world = MyWorld::new(instance);  // typed accessor over instance
+let result: MyReturnType =
+    world.interface_a().call_method(arg1, arg2).await?;
+```
+
+Cross-adapter: the same generated code compiles against
+v48, wamr-cm, browser — because it targets the trait, not
+the adapter.
+
+## Reuse, not from-scratch
+
+Not building a WIT parser. The Bytecode Alliance ecosystem
+already ships:
+
+- `wit-parser` — parses WIT text into an AST
+- `wit-bindgen-core` — walks a resolved AST and emits code
+  through language-generic passes
+- `wit-bindgen-rust` (or wasmtime's fork of it) — the
+  Rust-target emitter wasmtime's bindgen uses under the hood
+
+`wasmos-runtime-bindgen` is a new **emitter**, sibling to
+`wit-bindgen-rust`: same AST input, different generated
+Rust. The macro façade is a wrapper around
+`wit-bindgen-core` + the wasmos emitter.
+
+Concretely, wasmtime's `wasmtime::component::bindgen!` is
+implemented in `wasmtime-component-macro` which invokes
+`wit-parser` + wasmtime's own `Generator` impl. We do the
+same, replacing the `Generator` impl.
+
+## Generated-code shape
+
+Per WIT construct, the emitter produces:
+
+| WIT | Wasmos emitter output |
+|---|---|
+| `record { name: string, age: u32 }` | Rust struct with matching fields + `From<Value>` / `Into<Value>` roundtrip |
+| `variant { some(T), none }` | Rust enum with matching variants + Value conversions |
+| `enum { red, green, blue }` | Rust enum + `case_index` mapping (matches `runtime/browser/src/wit_sig.rs` semantics) |
+| `list<T>` | `Vec<T>` |
+| `option<T>` | `Option<T>` |
+| `result<T, E>` | `Result<T, E>` |
+| `tuple<T, U>` | `(T, U)` |
+| `resource X` | `Resource<X>` handle (backed by wasmos-runtime-api::Resource) |
+| interface with N methods (import) | trait `MyIface { fn method_a(...) → Result<...>; ... }` + `add_to_host_imports` function that registers a HostCall dispatcher |
+| interface with N methods (export) | struct `MyIface` wrapping `&Instance` + typed method `fn method_a(...) → Result<...>` calling `call_export(name, marshaled args)` internally |
+| world | top-level struct with per-imported-interface trait bounds and per-exported-interface accessor methods |
+
+**Async model:** every generated `call_export` is `async fn`,
+because `Runtime::instantiate` and `Instance::call_export`
+are async today. Sync consumers get sync bindings by pairing
+with `wasmos-runtime-select`'s `sync-facade` feature (already
+lands the block-on wrapper).
+
+**Marshaling:** the emitter generates typed
+`From<T> for Value` / `TryFrom<Value> for T` impls per record
+/ variant / enum. `call_export` internally: encode
+`Vec<Value>` from the typed argv, invoke
+`instance.call_export(name, args)`, decode `Vec<Value>` back
+to the typed return.
+
+## Slices
+
+**Slice 0 — spike.** Take one small WIT interface
+(`sqlite:extension/types@0.1.0` or similar), hand-write the
+Rust code a wasmos emitter WOULD produce. Verify it compiles
+against wasmos-runtime-api and runs correctly through v48. No
+codegen yet — proves the target shape is sound before
+building the generator. ~1 day.
+
+**Slice 1 — value marshaling.** Emitter walks records /
+variants / enums / lists / options / results / tuples / flags
+and emits typed structs + `Value` roundtrip impls. No
+function emission yet. Test: round-trip corpus of typed
+values through the generated code, assert byte-identity to
+wit-bindgen-rust for the same WIT. ~1 week.
+
+**Slice 2 — host-import interfaces.** Per WIT `interface` in
+the world's imports, emit a trait + `add_to_host_imports`
+function. Consumer implements the trait, macro-generated
+adapter dispatches from `HostCall::call(method, args)` to
+the right trait method. Reuses Slice 1's Value marshaling.
+Test: implement a small host interface (e.g.
+`wasi:cli/environment`), plug into an `ExecutionContext`,
+verify guest-side calls arrive at the trait. ~1 week.
+
+**Slice 3 — guest-export interfaces.** Per WIT `interface`
+in the world's exports, emit a struct + typed method
+accessors that wrap `Instance::call_export`. Consumer writes
+`world.iface().method(args)` and gets the typed return.
+Test: instantiate a component with a known-shape WIT export,
+verify typed calls match the untyped baseline. ~1 week.
+
+**Slice 4 — resources.** WIT `resource X` types + associated
+methods (`X.new`, `X.method`, `X.drop`). Backed by
+`wasmos_runtime_api::Resource<X>`. Wires into HostImports's
+existing resource-minter surface. ~1 week.
+
+**Slice 5 — async / async_support.** Wire up
+`HostCallContext::{deadline, cancelled, task_id}` on the host
+side, propagate through generated async fns on the guest
+side. ~3 days.
+
+**Slice 6 — cross-adapter test crate.** New crate
+`wasmos-runtime-bindgen-tests` with a fixture WIT + a small
+world. Runs the same generated code through v48, wamr-cm,
+browser (via `wasm-pack test`) — asserts identical
+behavior. This is the arc's falsification signal: bindgen
+output IS engine-independent iff this crate is green
+cross-adapter. ~3 days.
+
+**Slice 7 — migration.** Port the 6 host crates
+(`zerofs-host`, 5 zenoh m5p* hosts) from
+`wasmtime::component::bindgen!` to `wasmos::bindgen!`. Mostly
+mechanical rename + drop the direct wasmtime dep. ~2 days.
+
+**Total realistic wall-clock:** 4-6 weeks of concentrated
+work, with Slice 0/1/2 unlocking the pattern and Slices 3-7
+following.
+
+## Verification strategy
+
+Every slice's test crate follows the same pattern as
+`runtime/differential/` and
+`wasmos-execution-model-invariants`:
+
+- Slice 1's Value roundtrip is a hand-authored corpus,
+  same shape as the bundle-argv drift corpus (2026-09-28,
+  `sqlink/wit/bundle-argv-corpus.json`).
+- Slices 2/3 have integration tests that instantiate a
+  known-shape component and exercise generated code.
+- Slice 6 runs the same fixture through all three adapters
+  and diffs outcomes (mirrors
+  `runtime/differential/tests/v48_vs_wamr_cm.rs`).
+
+**Golden signal for arc completion:** Slice 6's cross-adapter
+test crate green on v48 + wamr-cm + browser using the SAME
+generated Rust code. That's the falsification that says
+option 1 succeeded — typed bindings ARE engine-independent.
+
+## Migration path for existing bindgen! consumers
+
+Once Slice 1-4 land, the migration diff per crate is small.
+Example for zerofs-host (illustrative):
+
+```diff
+- use wasmtime::component::bindgen!;
+- bindgen!({ path: "wit", world: "zerofs" });
++ use wasmos_runtime_bindgen::bindgen;
++ bindgen!({ path: "wit", world: "zerofs" });
+
+- let engine = wasmtime::Engine::new(&Config::new())?;
+- let component = wasmtime::component::Component::from_file(&engine, path)?;
+- let mut linker = wasmtime::component::Linker::new(&engine);
+- zerofs::component::object_store::add_to_linker::<_, HasSelf<HostState>>(...)?;
+- let mut store = wasmtime::Store::new(&engine, host_state);
+- let (world, _) = ZerofsWorld::instantiate(&mut store, &component, &linker)?;
++ let runtime: SelectedRuntime = SelectedRuntime::new(config)?;
++ let compiled = runtime.compile_component(source, opts).await?;
++ let mut imports = HostImports::new();
++ ZerofsWorld::add_to_host_imports(&mut imports, host_impl)?;
++ let ctx = ExecutionContext::new().with_host_imports(imports);
++ let instance = runtime.instantiate(&compiled, ctx).await?;
++ let world = ZerofsWorld::new(instance);
+
+  // Call sites unchanged — same typed accessors:
+- world.zerofs_component_object_store().call_get(&mut store, key)?
++ world.zerofs_component_object_store().call_get(key).await?
+```
+
+The imported-interface trait names + generated typed
+signatures stay the same, so guest components don't
+recompile. Only the host-side wiring changes.
+
+## Non-goals
+
+- **Replacing wit-parser or wit-bindgen-core.** Reused. This
+  arc is about the emitter only.
+- **Bindgen for languages other than Rust.** Rust only, at
+  least for the first version.
+- **Preemption / fuel / resource limits.** Already on
+  `Runtime` + `ExecutionContext` from prior arcs. Bindgen
+  doesn't need to touch these — consumers add them via the
+  existing surface.
+- **Automatic WIT-change cache invalidation.** cargo already
+  rebuilds proc-macro invocations when their `include!`'d
+  files change. Nothing new here.
+- **Backward compat with wasmtime's bindgen macro syntax.**
+  We aim for source-level similarity so migration is
+  mechanical, but we're not committed to being a drop-in.
+
+## Open questions
+
+1. **Async surface.** wasmos-runtime-api's async model is
+   more explicit than wasmtime's (`HostCallContext` exposes
+   deadline / cancelled / task_id; wasmtime bakes async into
+   `Store` opt-in). Generated code needs a story: propagate
+   the context automatically? Require the consumer to
+   thread it? First-slice spike answers.
+
+2. **Resource dispatch across adapters.** Each adapter
+   represents resources differently (wasmtime's
+   `ResourceTable`, wamr-cm's handle map, browser's JS
+   registry). `wasmos-runtime-api::Resource<T>` is opaque;
+   bindgen-generated code needs a path that works for all
+   three. Slice 4's design finalises.
+
+3. **Multi-world components.** WIT allows multiple worlds
+   per package. wasmtime's bindgen picks one via macro
+   argument. Same for wasmos, or auto-emit all worlds and
+   let the consumer pick? Slice 1's design finalises.
+
+4. **Cache keys.** Should the emitter fold the WIT text's
+   SHA-256 into a generated constant so
+   `CompileOptions::cache_hint` can be derived
+   deterministically? Orthogonal to the arc, deferred
+   unless a workload asks.
+
+5. **Feature-gate for wasmtime-native emit.** For consumers
+   who want typed bindings but explicitly opt into
+   wasmtime-specific optimisations (e.g. bindgen-time
+   type-checking against a specific wasmtime Component
+   layout), do we ship an alternate emitter or leave that
+   to the wasmtime crate? Probably: leave to wasmtime.
+
+## Architectural choice analysis
+
+Why option 1 over 2 (untyped `Vec<Value>` rewrite) or 3
+(`engine_extension` escape-hatch):
+
+- **Option 2 is regressive.** WIT was designed to eliminate
+  hand-shaped marshaling. Every typed call site becoming
+  `Value::U32(x)` / `.as_u32().ok_or(...)?` degrades the
+  surface and shifts the type-safety cost from
+  bindgen-time to every call site, forever.
+
+- **Option 3 is corrosive.** `engine_extension()`'s
+  docstring says: *"Every use is a candidate friction-ledger
+  entry. Recurring uses across consumers are evidence for a
+  proper API abstraction."* Six hosts using it as the
+  standard pattern IS the recurring-use signal the doc
+  warns against. Stabilising it as the migration path
+  encodes "wasmos abstracts engine construction but leaks
+  typed bindings" — the OPPOSITE of the execution-model
+  arc's thesis. It also gives up §25 Test E's
+  cross-adapter falsification (the same consumer code
+  can't run against wamr-cm because wamr-cm doesn't expose
+  a `wasmtime::Engine`).
+
+- **Option 1 is self-consistent.** `#[host_iface]` already
+  generates typed dispatch for host-imports; extending the
+  same principle to guest-exports closes the symmetry.
+  `runtime/browser/src/wit_sig.rs` already reinvents a
+  mini WIT parser + signature encoder per-adapter; option 1
+  puts it once, where every adapter can share. Invariant
+  I13 assumes consumers interact through the wasmos surface;
+  option 1 preserves that invariant, option 3 violates it.
+
+The right sequencing: option 1 is the target, option 3's
+`engine_extension` is a **temporary** grep-visible escape
+hatch that lets consumers survive until option 1 lands. Six
+hosts using it (as of 2026-09-28) is the trip-wire this arc
+was designed to trigger.
