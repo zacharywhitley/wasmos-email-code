@@ -15,11 +15,11 @@
 //! ```
 //!
 //! Slice F ships the *shape* underneath that accessor. The
-//! `wasmos::workload_identity()` ambient accessor itself is a
-//! follow-on that lands with `HostCallContext` threading — same
-//! placeholder pattern `wasmos-identity::identity()` uses in
-//! Slice B. Consumers today construct a [`WorkloadIdentity`]
-//! directly from a subject + credential.
+//! ambient [`workload_identity`] accessor is wired via
+//! `tokio::task_local` — callers scope a workload into a future via
+//! [`with_workload_identity`] and downstream code reads it via
+//! [`workload_identity`]. Same discipline as
+//! `wasmos-identity::identity()`.
 //!
 //! ## Zero-secret guarantee
 //!
@@ -56,6 +56,7 @@ pub use reqwest_endpoint::ReqwestJwtBearerEndpoint;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -65,6 +66,40 @@ use thiserror::Error;
 
 use wasmos_credentials::{CredentialError, CredentialHandle, SignatureAlgorithm};
 use wasmos_tokens::{AccessToken, TokenError};
+
+tokio::task_local! {
+    static CURRENT_WORKLOAD: Option<Arc<WorkloadIdentity>>;
+}
+
+/// Return the workload identity attached to the current execution
+/// context, if any.
+///
+/// Returns `None` outside any [`with_workload_identity`] scope, or
+/// when the scope was entered with `None`. Symmetric with
+/// `wasmos_identity::identity()`: the caller receives an
+/// `Arc<WorkloadIdentity>` for zero-secret sharing.
+pub fn workload_identity() -> Option<Arc<WorkloadIdentity>> {
+    CURRENT_WORKLOAD
+        .try_with(|slot| slot.clone())
+        .ok()
+        .flatten()
+}
+
+/// Run `future` with `workload` set as the current execution's
+/// workload identity. Nested calls shadow the outer scope for the
+/// duration of the inner future.
+///
+/// Stored in a tokio `task_local`, so propagation into spawned tasks
+/// works but the scope does not escape back to callers.
+pub async fn with_workload_identity<F, T>(
+    workload: Option<Arc<WorkloadIdentity>>,
+    future: F,
+) -> T
+where
+    F: Future<Output = T>,
+{
+    CURRENT_WORKLOAD.scope(workload, future).await
+}
 
 // -------------------------------------------------------------------------
 // WorkloadSubject

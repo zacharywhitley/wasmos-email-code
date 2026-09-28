@@ -25,6 +25,8 @@ bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# `task_local!` for the ambient workload_identity() accessor.
+tokio = { workspace = true }
 # Slice F.a — reqwest-backed JwtBearerEndpoint; opt-in via `reqwest` feature.
 reqwest = { workspace = true, optional = true }
 url = { workspace = true }

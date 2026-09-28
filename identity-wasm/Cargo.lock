@@ -1815,6 +1815,7 @@ name = "wasmos-identity"
 version = "0.1.0"
 dependencies = [
  "iam-types",
+ "tokio",
 ]
 
 [[package]]

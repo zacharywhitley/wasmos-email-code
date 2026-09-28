@@ -5,38 +5,51 @@
 //! surfaces the execution-scoped `identity()` accessor design §8 of
 //! the WasmOS Identity & Authorization Substrate design requires.
 //!
-//! Slice B (2026-09-28) ships the API shape; the storage backing is
-//! placeholder until later slices thread it through
-//! `wasmos-runtime-api`'s `HostCallContext` seam (see
-//! `docs/design/runtime-abstraction/wasmos-execution-model.md`).
-//! Ambient mutable global identity state is deliberately avoided per
-//! the design's §8 invariant: propagation must be explicit in the
-//! runtime even where the caller-facing API is ergonomic.
+//! The accessor is backed by a tokio `task_local`, which composes
+//! with async execution without leaking identity across task
+//! boundaries. Callers scope an identity into a future via
+//! [`with_identity`] and downstream code — including code inside
+//! other spawned tasks that inherit the local — reads it via
+//! [`identity`]. Ambient mutable global identity state is
+//! deliberately avoided per the design's §8 invariant: propagation
+//! is explicit in the runtime even where the caller-facing API is
+//! ergonomic.
 
-// iam-types is intentionally empty in Slice B (see its lib.rs); the
-// re-export line lands here to mark intent — later slices concretise
-// the Rust mirrors of the WIT records and this glob will start
-// pulling names through.
-#[allow(unused_imports)]
+use std::future::Future;
+
+pub use iam_types::AuthenticatedPrincipal;
 pub use iam_types::*;
+
+tokio::task_local! {
+    static CURRENT_IDENTITY: Option<AuthenticatedPrincipal>;
+}
 
 /// Return the authenticated identity attached to the current execution
 /// context, if any.
 ///
-/// Slice B placeholder — always returns `None`. Later slices wire this
-/// to the runtime's `HostCallContext` so a caller reaching this from
-/// inside a host-imported function receives the propagated principal
-/// for the request currently being served.
+/// Returns `None` when called outside any [`with_identity`] scope,
+/// or when the scope was entered with `None`. This is a synchronous
+/// accessor; the scope wrapper is async.
 ///
 /// Guest-side callers reach the same information through the
 /// `wasmos:identity/directory` WIT surface (not this accessor).
 pub fn identity() -> Option<AuthenticatedPrincipal> {
-    None
+    CURRENT_IDENTITY
+        .try_with(|slot| slot.clone())
+        .ok()
+        .flatten()
 }
 
-/// Placeholder shim standing in for the concrete `AuthenticatedPrincipal`
-/// type. `iam-types` re-exports this once Slice B's follow-on lands the
-/// concrete Rust mirrors of the `wasmos:identity/types` WIT records;
-/// until then the accessor above hands back `None` and the placeholder
-/// keeps the crate compiling.
-pub struct AuthenticatedPrincipal;
+/// Run `future` with `principal` set as the current execution's
+/// authenticated identity. Nested calls shadow the outer scope for
+/// the duration of the inner future.
+///
+/// The identity is stored in a tokio `task_local`, so it propagates
+/// into tasks spawned from within the scope but does not escape
+/// back to callers of the surrounding task.
+pub async fn with_identity<F, T>(principal: Option<AuthenticatedPrincipal>, future: F) -> T
+where
+    F: Future<Output = T>,
+{
+    CURRENT_IDENTITY.scope(principal, future).await
+}
