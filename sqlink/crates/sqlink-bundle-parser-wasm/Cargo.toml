@@ -24,3 +24,11 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+# Drift corpus reader — integration test at tests/corpus.rs reads
+# wasmos/sqlink/wit/bundle-argv-corpus.json and validates every
+# entry against the local parser. The native-side sqlink-parsers
+# crate is expected to run the SAME corpus through its own parser;
+# a divergence there is a cross-side parser drift regression.
+serde_json = "1"

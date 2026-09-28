@@ -1,0 +1,232 @@
+{
+  "_description": "Cross-adapter drift corpus for the .bundle argv grammar. Every entry names a subcommand + argv slice + expected outcome. The wasm-side parser (wasmos/sqlink/crates/sqlink-bundle-parser-wasm) and the native-side parser (~/git/sqlink/sqlink-parsers::bundle_cli_argv) MUST agree on every entry. Drift shows up as a test failure on either side. Each side has its own runner; the corpus file itself is the shared contract. When you add a new parser case, add its entry HERE and update both sides' runners.",
+  "_schema_version": "1",
+  "_wit_contract": "sqlink:bundle-argv@0.1.0",
+  "cases": [
+    {
+      "id": "save.happy",
+      "sub": "save",
+      "argv": ["myset"],
+      "ok": { "name": "myset", "no_build": false }
+    },
+    {
+      "id": "save.no_build.before_name",
+      "sub": "save",
+      "argv": ["--no-build", "myset"],
+      "ok": { "name": "myset", "no_build": true }
+    },
+    {
+      "id": "save.no_build.after_name",
+      "sub": "save",
+      "argv": ["myset", "--no-build"],
+      "ok": { "name": "myset", "no_build": true }
+    },
+    {
+      "id": "save.name_alias",
+      "sub": "save",
+      "argv": ["--name", "myset"],
+      "ok": { "name": "myset", "no_build": false }
+    },
+    {
+      "id": "save.empty",
+      "sub": "save",
+      "argv": [],
+      "err_contains": "NAME required"
+    },
+    {
+      "id": "save.flag_only",
+      "sub": "save",
+      "argv": ["--no-build"],
+      "err_contains": "NAME required"
+    },
+    {
+      "id": "save.multi_positional",
+      "sub": "save",
+      "argv": ["a", "b"],
+      "err_contains": "only one NAME positional"
+    },
+    {
+      "id": "save.unknown_flag",
+      "sub": "save",
+      "argv": ["--frobnicate", "myset"],
+      "err_contains": "unknown flag"
+    },
+
+    {
+      "id": "build.happy",
+      "sub": "build",
+      "argv": ["myset"],
+      "ok": { "name": "myset", "target": null }
+    },
+    {
+      "id": "build.with_target",
+      "sub": "build",
+      "argv": ["myset", "--target", "aarch64-apple-darwin"],
+      "ok": { "name": "myset", "target": "aarch64-apple-darwin" }
+    },
+    {
+      "id": "build.target_before_name",
+      "sub": "build",
+      "argv": ["--target", "x86_64-unknown-linux-gnu", "myset"],
+      "ok": { "name": "myset", "target": "x86_64-unknown-linux-gnu" }
+    },
+    {
+      "id": "build.target_missing_value",
+      "sub": "build",
+      "argv": ["myset", "--target"],
+      "err_contains": "--target requires a triple value"
+    },
+    {
+      "id": "build.no_name",
+      "sub": "build",
+      "argv": ["--target", "wasm32-wasip2"],
+      "err_contains": "NAME required"
+    },
+    {
+      "id": "build.unknown_flag",
+      "sub": "build",
+      "argv": ["myset", "--frobnicate"],
+      "err_contains": "unknown flag"
+    },
+    {
+      "id": "build.multi_positional",
+      "sub": "build",
+      "argv": ["a", "b"],
+      "err_contains": "only one NAME positional"
+    },
+
+    {
+      "id": "gc.keep_only",
+      "sub": "gc",
+      "argv": ["--keep", "10"],
+      "ok": { "keep_last": 10, "older_than": null }
+    },
+    {
+      "id": "gc.older_than_only",
+      "sub": "gc",
+      "argv": ["--older-than", "30d"],
+      "ok": { "keep_last": null, "older_than": "30d" }
+    },
+    {
+      "id": "gc.both_knobs",
+      "sub": "gc",
+      "argv": ["--keep", "5", "--older-than", "7d"],
+      "ok": { "keep_last": 5, "older_than": "7d" }
+    },
+    {
+      "id": "gc.no_knob",
+      "sub": "gc",
+      "argv": [],
+      "err_contains": "--keep N or --older-than DURATION"
+    },
+    {
+      "id": "gc.keep_no_value",
+      "sub": "gc",
+      "argv": ["--keep"],
+      "err_contains": "--keep expects a count"
+    },
+    {
+      "id": "gc.older_than_no_value",
+      "sub": "gc",
+      "argv": ["--older-than"],
+      "err_contains": "--older-than expects a duration"
+    },
+    {
+      "id": "gc.keep_not_int",
+      "sub": "gc",
+      "argv": ["--keep", "notanum"],
+      "err_contains": "not an integer"
+    },
+    {
+      "id": "gc.keep_negative",
+      "sub": "gc",
+      "argv": ["--keep", "-1"],
+      "err_contains": "not an integer"
+    },
+    {
+      "id": "gc.positional_rejected",
+      "sub": "gc",
+      "argv": ["myset"],
+      "err_contains": "unknown flag"
+    },
+    {
+      "id": "gc.zero_keep",
+      "sub": "gc",
+      "argv": ["--keep", "0"],
+      "ok": { "keep_last": 0, "older_than": null }
+    },
+
+    {
+      "id": "duration.zero_s",
+      "sub": "duration",
+      "argv": ["0s"],
+      "ok": 0
+    },
+    {
+      "id": "duration.one_s",
+      "sub": "duration",
+      "argv": ["1s"],
+      "ok": 1
+    },
+    {
+      "id": "duration.five_m",
+      "sub": "duration",
+      "argv": ["5m"],
+      "ok": 300
+    },
+    {
+      "id": "duration.two_h",
+      "sub": "duration",
+      "argv": ["2h"],
+      "ok": 7200
+    },
+    {
+      "id": "duration.thirty_d",
+      "sub": "duration",
+      "argv": ["30d"],
+      "ok": 2592000
+    },
+    {
+      "id": "duration.no_suffix",
+      "sub": "duration",
+      "argv": ["42"],
+      "err_contains": "expected a number with suffix"
+    },
+    {
+      "id": "duration.bad_suffix",
+      "sub": "duration",
+      "argv": ["3w"],
+      "err_contains": "expected a number with suffix"
+    },
+    {
+      "id": "duration.empty",
+      "sub": "duration",
+      "argv": [""],
+      "err_contains": "expected a number with suffix"
+    },
+    {
+      "id": "duration.non_integer_body",
+      "sub": "duration",
+      "argv": ["notanumberm"],
+      "err_contains": "not an integer"
+    },
+    {
+      "id": "duration.negative",
+      "sub": "duration",
+      "argv": ["-1s"],
+      "err_contains": "not an integer"
+    },
+    {
+      "id": "duration.overflow_day",
+      "sub": "duration",
+      "argv": ["18446744073709551615d"],
+      "err_contains": "overflow"
+    },
+    {
+      "id": "duration.overflow_minute",
+      "sub": "duration",
+      "argv": ["307445734561825862m"],
+      "err_contains": "overflow"
+    }
+  ]
+}
