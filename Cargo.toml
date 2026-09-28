@@ -354,6 +354,30 @@ exclude = [
     # (chimera-db, sqlite-extension, duckdb-{component,extension},
     # arrow-wasm, sys-compose).
     "chimeradb",
+    # Nested workspace — zenoh-wasm/ is Eclipse Zenoh 1.9.0 running
+    # as WebAssembly. Whole-repo consolidation on 2026-09-28 via
+    # `git subtree add`. Ships 36 crates spanning wasm-target link
+    # variants (zenoh-wasm-link-{memory,external,wasi-tcp,ws-browser,
+    # webrtc}), session components, browser components, native m5p*
+    # hosts (m5p1..m5p5-*-host), and integration demos + reproducers
+    # (m4a/m4b/m4c/m6/m7/m8/m14/m15/m19). Upstream Zenoh 1.9.0 lives
+    # under `zenoh-wasm/upstream/zenoh/` as a submodule of wasmos
+    # (added to .gitmodules alongside wasm-machine/vendor/v86 +
+    # tpm-wasm/libtpms-wasm/vendor/libtpms). The nested workspace has
+    # its own rust-toolchain.toml distinct from wasmos-root's; this
+    # exclude keeps the top-level cargo walk from tripping over
+    # zenoh-native crates that need the outer toolchain.
+    "zenoh-wasm",
+    # Nested workspace — zerofs-wasm/ is a log-structured filesystem
+    # (Barre/ZeroFS) running as a wasm32-wasip2 component that
+    # exports wasi:filesystem, backed by real S3. Whole-repo
+    # consolidation on 2026-09-28 via `git subtree add`. Ships 9
+    # crates: wasm-target guest + s3-adapter + stdfs-consumer +
+    # fshost-consumer + crates/{fs-mux,backend-{a,b}-adapter}, plus
+    # native zerofs-host + zerofs-cli. Cross-repo path-deps to
+    # ~/git/ZeroFS/ + ~/git/slatedb/ (still-sibling refs, +1 `../`
+    # per Cargo.toml comment inside).
+    "zerofs-wasm",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

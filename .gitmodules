@@ -7,3 +7,6 @@
 [submodule "tpm-wasm/libtpms-wasm/vendor/libtpms"]
 	path = tpm-wasm/libtpms-wasm/vendor/libtpms
 	url = https://github.com/stefanberger/libtpms.git
+[submodule "zenoh-wasm/upstream/zenoh"]
+	path = zenoh-wasm/upstream/zenoh
+	url = https://github.com/eclipse-zenoh/zenoh.git

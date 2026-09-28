@@ -12,7 +12,11 @@ crate-type = ["cdylib"]
 # The ZeroFS fork's fs-core library, built for wasm. Relative path assumes
 # ~/git/zerofs-wasm and ~/git/ZeroFS are siblings; see the top-level Cargo.toml
 # `[patch]` comment for the same layout note.
-zerofs = { path = "../../ZeroFS/zerofs" }
+# Post-consolidation (2026-09-28): wasmos now hosts zerofs-wasm as a
+# nested workspace; ZeroFS remains at ~/git/ZeroFS/ as a still-sibling
+# repo. Path is +1 vs pre-consolidation (matches the sqlink/wit-side
+# pattern for still-sibling refs).
+zerofs = { path = "../../../ZeroFS/zerofs" }
 wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
 # Current-thread runtime to drive ZeroFS's async ops; no net/io on wasm.
 tokio = { version = "1.49", default-features = false, features = ["rt", "macros", "time"] }

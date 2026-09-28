@@ -58,5 +58,6 @@ lz4_flex = "0.11"
 #
 # Relative path assumes side-by-side ~/git/zerofs-wasm and ~/git/ZeroFS
 # checkouts (same assumption the top-level Cargo.toml `[patch]` makes).
-zerofs = { path = "../../ZeroFS/zerofs", optional = true }
+# Post-consolidation (2026-09-28): +1 `../` for the wasmos-nested location.
+zerofs = { path = "../../../ZeroFS/zerofs", optional = true }
 slatedb = { git = "https://github.com/Barre/slatedb.git", rev = "9fd0ffa6fa9ce8f359dd55f57a15010efa717b3c", default-features = false, features = ["foyer"], optional = true }
