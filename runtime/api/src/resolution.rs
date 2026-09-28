@@ -1,39 +1,6 @@
 //! WasmOS Execution Model — [`ResolutionPlan`].
 //!
-//! Slice 2 (2026-09-27) of the execution-model arc. See
-//! `docs/design/runtime-abstraction/wasmos-execution-model.md`
-//! for the eight-stage lifecycle this plan participates in
-//! (Inspect → Resolve → Authorize → Instantiate → …).
-//!
-//! Resolution separates "which service satisfies each import"
-//! from "instantiate the component". A [`ResolutionPlan`] can
-//! be inspected before commit:
-//!
-//! ```ignore
-//! use wasmos_runtime_api::spec::RuntimeExt;
-//!
-//! let plan = runtime
-//!     .component(&compiled)
-//!     .grant(storage_for("patients"))?
-//!     .resolve()?;
-//!
-//! // Inspect before committing.
-//! if !plan.unsatisfied().is_empty() {
-//!     bail!("component wants {:?} but nothing is bound", plan.unsatisfied());
-//! }
-//! for binding in plan.bindings() {
-//!     eprintln!("{} → {}", binding.import, binding.provider);
-//! }
-//!
-//! let instance = plan.instantiate().await?;
-//! ```
-//!
-//! Slice 2 wires the surface + the trivial resolver: an import
-//! is satisfied iff the [`crate::HostImports`] slot on the
-//! spec's [`ExecutionContext`] registers a handler for that
-//! interface name. Slice 5's `ServiceDescriptor` work replaces
-//! the trivial matcher with recursive descriptor-driven
-//! resolution.
+//! Slice 2 (2026-09-27) of the execution-model arc.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -45,55 +12,36 @@ use crate::component::CompiledComponent;
 use crate::context::ExecutionContext;
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::runtime::{Instance, Runtime};
+use crate::service_descriptor::DescriptorRegistry;
 
 /// A single import→provider binding in the resolution graph.
-///
-/// The `provider` field carries a stable identifier for whatever
-/// satisfies this import — in Slice 2 that's the string
-/// "host-imports:<iface>" when a `HostImports` handler covers
-/// it, or one of the reserved provider identities below. Slice 5
-/// switches it to the `ServiceDescriptor.identity`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolutionBinding {
-    /// The WIT-canonical import name from the component
-    /// (`wasmos:sqlite/database@1`, `wasi:http/outgoing-handler@0.2`,
-    /// …). Comes verbatim from
-    /// [`CompiledComponent::imported_instance_names`].
+    /// The WIT-canonical import name from the component.
     pub import: String,
-
     /// Identity of the provider that will satisfy this import
     /// at instantiate time.
     pub provider: String,
 }
 
-/// Reserved provider identity strings used by the Slice 2
-/// resolver. Slice 5's `ServiceDescriptor` replaces these with
-/// real descriptor identities.
+/// Reserved provider identity strings used by the resolver.
 pub mod providers {
-    /// Provider identity used when a
-    /// [`crate::HostImports`]-registered handler covers the
-    /// import. The full identity is
-    /// `format!("host-imports:{iface}")`.
+    /// Provider identity used when a `HostImports`-registered
+    /// handler covers the import.
     pub const HOST_IMPORTS_PREFIX: &str = "host-imports:";
 
     /// Provider identity used when the adapter is expected to
-    /// auto-wire the import from its own capability catalog
-    /// (typically `wasi:*` interfaces). Slice 2 assumes the
-    /// adapter handles `wasi:*` imports by default; consumers
-    /// can opt into strict host registration to disable this.
+    /// auto-wire the import from its own capability catalog.
     pub const ADAPTER_AUTO_PREFIX: &str = "adapter-auto:";
+
+    /// Slice 5 — the import was satisfied by a
+    /// [`crate::ServiceDescriptor`] registered on the spec.
+    pub const SERVICE_DESCRIPTOR_PREFIX: &str = "service-descriptor:";
 }
 
 /// An inspectable plan for how a component will be
 /// instantiated. Produced by
-/// [`crate::spec::ExecutionSpec::resolve`]; consumed by
-/// [`Self::instantiate`].
-///
-/// The plan is a snapshot: it captures the compiled
-/// component's imports at resolve time and the spec's bindings
-/// at resolve time. Mutating the underlying spec after resolve
-/// (impossible today — resolve consumes the spec) has no
-/// effect on the plan.
+/// [`crate::spec::ExecutionSpec::resolve`].
 pub struct ResolutionPlan<'a> {
     runtime: &'a dyn Runtime,
     component: &'a CompiledComponent,
@@ -101,6 +49,9 @@ pub struct ResolutionPlan<'a> {
     authority: AuthorityGraph,
     bindings: Vec<ResolutionBinding>,
     unsatisfied: Vec<String>,
+    /// Slice 5 — descriptor registry consulted during
+    /// resolution.
+    registry: DescriptorRegistry,
 }
 
 impl<'a> ResolutionPlan<'a> {
@@ -111,19 +62,12 @@ impl<'a> ResolutionPlan<'a> {
     }
 
     /// Every import the component declared that resolution
-    /// could not satisfy. Non-empty here means calling
-    /// [`Self::instantiate`] will Err with
-    /// [`RuntimeError::MissingImport`]-style shape (adapters
-    /// still surface their own guest-link error today; that
-    /// harmonises in Slice 5).
+    /// could not satisfy.
     pub fn unsatisfied(&self) -> &[String] {
         &self.unsatisfied
     }
 
     /// Every import the component declared, satisfied or not.
-    /// Equivalent to
-    /// [`CompiledComponent::imported_instance_names`] but
-    /// via the plan.
     pub fn imports(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.bindings.len() + self.unsatisfied.len());
         for b in &self.bindings {
@@ -139,20 +83,18 @@ impl<'a> ResolutionPlan<'a> {
     }
 
     /// The authority graph attached to the spec at resolve
-    /// time. Slice 3 threads this through into the running
-    /// instance; Slice 6 walks it against the instance's
-    /// held-capability list to check invariant I13.
+    /// time.
     pub fn authority_graph(&self) -> &AuthorityGraph {
         &self.authority
     }
 
+    /// Slice 5 — the descriptor registry consulted during
+    /// resolution.
+    pub fn registry(&self) -> &DescriptorRegistry {
+        &self.registry
+    }
+
     /// Consume the plan and instantiate the component.
-    /// Delegates to [`Runtime::instantiate`] — same behaviour
-    /// as calling `spec.instantiate()` directly. Errors as
-    /// [`RuntimeError::CapabilityUnavailable`] when the plan
-    /// has unsatisfied imports (before reaching the adapter),
-    /// so consumers get a wasmos-level diagnostic rather than
-    /// an adapter-specific link error.
     pub async fn instantiate(self) -> RuntimeResult<Instance> {
         if !self.unsatisfied.is_empty() {
             return Err(RuntimeError::msg(format!(
@@ -169,30 +111,38 @@ impl<'a> ResolutionPlan<'a> {
             authority: _,
             bindings: _,
             unsatisfied: _,
+            registry: _,
         } = self;
         runtime.instantiate(component, context).await
     }
 }
 
-/// Slice 2 resolver: walks the component's imports and matches
-/// each against the current spec state.
-///
-/// **Matcher today.** An import is satisfied when either:
-/// 1. A [`crate::HostImports`] handler is registered for the
-///    exact interface name (→ `"host-imports:<iface>"`
-///    provider identity).
-/// 2. The interface name starts with `wasi:` AND
-///    [`ExecutionContext::strict_host_registration`] is
-///    false (→ `"adapter-auto:<iface>"` provider identity;
-///    adapters wire `wasi:*` from their own catalog).
-///
-/// Every other import lands on the unsatisfied list. Slice 5
-/// widens the matcher via `ServiceDescriptor`-driven lookup.
+/// Slice 2 resolver.
 pub(crate) fn resolve<'a>(
     runtime: &'a dyn Runtime,
     component: &'a CompiledComponent,
     context: ExecutionContext,
     authority: AuthorityGraph,
+) -> ResolutionPlan<'a> {
+    resolve_with_registry(
+        runtime,
+        component,
+        context,
+        authority,
+        DescriptorRegistry::new(),
+    )
+}
+
+/// Slice 5 (2026-09-27) — descriptor-aware resolve. Extends
+/// the Slice 2 matcher with a third pass: after HostImports
+/// handlers and adapter-auto wasi:* binding, an unmatched
+/// import is checked against the descriptor registry.
+pub(crate) fn resolve_with_registry<'a>(
+    runtime: &'a dyn Runtime,
+    component: &'a CompiledComponent,
+    context: ExecutionContext,
+    authority: AuthorityGraph,
+    registry: DescriptorRegistry,
 ) -> ResolutionPlan<'a> {
     let imports = component.imported_instance_names();
     let mut bindings = Vec::with_capacity(imports.len());
@@ -209,6 +159,15 @@ pub(crate) fn resolve<'a>(
                 import: import.clone(),
                 provider: format!("{}{}", providers::ADAPTER_AUTO_PREFIX, import),
             });
+        } else if let Some(descriptor) = registry.find_provider(&import) {
+            bindings.push(ResolutionBinding {
+                import: import.clone(),
+                provider: format!(
+                    "{}{}",
+                    providers::SERVICE_DESCRIPTOR_PREFIX,
+                    descriptor.identity
+                ),
+            });
         } else {
             unsatisfied.push(import.to_string());
         }
@@ -221,6 +180,7 @@ pub(crate) fn resolve<'a>(
         authority,
         bindings,
         unsatisfied,
+        registry,
     }
 }
 
@@ -234,6 +194,7 @@ mod tests {
     use crate::authority::AuthorityGraph;
     use crate::component::CompiledComponentImpl;
     use crate::context::{ExecutionContext, ServiceGrant};
+    use crate::service_descriptor::ServiceDescriptor;
     use crate::spec::RuntimeExt;
 
     struct StubComponent {
@@ -283,7 +244,7 @@ mod tests {
             _component: &CompiledComponent,
             _context: ExecutionContext,
         ) -> RuntimeResult<Instance> {
-            unimplemented!("stub — resolution tests never reach instantiate()")
+            unimplemented!("stub")
         }
         async fn instantiate_module(
             &self,
@@ -298,8 +259,7 @@ mod tests {
     fn import_free_component_has_no_unsatisfied() {
         let rt = StubRuntime;
         let component = stub_component("bare", &[]);
-        let spec = rt.component(&component);
-        let plan = spec.resolve().expect("resolve succeeds");
+        let plan = rt.component(&component).resolve().expect("resolve ok");
         assert!(plan.bindings().is_empty());
         assert!(plan.unsatisfied().is_empty());
         assert!(plan.imports().is_empty());
@@ -312,17 +272,12 @@ mod tests {
             "wasi-only",
             &["wasi:cli/environment@0.2.0", "wasi:io/streams@0.2.0"],
         );
-        let plan = rt
-            .component(&component)
-            .resolve()
-            .expect("resolve succeeds");
+        let plan = rt.component(&component).resolve().expect("resolve ok");
         assert_eq!(plan.bindings().len(), 2);
         assert!(plan.unsatisfied().is_empty());
-        assert!(
-            plan.bindings()[0]
-                .provider
-                .starts_with(providers::ADAPTER_AUTO_PREFIX)
-        );
+        assert!(plan.bindings()[0]
+            .provider
+            .starts_with(providers::ADAPTER_AUTO_PREFIX));
     }
 
     #[test]
@@ -331,7 +286,7 @@ mod tests {
         let component = stub_component("strict", &["wasi:cli/environment@0.2.0"]);
         let mut spec = rt.component(&component);
         spec.context_mut().strict_host_registration = true;
-        let plan = spec.resolve().expect("resolve succeeds");
+        let plan = spec.resolve().expect("resolve ok");
         assert_eq!(plan.unsatisfied(), &["wasi:cli/environment@0.2.0"]);
     }
 
@@ -362,10 +317,9 @@ mod tests {
         let mut spec = rt.component(&component);
         spec.context_mut().host_imports =
             HostImports::new().register("my:custom/iface@1.0.0", Arc::new(NoopHost));
-        let plan = spec.resolve().expect("resolve succeeds");
+        let plan = spec.resolve().expect("resolve ok");
         assert_eq!(plan.bindings().len(), 2);
         assert!(plan.unsatisfied().is_empty());
-        // First binding is the custom one — host-imports provider.
         let custom = plan
             .bindings()
             .iter()
@@ -378,10 +332,7 @@ mod tests {
     fn unknown_non_wasi_import_lands_on_unsatisfied() {
         let rt = StubRuntime;
         let component = stub_component("gap", &["unknown:iface/nothing@1.0.0"]);
-        let plan = rt
-            .component(&component)
-            .resolve()
-            .expect("resolve succeeds");
+        let plan = rt.component(&component).resolve().expect("resolve ok");
         assert!(plan.bindings().is_empty());
         assert_eq!(plan.unsatisfied(), &["unknown:iface/nothing@1.0.0"]);
     }
@@ -407,9 +358,9 @@ mod tests {
         let plan = rt
             .component(&component)
             .bind(FakeService)
-            .expect("bind succeeds")
+            .expect("bind ok")
             .resolve()
-            .expect("resolve succeeds");
+            .expect("resolve ok");
         assert_eq!(plan.authority_graph().declared_count(), 1);
         assert_eq!(plan.authority_graph().delegated_count(), 1);
     }
@@ -418,18 +369,71 @@ mod tests {
     async fn plan_with_unsatisfied_imports_errors_before_adapter() {
         let rt = StubRuntime;
         let component = stub_component("gap", &["unknown:iface/x@1.0.0"]);
-        let plan = rt
-            .component(&component)
-            .resolve()
-            .expect("resolve succeeds");
+        let plan = rt.component(&component).resolve().expect("resolve ok");
         let err = plan
             .instantiate()
             .await
-            .expect_err("instantiate must reject an unsatisfied plan");
+            .expect_err("must Err on unsatisfied plan");
         let msg = format!("{err}");
-        assert!(
-            msg.contains("unsatisfied import"),
-            "expected diagnostic; got: {msg}",
-        );
+        assert!(msg.contains("unsatisfied import"), "got: {msg}");
+    }
+
+    #[test]
+    fn registered_descriptor_satisfies_matching_import() {
+        let rt = StubRuntime;
+        let component = stub_component("descriptor", &["wasmos:sqlite/database@1"]);
+        let plan = rt
+            .component(&component)
+            .register(ServiceDescriptor::leaf(
+                "wasmos-sqlite",
+                "1.3.0",
+                ["wasmos:sqlite/database@1"],
+            ))
+            .expect("register ok")
+            .resolve()
+            .expect("resolve ok");
+        assert_eq!(plan.bindings().len(), 1);
+        assert!(plan.unsatisfied().is_empty());
+        assert!(plan.bindings()[0]
+            .provider
+            .starts_with(providers::SERVICE_DESCRIPTOR_PREFIX));
+        assert!(plan.bindings()[0].provider.contains("wasmos-sqlite"));
+    }
+
+    #[test]
+    fn host_imports_take_precedence_over_descriptor() {
+        use crate::host_imports::{HostCall, HostCallContext, HostImports};
+        use crate::value::Value;
+
+        #[derive(Debug)]
+        struct NoopHost;
+        #[async_trait::async_trait]
+        impl HostCall for NoopHost {
+            async fn call(
+                &self,
+                _ctx: &mut HostCallContext<'_>,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> RuntimeResult<Vec<Value>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let rt = StubRuntime;
+        let component = stub_component("precedence", &["wasmos:sqlite/database@1"]);
+        let mut spec = rt
+            .component(&component)
+            .register(ServiceDescriptor::leaf(
+                "wasmos-sqlite",
+                "1.3.0",
+                ["wasmos:sqlite/database@1"],
+            ))
+            .expect("register ok");
+        spec.context_mut().host_imports = HostImports::new()
+            .register("wasmos:sqlite/database@1", Arc::new(NoopHost));
+        let plan = spec.resolve().expect("resolve ok");
+        assert!(plan.bindings()[0]
+            .provider
+            .starts_with(providers::HOST_IMPORTS_PREFIX));
     }
 }

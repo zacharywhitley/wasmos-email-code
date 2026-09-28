@@ -54,6 +54,7 @@
 #![allow(unsafe_code)]
 
 pub mod authority;
+pub mod cancellation;
 pub mod capability;
 pub mod component;
 pub mod config;
@@ -69,6 +70,7 @@ pub mod resolution;
 pub mod resource;
 pub mod resource_hierarchy;
 pub mod runtime;
+pub mod service_descriptor;
 pub mod services;
 pub mod shared_memory;
 pub mod shared_memory_imports;
@@ -82,10 +84,17 @@ pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
 pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
+pub use cancellation::{
+    CancellationCause, CancellationError, CancellationTree, TaskEdge, TaskId,
+};
 pub use context::{ExecutionContext, InstanceGrant, ServiceGrant};
 pub use resolution::{ResolutionBinding, ResolutionPlan};
 pub use resource_hierarchy::{
     HierarchyEdge, HierarchyError, ResourceHierarchy, ResourceKey,
+};
+pub use service_descriptor::{
+    DescriptorRegistry, ExecutionCharacteristic, Portability,
+    RecursiveResolveError, RegistryError, ServiceDescriptor,
 };
 pub use spec::{ExecutionSpec, RuntimeExt};
 pub use core_imports::{
