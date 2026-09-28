@@ -1,5 +1,29 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
+**As of 2026-09-27** — the WasmOS Execution Model arc landed
+its full 7-slice roadmap on top of the previous arcs.
+
+7. **Execution-model arc COMPLETE** (7 slices, 2026-09-27):
+   Reframes `wasmos-runtime-api` from a Wasmtime abstraction
+   into a WasmOS execution model. Adds invariant I13
+   (a component's authority is derivable entirely from its
+   ExecutionSpec + transitive service delegation) alongside
+   ADR-0029's V1 invariants. See
+   `wasmos-execution-model.md` for the model and
+   `execution-model-migration.md` for the consumer-side
+   how-to. Landed commits:
+   - `90ee82d64` — design doc
+   - `21edf8269` — Slice 1a-d (ExecutionSpec + AuthorityGraph
+     + ServiceGrant + I13 checker)
+   - `aa02990ad` — Slice 2 (spec.resolve → ResolutionPlan)
+   - `9ea8dee00` — Slice 3 (ResourceHierarchy)
+   - `bd5efe46c` — Slices 4-5 (CancellationTree +
+     ServiceDescriptor + DescriptorRegistry)
+   - `6e351c1d9` — Slice 6 (InstanceCapabilities +
+     check_live_instance)
+   - Slice 7 = migration guide (this landing) + explicit
+     no-deprecation policy for `Runtime::instantiate`.
+
 **As of 2026-09-26 (evening)** — two arcs on top of the
 afternoon landing:
 
