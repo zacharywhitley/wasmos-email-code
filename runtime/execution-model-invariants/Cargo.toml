@@ -1,0 +1,18 @@
+[package]
+name        = "wasmos-execution-model-invariants"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "WasmOS Execution Model — mechanical test suite for invariant I13 (a component's authority is derivable entirely from its ExecutionSpec + transitive authority explicitly delegated by its bound services). Slice 1d of the 2026-09-27 execution-model arc; see docs/design/runtime-abstraction/wasmos-execution-model.md."
+license     = "MIT OR Apache-2.0"
+publish     = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../api" }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+tokio       = { workspace = true, features = ["macros", "rt"] }

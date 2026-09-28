@@ -53,6 +53,7 @@
 // `docs/design/runtime-abstraction/security-posture.md`.
 #![allow(unsafe_code)]
 
+pub mod authority;
 pub mod capability;
 pub mod component;
 pub mod config;
@@ -69,6 +70,7 @@ pub mod runtime;
 pub mod services;
 pub mod shared_memory;
 pub mod shared_memory_imports;
+pub mod spec;
 pub mod value;
 pub mod wasi;
 pub mod wit_enum;
@@ -77,7 +79,9 @@ pub mod wit_enum;
 pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
 pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeConfig};
-pub use context::ExecutionContext;
+pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
+pub use context::{ExecutionContext, InstanceGrant, ServiceGrant};
+pub use spec::{ExecutionSpec, RuntimeExt};
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
     TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet, TypedFunctionArgs,

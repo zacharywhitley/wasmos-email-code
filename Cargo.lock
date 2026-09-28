@@ -7365,6 +7365,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-execution-model-invariants"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-girder-continuity"
 version = "0.1.0"
 dependencies = [

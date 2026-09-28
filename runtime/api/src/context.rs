@@ -527,6 +527,70 @@ pub trait InstanceGrant {
     fn grant_on(self, ctx: &mut ExecutionContext) -> crate::RuntimeResult<()>;
 }
 
+/// Slice 1c (2026-09-27) of the execution-model arc
+/// (`docs/design/runtime-abstraction/wasmos-execution-model.md`).
+///
+/// A bound service that delegates sub-capabilities to satisfy
+/// the outer grant it was bound with. Sibling to
+/// [`InstanceGrant`], distinct because services need to record
+/// transitive delegations on the [`crate::AuthorityGraph`] —
+/// the plain [`InstanceGrant`] path doesn't.
+///
+/// Consumers reach `ServiceGrant` via
+/// [`crate::spec::ExecutionSpec::bind`]. A service typically
+/// implements both traits: `InstanceGrant` for the raw
+/// "install my imports" verb, `ServiceGrant` for the
+/// authority-graph-aware "bind me and record what I delegated".
+///
+/// # Example
+///
+/// ```ignore
+/// use std::borrow::Cow;
+/// use wasmos_runtime_api::{Delegator, ExecutionContext, RuntimeResult};
+/// use wasmos_runtime_api::context::ServiceGrant;
+///
+/// struct SqliteService {
+///     database: String,
+/// }
+///
+/// impl ServiceGrant for SqliteService {
+///     fn service_identity(&self) -> Cow<'static, str> {
+///         Cow::Owned(format!("wasmos:sqlite/database:{}", self.database))
+///     }
+///
+///     fn bind_on(
+///         self,
+///         ctx: &mut ExecutionContext,
+///         delegator: &mut Delegator<'_>,
+///     ) -> RuntimeResult<()> {
+///         // Record what this service needs internally.
+///         delegator.delegate(format!("storage:blob:{}", self.database));
+///         // Install imports on the context.
+///         // ctx.host_imports.register(...);
+///         Ok(())
+///     }
+/// }
+/// ```
+pub trait ServiceGrant {
+    /// Stable service identity — becomes the parent of every
+    /// delegated sub-capability this service records. Should
+    /// be the WIT-canonical service name (`wasmos:sqlite/...`)
+    /// or an equivalent stable string.
+    fn service_identity(&self) -> std::borrow::Cow<'static, str>;
+
+    /// Install the service on `ctx` + record every
+    /// sub-capability it delegated on `delegator`. The
+    /// delegator is scoped to this service's identity;
+    /// [`crate::Delegator::delegate`] takes just the
+    /// sub-capability identity — the parent is already
+    /// captured.
+    fn bind_on(
+        self,
+        ctx: &mut ExecutionContext,
+        delegator: &mut crate::authority::Delegator<'_>,
+    ) -> crate::RuntimeResult<()>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
