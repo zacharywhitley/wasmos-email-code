@@ -11,11 +11,19 @@ Format mirrors `docs/design/database-api/friction-ledger.md` and
 
 ## F1 — Pass-4 cross-consumer WASI resource-identity mismatch
 
-**Status:** OPEN 2026-09-29. Root-caused during the s3-wasm consolidation
-follow-on §2.6 scaffold work. Fix plan drafted at
-[wasmos-compose-f1-fix-plan.md](wasmos-compose-f1-fix-plan.md) — 6-slice
-arc, 4-6 working days; not yet started. A diagnostic caller can catch
-it via error-message inspection (see workaround below).
+**Status:** PARTIAL 2026-09-29. Infrastructure landed via
+[wasmos-compose-f1-fix-plan.md](wasmos-compose-f1-fix-plan.md) Slices
+2–5 (Slice 1 falsified; commits `88649c1e2..e1ebaac56`):
+cross-consumer detection, `AdapterInsertion.consumers` field wired
+through `emit_outer_import_wrapper_component`, bundled
+`cli-stdio-0-2-6` + `cli-terminal-0-2-6` adapter blobs, Path B
+version-independence verified. **F1 still fires on the s3-wasm live
+workload** — root cause upgraded to a compound problem: F1's
+compose-blocker pair is `wasi:cli/stdin@0.2.6 × wasi:io/streams`
+where the two consumers pull *different* wasi:io/streams versions
+(s3-wasm=0.2.6, aws-sigv4-wasm=0.2.8). That version-skew is now filed
+as F2 below; F1 cannot flip green without F2's resolution. A
+diagnostic caller can still catch F1 via error-message inspection.
 
 **Reproducer**
 

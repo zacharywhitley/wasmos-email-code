@@ -1,8 +1,10 @@
 # F1 fix plan — pass-4 cross-consumer WASI resource-identity mismatch
 
+**Status (2026-09-29): PARTIAL — infrastructure complete, F1 blocked on F2.** Slices 2–5 landed (`88649c1e2..e1ebaac56`); Slice 1 falsified with reason recorded; Slice 6 = this closing update. F1 remains OPEN in the ledger because live-workload compose still fails — real root cause escalated to **F2** (wit-bindgen-rt 0.44 inter-interface WASI version skew, filed in the ledger) which is outside this arc's scope. All F1 infrastructure verified working end-to-end: detection fires on real workload, adapter blobs get embedded, wrapper's resource-identity IDs shift measurably (`globally_unique_id: 2 → 6`) proving the wire-in path is doing what it claims. Path B synth verified version-independent for future workload arrivals at any WASI version.
+
 **Companion documents:**
-- [wasmos-compose-friction-ledger.md](wasmos-compose-friction-ledger.md) §F1 — the finding itself.
-- [s3-wasm-consolidation-followup.md](s3-wasm-consolidation-followup.md) §2.6 — where it surfaced.
+- [wasmos-compose-friction-ledger.md](wasmos-compose-friction-ledger.md) §F1 (partial fix) + §F2 (real blocker).
+- [s3-wasm-consolidation-followup.md](s3-wasm-consolidation-followup.md) §2.6 — where F1 surfaced.
 
 **Reproducer:**
 - Test: `crates/wasmos-compose/tests/s3_wasm_f1_repro.rs`, opt-in via `WASMOS_S3_WASM_F1=1`.
