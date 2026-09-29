@@ -12,9 +12,17 @@ package = "aws:sigv4"
 path = "wit"
 world = "sigv4"
 
+[package.metadata.component.target.dependencies]
+"wasi:io" = { path = "wit/deps/io" }
+"wasi:clocks" = { path = "wit/deps/clocks" }
+"wasi:cli" = { path = "wit/deps/cli" }
+"wasi:filesystem" = { path = "wit/deps/filesystem" }
+"wasi:sockets" = { path = "wit/deps/sockets" }
+"wasi:random" = { path = "wit/deps/random" }
+
 [dependencies]
-wit-bindgen = "0.36"
-wit-bindgen-rt = "0.36"
+wit-bindgen = "0.44"
+wit-bindgen-rt = "0.44"
 
 # Crypto for AWS Signature V4
 sha2 = { version = "0.10", default-features = false }
