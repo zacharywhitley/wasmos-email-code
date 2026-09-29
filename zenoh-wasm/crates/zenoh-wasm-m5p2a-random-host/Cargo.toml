@@ -40,8 +40,17 @@ path = "src/main.rs"
 # calling out because the bindgen-emitted world accessor methods
 # are `async fn` and need an `.await`.
 wasmos-runtime-api = { path = "../../../runtime/api" }
-wasmos-runtime-select = { path = "../../../runtime/selector" }
+wasmos-runtime-select = { path = "../../../runtime/selector", default-features = false }
 wasmos-runtime-bindgen-macro = { path = "../../../runtime/bindgen-macro" }
 
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[features]
+# Default = wasmtime-lts (the LTS wasmtime v48 adapter).
+default = ["wasmtime-lts"]
+wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Cross-adapter verification (second-adapter arc §25 Test E) —
+# rebuild the binary against wamr-cm. Requires the WAMR
+# toolchain env from `scripts/wamr-env.sh` sourced at build.
+wamr-cm = ["wasmos-runtime-select/wamr-cm"]

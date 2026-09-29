@@ -67,8 +67,18 @@ async fn main() -> Result<()> {
     // -----------------------------------------------------------------
     // 1. wasmos setup — runtime, component, execution context.
     // -----------------------------------------------------------------
+    // Second-adapter arc §25 friction: `SelectedRuntime::new`'s
+    // signature diverges between adapters (v48 takes `RuntimeConfig`,
+    // wamr-cm is nullary). Cfg-gate the construction to keep this
+    // binary buildable under `--features wamr-cm` while defaulting
+    // to `wasmtime-lts`.
+    #[cfg(feature = "wasmtime-lts")]
     let runtime =
         SelectedRuntime::new(RuntimeConfig::default()).context("SelectedRuntime::new")?;
+    #[cfg(feature = "wamr-cm")]
+    let runtime = SelectedRuntime::new();
+    #[cfg(feature = "wamr-cm")]
+    let _ = RuntimeConfig::default();
 
     let path = component_path()?;
     let component = runtime
