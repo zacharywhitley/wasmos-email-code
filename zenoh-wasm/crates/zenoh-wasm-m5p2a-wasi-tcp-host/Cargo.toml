@@ -4,26 +4,19 @@
 # Milestone 5 Phase 2a — round-trip host that drives the wasi-tcp link
 # component.
 #
-# Loads target/wasm32-wasip2/release/zenoh_wasm_link_wasi_tcp_component.wasm
-# and exercises the exported `zenoh:runtime@0.1.0/link` interface via the
-# `wasmtime::component::bindgen!` generated bindings. Spawns a small
-# in-process TCP echo server on an ephemeral loopback port and asks the
-# guest to `connect(...)` to it, then round-trips a byte payload and
-# verifies close semantics. On success it prints
-# "wasi-tcp link roundtrip OK" and exits 0.
-#
-# NOT a workspace member (empty `[workspace]` below): mirrors the Phase 1
-# host crate structure exactly. The outer workspace is portable-only
-# and shouldn't pull in wasmtime.
+# 2026-09-28 — migrated off wasmtime::component::bindgen! per
+# docs/design/runtime-abstraction/wasmos-bindgen-arc.md Slice 7.
+# Same pattern as sibling m5p1-host; also grants network access via
+# `WasiEnvironment::with_network()`.
 
 [workspace]
 
 [package]
 name = "zenoh-wasm-m5p2a-wasi-tcp-host"
 version = "0.0.0"
-description = "Milestone 5 Phase 2a — wasmtime host that round-trips the zenoh:runtime/link wasi-tcp component"
-edition = "2021"
-rust-version = "1.75.0"
+description = "Milestone 5 Phase 2a — wasmos host that round-trips the zenoh:runtime/link wasi-tcp component"
+edition = "2024"
+rust-version = "1.85"
 license = "EPL-2.0 OR Apache-2.0"
 authors = ["Zenoh-Wasm authors"]
 repository = "https://github.com/eclipse-zenoh/zenoh"
@@ -34,12 +27,9 @@ name = "zenoh-wasm-m5p2a-wasi-tcp-host"
 path = "src/main.rs"
 
 [dependencies]
-# The `component` and `runtime` features enable the component-model APIs
-# we use (`Component::from_file`, `Linker::new`, `bindgen!`). WASI 0.2
-# host bindings come via `wasmtime-wasi`. Same versions as the Phase 1
-# host crate.
-wasmtime = { version = "48", features = ["component-model", "runtime", "cranelift"] }
-wasmtime-wasi = "48"
-# wasmtime v47 uses its own `wasmtime::Error` (not anyhow's `Error`), and
-# re-exports `bail!` / `format_err!` / `Context`. That's why anyhow isn't
-# in this dep list — we compose errors through wasmtime's macros.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
+wasmos-runtime-bindgen-macro = { path = "../../../runtime/bindgen-macro" }
+
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
