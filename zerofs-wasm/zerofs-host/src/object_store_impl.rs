@@ -1,16 +1,13 @@
-//! The async `ObjectStoreHost` impl for `HostState<O>`, backed by the native
-//! `object_store` crate. Under wasmtime's `async_support`, the guest fiber
-//! suspends here while these futures await real (possibly network) I/O.
+//! Native async host impl of the guest's `zerofs:component/object-store`
+//! WIT import, backed by the `object_store` crate.
 //!
-//! Consolidated from three identical copies in the pre-refactor host binaries.
-//! The observer trait lets `bench` plug in per-call instrumentation without a
-//! duplicate impl -- for the default (`NoopObserver`), every `enter`/`leave`
-//! call inlines to nothing.
-//!
-//! Batch ops (`*-many`) fan out to `futures::future::join_all` and call
-//! `enter`/`leave` per sub-request, so a batch of N properly reports
-//! `max-in-flight = N` in `AtomicStatsObserver` instead of the serialized 1
-//! every single-op call is forced into by the single-fiber guest.
+//! Migrated 2026-09-28 from wasmtime's `#[async_trait]`-emitted `Host`
+//! trait on `HostState<O>` (`&mut self` receiver) to the wasmos-bindgen
+//! `Host` trait (`&self` + `HostCallContext` first arg). Per-call state
+//! (`store: Arc<dyn ObjectStore>`, `observer: Arc<O>`) lives in
+//! `ExecutionContext.consumer_state::<HostState<O>>()` and is snapshotted
+//! into Arc clones at entry so batch ops can `join_all` across await
+//! points without an outstanding borrow.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,12 +15,31 @@ use std::time::Instant;
 use futures::StreamExt;
 use object_store::path::Path as OsPath;
 use object_store::{CopyMode, CopyOptions, GetOptions, GetRange, ObjectStore, PutPayload};
+use wasmos_runtime_api::{HostCallContext, RuntimeError, RuntimeResult};
 
-use crate::bindings::zerofs::component::object_store::{
-    GetRangeReq, Host as ObjectStoreHost, ObjectMeta, PutMode, PutReq, PutResult, StoreError,
-};
+use crate::bindings::{GetRangeReq, ObjectMeta, PutMode, PutReq, PutResult, StoreError};
+use crate::bindings::zerofs::component::object_store::Host;
 use crate::state::HostState;
 use crate::stats::{ObjectStoreObserver, OpKind};
+
+/// Object-store provider bound to a specific observer type `O`.
+/// Registered via `object_store::add_to_host_imports(HostImports, Arc<Self>)`
+/// on the wasmos side.
+pub struct ObjectStoreProvider<O: ObjectStoreObserver> {
+    _marker: std::marker::PhantomData<fn() -> O>,
+}
+
+impl<O: ObjectStoreObserver> ObjectStoreProvider<O> {
+    pub fn new() -> Self {
+        Self { _marker: std::marker::PhantomData }
+    }
+}
+
+impl<O: ObjectStoreObserver> Default for ObjectStoreProvider<O> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Map an `object_store::Error` into the WIT `StoreError` variant the guest
 /// sees. Kinds without a direct WIT variant collapse into `Other(msg)`.
@@ -59,11 +75,19 @@ fn wit_put_mode_to_native(mode: PutMode) -> object_store::PutMode {
     }
 }
 
+fn snapshot<O: ObjectStoreObserver + 'static>(
+    ctx: &mut HostCallContext<'_>,
+) -> RuntimeResult<(Arc<dyn ObjectStore>, Arc<O>)> {
+    let st = ctx
+        .consumer_state::<HostState<O>>()
+        .ok_or_else(|| RuntimeError::msg("object-store: consumer_state missing HostState<O>"))?;
+    Ok((st.store.clone(), st.observer.clone()))
+}
+
 // ---- Per-op helpers, observer-instrumented ---------------------------------
 //
 // Each helper owns its inputs so it can be spawned into `join_all` for the
-// batch endpoints. Both the single-op WIT methods and the `*-many` methods
-// delegate here, keeping observer bookkeeping in one place.
+// batch endpoints.
 
 async fn do_get<O: ObjectStoreObserver>(
     store: Arc<dyn ObjectStore>,
@@ -99,10 +123,7 @@ async fn do_get_range<O: ObjectStoreObserver>(
         ..Default::default()
     };
     let res = async {
-        let r = store
-            .get_opts(&OsPath::from(path), opts)
-            .await
-            .map_err(oe)?;
+        let r = store.get_opts(&OsPath::from(path), opts).await.map_err(oe)?;
         Ok(r.bytes().await.map_err(oe)?.to_vec())
     }
     .await;
@@ -118,15 +139,9 @@ async fn do_head<O: ObjectStoreObserver>(
 ) -> Result<ObjectMeta, StoreError> {
     obs.enter(OpKind::Head);
     let t = Instant::now();
-    let opts = GetOptions {
-        head: true,
-        ..Default::default()
-    };
+    let opts = GetOptions { head: true, ..Default::default() };
     let res = async {
-        let r = store
-            .get_opts(&OsPath::from(path), opts)
-            .await
-            .map_err(oe)?;
+        let r = store.get_opts(&OsPath::from(path), opts).await.map_err(oe)?;
         Ok(to_meta(r.meta))
     }
     .await;
@@ -172,8 +187,6 @@ async fn do_delete<O: ObjectStoreObserver>(
     obs.enter(OpKind::Delete);
     let t = Instant::now();
     let p = OsPath::from(path);
-    // `delete` (single) is a non-dyn-safe extension method; use the
-    // object-safe `delete_stream` with one path and drain it.
     let res = async {
         let mut s = store.delete_stream(futures::stream::once(async move { Ok(p) }).boxed());
         match s.next().await {
@@ -186,46 +199,65 @@ async fn do_delete<O: ObjectStoreObserver>(
     res
 }
 
-// ---- ObjectStoreHost impl --------------------------------------------------
-
-impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
-    async fn get(&mut self, path: String) -> Result<Vec<u8>, StoreError> {
-        do_get(self.store.clone(), self.observer.clone(), path).await
+#[wasmos_runtime_api::async_trait]
+impl<O: ObjectStoreObserver + 'static> Host for ObjectStoreProvider<O> {
+    async fn get(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<Vec<u8>, StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        Ok(do_get(store, obs, path).await)
     }
 
     async fn get_range(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         path: String,
         offset: u64,
         length: u64,
-    ) -> Result<Vec<u8>, StoreError> {
-        do_get_range(self.store.clone(), self.observer.clone(), path, offset, length).await
+    ) -> RuntimeResult<Result<Vec<u8>, StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        Ok(do_get_range(store, obs, path, offset, length).await)
     }
 
-    async fn head(&mut self, path: String) -> Result<ObjectMeta, StoreError> {
-        do_head(self.store.clone(), self.observer.clone(), path).await
+    async fn head(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<ObjectMeta, StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        Ok(do_head(store, obs, path).await)
     }
 
     async fn put(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         path: String,
         data: Vec<u8>,
         mode: PutMode,
-    ) -> Result<PutResult, StoreError> {
-        do_put(self.store.clone(), self.observer.clone(), path, data, mode).await
+    ) -> RuntimeResult<Result<PutResult, StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        Ok(do_put(store, obs, path, data, mode).await)
     }
 
-    async fn delete(&mut self, path: String) -> Result<(), StoreError> {
-        do_delete(self.store.clone(), self.observer.clone(), path).await
+    async fn delete(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        Ok(do_delete(store, obs, path).await)
     }
 
     async fn list_objects(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         prefix: Option<String>,
-    ) -> Result<Vec<ObjectMeta>, StoreError> {
-        self.observer.enter(OpKind::List);
+    ) -> RuntimeResult<Result<Vec<ObjectMeta>, StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.enter(OpKind::List);
         let t = Instant::now();
-        let store = self.store.clone();
         let prefix = prefix.map(OsPath::from);
         let res = async {
             let mut stream = store.list(prefix.as_ref());
@@ -236,15 +268,19 @@ impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
             Ok(out)
         }
         .await;
-        self.observer
-            .leave(OpKind::List, t.elapsed().as_nanos() as u64, 0, 0);
-        res
+        obs.leave(OpKind::List, t.elapsed().as_nanos() as u64, 0, 0);
+        Ok(res)
     }
 
-    async fn copy(&mut self, source: String, dest: String) -> Result<(), StoreError> {
-        self.observer.enter(OpKind::Copy);
+    async fn copy(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        source: String,
+        dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.enter(OpKind::Copy);
         let t = Instant::now();
-        let store = self.store.clone();
         let res = store
             .copy_opts(
                 &OsPath::from(source),
@@ -253,15 +289,19 @@ impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
             )
             .await
             .map_err(oe);
-        self.observer
-            .leave(OpKind::Copy, t.elapsed().as_nanos() as u64, 0, 0);
-        res
+        obs.leave(OpKind::Copy, t.elapsed().as_nanos() as u64, 0, 0);
+        Ok(res)
     }
 
-    async fn copy_if_not_exists(&mut self, source: String, dest: String) -> Result<(), StoreError> {
-        self.observer.enter(OpKind::Copy);
+    async fn copy_if_not_exists(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        source: String,
+        dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.enter(OpKind::Copy);
         let t = Instant::now();
-        let store = self.store.clone();
         let opts = CopyOptions {
             mode: CopyMode::Create,
             ..Default::default()
@@ -270,87 +310,82 @@ impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
             .copy_opts(&OsPath::from(source), &OsPath::from(dest), opts)
             .await
             .map_err(oe);
-        self.observer
-            .leave(OpKind::Copy, t.elapsed().as_nanos() as u64, 0, 0);
-        res
+        obs.leave(OpKind::Copy, t.elapsed().as_nanos() as u64, 0, 0);
+        Ok(res)
     }
 
-    // ---- Batch endpoints --------------------------------------------------
-    //
-    // Each fan out to `join_all` so the underlying `object_store` futures run
-    // concurrently on the host runtime. From the guest's perspective the whole
-    // batch is one WIT call (one fiber suspension); from the host's, the
-    // observer sees N `enter/leave` pairs and reports honest max-in-flight.
-
     async fn get_many(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         paths: Vec<String>,
-    ) -> Vec<Result<Vec<u8>, StoreError>> {
-        self.observer.batch_call(OpKind::Get, paths.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    ) -> RuntimeResult<Vec<Result<Vec<u8>, StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::Get, paths.len());
         let futs = paths
             .into_iter()
             .map(|p| do_get(store.clone(), obs.clone(), p));
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 
     async fn get_range_many(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         reqs: Vec<GetRangeReq>,
-    ) -> Vec<Result<Vec<u8>, StoreError>> {
-        self.observer.batch_call(OpKind::GetRange, reqs.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    ) -> RuntimeResult<Vec<Result<Vec<u8>, StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::GetRange, reqs.len());
         let futs = reqs.into_iter().map(|r| {
             do_get_range(store.clone(), obs.clone(), r.path, r.offset, r.length)
         });
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 
     async fn head_many(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         paths: Vec<String>,
-    ) -> Vec<Result<ObjectMeta, StoreError>> {
-        self.observer.batch_call(OpKind::Head, paths.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    ) -> RuntimeResult<Vec<Result<ObjectMeta, StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::Head, paths.len());
         let futs = paths
             .into_iter()
             .map(|p| do_head(store.clone(), obs.clone(), p));
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 
     async fn put_many(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         reqs: Vec<PutReq>,
-    ) -> Vec<Result<PutResult, StoreError>> {
-        self.observer.batch_call(OpKind::Put, reqs.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    ) -> RuntimeResult<Vec<Result<PutResult, StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::Put, reqs.len());
         let futs = reqs
             .into_iter()
             .map(|r| do_put(store.clone(), obs.clone(), r.path, r.data, r.mode));
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 
-    async fn delete_many(&mut self, paths: Vec<String>) -> Vec<Result<(), StoreError>> {
-        self.observer.batch_call(OpKind::Delete, paths.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    async fn delete_many(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<(), StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::Delete, paths.len());
         let futs = paths
             .into_iter()
             .map(|p| do_delete(store.clone(), obs.clone(), p));
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 
     async fn list_many(
-        &mut self,
+        &self,
+        ctx: &mut HostCallContext<'_>,
         prefixes: Vec<Option<String>>,
-    ) -> Vec<Result<Vec<ObjectMeta>, StoreError>> {
-        self.observer.batch_call(OpKind::List, prefixes.len());
-        let store = self.store.clone();
-        let obs = self.observer.clone();
+    ) -> RuntimeResult<Vec<Result<Vec<ObjectMeta>, StoreError>>> {
+        let (store, obs) = snapshot::<O>(ctx)?;
+        obs.batch_call(OpKind::List, prefixes.len());
         let futs = prefixes.into_iter().map(|p| {
             let store = store.clone();
             let obs = obs.clone();
@@ -371,6 +406,6 @@ impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
                 res
             }
         });
-        futures::future::join_all(futs).await
+        Ok(futures::future::join_all(futs).await)
     }
 }

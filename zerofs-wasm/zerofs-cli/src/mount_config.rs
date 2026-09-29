@@ -79,32 +79,14 @@ pub fn pick<'a>(
         })
 }
 
-/// True when any registered mount uses `s3ro` -- signals the caller to build
-/// the linker via `zerofs_host::build_linker_with_ro_preopens` (which swaps
-/// in the native read-only wasi:filesystem shim for those mounts) instead of
-/// `zerofs_host::build_linker` (wasmtime-wasi's full stack).
-pub fn has_ro_backend(mounts: &[MountedBackend]) -> bool {
-    mounts
-        .iter()
-        .any(|m| m.spec.kind == zerofs_host::PreopenKind::S3Ro)
-}
-
-/// Push every `Backend::ReadOnlyObjectStore` mount into `state.ro_fs` so
-/// `build_linker_with_ro_preopens`'s preopens handler can enumerate them.
-/// Zerofs mounts are a no-op here (their preopen surface is served by the
-/// guest export, not this registry).
-pub fn register_all<O: zerofs_host::ObjectStoreObserver>(
-    mounts: &[MountedBackend],
-    state: &mut zerofs_host::HostState<O>,
-) -> Result<()> {
-    // The current `Backend::register` signature takes both a WasiCtxBuilder
-    // and the ro_fs registry, but only the RO variant touches the registry
-    // and neither variant touches the builder we pass here. We use a scratch
-    // builder that gets dropped -- WasiCtx is already inside `state.wasi`.
-    let mut scratch = wasmtime_wasi::WasiCtxBuilder::new();
+/// Register each mount's backend at its `mount_path`. On the wasmos
+/// migration this is a no-op for `zerofs` mounts (the guest's own
+/// `wasi:filesystem/preopens` export serves them) and returns an error
+/// for `s3ro` mounts (the wasi:filesystem provider host is a follow-on).
+pub fn register_all(mounts: &[MountedBackend]) -> Result<()> {
     for m in mounts {
         m.backend
-            .register(&mut scratch, &mut state.ro_fs, &m.spec.mount)
+            .register(&m.spec.mount)
             .with_context(|| {
                 format!("registering {} preopen at {:?}", m.spec.kind.as_str(), m.spec.mount)
             })?;
@@ -140,9 +122,8 @@ mod tests {
 
     #[test]
     fn resolve_two_backends_yields_two_mounts() {
-        // Integration-style: register two backends at distinct mount paths and
-        // assert both come back materialized. This is the multi-preopen shape
-        // the CLI exposes end-to-end.
+        // Integration-style: register two backends at distinct mount paths
+        // and assert both come back materialized.
         let raw = vec![
             "zerofs:/mnt/z:memory:///".to_string(),
             "s3ro:/mnt/ro:memory:///".to_string(),
@@ -153,9 +134,8 @@ mod tests {
         assert_eq!(mounts[0].spec.kind.as_str(), "zerofs");
         assert_eq!(mounts[1].spec.mount, "/mnt/ro");
         assert_eq!(mounts[1].spec.kind.as_str(), "s3ro");
-        // Both must expose a usable ObjectStore handle for the caller to
-        // wire into HostState. The s3ro wrapper's Display marker is the
-        // evidence we didn't unwrap it back to the raw InMemory.
+        // The s3ro wrapper is still built at resolve() time; registration
+        // is what fails post-wasmos-migration.
         let ro_store = mounts[1].backend.object_store();
         let disp = format!("{ro_store}");
         assert!(

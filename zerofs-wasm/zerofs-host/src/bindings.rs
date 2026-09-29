@@ -1,32 +1,25 @@
 //! The single `bindgen!` invocation for the zerofs-component world.
 //!
-//! Previously duplicated verbatim across `host/src/{main,bench,stdfs_runner}.rs`.
-//! Because the `with:` map ties the shared io/streams + wall-clock types to
-//! wasmtime-wasi's own, downstream consumers of this crate all see the SAME
-//! resource identities as wasmtime-wasi itself -- a prerequisite for e.g. the
-//! v86 host also sharing streams with wasi:http.
+//! Migrated 2026-09-28 from `wasmtime::component::bindgen!` to
+//! `wasmos_runtime_bindgen_macro::bindgen!` per the wasmos-bindgen arc
+//! (Slice 7). The emitted code goes through `Instance::call_export`
+//! with Value marshalling — no direct wasmtime types cross the API
+//! boundary.
 //!
-//! `path` is `../guest/wit` relative to this crate's `CARGO_MANIFEST_DIR`
-//! (`zerofs-host/`), which resolves to `/…/zerofs-wasm/guest/wit`.
+//! Previously the wasmtime version used a `with:` clause to identity-
+//! bridge the guest's exported wasi:io/streams etc with wasmtime-wasi's
+//! own bindings and to remap compression-provider resource types to
+//! consumer state. Neither is needed here:
+//!
+//! - The adapter (wasmtime-v48 under `wasmos-runtime-select`) auto-
+//!   wires the WASI 0.2 host set when `ExecutionContext.wasi.is_some()`,
+//!   so the guest's WASI imports resolve without an explicit
+//!   type-identity bridge.
+//! - Resource types are opaque `Resource<T>` handles under wasmos
+//!   (Slice 4); the compression/AEAD hosts look up their per-handle
+//!   state from `ExecutionContext.consumer_state` on each call.
 
-wasmtime::component::bindgen!({
+wasmos_runtime_bindgen_macro::bindgen!({
     path: "../guest/wit",
     world: "zerofs-component",
-    imports: { default: async },
-    exports: { default: async },
-    require_store_data_send: true,
-    with: {
-        "wasi:io/error": wasmtime_wasi::p2::bindings::io::error,
-        "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
-        "wasi:io/streams": wasmtime_wasi::p2::bindings::io::streams,
-        "wasi:clocks/wall-clock": wasmtime_wasi::p2::bindings::clocks::wall_clock,
-        // Compression-provider resource types are backed by native host
-        // state pushed into the ResourceTable. `with` uses the dot syntax
-        // (interface.resource), matching how `wasi:filesystem/types.descriptor`
-        // is remapped in v86-fs-host.
-        "tegmentum:compression-algorithm/compression-provider.compressor":
-            crate::compression_host::HostCompressorState,
-        "tegmentum:compression-algorithm/compression-provider.decompressor":
-            crate::compression_host::HostDecompressorState,
-    },
 });

@@ -769,34 +769,39 @@ impl<'a> Bindgen<'a> {
             .get(self.world)
             .ok_or_else(|| anyhow!("world id not present in resolve"))?;
 
-        // Group imported interfaces by (namespace, package) so
-        // multiple interfaces from the same package share a
-        // single `pub mod ns { pub mod pkg { ... } }` wrapper.
-        // Rust rejects duplicate top-level `pub mod` blocks
-        // with the same name; the group emission is the fix.
+        // Slice 3e/3f (2026-09-28) — two-level grouping by
+        // (namespace → { package → [interfaces] }) so multiple
+        // packages under the same namespace share ONE
+        // `pub mod ns { ... }` wrapper. Emitting `pub mod ns`
+        // twice (once per package) would be a Rust E0428
+        // duplicate-item error.
         use std::collections::BTreeMap;
-        let mut by_pkg: BTreeMap<(String, String), Vec<wit_parser::InterfaceId>> =
+        let mut by_ns: BTreeMap<String, BTreeMap<String, Vec<wit_parser::InterfaceId>>> =
             BTreeMap::new();
         for item in world.imports.values() {
             if let wit_parser::WorldItem::Interface { id, .. } = item {
                 let iface = &self.resolve.interfaces[*id];
                 let (ns, pkg, _) = self.package_for(iface.package)?;
-                by_pkg
-                    .entry((ns.to_string(), pkg.to_string()))
+                by_ns
+                    .entry(ns.to_string())
+                    .or_default()
+                    .entry(pkg.to_string())
                     .or_default()
                     .push(*id);
             }
         }
 
-        for ((ns, pkg), ids) in by_pkg {
+        for (ns, pkgs) in by_ns {
             let mod_ns = rust_ident(&ns);
-            let mod_pkg = rust_ident(&pkg);
             writeln!(out, "pub mod {mod_ns} {{").unwrap();
-            writeln!(out, "    pub mod {mod_pkg} {{").unwrap();
-            for id in ids {
-                self.emit_import_interface_body(id, out)?;
+            for (pkg, ids) in pkgs {
+                let mod_pkg = rust_ident(&pkg);
+                writeln!(out, "    pub mod {mod_pkg} {{").unwrap();
+                for id in ids {
+                    self.emit_import_interface_body(id, out)?;
+                }
+                writeln!(out, "    }}").unwrap();
             }
-            writeln!(out, "    }}").unwrap();
             writeln!(out, "}}").unwrap();
         }
 

@@ -31,8 +31,6 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use object_store::path::Path as OsPath;
 use object_store::ObjectStore;
-use wasmtime_wasi::WasiCtxBuilder;
-
 use super::read_only::WriteTrappingObjectStore;
 
 /// A named filesystem backend registerable as a wasi preopen.
@@ -105,12 +103,7 @@ impl Backend {
     ///   [`crate::engine::build_linker_with_ro_preopens`], that mount
     ///   becomes a wasi preopen served by the native RO shim
     ///   ([`crate::backends::wasi_fs_ro`]).
-    pub fn register(
-        &self,
-        _builder: &mut WasiCtxBuilder,
-        ro_registry: &mut super::wasi_fs_ro::RoFsRegistry,
-        mount_path: &str,
-    ) -> Result<()> {
+    pub fn register(&self, mount_path: &str) -> Result<()> {
         if mount_path.is_empty() {
             return Err(anyhow!("mount_path must be non-empty"));
         }
@@ -122,16 +115,17 @@ impl Backend {
                 // HostState; the preopen surface is served by the guest.
                 Ok(())
             }
-            Backend::ReadOnlyObjectStore {
-                object_store,
-                prefix,
-            } => {
-                ro_registry.register(super::wasi_fs_ro::RoMount {
-                    mount_path: mount_path.to_string(),
-                    store: object_store.clone(),
-                    prefix: prefix.clone(),
-                });
-                Ok(())
+            Backend::ReadOnlyObjectStore { .. } => {
+                // Pre-migration the RO variant pushed into a `RoFsRegistry`
+                // that a wasmtime-based `build_linker_with_ro_preopens`
+                // consumed. That path is currently unsupported on wasmos
+                // — surface an error until Slice 3f-style WASI-provider
+                // hosting lands. Zerofs preopens continue to work.
+                Err(anyhow!(
+                    "s3ro preopen materialization not yet supported on wasmos; \
+                     the RO wasi:filesystem host-provider path is a follow-on \
+                     arc (see docs/design/runtime-abstraction/wasmos-bindgen-arc.md)"
+                ))
             }
         }
     }
@@ -337,35 +331,25 @@ mod tests {
     // ---- Backend::register ------------------------------------------------
 
     #[test]
-    fn register_zerofs_is_noop_on_builder_and_registry() {
+    fn register_zerofs_is_noop() {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::zerofs(inner);
-        let mut b = WasiCtxBuilder::new();
-        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
-        backend.register(&mut b, &mut ro, "/").expect("zerofs register");
-        assert!(ro.is_empty(), "zerofs must not push to the RO registry");
+        backend.register("/").expect("zerofs register");
     }
 
     #[test]
-    fn register_readonly_pushes_ro_mount() {
+    fn register_readonly_returns_unsupported_on_wasmos() {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::read_only_object_store(inner, None);
-        let mut b = WasiCtxBuilder::new();
-        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
-        backend
-            .register(&mut b, &mut ro, "/mnt/ro")
-            .expect("readonly register");
-        assert_eq!(ro.mounts.len(), 1);
-        assert_eq!(ro.mounts[0].mount_path, "/mnt/ro");
+        let e = backend.register("/mnt/ro").unwrap_err();
+        assert!(format!("{e}").contains("s3ro preopen materialization not yet supported"));
     }
 
     #[test]
     fn register_rejects_empty_mount_path() {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::zerofs(inner);
-        let mut b = WasiCtxBuilder::new();
-        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
-        let e = backend.register(&mut b, &mut ro, "").unwrap_err();
+        let e = backend.register("").unwrap_err();
         assert!(format!("{e}").contains("non-empty"));
     }
 }

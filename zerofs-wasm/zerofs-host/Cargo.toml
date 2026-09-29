@@ -5,13 +5,22 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Shared native-host library for driving the ZeroFS wasip2 component under
-# wasmtime. Bundles:
-#   * ONE `bindgen!` invocation for the zerofs-component world
-#   * HostState + WasiView boilerplate
-#   * The async ObjectStoreHost impl backed by the native `object_store` crate
-#   * An `ObjectStoreConfig` env-driven backend factory (in-memory or S3)
-#   * Wasmtime `Engine` / `Linker` builders wired for async_support
+# Shared native-host library for driving the ZeroFS wasip2 component. As of
+# 2026-09-28 this crate targets wasmos-runtime-api (via the wasmos-runtime-
+# select facade) rather than raw wasmtime types. See
+# docs/design/runtime-abstraction/wasmos-bindgen-arc.md Slice 7.
+#
+# Bundles:
+#   * One wasmos_runtime_bindgen_macro::bindgen! invocation for the
+#     zerofs-component world
+#   * A consumer-state builder (`StateBuilder`) holding the object-store
+#     backend + stats observer, threaded through the wasmos
+#     `ExecutionContext.consumer_state` slot
+#   * `Host` trait impls for object-store / aead-algorithm / compression-
+#     algorithm — registered on `HostImports` via each interface's
+#     `add_to_host_imports`
+#   * `ObjectStoreConfig` env-driven backend factory (in-memory or S3)
+#   * `build_runtime` / `build_host_imports` helpers wired for async
 #   * `native-zerofs` feature: a sync `ZfsHandle` (worker thread + tokio rt)
 #     that hosts NATIVE ZeroFS for consumers like v86-fs-host that expose a
 #     custom wasi:filesystem over it.
@@ -25,46 +34,33 @@ s3 = ["object_store/aws"]
 native-zerofs = ["dep:zerofs", "dep:slatedb"]
 
 [dependencies]
-# 2026-09-28 wasmos-consolidation pilot: bumped from `=47.0.2` to match
-# wasmos-runtime-select's LTS pin (48.0.x). This aligns the wasmtime
-# version across the wasmos ecosystem — no more parallel-major
-# resolves when zerofs-wasm is built alongside wasmos-runtime-* crates.
-# Full wasmos-runtime-select migration is deferred (`bindgen!` typed
-# component bindings would need a wasmos-runtime-api equivalent that
-# doesn't exist yet — filed as a follow-on arc).
-wasmtime = "48.0.1"
-wasmtime-wasi = "48.0.1"
-# The `add_to_linker_async` fn for the wasi:io subset -- needed by
-# `build_linker_with_ro_preopens` which composes wasi:filesystem out of our
-# custom shim + wasmtime-wasi's everything-else. wasmtime-wasi's own
-# `add_to_linker_async` bundles filesystem, so we build the linker piecewise.
-wasmtime-wasi-io = "48.0.1"
+# wasmos runtime abstraction. `select` picks the adapter at build time
+# (default: wasmtime-lts = v48). The generated bindings go through
+# `Instance::call_export` — no direct wasmtime types on the public API.
+wasmos-runtime-api = { path = "../../runtime/api" }
+wasmos-runtime-select = { path = "../../runtime/selector" }
+wasmos-runtime-bindgen-macro = { path = "../../runtime/bindgen-macro" }
+
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 object_store = { version = "0.14" }
 futures = "0.3"
-# Needed for `#[async_trait] impl ObjectStore` on our `WriteTrappingObjectStore`
-# wrapper -- object_store's `ObjectStore` trait itself uses `#[async_trait]`,
-# so downstream impls must too.
+# object_store's ObjectStore trait uses #[async_trait]; downstream impls
+# (WriteTrappingObjectStore) must too.
 async-trait = "0.1"
 # For `--preopen <kind>:<mount>:<uri>` uri parsing before handing to
 # `object_store::parse_url`.
 url = "2"
 # Native impl of the WIT `tegmentum:aead-algorithm/cipher-provider` import
-# the guest now uses. Same crate + algorithm ZeroFS uses natively, so
-# on-disk format is byte-identical whether the AEAD hop is served by this
+# the guest declares (Track 3A). Same crate + algorithm ZeroFS uses natively,
+# so on-disk format is byte-identical whether the AEAD hop is served by this
 # host or by a wac-composed `xchacha20poly1305-wasm` plug.
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 # Native impl of the WIT `tegmentum:compression-algorithm/compression-provider`
-# import. Matches the historical wasm-guest on-disk format (lz4_flex with a
-# size prefix) so an already-populated store keeps roundtripping.
+# import (Track 2). Matches the historical wasm-guest on-disk format (lz4_flex
+# with a size prefix) so an already-populated store keeps roundtripping.
 lz4_flex = "0.11"
 # Native ZeroFS + slatedb (feature-gated). Version/rev matches v86-fs-host's
-# native mount path exactly so trait objects unify. Workspace `[patch]` at the
-# root redirects the git slatedb dep to the local wasm-patched fork.
-#
-# Relative path assumes side-by-side ~/git/zerofs-wasm and ~/git/ZeroFS
-# checkouts (same assumption the top-level Cargo.toml `[patch]` makes).
-# Post-consolidation (2026-09-28): +1 `../` for the wasmos-nested location.
+# native mount path exactly so trait objects unify.
 zerofs = { path = "../../../ZeroFS/zerofs", optional = true }
 slatedb = { git = "https://github.com/Barre/slatedb.git", rev = "9fd0ffa6fa9ce8f359dd55f57a15010efa717b3c", default-features = false, features = ["foyer"], optional = true }

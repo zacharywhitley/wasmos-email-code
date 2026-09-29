@@ -1,54 +1,76 @@
-//! `HostState<O>` -- the store data type wasmtime holds -- plus a builder that
-//! owns the divergences between the current three binaries (only `stdfs_runner`
-//! inherits stdin/env and sets argv).
-//!
-//! `O: ObjectStoreObserver` defaults to `NoopObserver` so most call sites need
-//! no explicit type parameter; `bench` chooses `AtomicStatsObserver`.
+//! `HostState<O>` — the consumer-state type wasmos threads through
+//! `ExecutionContext.consumer_state` (Any-typed slot). Previously (pre-
+//! 2026-09-28 wasmos-bindgen migration) this held wasmtime's `WasiCtx` +
+//! `ResourceTable`; now WASI lives on `ExecutionContext.wasi` and
+//! per-handle resource state lives in the `resource_state` HashMap.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use object_store::ObjectStore;
-use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::stats::{NoopObserver, ObjectStoreObserver};
 
-/// Store data held per wasmtime `Store` instance.
+/// Compression / AEAD host resource per-handle state. Under wasmtime
+/// bindgen this lived in `wasmtime::component::ResourceTable`; under
+/// wasmos the consumer state owns it explicitly, indexed by
+/// `Resource<T>.handle()`.
+pub struct CompressorHandleState {
+    #[allow(dead_code)] // reserved for level-aware backends
+    pub level: u8,
+}
+pub struct DecompressorHandleState;
+
+/// Consumer state held per wasmos `Instance`, retrieved from
+/// `HostCallContext::consumer_state_mut::<HostState<O>>()` inside each
+/// host-import trait method body.
+///
+/// `O: ObjectStoreObserver` defaults to `NoopObserver` so most call
+/// sites need no explicit type parameter; `bench` chooses
+/// `AtomicStatsObserver`.
 pub struct HostState<O: ObjectStoreObserver = NoopObserver> {
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
     pub store: Arc<dyn ObjectStore>,
     pub observer: Arc<O>,
-    /// Read-only s3ro preopen mounts. Empty when no `--preopen s3ro:...`
-    /// is registered; each entry becomes one wasi preopened directory when
-    /// the linker is built via
-    /// [`crate::engine::build_linker_with_ro_preopens`]. See
-    /// [`crate::backends::wasi_fs_ro`].
-    pub ro_fs: crate::backends::wasi_fs_ro::RoFsRegistry,
+    /// WASI environment description carried alongside the consumer state
+    /// so builders can hand it off to `ExecutionContext.with_wasi` when
+    /// the caller sets up the instance. The wasmos adapter owns the
+    /// actual WASI runtime; consumers describe intent here.
+    pub wasi_intent: WasiIntent,
+    /// Compression provider handle table. Indexed by
+    /// `Resource<Compressor>.handle()` — a plain u32.
+    pub compressors: HashMap<u32, CompressorHandleState>,
+    pub decompressors: HashMap<u32, DecompressorHandleState>,
+    /// Monotonic handle allocator for the compression + AEAD hosts.
+    /// Wasmos's adapter mints resource handles for guest-facing types
+    /// automatically; host-owned resource state indexed by that handle
+    /// still needs a stable id, which we mint here.
+    next_handle: Arc<AtomicU32>,
 }
 
-impl<O: ObjectStoreObserver> WasiView for HostState<O> {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
+/// Consumer-side description of the WASI environment the guest should
+/// run against. Consumed by `StateBuilder::build_execution_context`.
+#[derive(Debug, Clone, Default)]
+pub struct WasiIntent {
+    pub inherit_stdout: bool,
+    pub inherit_stderr: bool,
+    pub inherit_stdin: bool,
+    pub inherit_env: bool,
+    pub argv: Vec<String>,
+}
+
+impl<O: ObjectStoreObserver> HostState<O> {
+    /// Allocate a fresh handle id for the compression / AEAD host tables.
+    pub fn alloc_handle(&self) -> u32 {
+        self.next_handle.fetch_add(1, Ordering::Relaxed)
     }
 }
 
-impl<O: ObjectStoreObserver> wasmtime_wasi_io::IoView for HostState<O> {
-    fn table(&mut self) -> &mut ResourceTable {
-        &mut self.table
-    }
-}
-
-/// Fluent builder for `HostState`. Defaults to inherit-stdout+stderr (matches
-/// `host` and `bench`); `stdfs_runner` uses `.inherit_stdin(true).inherit_env(true).args(...)`.
+/// Fluent builder for `HostState`. Defaults to inherit-stdout+stderr
+/// (matches the pre-migration `host` and `bench` binaries);
+/// `stdfs_runner` uses `.inherit_stdin(true).inherit_env(true).args(...)`.
 pub struct StateBuilder {
-    inherit_stdout: bool,
-    inherit_stderr: bool,
-    inherit_stdin: bool,
-    inherit_env: bool,
-    argv: Vec<String>,
+    intent: WasiIntent,
 }
 
 impl Default for StateBuilder {
@@ -60,26 +82,28 @@ impl Default for StateBuilder {
 impl StateBuilder {
     pub fn new() -> Self {
         Self {
-            inherit_stdout: true,
-            inherit_stderr: true,
-            inherit_stdin: false,
-            inherit_env: false,
-            argv: Vec::new(),
+            intent: WasiIntent {
+                inherit_stdout: true,
+                inherit_stderr: true,
+                inherit_stdin: false,
+                inherit_env: false,
+                argv: Vec::new(),
+            },
         }
     }
 
     pub fn inherit_stdin(mut self, on: bool) -> Self {
-        self.inherit_stdin = on;
+        self.intent.inherit_stdin = on;
         self
     }
 
     pub fn inherit_env(mut self, on: bool) -> Self {
-        self.inherit_env = on;
+        self.intent.inherit_env = on;
         self
     }
 
     pub fn args(mut self, argv: &[&str]) -> Self {
-        self.argv = argv.iter().map(|s| (*s).to_string()).collect();
+        self.intent.argv = argv.iter().map(|s| (*s).to_string()).collect();
         self
     }
 
@@ -94,29 +118,34 @@ impl StateBuilder {
         store: Arc<dyn ObjectStore>,
         observer: Arc<O>,
     ) -> HostState<O> {
-        let mut b = WasiCtxBuilder::new();
-        if self.inherit_stdout {
-            b.inherit_stdout();
-        }
-        if self.inherit_stderr {
-            b.inherit_stderr();
-        }
-        if self.inherit_stdin {
-            b.inherit_stdin();
-        }
-        if self.inherit_env {
-            b.inherit_env();
-        }
-        if !self.argv.is_empty() {
-            let argv_refs: Vec<&str> = self.argv.iter().map(|s| s.as_str()).collect();
-            b.args(&argv_refs);
-        }
         HostState {
-            wasi: b.build(),
-            table: ResourceTable::new(),
             store,
             observer,
-            ro_fs: crate::backends::wasi_fs_ro::RoFsRegistry::new(),
+            wasi_intent: self.intent,
+            compressors: HashMap::new(),
+            decompressors: HashMap::new(),
+            next_handle: Arc::new(AtomicU32::new(1)),
         }
     }
+}
+
+/// Translate a `WasiIntent` into a wasmos `WasiEnvironment`.
+pub fn wasi_environment_from_intent(intent: &WasiIntent) -> wasmos_runtime_api::WasiEnvironment {
+    let mut env = wasmos_runtime_api::WasiEnvironment::sandboxed();
+    if intent.inherit_stdout {
+        env = env.inherit_stdout();
+    }
+    if intent.inherit_stderr {
+        env = env.inherit_stderr();
+    }
+    if intent.inherit_stdin {
+        env = env.inherit_stdin();
+    }
+    if intent.inherit_env {
+        env = env.inherit_env();
+    }
+    for arg in &intent.argv {
+        env = env.with_arg(arg);
+    }
+    env
 }

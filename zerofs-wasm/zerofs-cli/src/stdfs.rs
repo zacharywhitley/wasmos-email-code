@@ -1,18 +1,19 @@
-//! `zerofs stdfs` -- run a `wasi:cli/run` component composed onto ZeroFS.
+//! `zerofs stdfs` — run a `wasi:cli/run` component composed onto ZeroFS.
 //! Optionally verify persistence by loading a plain guest against the same
 //! object store and reading back a known file.
+//!
+//! Migrated 2026-09-28 from `wasmtime_wasi::p2::bindings::Command` to
+//! `wasmos_runtime_api::Instance::call_wasi_command` — the wasmos-runtime-
+//! api's equivalent wasi:cli/run driver.
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
-use wasmtime::component::Component;
-use wasmtime::Store;
-use wasmtime_wasi::p2::bindings::Command;
-
+use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime};
 use zerofs_host::{
-    build_engine, build_linker, build_linker_with_ro_preopens, HostState, StateBuilder,
-    ZerofsComponent,
+    build_host_imports, build_runtime, wasi_environment_from_intent, HostState, NoopObserver,
+    StateBuilder, ZerofsComponent,
 };
 
 use crate::mount_config::{self, MountedBackend};
@@ -21,65 +22,59 @@ use crate::mount_config::{self, MountedBackend};
 pub struct Args {
     /// Path to the composed command component (std::fs consumer + ZeroFS).
     composed_wasm: String,
-    /// Optional plain `guest.wasm` -- when set, mount it against the same
+    /// Optional plain `guest.wasm` — when set, mount it against the same
     /// object store after the composed run and verify `/data/hello.txt`.
     #[arg(long)]
     verify_with: Option<String>,
 }
 
-fn new_state(
-    store: Arc<dyn object_store::ObjectStore>,
-    mounts: &[MountedBackend],
-) -> Result<HostState> {
-    let mut state = StateBuilder::new()
+fn new_state(store: Arc<dyn object_store::ObjectStore>) -> HostState<NoopObserver> {
+    StateBuilder::new()
         .inherit_stdin(true)
         .inherit_env(true)
         .args(&["stdfs-consumer"])
-        .build(store);
-    // Populate the RO preopens registry so the custom
-    // wasi:filesystem/preopens handler enumerates the s3ro mounts.
-    mount_config::register_all(mounts, &mut state)?;
-    Ok(state)
+        .build(store)
 }
 
-pub async fn run(
-    args: Args,
-    mounts: &[MountedBackend],
-    preopen_name: Option<&str>,
-) -> Result<()> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &args.composed_wasm)
-        .map_err(anyhow::Error::from)
+pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&str>) -> Result<()> {
+    let runtime = build_runtime()?;
+    let component = runtime
+        .compile_component(
+            ComponentSource::Path {
+                path: args.composed_wasm.clone().into(),
+                name: Some("stdfs-composed".to_string()),
+            },
+            Default::default(),
+        )
+        .await
         .with_context(|| format!("loading composed component from {}", args.composed_wasm))?;
 
-    let use_ro = mount_config::has_ro_backend(mounts);
-    let linker = if use_ro {
-        build_linker_with_ro_preopens(&engine)?
-    } else {
-        build_linker(&engine)?
-    };
+    mount_config::register_all(mounts)?;
 
     let picked = mount_config::pick(mounts, preopen_name)?;
-    let backend = picked.store_label.clone();
+    let backend_label = picked.store_label.clone();
     let store = picked.backend.object_store();
     println!(
-        "[stdfs] driving mount[{}] backend: {backend}",
+        "[stdfs] driving mount[{}] backend: {backend_label}",
         picked.spec.mount
     );
 
     // 1) Run the composed std::fs command component through wasi:cli/run.
-    let mut store_cell = Store::new(&engine, new_state(store.clone(), mounts)?);
-    let command = Command::instantiate_async(&mut store_cell, &component, &linker)
+    let state = new_state(store.clone());
+    let wasi = wasi_environment_from_intent(&state.wasi_intent);
+    let ctx = ExecutionContext::new()
+        .with_wasi(wasi)
+        .with_host_imports(build_host_imports::<NoopObserver>())
+        .with_consumer_state(state);
+    let mut instance = runtime
+        .instantiate(&component, ctx)
         .await
-        .map_err(anyhow::Error::from)
         .context("instantiating composed command component")?;
-    let run_result = command
-        .wasi_cli_run()
-        .call_run(&mut store_cell)
+    match instance
+        .call_wasi_command()
         .await
-        .map_err(anyhow::Error::from)
-        .context("calling wasi:cli/run")?;
-    match run_result {
+        .context("calling wasi:cli/run")?
+    {
         Ok(()) => println!("[stdfs] guest wasi:cli/run returned Ok"),
         Err(()) => anyhow::bail!("guest wasi:cli/run returned Err"),
     }
@@ -93,24 +88,37 @@ pub async fn run(
         );
         return Ok(());
     };
-    let guest = Component::from_file(&engine, &guest_path)
-        .map_err(anyhow::Error::from)
+    let guest_component = runtime
+        .compile_component(
+            ComponentSource::Path {
+                path: guest_path.clone().into(),
+                name: Some("zerofs-plain-guest".to_string()),
+            },
+            Default::default(),
+        )
+        .await
         .with_context(|| format!("loading plain guest from {guest_path}"))?;
-    let mut verify_store = Store::new(&engine, new_state(store, mounts)?);
-    let zerofs = ZerofsComponent::instantiate_async(&mut verify_store, &guest, &linker)
+    let verify_state = new_state(store);
+    let verify_wasi = wasi_environment_from_intent(&verify_state.wasi_intent);
+    let verify_ctx = ExecutionContext::new()
+        .with_wasi(verify_wasi)
+        .with_host_imports(build_host_imports::<NoopObserver>())
+        .with_consumer_state(verify_state);
+    let mut verify_instance = runtime
+        .instantiate(&guest_component, verify_ctx)
         .await
-        .map_err(anyhow::Error::from)
         .context("instantiating plain ZeroFS for verification")?;
+    let mut zerofs = ZerofsComponent::new(&mut verify_instance);
     zerofs
-        .call_mount(&mut verify_store)
+        .call_mount()
         .await
-        .map_err(anyhow::Error::from)?
+        .context("verify mount call")?
         .map_err(anyhow::Error::msg)
         .context("verify mount")?;
     let bytes = zerofs
-        .call_read_file(&mut verify_store, "/data/hello.txt")
+        .call_read_file("/data/hello.txt".to_string())
         .await
-        .map_err(anyhow::Error::from)?
+        .context("verify read-file call")?
         .map_err(anyhow::Error::msg)
         .context("verify read-file /data/hello.txt")?;
     let text = String::from_utf8_lossy(&bytes);

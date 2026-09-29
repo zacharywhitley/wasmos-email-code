@@ -9,6 +9,9 @@ publish = false
 # `bench`, `stdfs` (and, when the `native-zerofs` feature is enabled, `v86`)
 # replace the pre-refactor `host`, `bench`, `stdfs_runner`, and `v86-fs-host`
 # binaries. All shared wiring lives in the `zerofs-host` library.
+#
+# Migrated 2026-09-28 to wasmos-runtime-api per the wasmos-bindgen arc
+# (Slice 7). Public surface consumed from zerofs-host is now wasmos-typed.
 
 [[bin]]
 name = "zerofs"
@@ -16,10 +19,8 @@ path = "src/main.rs"
 
 [dependencies]
 zerofs-host = { path = "../zerofs-host" }
-# 2026-09-28 wasmos-consolidation pilot: aligned with wasmos-runtime-select's
-# LTS pin. See zerofs-host/Cargo.toml for the full note.
-wasmtime = "48.0.1"
-wasmtime-wasi = "48.0.1"
+wasmos-runtime-api = { path = "../../runtime/api" }
+wasmos-runtime-select = { path = "../../runtime/selector" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
