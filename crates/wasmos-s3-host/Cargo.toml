@@ -1,0 +1,32 @@
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# wasmos-s3-host — native binary that drives s3-wasm composed with
+# aws-sigv4-wasm through wasmos-runtime-api, per the s3-wasm
+# consolidation follow-on §2.6.
+#
+# Scaffold-only: proves the composition + instantiation path works.
+# Real end-to-end operation (MinIO fixture, actual put/get/delete)
+# is deferred until a consumer needs it — the plan's §2.6 marks
+# that as workload-triggered.
+#
+[package]
+name = "wasmos-s3-host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "wasmos-s3-host"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }
+wasmos-runtime-select = { workspace = true }
+wasmos-runtime-bindgen-macro = { path = "../../runtime/bindgen-macro" }
+wasmos-compose = { path = "../wasmos-compose" }
+
+anyhow = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
