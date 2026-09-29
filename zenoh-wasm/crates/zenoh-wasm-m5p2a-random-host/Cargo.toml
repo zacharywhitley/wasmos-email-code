@@ -5,21 +5,24 @@
 #
 # Loads target/wasm32-wasip1/release/zenoh_runtime_random_component.wasm
 # and exercises the exported `zenoh:runtime@0.1.0/random` interface via
-# `wasmtime::component::bindgen!` generated bindings. On success it prints
-# "random roundtrip OK" and exits 0.
+# wasmos-native bindings (`wasmos_runtime_bindgen_macro::bindgen!`).
 #
-# NOT a workspace member (empty `[workspace]` below): the outer workspace
-# is portable-only and shouldn't pull in wasmtime. Same isolation pattern
-# as `crates/zenoh-wasm-m5p1-host/Cargo.toml`.
+# 2026-09-28 — migrated off wasmtime::component::bindgen! per
+# docs/design/runtime-abstraction/wasmos-bindgen-arc.md Slice 7. Now
+# programs against wasmos-runtime-api; the wasmtime adapter comes in
+# transparently via wasmos-runtime-select's `SelectedSyncRuntime`.
+#
+# NOT a workspace member (empty `[workspace]` below): the outer
+# zenoh-wasm workspace is portable-only.
 
 [workspace]
 
 [package]
 name = "zenoh-wasm-m5p2a-random-host"
 version = "0.0.0"
-description = "Milestone 5 Phase 2a — wasmtime host that round-trips the zenoh:runtime/random component"
-edition = "2021"
-rust-version = "1.75.0"
+description = "Milestone 5 Phase 2a — wasmos host that round-trips the zenoh:runtime/random component"
+edition = "2024"
+rust-version = "1.85"
 license = "EPL-2.0 OR Apache-2.0"
 authors = ["Zenoh-Wasm authors"]
 repository = "https://github.com/eclipse-zenoh/zenoh"
@@ -30,10 +33,15 @@ name = "zenoh-wasm-m5p2a-random-host"
 path = "src/main.rs"
 
 [dependencies]
-# The `component-model` and `runtime` features enable the component-model
-# APIs we use (`Component::from_file`, `Linker::new`, `bindgen!`). The
-# random component imports `wasi:random/random` plus a handful of
-# incidental `wasi:cli`/`wasi:io`/`wasi:filesystem` interfaces pulled in
-# by Rust `std` — all of those come from `wasmtime-wasi`'s host set.
-wasmtime = { version = "48", features = ["component-model", "runtime", "cranelift"] }
-wasmtime-wasi = "48"
+# wasmos runtime abstraction. `select` picks the adapter at build
+# time (default wasmtime-lts = v48). The wasmos Runtime API is
+# async, so main() runs under a tokio runtime. That's a shape
+# change from the pre-migration wasmtime-sync setup — worth
+# calling out because the bindgen-emitted world accessor methods
+# are `async fn` and need an `.await`.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
+wasmos-runtime-bindgen-macro = { path = "../../../runtime/bindgen-macro" }
+
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

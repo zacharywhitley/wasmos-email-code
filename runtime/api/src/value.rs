@@ -400,3 +400,39 @@ impl<T> ::core::convert::TryFrom<Value> for crate::Resource<T> {
         }
     }
 }
+
+// ---- Vec<u8> <-> list<u8> canonicalisation (2026-09-28) ----
+//
+// Bindgen arc Slice 7 pilot — WIT `list<u8>` lowers to
+// `Vec<u8>` in Rust. The adapter canonicalises to
+// [`Value::Bytes`] on the wire; some tests still emit
+// `Value::List(Vec<Value::U8>)`. Accept both on lift.
+// On lower we produce `Value::Bytes` so the adapter's
+// zero-copy path stays hot.
+
+impl ::core::convert::From<::std::vec::Vec<u8>> for Value {
+    fn from(v: ::std::vec::Vec<u8>) -> Self {
+        Value::Bytes(::bytes::Bytes::from(v))
+    }
+}
+
+impl ::core::convert::TryFrom<Value> for ::std::vec::Vec<u8> {
+    type Error = crate::RuntimeError;
+    fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+        match v {
+            Value::Bytes(b) => Ok(b.to_vec()),
+            Value::List(items) => items
+                .into_iter()
+                .map(|elem| match elem {
+                    Value::U8(x) => Ok(x),
+                    other => Err(crate::RuntimeError::msg(format!(
+                        "expected Value::U8 element in list<u8>, got {other:?}"
+                    ))),
+                })
+                .collect(),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected Value::Bytes or Value::List for Vec<u8>, got {other:?}"
+            ))),
+        }
+    }
+}
