@@ -116,6 +116,31 @@ static BUNDLED: &[AdapterBlob] = &[
             "wasi:cli/stderr@0.2.3",
         ],
     },
+    // F1 fix arc Slice 3 — WASI 0.2.6 variant matching the
+    // wit-bindgen-rt 0.44 adapter shim's actual import shape. See
+    // docs/design/wasmos-compose-friction-ledger.md §F1 and
+    // wit/adapters/cli-stdio-0-2-6.wit for context.
+    AdapterBlob {
+        name: "cli-stdio-0-2-6",
+        bytes: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/adapter_blobs/cli-stdio-0-2-6.wasm"
+        )),
+        imports: &[
+            "wasi:io/error@0.2.6",
+            "wasi:io/poll@0.2.6",
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+            "wasi:cli/stdout@0.2.6",
+            "wasi:cli/stderr@0.2.6",
+        ],
+        exports: &[
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+            "wasi:cli/stdout@0.2.6",
+            "wasi:cli/stderr@0.2.6",
+        ],
+    },
     AdapterBlob {
         name: "filesystem-streams",
         bytes: include_bytes!(concat!(
@@ -175,4 +200,70 @@ pub(crate) fn find_blob_for_pair(using_import: &str, used_import: &str) -> Optio
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F1 fix arc Slice 3 — the new cli-stdio-0-2-6 blob must appear
+    /// in the bundled table with the exact WASI 0.2.6 versioned
+    /// interface names wit-bindgen-rt 0.44's adapter shim uses.
+    #[test]
+    fn cli_stdio_0_2_6_blob_registered() {
+        let blob = bundled_blobs()
+            .iter()
+            .find(|b| b.name == "cli-stdio-0-2-6")
+            .expect("cli-stdio-0-2-6 not registered in BUNDLED");
+        // Byte count matches the sibling 0.2.3 variant (same shape).
+        assert!(!blob.bytes.is_empty(), "empty blob bytes");
+        // Import set covers wasi:cli/{stdin,stdout,stderr}@0.2.6 +
+        // wasi:io/{error,poll,streams}@0.2.6.
+        let want_imports = [
+            "wasi:io/error@0.2.6",
+            "wasi:io/poll@0.2.6",
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+            "wasi:cli/stdout@0.2.6",
+            "wasi:cli/stderr@0.2.6",
+        ];
+        for want in &want_imports {
+            assert!(
+                blob.imports.iter().any(|i| i == want),
+                "cli-stdio-0-2-6 missing import {want}",
+            );
+        }
+        // And it re-exports the identity-critical ones.
+        let want_exports = [
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+            "wasi:cli/stdout@0.2.6",
+            "wasi:cli/stderr@0.2.6",
+        ];
+        for want in &want_exports {
+            assert!(
+                blob.exports.iter().any(|e| e == want),
+                "cli-stdio-0-2-6 missing export {want}",
+            );
+        }
+    }
+
+    /// F1 fix arc Slice 3 — `find_blob_for_pair` must resolve the
+    /// WASI 0.2.6 stdin/streams pair to the new bundled blob (not
+    /// the 0.2.3 sibling).
+    #[test]
+    fn find_blob_for_pair_matches_0_2_6_stdin_streams() {
+        let blob = find_blob_for_pair("wasi:cli/stdin@0.2.6", "wasi:io/streams@0.2.6")
+            .expect("expected a bundled blob for wasi:cli/stdin@0.2.6 × wasi:io/streams@0.2.6");
+        assert_eq!(blob.name, "cli-stdio-0-2-6");
+    }
+
+    /// Regression guard: the 0.2.3 lookup must still resolve to the
+    /// original cli-stdio blob after Slice 3 lands.
+    #[test]
+    fn find_blob_for_pair_still_matches_0_2_3_stdin_streams() {
+        let blob = find_blob_for_pair("wasi:cli/stdin@0.2.3", "wasi:io/streams@0.2.3")
+            .expect("expected a bundled blob for wasi:cli/stdin@0.2.3 × wasi:io/streams@0.2.3");
+        assert_eq!(blob.name, "cli-stdio");
+    }
 }

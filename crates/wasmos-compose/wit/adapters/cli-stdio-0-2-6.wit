@@ -1,0 +1,29 @@
+// F1 fix arc Slice 3 — cli-stdio adapter for WASI 0.2.6 (the version
+// wit-bindgen-rt 0.44's adapter shim actually pulls in, per
+// docs/design/wasmos-compose-friction-ledger.md §F1 and
+// docs/design/wasmos-compose-f1-fix-plan.md).
+//
+// Same shape as cli-stdio.wit (WASI 0.2.3) — imports both the CLI
+// stdio interfaces and wasi:io/streams at 0.2.6, then re-exports them
+// so that a composed component's `wasi:cli/{stdin,stdout,stderr}
+// @0.2.6.{input,output}-stream` refs materialize as `alias outer 1 …`
+// entries against the shared streams import.
+//
+// The two bundled variants (0.2.3 and 0.2.6) coexist. `find_blob_for_pair`
+// in adapter_blobs.rs matches on the exact versioned interface names, so a
+// consumer at 0.2.3 gets served by cli-stdio, one at 0.2.6 gets this blob.
+package adapter:cli-stdio-0-2-6@0.1.0;
+
+world adapter {
+  import wasi:io/error@0.2.6;
+  import wasi:io/poll@0.2.6;
+  import wasi:io/streams@0.2.6;
+  import wasi:cli/stdin@0.2.6;
+  import wasi:cli/stdout@0.2.6;
+  import wasi:cli/stderr@0.2.6;
+
+  export wasi:io/streams@0.2.6;
+  export wasi:cli/stdin@0.2.6;
+  export wasi:cli/stdout@0.2.6;
+  export wasi:cli/stderr@0.2.6;
+}
