@@ -64,6 +64,42 @@ enum ResourceMethodKind {
     Constructor,
 }
 
+/// Slice 3d (2026-09-28) — computed shape metadata for a single
+/// function on the imports side. See
+/// [`Bindgen::resolve_import_func_shape`].
+struct ImportFuncShape<'f> {
+    /// Rust ident for the trait method (freestanding: bare name;
+    /// resource: `<resource>_<method>`, or `<resource>_new` for a
+    /// constructor).
+    rust_method_name: String,
+    /// Wire-level method name — the string the dispatcher's
+    /// `match method` arm compares against. Freestanding: bare;
+    /// resource: `[method]<res>.<method>` / `[static]…` /
+    /// `[constructor]<res>`.
+    wire_name: String,
+    /// Pascal-cased resource name (Some for method / static /
+    /// constructor; None for freestanding). Used for the
+    /// `Resource<T>` first-arg on methods.
+    resource_pascal: Option<String>,
+    /// True for `[method]` — signals the dispatcher to prepend a
+    /// `handle: Resource<T>` decoded from the first Value.
+    is_method: bool,
+    /// True for `[constructor]` — signals the trait return type +
+    /// dispatcher return-encoding.
+    is_constructor: bool,
+    /// Whether the function returns a value (constructor always
+    /// does; freestanding / method / static defer to `func.result`).
+    has_return: bool,
+    /// Rust-side parameter declarations (`name: Type`), with the
+    /// `handle` arg already prepended for methods and the
+    /// wit-parser synthesized `self` filtered out.
+    sig_params: Vec<String>,
+    /// Effective wit-parser params list — the filter applied above
+    /// to skip synthesized `self`. Same list used to decode args
+    /// in the dispatcher.
+    params_to_emit: Vec<&'f wit_parser::Param>,
+}
+
 /// Entry point: given a resolved WIT world, emit Rust type
 /// definitions + Value roundtrip impls.
 ///
@@ -745,6 +781,109 @@ impl<'a> Bindgen<'a> {
         Ok(())
     }
 
+    /// Slice 3d (2026-09-28) — per-function shape metadata used by
+    /// the imports-side trait + dispatcher.
+    ///
+    /// Freestanding + resource Method/Static/Constructor share ~90%
+    /// of the trait / dispatcher emission logic, but differ in name
+    /// mangling, wire-key spelling, self-handle handling, and
+    /// constructor's return type. Computing everything up front
+    /// keeps both loops small and consistent.
+    fn resolve_import_func_shape<'f>(
+        &self,
+        func: &'f wit_parser::Function,
+    ) -> Result<ImportFuncShape<'f>> {
+        use wit_parser::FunctionKind;
+        let (rust_method_name, wire_name, resource_pascal, is_method, is_constructor);
+        let mut params_to_emit: Vec<&'f wit_parser::Param> = Vec::new();
+        let mut sig_params: Vec<String> = Vec::new();
+
+        match func.kind {
+            FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => {
+                rust_method_name = rust_ident(&func.name);
+                wire_name = func.name.clone();
+                resource_pascal = None;
+                is_method = false;
+                is_constructor = false;
+                params_to_emit = func.params.iter().collect();
+                for p in &params_to_emit {
+                    let pname = rust_ident(&p.name);
+                    let pty = self.emit_type_ref(&p.ty)?;
+                    sig_params.push(format!("{pname}: {pty}"));
+                }
+            }
+            FunctionKind::Method(rid)
+            | FunctionKind::AsyncMethod(rid)
+            | FunctionKind::Static(rid)
+            | FunctionKind::AsyncStatic(rid)
+            | FunctionKind::Constructor(rid) => {
+                let rdef = &self.resolve.types[rid];
+                let rname = rdef
+                    .name
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("resource has no name"))?;
+                let rpascal = rust_type_name(rname);
+                let rsnake = rust_ident(rname);
+                is_constructor = matches!(func.kind, FunctionKind::Constructor(_));
+                is_method = matches!(
+                    func.kind,
+                    FunctionKind::Method(_) | FunctionKind::AsyncMethod(_)
+                );
+                // Strip WIT-canonical prefix off func.name to get
+                // the bare method name.
+                let local = if is_constructor {
+                    "new"
+                } else {
+                    let stripped = if is_method {
+                        func.name.strip_prefix("[method]")
+                    } else {
+                        func.name.strip_prefix("[static]")
+                    };
+                    stripped
+                        .and_then(|s| s.strip_prefix(rname))
+                        .and_then(|s| s.strip_prefix('.'))
+                        .unwrap_or(&func.name)
+                };
+                rust_method_name = format!("{rsnake}_{}", rust_ident(local));
+                wire_name = if is_constructor {
+                    format!("[constructor]{rname}")
+                } else {
+                    func.name.clone()
+                };
+                resource_pascal = Some(rpascal.clone());
+                if is_method {
+                    // Explicit `handle: Resource<T>` first arg;
+                    // skip the wit-parser synthesized `self`.
+                    sig_params.push(format!(
+                        "handle: ::wasmos_runtime_api::Resource<{rpascal}>"
+                    ));
+                    params_to_emit = func
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "self")
+                        .collect();
+                } else {
+                    params_to_emit = func.params.iter().collect();
+                }
+                for p in &params_to_emit {
+                    let pname = rust_ident(&p.name);
+                    let pty = self.emit_type_ref(&p.ty)?;
+                    sig_params.push(format!("{pname}: {pty}"));
+                }
+            }
+        }
+        Ok(ImportFuncShape {
+            rust_method_name,
+            wire_name,
+            resource_pascal,
+            is_method,
+            is_constructor,
+            has_return: func.result.is_some() || matches!(func.kind, wit_parser::FunctionKind::Constructor(_)),
+            sig_params,
+            params_to_emit,
+        })
+    }
+
     fn emit_import_interface_body(
         &self,
         id: wit_parser::InterfaceId,
@@ -788,6 +927,16 @@ impl<'a> Bindgen<'a> {
         .unwrap();
         writeln!(out).unwrap();
 
+        // Precompute per-function shape metadata — Slice 3d
+        // (2026-09-28) — routes freestanding vs. resource
+        // Method/Static/Constructor uniformly through the trait +
+        // dispatcher loops below.
+        let shapes: Vec<ImportFuncShape<'_>> = iface
+            .functions
+            .iter()
+            .map(|(_, f)| self.resolve_import_func_shape(f))
+            .collect::<Result<_>>()?;
+
         // Trait.
         writeln!(out, "            #[::async_trait::async_trait]").unwrap();
         writeln!(
@@ -795,38 +944,35 @@ impl<'a> Bindgen<'a> {
             "            pub trait Host: ::core::marker::Send + ::core::marker::Sync + 'static {{"
         )
         .unwrap();
-        for (_, func) in &iface.functions {
-            let m_name = rust_ident(&func.name);
-            let params: Vec<String> = func
-                .params
-                .iter()
-                .map(|p| -> Result<String> {
-                    let pname = rust_ident(&p.name);
-                    let pty = self.emit_type_ref(&p.ty)?;
-                    Ok(format!("{pname}: {pty}"))
-                })
-                .collect::<Result<_>>()?;
-            let ret = match &func.result {
-                Some(ty) => self.emit_type_ref(ty)?,
-                None => "()".to_string(),
-            };
+        for (shape, (_, func)) in shapes.iter().zip(iface.functions.iter()) {
             writeln!(out, "                /// WIT `{}`", func.name).unwrap();
             // Slice 5 (2026-09-28) — HostCallContext is the
             // first arg of every host method so consumers can
-            // read deadline / cancelled / task_id. Matches
-            // wasmtime bindgen's `StoreContextMut` first-arg
-            // pattern.
-            let sig_params = if params.is_empty() {
+            // read deadline / cancelled / task_id.
+            let sig_params = if shape.sig_params.is_empty() {
                 "&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>".to_string()
             } else {
                 format!(
                     "&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, {}",
-                    params.join(", ")
+                    shape.sig_params.join(", ")
                 )
+            };
+            let ret = if shape.is_constructor {
+                shape
+                    .resource_pascal
+                    .as_deref()
+                    .map(|p| format!("::wasmos_runtime_api::Resource<{p}>"))
+                    .unwrap_or_else(|| "()".to_string())
+            } else {
+                match &func.result {
+                    Some(ty) => self.emit_type_ref(ty)?,
+                    None => "()".to_string(),
+                }
             };
             writeln!(
                 out,
-                "                async fn {m_name}({sig_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}>;"
+                "                async fn {m_name}({sig_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}>;",
+                m_name = shape.rust_method_name
             )
             .unwrap();
         }
@@ -876,21 +1022,27 @@ impl<'a> Bindgen<'a> {
         )
         .unwrap();
         writeln!(out, "                    match method {{").unwrap();
-        for (_, func) in &iface.functions {
-            let m_name = rust_ident(&func.name);
-            writeln!(out, "                        \"{}\" => {{", func.name).unwrap();
+        for shape in &shapes {
+            // Wire-arg count = handle (if method) + explicit
+            // rust-visible params. Freestanding + static +
+            // constructor: just params_to_emit.
+            let wire_arg_count =
+                shape.params_to_emit.len() + if shape.is_method { 1 } else { 0 };
             writeln!(
                 out,
-                "                            if args.len() != {} {{",
-                func.params.len()
+                "                        \"{}\" => {{",
+                shape.wire_name
             )
             .unwrap();
             writeln!(
                 out,
-                "                                return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{}.{}: expected {} args, got {{}}\", args.len())));",
-                canonical,
-                func.name,
-                func.params.len()
+                "                            if args.len() != {wire_arg_count} {{"
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "                                return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"{canonical}.{}: expected {wire_arg_count} args, got {{}}\", args.len())));",
+                shape.wire_name
             )
             .unwrap();
             writeln!(out, "                            }}").unwrap();
@@ -899,8 +1051,17 @@ impl<'a> Bindgen<'a> {
                 "                            let mut args_iter = args.into_iter();"
             )
             .unwrap();
-            let mut arg_names = Vec::new();
-            for p in &func.params {
+            let mut arg_names: Vec<String> = Vec::new();
+            if shape.is_method {
+                let rpascal = shape.resource_pascal.as_deref().unwrap_or("_");
+                writeln!(
+                    out,
+                    "                            let handle = <::wasmos_runtime_api::Resource<{rpascal}>>::try_from(args_iter.next().unwrap())?;"
+                )
+                .unwrap();
+                arg_names.push("handle".to_string());
+            }
+            for p in &shape.params_to_emit {
                 let pname = rust_ident(&p.name);
                 let pty = self.emit_type_ref(&p.ty)?;
                 writeln!(
@@ -918,22 +1079,19 @@ impl<'a> Bindgen<'a> {
             };
             writeln!(
                 out,
-                "                            let ret = self.impl_.{m_name}({call_args}).await?;"
+                "                            let ret = self.impl_.{m_name}({call_args}).await?;",
+                m_name = shape.rust_method_name
             )
             .unwrap();
-            match &func.result {
-                Some(_) => {
-                    writeln!(
-                        out,
-                        "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
-                    )
-                    .unwrap();
-                }
-                None => {
-                    writeln!(out, "                            let _ = ret;").unwrap();
-                    writeln!(out, "                            Ok(::std::vec::Vec::new())")
-                        .unwrap();
-                }
+            if shape.has_return {
+                writeln!(
+                    out,
+                    "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
+                )
+                .unwrap();
+            } else {
+                writeln!(out, "                            let _ = ret;").unwrap();
+                writeln!(out, "                            Ok(::std::vec::Vec::new())").unwrap();
             }
             writeln!(out, "                        }},").unwrap();
         }
@@ -1985,6 +2143,80 @@ mod tests {
             !out.contains("[method]link.[method]link"),
             "Slice 3c: doc comment double-prefixed the method name:\n{out}"
         );
+    }
+
+    // ---- Slice 3d: imports-side resource-method dispatch ----
+
+    #[test]
+    fn emit_import_resource_method_trait_and_dispatcher() {
+        // Regression against the session-component m5p4 case:
+        // WIT imports an interface whose resource has methods.
+        // The trait must have `async fn <res>_<method>(_ctx, handle,
+        // ...)` — NOT `async fn [method]<res>.<method>(...)` (which
+        // is invalid Rust) — and the dispatcher must decode
+        // Resource<T> from the first Value and dispatch on the
+        // WIT-canonical `[method]<res>.<method>` wire name.
+        let src = r#"
+            package demo:imp-res@0.1.0;
+            interface transport {
+                resource conn {
+                    write: func(bytes: list<u8>) -> u32;
+                    peer-addr: func() -> string;
+                    constructor(dst: string);
+                    open: static func(dst: string) -> conn;
+                }
+            }
+            world w {
+                import transport;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+
+        // Trait method spellings — no `[method]conn.` in identifiers.
+        assert!(
+            out.contains("async fn conn_write(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, handle: ::wasmos_runtime_api::Resource<Conn>, bytes: ::std::vec::Vec<u8>) -> ::wasmos_runtime_api::RuntimeResult<u32>"),
+            "Slice 3d: trait method conn_write missing:\n{out}"
+        );
+        assert!(
+            out.contains("async fn conn_peer_addr(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, handle: ::wasmos_runtime_api::Resource<Conn>) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
+            "Slice 3d: trait method conn_peer_addr missing:\n{out}"
+        );
+        assert!(
+            out.contains("async fn conn_new(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, dst: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<Conn>>"),
+            "Slice 3d: trait method conn_new missing:\n{out}"
+        );
+        assert!(
+            out.contains("async fn conn_open(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, dst: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<Conn>>"),
+            "Slice 3d: trait method conn_open missing:\n{out}"
+        );
+
+        // Wire names in dispatcher match arms.
+        assert!(
+            out.contains(r#""[method]conn.write" =>"#),
+            "Slice 3d: dispatcher arm for [method]conn.write missing"
+        );
+        assert!(
+            out.contains(r#""[method]conn.peer-addr" =>"#),
+            "Slice 3d: dispatcher arm for [method]conn.peer-addr missing"
+        );
+        assert!(
+            out.contains(r#""[constructor]conn" =>"#),
+            "Slice 3d: dispatcher arm for [constructor]conn missing"
+        );
+        assert!(
+            out.contains(r#""[static]conn.open" =>"#),
+            "Slice 3d: dispatcher arm for [static]conn.open missing"
+        );
+
+        // Dispatcher decodes the resource handle from the first arg.
+        assert!(
+            out.contains("let handle = <::wasmos_runtime_api::Resource<Conn>>::try_from"),
+            "Slice 3d: dispatcher handle decode missing"
+        );
+
+        // Emitted code parses as valid Rust.
+        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3d output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3c regression: self-referencing type alias skip ----
