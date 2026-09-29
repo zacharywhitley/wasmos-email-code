@@ -51,7 +51,34 @@ use crate::adapter_blobs::{bundled_blobs, find_blob_for_pair, AdapterBlob};
 use crate::adapter_synth_runtime::synthesize_adapter_blob_for_pair;
 use crate::error::{Error, ErrorCode};
 use crate::plan::{ComponentId, PlanV1};
-use wit_parser::{TypeOwner, WorldItem};
+use wit_parser::{Resolve, Type, TypeDefKind, TypeId, TypeOwner, WorldItem};
+
+/// Follow a `TypeDefKind::Type(Type::Id(_))` alias chain to the root
+/// type and return the interface that owns THAT root. WIT's `use`
+/// statement compiles into a type alias inside the using interface,
+/// with `owner = using_iface`; unwrapping the alias gives the real
+/// foreign-owner interface. Used by cross-consumer detection since
+/// the F1 shape reaches the used-from interface through this chain.
+///
+/// Returns `None` if the chain terminates in a non-alias with no
+/// interface owner (world-scoped, or root None).
+fn effective_owner(resolve: &Resolve, type_id: TypeId) -> Option<wit_parser::InterfaceId> {
+    let mut current = type_id;
+    // Bounded loop — types can't self-refer in valid WIT, but hard
+    // stop after a generous depth just in case.
+    for _ in 0..64 {
+        let ty = &resolve.types[current];
+        if let TypeDefKind::Type(Type::Id(next)) = ty.kind {
+            current = next;
+            continue;
+        }
+        return match ty.owner {
+            TypeOwner::Interface(id) => Some(id),
+            _ => None,
+        };
+    }
+    None
+}
 
 /// A single cross-import `use` conflict tuple. Names each participant
 /// by the same identifier shape the plan and outer-import map use, so
@@ -329,6 +356,180 @@ pub(crate) fn detect_conflicts(
     Ok(out)
 }
 
+/// F1 detection (Slice 2 of the F1 fix arc — see
+/// `docs/design/wasmos-compose-f1-fix-plan.md`). Walks the plan
+/// pairwise to spot **emergent** cross-consumer WASI resource-identity
+/// conflicts: shapes where no single consumer's `detect_conflicts` fires
+/// (each consumer's world is intrinsically fine) yet pass-4's outer-
+/// wrapper reencoder fails to unify their contributions.
+///
+/// Detection shape mirrors intra-consumer `detect_conflicts`, escalated
+/// to a plan-wide scope:
+///
+/// * For each pair of components `(A, B)` in the plan, walk `A`'s
+///   world imports; for each interface `Y` also imported by `B` at
+///   the same name, walk `Y`'s types.
+/// * If any of `Y`'s types has an owner in a *different* interface `X`
+///   that BOTH `A` and `B` also independently import, that tuple lifts
+///   through pass-4 as an emergent conflict — the wrapper's aliased
+///   `X.T` reference is one thing from `A`'s reencoded outer import
+///   and a different thing from `B`'s.
+///
+/// Returns tuples deduplicated by `(using_import, used_import,
+/// used_type_local_name)` — a single pair-shape is served by ONE
+/// adapter blob regardless of how many consumer pairs share it. The
+/// `consumer_id` field is intentionally left as the empty string on
+/// the returned tuples so downstream wiring (Slice 4) can key on it
+/// as "this insertion serves all consumers that import the pair".
+///
+/// This function does NOT currently participate in
+/// [`synthesize_adapters`] — Slice 4 of the fix arc wires it in
+/// alongside the bundled `cli-stdio@0.2.6` adapter from Slice 3.
+pub(crate) fn detect_cross_consumer_conflicts(
+    plan: &PlanV1,
+    blob_bytes: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<CrossImportConflict>, Error> {
+    // Per-component: decode once, capture the world's interface
+    // imports by (name → InterfaceId). Skip anything we can't
+    // decode as a component — WIT packages have no runtime bindings.
+    struct Decoded {
+        id: String,
+        // Import-name → InterfaceId, plus a shared reference back to
+        // the Resolve so type-walk can name owners.
+        resolve: wit_parser::Resolve,
+        imports_by_name: HashMap<String, wit_parser::InterfaceId>,
+    }
+    let mut decoded_all: Vec<Decoded> = Vec::new();
+    for spec in &plan.components {
+        let Some(bytes) = blob_bytes.get(spec.id.as_str()) else {
+            continue;
+        };
+        let dec = match wit_parser::decoding::decode(bytes) {
+            Ok(wit_parser::decoding::DecodedWasm::Component(r, w)) => (r, w),
+            Ok(wit_parser::decoding::DecodedWasm::WitPackage(_, _)) => continue,
+            Err(e) => {
+                return Err(Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "adapter-synth: decoding `{}` for cross-consumer conflict detection: {e}",
+                        spec.id.as_str()
+                    ),
+                ));
+            }
+        };
+        let (resolve, world_id) = dec;
+        let mut imports_by_name: HashMap<String, wit_parser::InterfaceId> = HashMap::new();
+        for (key, item) in resolve.worlds[world_id].imports.iter() {
+            if let WorldItem::Interface { id, .. } = item {
+                imports_by_name.insert(resolve.name_world_key(key), *id);
+            }
+        }
+        decoded_all.push(Decoded {
+            id: spec.id.clone(),
+            resolve,
+            imports_by_name,
+        });
+    }
+
+    // Pairwise walk. For each shared import `Y` between two decoded
+    // consumers, look for types in `Y` whose owner is a DIFFERENT
+    // interface `X` that BOTH consumers also import.
+    let mut out: Vec<CrossImportConflict> = Vec::new();
+    for i in 0..decoded_all.len() {
+        for j in (i + 1)..decoded_all.len() {
+            let a = &decoded_all[i];
+            let b = &decoded_all[j];
+            for (using_name, a_iface_id) in a.imports_by_name.iter() {
+                let Some(&b_iface_id) = b.imports_by_name.get(using_name) else {
+                    continue;
+                };
+                // Walk `a`'s copy of the using interface — the type
+                // owner set is the same regardless of which side we
+                // walk (same import at the same version).
+                let a_iface = &a.resolve.interfaces[*a_iface_id];
+                for (local_name, type_id) in a_iface.types.iter() {
+                    // WIT `use` compiles into a type alias inside
+                    // the using interface (owner = using_iface). We
+                    // need the *effective* owner — follow the alias
+                    // chain to the root and take THAT owner.
+                    let Some(owner_iface_a) = effective_owner(&a.resolve, *type_id) else {
+                        continue;
+                    };
+                    if owner_iface_a == *a_iface_id {
+                        continue;
+                    }
+                    // Name-lookup the owner on both sides. Both must
+                    // co-import the owner interface for pass-4 to
+                    // lift a merged outer import.
+                    let mut owner_name_a: Option<String> = None;
+                    for (name, id) in a.imports_by_name.iter() {
+                        if *id == owner_iface_a {
+                            owner_name_a = Some(name.clone());
+                            break;
+                        }
+                    }
+                    let Some(owner_name) = owner_name_a else {
+                        continue;
+                    };
+                    // b must also import that owner.
+                    if !b.imports_by_name.contains_key(&owner_name) {
+                        continue;
+                    }
+                    // Also verify b's copy of the using interface
+                    // agrees the type owner is the same-named
+                    // interface — a sanity check that the WIT-level
+                    // owner tracking hasn't diverged between the two
+                    // consumers' decode contexts.
+                    let b_iface = &b.resolve.interfaces[b_iface_id];
+                    let Some(b_type_id) = b_iface.types.get(local_name) else {
+                        continue;
+                    };
+                    let Some(b_owner_iface) = effective_owner(&b.resolve, *b_type_id) else {
+                        continue;
+                    };
+                    if b_owner_iface == b_iface_id {
+                        continue;
+                    }
+                    let mut b_owner_name: Option<String> = None;
+                    for (name, id) in b.imports_by_name.iter() {
+                        if *id == b_owner_iface {
+                            b_owner_name = Some(name.clone());
+                            break;
+                        }
+                    }
+                    if b_owner_name.as_deref() != Some(owner_name.as_str()) {
+                        continue;
+                    }
+                    out.push(CrossImportConflict {
+                        // Sentinel: cross-consumer scope, wiring is
+                        // plan-wide not per-consumer. Slice 4 wiring
+                        // checks for the empty-string sentinel.
+                        consumer_id: ComponentId::default(),
+                        using_import: using_name.clone(),
+                        used_import: owner_name,
+                        used_type_local_name: local_name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Dedup by pair-shape only (consumer_id is the sentinel).
+    out.sort_by(|a, b| {
+        (&a.using_import, &a.used_import, &a.used_type_local_name).cmp(&(
+            &b.using_import,
+            &b.used_import,
+            &b.used_type_local_name,
+        ))
+    });
+    out.dedup_by(|a, b| {
+        a.using_import == b.using_import
+            && a.used_import == b.used_import
+            && a.used_type_local_name == b.used_type_local_name
+    });
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +572,312 @@ mod tests {
                 None => std::env::remove_var("WASMOS_COMPOSE_ADAPTER_SYNTH_DISABLE"),
             }
         }
+    }
+
+    // -------------------------------------------------------------
+    // Slice 2 (F1 fix arc) — cross-consumer detection unit tests.
+    //
+    // Detection walks WIT type-owner graphs; it doesn't go through
+    // pass-4 emit, so the synthetic WIT approach that couldn't
+    // reproduce F1 at the compose boundary works fine here.
+    // -------------------------------------------------------------
+
+    use crate::plan::{
+        ComponentSpec, DeterminismMode, Digest, LinkageMode, Policy, ResourceLimits,
+    };
+    use wit_component::{ComponentEncoder, StringEncoding};
+    use wit_parser::{LiftLowerAbi, ManglingAndAbi, Resolve};
+
+    const WIT_TEST_STREAMS: &str = r#"
+package test:io@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+world dummy { export streams; }
+"#;
+
+    const WIT_TEST_STDIN: &str = r#"
+package test:cli@0.2.6;
+interface stdin {
+    use test:io/streams@0.2.6.{input-stream};
+    get-stdin: func() -> input-stream;
+}
+world dummy { export stdin; }
+"#;
+
+    fn build_test_component(consumer_wit: &str) -> Vec<u8> {
+        let mut resolve = Resolve::default();
+        resolve
+            .push_str("test-io.wit", WIT_TEST_STREAMS)
+            .expect("push streams");
+        resolve
+            .push_str("test-cli.wit", WIT_TEST_STDIN)
+            .expect("push stdin");
+        let pkg = resolve
+            .push_str("consumer.wit", consumer_wit)
+            .expect("push consumer");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer package has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode")
+    }
+
+    fn cross_consumer_plan(a_id: &str, b_id: &str) -> (PlanV1, HashMap<String, Vec<u8>>) {
+        let a_wit = format!(
+            r#"
+package test:consumer-a@0.1.0;
+world {a_id} {{
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}}
+"#
+        );
+        let b_wit = format!(
+            r#"
+package test:consumer-b@0.1.0;
+world {b_id} {{
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}}
+"#
+        );
+        let a_bytes = build_test_component(&a_wit);
+        let b_bytes = build_test_component(&b_wit);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("a"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("a"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("b"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("a".to_string(), a_bytes);
+        blobs.insert("b".to_string(), b_bytes);
+        (plan, blobs)
+    }
+
+    #[test]
+    fn cross_consumer_fires_on_shared_shim_pair() {
+        let (plan, blobs) = cross_consumer_plan("a", "b");
+
+        // Slice 2 primary assertion: two consumers each importing
+        // stdin + streams (with stdin using streams.input-stream)
+        // produce exactly one emergent conflict tuple, pair-shape-
+        // deduplicated with the sentinel consumer_id.
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        assert_eq!(
+            conflicts.len(),
+            1,
+            "expected 1 cross-consumer conflict, got {}: {conflicts:?}",
+            conflicts.len(),
+        );
+        let c = &conflicts[0];
+        assert!(c.using_import.contains("test:cli/stdin@0.2.6"));
+        assert!(c.used_import.contains("test:io/streams@0.2.6"));
+        assert_eq!(c.used_type_local_name, "input-stream");
+        assert_eq!(
+            c.consumer_id.as_str(),
+            "",
+            "cross-consumer sentinel: empty consumer_id",
+        );
+
+        // And: single-consumer detection returns 0 for each — F1's
+        // defining property, mirroring the s3-wasm real workload
+        // shape.
+        let a_bytes = blobs.get("a").unwrap();
+        let b_bytes = blobs.get("b").unwrap();
+        assert_eq!(detect_conflicts("a", a_bytes).unwrap().len(), 0);
+        assert_eq!(detect_conflicts("b", b_bytes).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn cross_consumer_ignores_single_consumer_plans() {
+        // Plan with only ONE consumer: nothing to cross-check.
+        let (mut plan, mut blobs) = cross_consumer_plan("a", "b");
+        plan.components.pop();
+        blobs.remove("b");
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        assert!(
+            conflicts.is_empty(),
+            "single-consumer plan should never produce cross-consumer conflicts",
+        );
+    }
+
+    /// Opt-in via `WASMOS_S3_WASM_F1=1` — verify that Slice 2's
+    /// cross-consumer detection ALSO fires on the real s3-wasm +
+    /// aws-sigv4-wasm workload that F1 was root-caused against.
+    ///
+    /// Same gate as `tests/s3_wasm_f1_repro.rs` — requires both
+    /// `.wasm` blobs built at `wasm32-wasip2/release/`.
+    #[test]
+    fn cross_consumer_fires_on_real_s3_wasm() {
+        if std::env::var("WASMOS_S3_WASM_F1").is_err() {
+            return;
+        }
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let s3 = root.join("s3-wasm/target/wasm32-wasip2/release/s3-wasm.wasm");
+        let sig = root.join("aws-sigv4-wasm/target/wasm32-wasip2/release/aws_sigv4_wasm.wasm");
+        let (Ok(s3_bytes), Ok(sig_bytes)) = (std::fs::read(&s3), std::fs::read(&sig)) else {
+            eprintln!(
+                "cross_consumer_fires_on_real_s3_wasm: skipped — build s3-wasm + \
+                 aws-sigv4-wasm first (see docs/design/wasmos-compose-friction-ledger.md \
+                 §F1 reproducer section)"
+            );
+            return;
+        };
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("s3"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("s3"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("sigv4"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("s3".to_string(), s3_bytes);
+        blobs.insert("sigv4".to_string(), sig_bytes);
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        eprintln!(
+            "detected {} cross-consumer conflict tuple(s) on real workload:\n{:#?}",
+            conflicts.len(),
+            conflicts,
+        );
+        // Slice 2 minimum: detection finds at least ONE emergent
+        // cross-consumer conflict on the real workload — proving the
+        // pass fires on real cargo-component output, not just the
+        // synthetic wit-parser-built shape. Empirically as of
+        // 2026-09-29 detection surfaces the wasi:cli/terminal-*
+        // trio (terminal-stderr/stdin/stdout using terminal-input /
+        // terminal-output). The specific F1 wasmparser error message
+        // mentions `wasi:cli/stdin.input-stream` — that pair may or
+        // may not appear here depending on whether both blobs
+        // co-import wasi:cli/stdin AND wasi:io/streams at exactly the
+        // same version string. Slice 4 wiring handles whatever
+        // detection surfaces; unifying the terminal-* trio alone may
+        // be enough to close F1 by removing the resource-identity
+        // pressure on the shared reencoder scope.
+        assert!(
+            !conflicts.is_empty(),
+            "expected cross-consumer detection to surface at least one conflict on the real \
+             s3-wasm + aws-sigv4-wasm workload — got: {conflicts:?}",
+        );
+    }
+
+    #[test]
+    fn cross_consumer_ignores_disjoint_imports() {
+        // Two consumers that share NO imports produce no cross-
+        // conflicts even though each imports a resource-carrying
+        // interface individually.
+        let a_wit = r#"
+package test:consumer-a@0.1.0;
+world a {
+    import test:io/streams@0.2.6;
+}
+"#;
+        let b_wit = r#"
+package test:consumer-b@0.1.0;
+world b {
+    import test:cli/stdin@0.2.6;
+}
+"#;
+        let a_bytes = build_test_component(a_wit);
+        let b_bytes = build_test_component(b_wit);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("a"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("a"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("b"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("a".to_string(), a_bytes);
+        blobs.insert("b".to_string(), b_bytes);
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        assert!(
+            conflicts.is_empty(),
+            "disjoint imports should never produce cross-consumer conflicts: {conflicts:?}",
+        );
     }
 }
