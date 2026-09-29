@@ -630,17 +630,42 @@ impl<'a> Bindgen<'a> {
                 writeln!(out, "pub type {name} = {rhs};").unwrap();
                 Ok(())
             }
-            TypeDefKind::Resource | TypeDefKind::Handle(_) => {
-                // Slice 4 responsibility. Emit a placeholder so
-                // the generated crate compiles; consumers see
-                // an unimplemented!() at use sites.
+            TypeDefKind::Resource => {
+                // Slice 4 (2026-09-28) — emit the resource
+                // marker type + Resource<Self> conversions to
+                // and from Value.
+                //
+                // WIT: `resource {name}` becomes a phantom
+                // Rust type consumer code uses as
+                // `Resource<{name}>`. The marker itself
+                // never holds data; handles are opaque u32s
+                // owned by the adapter's resource table.
                 writeln!(
                     out,
-                    "/// Slice 4 — resources not yet emitted; \
-                     placeholder unit struct.\n\
-                     pub struct {name};"
+                    "/// WIT resource `{}` — phantom marker type.\n\
+                     ///\n\
+                     /// Consumers use `wasmos_runtime_api::Resource<{name}>` for\n\
+                     /// typed handles. The marker exists only to satisfy the type\n\
+                     /// system; instances of `{name}` are never constructed.",
+                    name.as_str()
                 )
                 .unwrap();
+                writeln!(out, "#[derive(Debug)]").unwrap();
+                writeln!(out, "pub struct {name} {{").unwrap();
+                writeln!(
+                    out,
+                    "    _uninhabited: ::core::marker::PhantomData<fn() -> ()>,"
+                )
+                .unwrap();
+                writeln!(out, "}}").unwrap();
+                Ok(())
+            }
+            TypeDefKind::Handle(_) => {
+                // Handle types (own<T> / borrow<T>) don't get
+                // stand-alone declarations — they're expressed
+                // inline as `Resource<T>` at use sites.
+                // Skipping the emission means callers get
+                // proper `Resource<T>` refs via emit_type_ref.
                 Ok(())
             }
             _ => Err(anyhow!(
@@ -1040,9 +1065,28 @@ impl<'a> Bindgen<'a> {
             Type::String => "::std::string::String".to_string(),
             Type::Id(id) => {
                 let def = &self.resolve.types[*id];
-                match &def.name {
-                    Some(n) => rust_type_name(n),
-                    None => self.emit_type_def_body(&def.kind)?,
+                match &def.kind {
+                    // Handle types (own<T> / borrow<T>) inline
+                    // to Resource<TargetName>.
+                    TypeDefKind::Handle(handle) => {
+                        let target = match handle {
+                            wit_parser::Handle::Own(t) => t,
+                            wit_parser::Handle::Borrow(t) => t,
+                        };
+                        let target_def = &self.resolve.types[*target];
+                        let target_name = target_def
+                            .name
+                            .as_deref()
+                            .ok_or_else(|| anyhow!("resource handle target has no name"))?;
+                        format!(
+                            "::wasmos_runtime_api::Resource<{}>",
+                            rust_type_name(target_name)
+                        )
+                    }
+                    _ => match &def.name {
+                        Some(n) => rust_type_name(n),
+                        None => self.emit_type_def_body(&def.kind)?,
+                    },
                 }
             }
             _ => return Err(anyhow!("wasmos-bindgen Slice 1: unsupported Type: {:?}", ty)),
@@ -1327,6 +1371,54 @@ mod tests {
         assert!(
             out.contains("pub fn add_to_host_imports<T: Host>"),
             "add_to_host_imports missing"
+        );
+    }
+
+    // ---- Slice 4: resource handles ----
+
+    #[test]
+    fn emit_resource_marker_type() {
+        let src = r#"
+            package demo:res@0.1.0;
+            interface iface {
+                resource file;
+            }
+            world w { import iface; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(
+            out.contains("pub struct File {"),
+            "Slice 4: File marker missing:\n{out}"
+        );
+        assert!(
+            out.contains("PhantomData"),
+            "Slice 4: PhantomData missing"
+        );
+    }
+
+    #[test]
+    fn emit_resource_handle_in_function_signature() {
+        let src = r#"
+            package demo:res@0.1.0;
+            interface iface {
+                resource file;
+                open: func(path: string) -> file;
+                read: func(f: borrow<file>) -> string;
+            }
+            world w { import iface; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // Owning return
+        assert!(
+            out.contains("async fn open(&self, path: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<File>>"),
+            "Slice 4: open (owned return) missing:\n{out}"
+        );
+        // Borrow arg
+        assert!(
+            out.contains("async fn read(&self, f: ::wasmos_runtime_api::Resource<File>) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
+            "Slice 4: read (borrow arg) missing"
         );
     }
 
