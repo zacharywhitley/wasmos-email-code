@@ -142,3 +142,95 @@ let composed = match compose(&plan, &blobs) {
   guard that surfaces this class of failure
 - `crates/wasmos-compose/src/adapter_blobs.rs` — bundled 0.2.3
   adapter roster
+
+---
+
+## F2 — wit-bindgen-rt 0.44 adapter shim: inconsistent per-interface WASI version pinning
+
+**Status:** OPEN 2026-09-29. Discovered during the F1 fix arc's Slice 4
+verification — the s3-wasm real workload does NOT trip F1's pattern
+cleanly because two consumers pull DIFFERENT WASI package versions
+for interfaces that reference each other's types.
+
+**Reproducer**
+
+```bash
+strings ~/git/wasmos/s3-wasm/target/wasm32-wasip2/release/s3-wasm.wasm \
+  | grep -E 'ty-wasi:(cli|io)/' | sort -u
+strings ~/git/wasmos/aws-sigv4-wasm/target/wasm32-wasip2/release/aws_sigv4_wasm.wasm \
+  | grep -E 'ty-wasi:(cli|io)/' | sort -u
+```
+
+Output shape as of 2026-09-29:
+
+- `s3-wasm.wasm` — `wasi:cli/*@0.2.6`, `wasi:io/*@0.2.6`. Coherent.
+- `aws_sigv4_wasm.wasm` — `wasi:cli/*@0.2.6`, `wasi:io/*@0.2.8`.
+  **Version-skewed within a single consumer.**
+
+Both consumers declared different WASI versions in their own
+`world.wit` (s3-wasm=0.2.3, aws-sigv4-wasm=0.2.8) but wit-bindgen-rt's
+adapter shim overrides those declarations. It appears to pin
+`wasi:cli` at 0.2.6 (adapter-internal choice) but leaves `wasi:io`
+tracking whatever the consumer's world.wit declared. Consumers whose
+world declaration matches happen to be coherent; consumers whose
+declaration differs from 0.2.6 produce a mismatched pair.
+
+**Why F1's fix depends on this**
+
+The F1 wasmparser error names `wasi:cli/stdin@0.2.6` — both consumers
+carry that at the same version. But `wasi:cli/stdin.input-stream`
+resolves through the alias chain to `wasi:io/streams.input-stream`,
+and:
+
+- s3-wasm expects `wasi:io/streams@0.2.6.input-stream`.
+- aws-sigv4-wasm expects `wasi:io/streams@0.2.8.input-stream`.
+
+Pass-4 lifts one canonical `wasi:cli/stdin@0.2.6` to the outer world;
+each consumer's subcomponent instantiation arg carries its own
+resource-identity expectation for that import's nested
+`input-stream`; the two expectations don't unify, and wasmparser
+rejects.
+
+F1's cross-consumer detection (Slice 2) doesn't catch this because
+its owner-name string match requires both consumers to co-import the
+same version string of the used-from interface. `wasi:io/streams@0.2.6`
+!= `wasi:io/streams@0.2.8` as strings, so the pair-shape isn't flagged.
+
+**What a fix touches** (three orthogonal options)
+
+1. **Upstream fix in wit-bindgen-rt** — make the adapter shim's WASI
+   version choices coherent within a single consumer. If it pins
+   `wasi:cli@0.2.6`, it should also pin every `use`-referenced sibling
+   (`wasi:io/streams`, `wasi:io/error`, `wasi:io/poll`) at the same
+   version. This is the correct fix but out-of-tree.
+
+2. **Version-family unification in adapter-synth** — teach
+   `crates/wasmos-compose/src/adapter_synth.rs::detect_cross_consumer_conflicts`
+   that two version-string owner interfaces sharing the same package +
+   interface name but differing only in patch version (e.g.
+   `wasi:io/streams@0.2.6` and `@0.2.8`) are equivalent for detection
+   purposes when their interface bytes are structurally identical.
+   Would require a WIT-level compare or a hard-coded WASI-version
+   equivalence table. Semantically risky.
+
+3. **Cross-version adapter synthesis** — extend adapter_synth_runtime
+   (Path B) to emit an adapter that bridges resource identity across
+   two versions of the same interface (e.g. imports both
+   `wasi:io/streams@0.2.6` AND `@0.2.8`, re-exports either).
+   Requires the WIT interfaces to be forward-compatible; WASI's stable
+   0.2.x semantics say they should be, but nothing enforces it in the
+   type system.
+
+**Workaround for callers today**
+
+Rebuild both components against the same `wit-bindgen-rt` version or
+same target WASI version so their adapter shim pins line up. Verify
+with the reproducer above: both consumers must show matching versions
+for all interfaces that transitively `use` each other's types.
+
+**References**
+
+- F1 friction entry above — F2 is the reason F1 didn't flip green in
+  the fix arc's Slice 4.
+- `docs/design/wasmos-compose-f1-fix-plan.md` §7.4 open question — the
+  minimum WIT shape that reproduces F1 hits this every time.

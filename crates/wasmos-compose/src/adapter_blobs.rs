@@ -116,6 +116,30 @@ static BUNDLED: &[AdapterBlob] = &[
             "wasi:cli/stderr@0.2.3",
         ],
     },
+    // F1 fix arc Slice 4 addendum — cli-terminal @0.2.6 sibling.
+    // Real workload cross-consumer detection surfaces this pair-
+    // shape on s3-wasm + aws-sigv4-wasm.
+    AdapterBlob {
+        name: "cli-terminal-0-2-6",
+        bytes: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/adapter_blobs/cli-terminal-0-2-6.wasm"
+        )),
+        imports: &[
+            "wasi:cli/terminal-input@0.2.6",
+            "wasi:cli/terminal-output@0.2.6",
+            "wasi:cli/terminal-stdin@0.2.6",
+            "wasi:cli/terminal-stdout@0.2.6",
+            "wasi:cli/terminal-stderr@0.2.6",
+        ],
+        exports: &[
+            "wasi:cli/terminal-input@0.2.6",
+            "wasi:cli/terminal-output@0.2.6",
+            "wasi:cli/terminal-stdin@0.2.6",
+            "wasi:cli/terminal-stdout@0.2.6",
+            "wasi:cli/terminal-stderr@0.2.6",
+        ],
+    },
     // F1 fix arc Slice 3 — WASI 0.2.6 variant matching the
     // wit-bindgen-rt 0.44 adapter shim's actual import shape. See
     // docs/design/wasmos-compose-friction-ledger.md §F1 and

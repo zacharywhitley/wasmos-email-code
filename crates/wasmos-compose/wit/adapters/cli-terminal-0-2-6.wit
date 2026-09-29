@@ -1,0 +1,24 @@
+// F1 fix arc Slice 4 addendum — cli-terminal adapter for WASI 0.2.6.
+// Sibling of cli-terminal.wit (WASI 0.2.3); serves the same wasi:cli/
+// terminal-{stdin,stdout,stderr} × wasi:cli/terminal-{input,output}
+// pair-shape at the version wit-bindgen-rt 0.44's adapter shim
+// actually emits.
+//
+// Detected by the cross-consumer detection pass on the real s3-wasm +
+// aws-sigv4-wasm workload — see the friction ledger F1 entry
+// (docs/design/wasmos-compose-friction-ledger.md).
+package adapter:cli-terminal-0-2-6@0.1.0;
+
+world adapter {
+  import wasi:cli/terminal-input@0.2.6;
+  import wasi:cli/terminal-output@0.2.6;
+  import wasi:cli/terminal-stdin@0.2.6;
+  import wasi:cli/terminal-stdout@0.2.6;
+  import wasi:cli/terminal-stderr@0.2.6;
+
+  export wasi:cli/terminal-input@0.2.6;
+  export wasi:cli/terminal-output@0.2.6;
+  export wasi:cli/terminal-stdin@0.2.6;
+  export wasi:cli/terminal-stdout@0.2.6;
+  export wasi:cli/terminal-stderr@0.2.6;
+}

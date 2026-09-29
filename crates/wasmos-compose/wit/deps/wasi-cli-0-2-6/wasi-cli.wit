@@ -1,7 +1,7 @@
-// Minimal wasi:cli@0.2.6 subset — only the stdin/stdout/stderr
-// interfaces the cli-stdio-0-2-6 adapter needs. Full wasi:cli
-// (environment, exit, run, terminal-*) is intentionally omitted;
-// this vendor exists solely to give the adapter a resolvable
+// Minimal wasi:cli@0.2.6 subset — only the interfaces the F1 fix
+// arc's 0.2.6-flavoured adapter blobs need (Slice 3: cli-stdio;
+// Slice 4 addendum: cli-terminal). Environment/exit/run intentionally
+// omitted; this vendor exists solely to give the adapters a resolvable
 // wasi:cli@0.2.6 package.
 //
 // Added 2026-09-29 for F1 fix arc Slice 3
@@ -34,4 +34,43 @@ interface stderr {
 
   @since(version = 0.2.0)
   get-stderr: func() -> output-stream;
+}
+
+@since(version = 0.2.0)
+interface terminal-input {
+  @since(version = 0.2.0)
+  resource terminal-input;
+}
+
+@since(version = 0.2.0)
+interface terminal-output {
+  @since(version = 0.2.0)
+  resource terminal-output;
+}
+
+@since(version = 0.2.0)
+interface terminal-stdin {
+  @since(version = 0.2.0)
+  use terminal-input.{terminal-input};
+
+  @since(version = 0.2.0)
+  get-terminal-stdin: func() -> option<terminal-input>;
+}
+
+@since(version = 0.2.0)
+interface terminal-stdout {
+  @since(version = 0.2.0)
+  use terminal-output.{terminal-output};
+
+  @since(version = 0.2.0)
+  get-terminal-stdout: func() -> option<terminal-output>;
+}
+
+@since(version = 0.2.0)
+interface terminal-stderr {
+  @since(version = 0.2.0)
+  use terminal-output.{terminal-output};
+
+  @since(version = 0.2.0)
+  get-terminal-stderr: func() -> option<terminal-output>;
 }
