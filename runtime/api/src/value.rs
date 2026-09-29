@@ -368,3 +368,35 @@ impl ::core::convert::TryFrom<Value> for () {
         }
     }
 }
+
+// ---- Resource<T> <-> Value::Resource (2026-09-28) ----
+//
+// Bindgen arc Slice 3c — resource-method dispatch needs
+// typed `Resource<T>` to lower/lift through `Value` at
+// call_export boundaries. The store_id side is stubbed as 0
+// here; the adapter's own dispatcher lifts to the real
+// store id at the dispatch boundary. Consumer code never
+// sees store_id.
+
+impl<T> ::core::convert::From<crate::Resource<T>> for Value {
+    fn from(r: crate::Resource<T>) -> Self {
+        Value::Resource {
+            store_id: 0,
+            handle_id: u64::from(r.handle()),
+        }
+    }
+}
+
+impl<T> ::core::convert::TryFrom<Value> for crate::Resource<T> {
+    type Error = crate::RuntimeError;
+    fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+        match v {
+            Value::Resource {
+                handle_id, ..
+            } => Ok(crate::Resource::<T>::from_raw(handle_id as u32, true)),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected Value::Resource, got {other:?}"
+            ))),
+        }
+    }
+}

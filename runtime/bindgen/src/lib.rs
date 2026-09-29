@@ -46,8 +46,23 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow};
 use wit_parser::{
-    Enum, Field, Flags, Resolve, Type, TypeDef, TypeDefKind, TypeId, Variant, WorldId,
+    Enum, Field, Flags, Resolve, Type, TypeDefKind, TypeId, Variant, WorldId,
 };
+
+/// Which kind of resource-associated function the emitter is
+/// producing dispatch for. See
+/// [`Bindgen::emit_resource_method`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResourceMethodKind {
+    /// Instance method — `[method]link.write(bytes)`. Consumer
+    /// passes the resource handle explicitly.
+    Method,
+    /// Static method — `[static]link.make()`. No self handle.
+    Static,
+    /// Constructor — `link.constructor(seed)`. Returns a new
+    /// `Resource<Self>`.
+    Constructor,
+}
 
 /// Entry point: given a resolved WIT world, emit Rust type
 /// definitions + Value roundtrip impls.
@@ -278,14 +293,235 @@ impl<'a> Bindgen<'a> {
 
         writeln!(out, "impl<'a> {struct_name}<'a> {{").unwrap();
         for (_, func) in &iface.functions {
-            // Skip resource methods for now (pilot finding —
-            // resource-method dispatch is its own follow-on).
-            if !matches!(func.kind, wit_parser::FunctionKind::Freestanding) {
-                continue;
+            match &func.kind {
+                wit_parser::FunctionKind::Freestanding => {
+                    self.emit_qualified_export_function(&canonical, func, out)?;
+                }
+                wit_parser::FunctionKind::Method(resource_id) => {
+                    // Slice 3c (2026-09-28) — resource-instance
+                    // method. The consumer calls
+                    // `iface.call_link_write(&mut self, resource,
+                    // bytes)` — resource handle is the first
+                    // explicit arg.
+                    self.emit_resource_method(
+                        &canonical,
+                        func,
+                        *resource_id,
+                        ResourceMethodKind::Method,
+                        out,
+                    )?;
+                }
+                wit_parser::FunctionKind::Static(resource_id) => {
+                    self.emit_resource_method(
+                        &canonical,
+                        func,
+                        *resource_id,
+                        ResourceMethodKind::Static,
+                        out,
+                    )?;
+                }
+                wit_parser::FunctionKind::Constructor(resource_id) => {
+                    self.emit_resource_method(
+                        &canonical,
+                        func,
+                        *resource_id,
+                        ResourceMethodKind::Constructor,
+                        out,
+                    )?;
+                }
+                wit_parser::FunctionKind::AsyncFreestanding
+                | wit_parser::FunctionKind::AsyncMethod(_)
+                | wit_parser::FunctionKind::AsyncStatic(_) => {
+                    // Async function kinds — Slice 5's ctx
+                    // threading already handles async, but the
+                    // WIT-level async marker is a separate
+                    // dimension. Deferred.
+                    writeln!(
+                        out,
+                        "    // Skipped WIT async function `{}` — async WIT lands in a later slice.",
+                        func.name
+                    )
+                    .unwrap();
+                }
             }
-            self.emit_qualified_export_function(&canonical, func, out)?;
         }
         writeln!(out, "}}").unwrap();
+        Ok(())
+    }
+
+    fn emit_resource_method(
+        &self,
+        iface_canonical: &str,
+        func: &wit_parser::Function,
+        resource_id: wit_parser::TypeId,
+        kind: ResourceMethodKind,
+        out: &mut String,
+    ) -> Result<()> {
+        let resource_def = &self.resolve.types[resource_id];
+        let resource_wit_name = resource_def
+            .name
+            .as_deref()
+            .ok_or_else(|| anyhow!("resource has no name"))?;
+        let resource_pascal = rust_type_name(resource_wit_name);
+        let resource_snake = rust_ident(resource_wit_name);
+
+        // wit-parser stores the WIT-style qualified name on
+        // Function.name for resource methods:
+        //   Method:      "[method]<res>.<method>"
+        //   Static:      "[static]<res>.<method>"
+        //   Constructor: "[constructor]<res>"
+        //
+        // Strip the prefix + resource name to get just the
+        // local method name for the Rust ident.
+        let local_name = match kind {
+            ResourceMethodKind::Method => func
+                .name
+                .strip_prefix("[method]")
+                .and_then(|s| s.strip_prefix(resource_wit_name))
+                .and_then(|s| s.strip_prefix('.'))
+                .unwrap_or(&func.name),
+            ResourceMethodKind::Static => func
+                .name
+                .strip_prefix("[static]")
+                .and_then(|s| s.strip_prefix(resource_wit_name))
+                .and_then(|s| s.strip_prefix('.'))
+                .unwrap_or(&func.name),
+            ResourceMethodKind::Constructor => "new",
+        };
+
+        // Method ident convention (matches wasmtime bindgen):
+        //   Method / Static: call_<resource>_<method>
+        //   Constructor:     call_<resource>_new
+        let method_ident = format!(
+            "call_{}_{}",
+            resource_snake,
+            if kind == ResourceMethodKind::Constructor {
+                "new".to_string()
+            } else {
+                rust_ident(local_name)
+            }
+        );
+
+        // Wire-level export name — wit-parser already stores
+        // the full "[method]link.write" form on Function.name,
+        // so we can just use it directly for methods and
+        // statics. Constructor gets "[constructor]<res>".
+        let wire_export = match kind {
+            ResourceMethodKind::Method | ResourceMethodKind::Static => {
+                format!("{iface_canonical}#{}", func.name)
+            }
+            ResourceMethodKind::Constructor => {
+                format!("{iface_canonical}#[constructor]{resource_wit_name}")
+            }
+        };
+
+        // For methods, wit-parser puts the implicit `self`
+        // handle as the FIRST entry in func.params (named
+        // "self"). For static/constructor there's no self.
+        // We rename the WIT-side "self" (a Rust keyword) to
+        // "handle" for consumer ergonomics — same as
+        // wasmtime bindgen does.
+        let mut all_params: Vec<String> = Vec::new();
+        let params_to_emit: Vec<&wit_parser::Param> = if kind == ResourceMethodKind::Method
+        {
+            // Skip the "self" param — we'll insert a renamed
+            // "handle" arg below.
+            all_params.push(format!(
+                "handle: ::wasmos_runtime_api::Resource<{resource_pascal}>"
+            ));
+            func.params
+                .iter()
+                .filter(|p| p.name != "self")
+                .collect()
+        } else {
+            func.params.iter().collect()
+        };
+        for p in &params_to_emit {
+            let pname = rust_ident(&p.name);
+            let pty = self.emit_type_ref(&p.ty)?;
+            all_params.push(format!("{pname}: {pty}"));
+        }
+
+        let ret = match kind {
+            ResourceMethodKind::Constructor => {
+                // Constructor return type is always Resource<Self>
+                format!("::wasmos_runtime_api::Resource<{resource_pascal}>")
+            }
+            _ => match &func.result {
+                Some(ty) => self.emit_type_ref(ty)?,
+                None => "()".to_string(),
+            },
+        };
+
+        writeln!(out).unwrap();
+        let doc_marker = match kind {
+            ResourceMethodKind::Method => "[method]",
+            ResourceMethodKind::Static => "[static]",
+            ResourceMethodKind::Constructor => "[constructor]",
+        };
+        writeln!(
+            out,
+            "    /// WIT `{doc_marker}{resource_wit_name}{}`.",
+            if kind == ResourceMethodKind::Constructor {
+                String::new()
+            } else {
+                format!(".{}", func.name)
+            }
+        )
+        .unwrap();
+        let self_and_params = if all_params.is_empty() {
+            "&mut self".to_string()
+        } else {
+            format!("&mut self, {}", all_params.join(", "))
+        };
+        writeln!(
+            out,
+            "    pub async fn {method_ident}({self_and_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let args: ::std::vec::Vec<::wasmos_runtime_api::Value> = vec!["
+        )
+        .unwrap();
+        if kind == ResourceMethodKind::Method {
+            writeln!(
+                out,
+                "            <::wasmos_runtime_api::Value>::from(handle),"
+            )
+            .unwrap();
+        }
+        for p in &func.params {
+            let pname = rust_ident(&p.name);
+            writeln!(
+                out,
+                "            <::wasmos_runtime_api::Value>::from({pname}),"
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ];").unwrap();
+        writeln!(
+            out,
+            "        let out = self.instance.call_export(\"{wire_export}\", &args).await?;"
+        )
+        .unwrap();
+
+        // Decode return. Constructor always returns Resource<Self>;
+        // other kinds may return unit or a typed value.
+        if kind == ResourceMethodKind::Constructor || func.result.is_some() {
+            writeln!(out, "        let mut out_iter = out.into_iter();").unwrap();
+            writeln!(
+                out,
+                "        let ret = out_iter.next().ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{wire_export}: expected 1 return value\"))?;"
+            )
+            .unwrap();
+            writeln!(out, "        let ret = <{ret}>::try_from(ret)?;").unwrap();
+            writeln!(out, "        Ok(ret)").unwrap();
+        } else {
+            writeln!(out, "        let _ = out;").unwrap();
+            writeln!(out, "        Ok(())").unwrap();
+        }
+        writeln!(out, "    }}").unwrap();
         Ok(())
     }
 
@@ -1647,6 +1883,62 @@ mod tests {
         assert!(
             out.contains(r#"self.instance.call_export("demo:xrpc/rpc@0.1.0#greet""#),
             "Slice 3b: qualified export name missing"
+        );
+    }
+
+    // ---- Slice 3c: resource-method dispatch ----
+
+    #[test]
+    fn emit_resource_method_dispatch() {
+        let src = r#"
+            package demo:link@0.1.0;
+            interface link-iface {
+                resource link {
+                    write: func(bytes: list<u8>) -> u32;
+                    local-address: func() -> u64;
+                    constructor(seed: u32);
+                    make: static func() -> link;
+                }
+            }
+            world w {
+                export link-iface;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // Method with self-resource-handle first arg.
+        assert!(
+            out.contains("pub async fn call_link_write(&mut self, handle: ::wasmos_runtime_api::Resource<Link>, bytes: ::std::vec::Vec<u8>) -> ::wasmos_runtime_api::RuntimeResult<u32>"),
+            "Slice 3c: call_link_write missing:\n{out}"
+        );
+        // Method with no additional params (still gets the self-handle).
+        assert!(
+            out.contains("pub async fn call_link_local_address(&mut self, handle: ::wasmos_runtime_api::Resource<Link>) -> ::wasmos_runtime_api::RuntimeResult<u64>"),
+            "Slice 3c: call_link_local_address missing"
+        );
+        // Constructor — returns Resource<Self>, no handle arg.
+        assert!(
+            out.contains("pub async fn call_link_new(&mut self, seed: u32) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<Link>>"),
+            "Slice 3c: call_link_new (constructor) missing"
+        );
+        // Static — no handle arg.
+        assert!(
+            out.contains("pub async fn call_link_make(&mut self) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<Link>>"),
+            "Slice 3c: call_link_make (static) missing"
+        );
+        // Wire-level export names include [method] / [static] /
+        // [constructor] prefixes.
+        assert!(
+            out.contains(r#"call_export("demo:link/link-iface@0.1.0#[method]link.write""#),
+            "Slice 3c: [method]link.write wire name missing"
+        );
+        assert!(
+            out.contains(r#"call_export("demo:link/link-iface@0.1.0#[constructor]link""#),
+            "Slice 3c: [constructor]link wire name missing"
+        );
+        assert!(
+            out.contains(r#"call_export("demo:link/link-iface@0.1.0#[static]link.make""#),
+            "Slice 3c: [static]link.make wire name missing"
         );
     }
 
