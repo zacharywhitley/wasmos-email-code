@@ -38,7 +38,7 @@ fn sign_bytes_carry_correct_command_code() {
     let digest = [0x42u8; 32];
     let cmd = sign_ecdsa_p256(TpmHandle(0x8000_0000), &digest);
     assert_eq!(&cmd[0..2], &[0x80, 0x02]);
-    assert_eq!(&cmd[6..10], &[0x00, 0x00, 0x01, 0x6D]);
+    assert_eq!(&cmd[6..10], &[0x00, 0x00, 0x01, 0x5D]);
     // keyHandle
     assert_eq!(&cmd[10..14], &[0x80, 0x00, 0x00, 0x00]);
     // Size field matches actual length.

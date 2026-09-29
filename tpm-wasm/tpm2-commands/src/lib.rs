@@ -52,7 +52,7 @@ pub const TPM_SU_CLEAR: u16 = 0x0000;
 pub const TPM_CC_STARTUP: u32 = 0x0000_0144;
 pub const TPM_CC_SELF_TEST: u32 = 0x0000_0143;
 pub const TPM_CC_CREATE_PRIMARY: u32 = 0x0000_0131;
-pub const TPM_CC_SIGN: u32 = 0x0000_016D;
+pub const TPM_CC_SIGN: u32 = 0x0000_015D;
 
 /// Algorithm identifiers (Part 2 §6.3).
 pub const TPM_ALG_ERROR: u16 = 0x0000;

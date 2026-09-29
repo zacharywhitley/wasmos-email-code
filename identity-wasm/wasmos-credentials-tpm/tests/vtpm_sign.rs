@@ -42,31 +42,6 @@ fn new_rt() -> tokio::runtime::Runtime {
 }
 
 #[test]
-#[ignore = "TPM2_Sign fails with RC 0x184 (Format-1, param-1, RC_VALUE = \
-    RC_Sign_digest per Sign_fp.h). Second debug pass ran through the \
-    libtpms source: CryptSign → CryptEccSign → TpmEcc_SignEcdsa. \
-    CryptEccSign line 104 is the only place TPM_RC_VALUE is returned \
-    from this path — via ERROR_EXIT when `CRYPT_CURVE_INITIALIZED(E, \
-    curveID)` produces E==NULL (i.e. libtpms's OpenSSL EC curve \
-    initialization for TPM_ECC_NIST_P256 failed at runtime). \
-    Hypotheses tested (all still 0x184): (1) validation.hierarchy = \
-    TPM_RH_OWNER instead of NULL; (2) inScheme.scheme = TPM_ALG_NULL \
-    per Part 3 §20.1.4 when the key has a baked-in scheme; (3) \
-    explicit SetProfile('default-v1') before init_tpm; (4) checked \
-    SelfTest(fullTest=YES) response — returns RC_SUCCESS. \
-    CreatePrimary succeeds and returns a well-formed TPMT_PUBLIC \
-    (attributes=0x00040472, scheme=ECDSA/SHA256, curve=NIST_P256, \
-    valid 32-byte X and Y coordinates). Byte trace of the failing \
-    Sign command: 80 02 00 00 00 49 00 00 01 6d | 80 00 00 00 | \
-    00 00 00 09 | 40 00 00 09 00 00 01 00 00 | 00 20 <32B SHA256> | \
-    00 18 00 0b | 80 24 40 00 00 07 00 00. Every field matches the \
-    spec. Suspect: libtpms configured in this vtpm build has ECDSA \
-    listed in the profile but the underlying OpenSSL curve descriptor \
-    for NIST_P256 isn't wired through — requires either a libtpms \
-    build-config fix or (cleaner) migrating tpm-wasm to a full TSS \
-    stack (tss-esapi + tabrmd shim). Deferred as its own arc. Boot / \
-    CreatePrimary / key-stability paths all work and are covered by \
-    the other tests in this file."]
 fn tpm_provider_signs_and_verifies_p256() {
     let Some(path) = component_path() else {
         eprintln!(
