@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-runtime-bindgen-macro"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Proc-macro façade for wasmos-runtime-bindgen — consumers write `wasmos_runtime_bindgen_macro::bindgen!({ path, world })` and get typed component bindings emitted inline. See docs/design/runtime-abstraction/wasmos-bindgen-arc.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+proc-macro = true
+path = "src/lib.rs"
+
+[dependencies]
+# The codegen library the macro drives.
+wasmos-runtime-bindgen = { path = "../bindgen" }
+wit-parser = "0.254"
+# Standard proc-macro plumbing.
+proc-macro2 = "1"
+syn = { version = "2", features = ["full"] }
+quote = "1"
+
+[dev-dependencies]
+# Consumer-side integration tests use the runtime-api that
+# the macro's generated code references at consumer scope.
+wasmos-runtime-api = { workspace = true }
+async-trait = { workspace = true }

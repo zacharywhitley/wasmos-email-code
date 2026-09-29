@@ -1,0 +1,31 @@
+// Consumer-integration WIT fixture. Small enough to compile
+// fast; exercises the surface types the emitter needs.
+
+package demo:expand@0.1.0;
+
+interface types {
+    record point {
+        x: u32,
+        y: u32,
+    }
+
+    enum color {
+        red,
+        green,
+        blue,
+    }
+
+    variant maybe-num {
+        none,
+        some(u32),
+    }
+}
+
+interface greet {
+    hello: func(name: string) -> string;
+}
+
+world demo-world {
+    import types;
+    import greet;
+}

@@ -264,15 +264,41 @@ impl<'a> Bindgen<'a> {
             .get(self.world)
             .ok_or_else(|| anyhow!("world id not present in resolve"))?;
 
+        // Group imported interfaces by (namespace, package) so
+        // multiple interfaces from the same package share a
+        // single `pub mod ns { pub mod pkg { ... } }` wrapper.
+        // Rust rejects duplicate top-level `pub mod` blocks
+        // with the same name; the group emission is the fix.
+        use std::collections::BTreeMap;
+        let mut by_pkg: BTreeMap<(String, String), Vec<wit_parser::InterfaceId>> =
+            BTreeMap::new();
         for item in world.imports.values() {
             if let wit_parser::WorldItem::Interface { id, .. } = item {
-                self.emit_import_interface(*id, out)?;
+                let iface = &self.resolve.interfaces[*id];
+                let (ns, pkg, _) = self.package_for(iface.package)?;
+                by_pkg
+                    .entry((ns.to_string(), pkg.to_string()))
+                    .or_default()
+                    .push(*id);
             }
         }
+
+        for ((ns, pkg), ids) in by_pkg {
+            let mod_ns = rust_ident(&ns);
+            let mod_pkg = rust_ident(&pkg);
+            writeln!(out, "pub mod {mod_ns} {{").unwrap();
+            writeln!(out, "    pub mod {mod_pkg} {{").unwrap();
+            for id in ids {
+                self.emit_import_interface_body(id, out)?;
+            }
+            writeln!(out, "    }}").unwrap();
+            writeln!(out, "}}").unwrap();
+        }
+
         Ok(())
     }
 
-    fn emit_import_interface(
+    fn emit_import_interface_body(
         &self,
         id: wit_parser::InterfaceId,
         out: &mut String,
@@ -290,14 +316,7 @@ impl<'a> Bindgen<'a> {
             None => format!("{pkg_ns}:{pkg_name}/{iface_name}"),
         };
 
-        // Rust module path — `demo::example::greet` for
-        // `demo:example/greet@0.1.0`.
-        let mod_ns = rust_ident(pkg_ns);
-        let mod_pkg = rust_ident(pkg_name);
         let mod_iface = rust_ident(iface_name);
-
-        writeln!(out, "pub mod {mod_ns} {{").unwrap();
-        writeln!(out, "    pub mod {mod_pkg} {{").unwrap();
         writeln!(out, "        pub mod {mod_iface} {{").unwrap();
         writeln!(
             out,
@@ -481,10 +500,7 @@ impl<'a> Bindgen<'a> {
         )
         .unwrap();
         writeln!(out, "            }}").unwrap();
-
         writeln!(out, "        }}").unwrap();
-        writeln!(out, "    }}").unwrap();
-        writeln!(out, "}}").unwrap();
 
         Ok(())
     }

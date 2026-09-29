@@ -12,6 +12,7 @@ members = [
     "runtime/api",
     "runtime/api-macros",
     "runtime/bindgen",
+    "runtime/bindgen-macro",
     "runtime/bindgen-spike",
     "runtime/execution-model-invariants",
     "runtime/bootstrap-host",

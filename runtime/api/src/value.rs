@@ -306,3 +306,65 @@ impl Value {
         }
     }
 }
+
+// ---- Primitive From / TryFrom impls (2026-09-28) ----
+//
+// Wasmos-bindgen arc — Slice 6/proc-macro landing. The
+// generated code uses `<Value>::from(x)` / `T::try_from(v)?`
+// for typed marshaling; these impls make the common
+// primitives roundtrip without hand-rolled match arms in
+// generated code.
+
+macro_rules! impl_value_prim {
+    ($rust_ty:ty, $variant:ident) => {
+        impl ::core::convert::From<$rust_ty> for Value {
+            fn from(v: $rust_ty) -> Self {
+                Value::$variant(v)
+            }
+        }
+        impl ::core::convert::TryFrom<Value> for $rust_ty {
+            type Error = $crate::RuntimeError;
+            fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+                match v {
+                    Value::$variant(x) => Ok(x),
+                    other => Err($crate::RuntimeError::msg(format!(
+                        "expected Value::{}, got {other:?}",
+                        stringify!($variant),
+                    ))),
+                }
+            }
+        }
+    };
+}
+
+impl_value_prim!(bool, Bool);
+impl_value_prim!(i8, S8);
+impl_value_prim!(i16, S16);
+impl_value_prim!(i32, S32);
+impl_value_prim!(i64, S64);
+impl_value_prim!(u8, U8);
+impl_value_prim!(u16, U16);
+impl_value_prim!(u32, U32);
+impl_value_prim!(u64, U64);
+impl_value_prim!(f32, F32);
+impl_value_prim!(f64, F64);
+impl_value_prim!(char, Char);
+impl_value_prim!(String, String);
+
+impl From<()> for Value {
+    fn from(_: ()) -> Self {
+        Value::Unit
+    }
+}
+
+impl ::core::convert::TryFrom<Value> for () {
+    type Error = crate::RuntimeError;
+    fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+        match v {
+            Value::Unit => Ok(()),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected Value::Unit, got {other:?}"
+            ))),
+        }
+    }
+}
