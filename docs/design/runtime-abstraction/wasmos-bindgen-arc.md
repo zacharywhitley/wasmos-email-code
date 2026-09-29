@@ -1,9 +1,9 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** infrastructure COMPLETE. Slices 0-4 + 6 +
-proc-macro façade landed 2026-09-28. Slice 5 (async
-refinements) and Slice 7 (host crate migration) remain —
-workload-triggered per the arc's own scope discipline.
+**Status:** infrastructure COMPLETE, Gap 1 CLOSED. Slices
+0-5 + 6 + 3b + 3c + proc-macro façade landed 2026-09-28.
+Slice 7 (host crate migration) remains — workload-triggered
+per the arc's own scope discipline.
 
 ## Landing state
 
@@ -16,9 +16,13 @@ workload-triggered per the arc's own scope discipline.
 | 6 — fixture golden | `eed09b785` | Fixture WIT + 5 golden tests + no-arg export bug fix. |
 | 4 — resource handles | `ac1a9d610` | `resource X` markers + `Resource<T>` refs in signatures. |
 | Proc-macro + grouping fix + Value primitives | `7c6bc082f` | `wasmos_runtime_bindgen_macro::bindgen!({ path, world })` — end-to-end pipeline verified. |
+| 5 — HostCallContext threading | `507152b70` | `_ctx: &mut HostCallContext<'_>` prepended to every generated `Host` trait method. |
+| 3b — exported-interface accessors | `8162f2bc2` | Per-interface accessor struct on the world; qualified `pkg:ns/iface@ver#method` wire names for exported functions. |
+| 3c — resource-method dispatch | `334c4e92a` | `call_<res>_<method>` on the world for exported resource methods/statics/constructors + `Resource<T>` <-> `Value::Resource` on runtime-api. |
 
-**Test coverage:** 28 tests across the two crates
-(24 emitter + 2 macro + 2 existing runtime-api impacted).
+**Test coverage:** 30 tests across the two crates
+(14 emitter inline + 5 fixture golden + 5 roundtrip + 4
+syntactic smoke + 2 macro consumer).
 
 **Consumer surface today:**
 
@@ -41,10 +45,20 @@ resources + host imports + guest exports all covered.
   cancelled / task_id read them directly; consumers who
   don't name the arg `_ctx` and ignore it.
 
+- **Gap 1 (exported interfaces + resource-method dispatch)**
+  — **CLOSED 2026-09-28 (`8162f2bc2` + `334c4e92a`)**. Slice
+  3b landed per-interface accessor structs with qualified
+  export names; Slice 3c landed `call_<res>_<method>`
+  accessors for resource methods, statics, and constructors,
+  plus `From<Resource<T>>` / `TryFrom<Value>` on
+  `Value::Resource` so dispatchers can lower/lift handles.
+
 - **Slice 7** — migrate the 8 consolidated host crates from
   `wasmtime::component::bindgen!` to
   `wasmos_runtime_bindgen_macro::bindgen!`. Pilot attempted
   on `zenoh-wasm-m5p1-host` (2026-09-28) — findings below.
+  Gap 1 closure unblocks the pilot; Gap 2 + Gap 3 remain
+  consumer-side refactors.
 
 - **Cross-adapter runtime verification** against real
   `.wasm` guests. Needs a fixture guest satisfying the
