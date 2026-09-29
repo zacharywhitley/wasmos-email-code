@@ -185,10 +185,14 @@ impl<'a> Bindgen<'a> {
 
         writeln!(out).unwrap();
         writeln!(out, "    /// WIT export `{}`.", func.name).unwrap();
+        let self_and_params = if params.is_empty() {
+            "&mut self".to_string()
+        } else {
+            format!("&mut self, {}", params.join(", "))
+        };
         writeln!(
             out,
-            "    pub async fn {m_name}(&mut self, {}) -> ::wasmos_runtime_api::RuntimeResult<{ret}> {{",
-            params.join(", ")
+            "    pub async fn {m_name}({self_and_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}> {{"
         )
         .unwrap();
 

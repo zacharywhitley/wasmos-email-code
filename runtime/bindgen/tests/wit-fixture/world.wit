@@ -1,0 +1,41 @@
+// Slice 6 fixture — exercises every feature the emitter
+// covers today (Slices 1-3). Kept small so the compile-
+// verification test is fast.
+
+package demo:fixture@0.1.0;
+
+interface types {
+    record point {
+        x: u32,
+        y: u32,
+    }
+
+    enum color {
+        red,
+        green,
+        blue,
+    }
+
+    variant maybe-num {
+        none,
+        some(u32),
+    }
+
+    flags perms {
+        read,
+        write,
+    }
+}
+
+interface greet {
+    hello: func(name: string) -> string;
+    /// A no-return method.
+    log: func(msg: string);
+}
+
+world demo-world {
+    import types;
+    import greet;
+    export ping-pong: func(msg: string) -> string;
+    export tick: func();
+}
