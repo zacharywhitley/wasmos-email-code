@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use object_store::ObjectStore;
 
+use crate::backends::wasi_fs_ro::{RoDescriptorState, RoDirEntryStreamState, RoFsRegistry};
 use crate::stats::{NoopObserver, ObjectStoreObserver};
 
 /// Compression / AEAD host resource per-handle state. Under wasmtime
@@ -41,10 +42,17 @@ pub struct HostState<O: ObjectStoreObserver = NoopObserver> {
     /// `Resource<Compressor>.handle()` — a plain u32.
     pub compressors: HashMap<u32, CompressorHandleState>,
     pub decompressors: HashMap<u32, DecompressorHandleState>,
-    /// Monotonic handle allocator for the compression + AEAD hosts.
-    /// Wasmos's adapter mints resource handles for guest-facing types
-    /// automatically; host-owned resource state indexed by that handle
-    /// still needs a stable id, which we mint here.
+    /// Read-only s3ro preopens the guest sees over wasi:filesystem.
+    /// Empty when no `--preopen s3ro:*` is registered; each entry
+    /// becomes one wasi preopened directory served by the
+    /// [`crate::backends::wasi_fs_ro`] provider.
+    pub ro_fs: RoFsRegistry,
+    /// Per-Descriptor state for s3ro-provided fs handles.
+    pub ro_descriptors: HashMap<u32, RoDescriptorState>,
+    /// Per-DirectoryEntryStream state for s3ro-provided listings.
+    pub ro_dir_streams: HashMap<u32, RoDirEntryStreamState>,
+    /// Monotonic handle allocator for host-owned resources
+    /// (compression + AEAD + s3ro descriptors).
     next_handle: Arc<AtomicU32>,
 }
 
@@ -124,6 +132,9 @@ impl StateBuilder {
             wasi_intent: self.intent,
             compressors: HashMap::new(),
             decompressors: HashMap::new(),
+            ro_fs: RoFsRegistry::new(),
+            ro_descriptors: HashMap::new(),
+            ro_dir_streams: HashMap::new(),
             next_handle: Arc::new(AtomicU32::new(1)),
         }
     }

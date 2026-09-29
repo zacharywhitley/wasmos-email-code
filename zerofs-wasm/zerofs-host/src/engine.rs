@@ -13,6 +13,7 @@ use wasmos_runtime_api::HostImports;
 use wasmos_runtime_select::{RuntimeConfig, SelectedRuntime};
 
 use crate::aead_host::AeadProvider;
+use crate::backends::wasi_fs_ro::{self, WasiFsRoProvider};
 use crate::bindings::tegmentum::aead_algorithm::cipher_provider as aead_iface;
 use crate::bindings::tegmentum::compression_algorithm::compression_provider as compression_iface;
 use crate::bindings::zerofs::component::object_store as object_store_iface;
@@ -48,4 +49,14 @@ pub fn build_host_imports<O: ObjectStoreObserver + 'static>() -> HostImports {
         Arc::new(CompressionProvider::<O>::new()),
     );
     imports
+}
+
+/// Same as [`build_host_imports`] but also registers the read-only
+/// wasi:filesystem provider on top. Under the wasmos adapter's silent-
+/// last-wins WASI override semantics this replaces the default
+/// wasi:filesystem host set — use only when the caller has at least one
+/// `--preopen s3ro:*` mount in `HostState.ro_fs`.
+pub fn build_host_imports_with_ro<O: ObjectStoreObserver + 'static>() -> HostImports {
+    let imports = build_host_imports::<O>();
+    wasi_fs_ro::add_to_host_imports::<O>(imports, Arc::new(WasiFsRoProvider::<O>::new()))
 }

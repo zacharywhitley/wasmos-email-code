@@ -12,8 +12,8 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime};
 use zerofs_host::{
-    build_host_imports, build_runtime, wasi_environment_from_intent, HostState, NoopObserver,
-    StateBuilder, ZerofsComponent,
+    build_host_imports, build_host_imports_with_ro, build_runtime, wasi_environment_from_intent,
+    HostState, NoopObserver, StateBuilder, ZerofsComponent,
 };
 
 use crate::mount_config::{self, MountedBackend};
@@ -49,22 +49,27 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         .await
         .with_context(|| format!("loading composed component from {}", args.composed_wasm))?;
 
-    mount_config::register_all(mounts)?;
-
     let picked = mount_config::pick(mounts, preopen_name)?;
     let backend_label = picked.store_label.clone();
     let store = picked.backend.object_store();
+    let use_ro = mount_config::has_ro_backend(mounts);
     println!(
         "[stdfs] driving mount[{}] backend: {backend_label}",
         picked.spec.mount
     );
 
     // 1) Run the composed std::fs command component through wasi:cli/run.
-    let state = new_state(store.clone());
+    let mut state = new_state(store.clone());
+    mount_config::register_all(mounts, &mut state)?;
     let wasi = wasi_environment_from_intent(&state.wasi_intent);
+    let imports = if use_ro {
+        build_host_imports_with_ro::<NoopObserver>()
+    } else {
+        build_host_imports::<NoopObserver>()
+    };
     let ctx = ExecutionContext::new()
         .with_wasi(wasi)
-        .with_host_imports(build_host_imports::<NoopObserver>())
+        .with_host_imports(imports)
         .with_consumer_state(state);
     let mut instance = runtime
         .instantiate(&component, ctx)
@@ -98,11 +103,17 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         )
         .await
         .with_context(|| format!("loading plain guest from {guest_path}"))?;
-    let verify_state = new_state(store);
+    let mut verify_state = new_state(store);
+    mount_config::register_all(mounts, &mut verify_state)?;
     let verify_wasi = wasi_environment_from_intent(&verify_state.wasi_intent);
+    let verify_imports = if use_ro {
+        build_host_imports_with_ro::<NoopObserver>()
+    } else {
+        build_host_imports::<NoopObserver>()
+    };
     let verify_ctx = ExecutionContext::new()
         .with_wasi(verify_wasi)
-        .with_host_imports(build_host_imports::<NoopObserver>())
+        .with_host_imports(verify_imports)
         .with_consumer_state(verify_state);
     let mut verify_instance = runtime
         .instantiate(&guest_component, verify_ctx)

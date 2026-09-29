@@ -9,6 +9,8 @@
 
 #[allow(warnings)]
 pub mod bindings;
+#[allow(warnings)]
+pub mod wasi_fs_ro_bindings;
 pub mod aead_host;
 pub mod backends;
 pub mod compression_host;
@@ -30,7 +32,7 @@ pub use backends::{
     WriteTrappingObjectStore,
 };
 pub use bindings::ZerofsComponent;
-pub use engine::{build_host_imports, build_runtime};
+pub use engine::{build_host_imports, build_host_imports_with_ro, build_runtime};
 pub use state::{wasi_environment_from_intent, HostState, StateBuilder, WasiIntent};
 pub use stats::{AtomicStatsObserver, NoopObserver, ObjectStoreObserver, OpKind, StatsSnapshot};
 

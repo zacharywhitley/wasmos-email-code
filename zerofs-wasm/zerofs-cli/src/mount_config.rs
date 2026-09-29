@@ -79,14 +79,25 @@ pub fn pick<'a>(
         })
 }
 
-/// Register each mount's backend at its `mount_path`. On the wasmos
-/// migration this is a no-op for `zerofs` mounts (the guest's own
-/// `wasi:filesystem/preopens` export serves them) and returns an error
-/// for `s3ro` mounts (the wasi:filesystem provider host is a follow-on).
-pub fn register_all(mounts: &[MountedBackend]) -> Result<()> {
+/// True when any registered mount is `s3ro` — signals the caller to
+/// use `build_host_imports_with_ro` (which registers the read-only
+/// wasi:filesystem provider on top of the base host imports) instead
+/// of plain `build_host_imports`.
+pub fn has_ro_backend(mounts: &[MountedBackend]) -> bool {
+    mounts
+        .iter()
+        .any(|m| m.spec.kind == zerofs_host::PreopenKind::S3Ro)
+}
+
+/// Register each mount's backend into `state.ro_fs` (for
+/// ReadOnlyObjectStore) or leave as no-op (Zerofs).
+pub fn register_all<O: zerofs_host::ObjectStoreObserver>(
+    mounts: &[MountedBackend],
+    state: &mut zerofs_host::HostState<O>,
+) -> Result<()> {
     for m in mounts {
         m.backend
-            .register(&m.spec.mount)
+            .register(&mut state.ro_fs, &m.spec.mount)
             .with_context(|| {
                 format!("registering {} preopen at {:?}", m.spec.kind.as_str(), m.spec.mount)
             })?;

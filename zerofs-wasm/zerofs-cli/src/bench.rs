@@ -14,8 +14,8 @@ use clap::Args as ClapArgs;
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime};
 use zerofs_host::bindings::{DescriptorFlags, OpenFlags, PathFlags};
 use zerofs_host::{
-    build_host_imports, build_runtime, wasi_environment_from_intent, AtomicStatsObserver,
-    StateBuilder, ZerofsComponent,
+    build_host_imports, build_host_imports_with_ro, build_runtime, wasi_environment_from_intent,
+    AtomicStatsObserver, StateBuilder, ZerofsComponent,
 };
 
 use crate::mount_config::{self, MountedBackend};
@@ -46,8 +46,6 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         .await
         .with_context(|| format!("loading component from {}", args.guest_wasm))?;
 
-    mount_config::register_all(mounts)?;
-
     for (i, m) in mounts.iter().enumerate() {
         println!(
             "[bench] mount[{i}] kind={} mount={:?} store={}",
@@ -64,11 +62,18 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         "[bench] driving mount[{}] backend: {backend_label} | N={} files x {} bytes",
         picked.spec.mount, args.n, args.file_size
     );
-    let state = StateBuilder::new().build_with(store, stats.clone());
+    let mut state = StateBuilder::new().build_with(store, stats.clone());
+    mount_config::register_all(mounts, &mut state)?;
+    let use_ro = mount_config::has_ro_backend(mounts);
     let wasi = wasi_environment_from_intent(&state.wasi_intent);
+    let imports = if use_ro {
+        build_host_imports_with_ro::<AtomicStatsObserver>()
+    } else {
+        build_host_imports::<AtomicStatsObserver>()
+    };
     let ctx = ExecutionContext::new()
         .with_wasi(wasi)
-        .with_host_imports(build_host_imports::<AtomicStatsObserver>())
+        .with_host_imports(imports)
         .with_consumer_state(state);
 
     let mut instance = runtime
