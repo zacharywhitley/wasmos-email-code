@@ -5,7 +5,10 @@
 1. **Wasmos-compose infrastructure** (Slices 2–5) — cross-consumer detection, `AdapterInsertion.consumers`, bundled `cli-stdio-0-2-6` + `cli-terminal-0-2-6` adapter blobs, Path B version-independence.
 2. **Workload alignment** — aws-sigv4-wasm's declared WASI version bumped from 0.2.8 to 0.2.3 (matching s3-wasm's declaration), so wit-bindgen-rt's shim produces coherent 0.2.6 output across both consumers. F2's version-skew condition no longer applies to this workload. F2 remains open as its own ledger entry for anyone who hits the same shape without the ability to realign declarations.
 
-**Successor finding.** Slice 4's cross-consumer wire-in surfaces a distinct pass-4 shape when engaged — `wasi:io/error@0.2.6` missing `[method]error.to-debug-string` in the wrapper's outer import declaration. Filed as F3 in the friction ledger; NOT reopening F1. Worked around by defaulting cross-consumer wire-in OFF (opt-in via `WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH=1`). F1's workload composes end-to-end without cross-consumer wire-in: `s3 host smoke OK` on `cargo run -p wasmos-s3-host --release` produces a valid 246817-byte composed component with typed bindings reachable.
+**Successor findings landed.** Post-close follow-on 2026-09-29 added F2 and F3:
+
+- **F2 (detection landed 2026-09-29, `437a00623`)**: version-family unification in `detect_cross_consumer_conflicts` — two consumers importing the same package + interface at different patch versions surface as `version_skew=true` cross-consumer tuples. Wire-in still doesn't act on skew tuples (needs cross-version adapter synthesis), but detection now traces them clearly.
+- **F3 (CLOSED 2026-09-29, `7dba53110`)**: cross-consumer wire-in's wrapper-emission bug fixed via pre-emitting each adapter's outer-import declarations onto the wrapper before consumer reencoding. Fix cost: ~48 lines in `native.rs::emit_outer_import_wrapper_component`. Cross-consumer wire-in flipped default-on; `WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH=1` opt-out. F1 workload composes with cross-consumer wire-in engaged: 281024-byte composed component (vs 246817 without).
 
 **Reproducer test** `crates/wasmos-compose/tests/s3_wasm_f1_repro.rs` now asserts F1's *absence* (rather than presence) on the live workload — a regression guard. Verified passing with `WASMOS_S3_WASM_F1=1`.
 
