@@ -88,6 +88,12 @@ struct ImportFuncShape<'f> {
     /// True for `[constructor]` — signals the trait return type +
     /// dispatcher return-encoding.
     is_constructor: bool,
+    /// The WIT-side resource name (`link`, `compressor`, …) when
+    /// this func is a resource method/static/constructor. Used by
+    /// the dispatcher's return-encoding to call
+    /// `ctx.new_host_resource(iface, resource_name, rep)` for
+    /// Constructor returns — Slice 3j (2026-09-29).
+    resource_wit_name: Option<String>,
     /// Whether the function returns a value (constructor always
     /// does; freestanding / method / static defer to `func.result`).
     has_return: bool,
@@ -822,6 +828,7 @@ impl<'a> Bindgen<'a> {
     ) -> Result<ImportFuncShape<'f>> {
         use wit_parser::FunctionKind;
         let (rust_method_name, wire_name, resource_pascal, is_method, is_constructor);
+        let mut resource_wit_name: Option<String> = None;
         let params_to_emit: Vec<&'f wit_parser::Param>;
         let mut sig_params: Vec<String> = Vec::new();
 
@@ -852,6 +859,7 @@ impl<'a> Bindgen<'a> {
                 // Slice 3e — go through the disambiguation map.
                 let rpascal = self.rust_name_for(rid)?;
                 let rsnake = rust_ident(rname);
+                resource_wit_name = Some(rname.to_string());
                 is_constructor = matches!(func.kind, FunctionKind::Constructor(_));
                 is_method = matches!(
                     func.kind,
@@ -906,6 +914,7 @@ impl<'a> Bindgen<'a> {
             resource_pascal,
             is_method,
             is_constructor,
+            resource_wit_name,
             has_return: func.result.is_some() || matches!(func.kind, wit_parser::FunctionKind::Constructor(_)),
             sig_params,
             params_to_emit,
@@ -1120,11 +1129,38 @@ impl<'a> Bindgen<'a> {
             )
             .unwrap();
             if shape.has_return {
-                writeln!(
-                    out,
-                    "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
-                )
-                .unwrap();
+                // Slice 3j (2026-09-29) — Constructor returns are a
+                // `Resource<T>` the host just minted. `Value::from`
+                // stubs `store_id: 0`, which the adapter rejects
+                // ("not registered in this store"). Go through
+                // `ctx.new_host_resource` to properly register the
+                // handle with the adapter's per-instance store.
+                if shape.is_constructor {
+                    if let Some(res_name) = &shape.resource_wit_name {
+                        writeln!(
+                            out,
+                            "                            let val = _ctx.new_host_resource(IFACE_NAME, \"{res_name}\", ret.handle())?;"
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "                            Ok(vec![val])"
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
+                        )
+                        .unwrap();
+                    }
+                } else {
+                    writeln!(
+                        out,
+                        "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
+                    )
+                    .unwrap();
+                }
             } else {
                 writeln!(out, "                            let _ = ret;").unwrap();
                 writeln!(out, "                            Ok(::std::vec::Vec::new())").unwrap();
