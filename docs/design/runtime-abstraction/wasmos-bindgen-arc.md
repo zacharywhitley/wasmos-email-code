@@ -35,11 +35,14 @@ hosting seam + adapter-level borrow-lifecycle + rep-recovery.
   echo), Milestone 7 get/queryable (declare queryable +
   issue get + reply + verify), close-async teardown.
   All three `OK` markers printed against a live patched
-  zenohd on tcp/127.0.0.1:7447. Composition note: use
-  the `wasm32-wasip2` outputs when running `wac plug`
-  (cargo-component writes both `wasip1/` and `wasip2/`
-  variants; only the wasip2 build carries `wasi:sockets/*`
-  imports that zenoh needs to dial).
+  zenohd on tcp/127.0.0.1:7447. The host now pre-flights
+  the composed .wasm on entry (`0973e3987`) — if
+  `wasi:sockets/tcp` is missing from the imports (the
+  classic wasip1-composed-instead-of-wasip2 mistake), it
+  prints a concrete `wac plug` invocation pointing at
+  the wasip2 outputs rather than failing deep in the
+  guest with a cryptic `LinkError::Io("operation not
+  supported on this platform")`.
 
 **Runtime-discovered fixes (all landed):**
 - Slice 3j Constructor (`553f189eb`) — dispatcher return-
