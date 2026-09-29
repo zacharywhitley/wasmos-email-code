@@ -35,19 +35,131 @@ resources + host imports + guest exports all covered.
 
 ## Remaining
 
-- **Slice 5** — async refinements (HostCallContext deadline
-  / cancelled / task_id propagation into generated code).
-  Workload-triggered per the arc's scope discipline; the
-  `#[async_trait]` shape already handles the common case.
-- **Slice 7** — migrate the 8 consolidated host crates
-  (zerofs-host + 5 zenoh m5p* hosts + zerofs-cli + fs-mux)
-  from `wasmtime::component::bindgen!` to
-  `wasmos_runtime_bindgen_macro::bindgen!`. Substantial
-  per-crate work (~4-6h × 8 crates); sequenced in a
-  follow-on arc.
+- **Slice 5** — **LANDED 2026-09-28 (`507152b70`)** —
+  `HostCallContext` now the first arg of every generated
+  `Host` trait method. Consumers who need deadline /
+  cancelled / task_id read them directly; consumers who
+  don't name the arg `_ctx` and ignore it.
+
+- **Slice 7** — migrate the 8 consolidated host crates from
+  `wasmtime::component::bindgen!` to
+  `wasmos_runtime_bindgen_macro::bindgen!`. Pilot attempted
+  on `zenoh-wasm-m5p1-host` (2026-09-28) — findings below.
+
 - **Cross-adapter runtime verification** against real
   `.wasm` guests. Needs a fixture guest satisfying the
   fixture WIT world; workload-triggered.
+
+## Slice 7a pilot findings (2026-09-28)
+
+Attempted migration of `zenoh-wasm-m5p1-host` (smallest at
+258 lines) surfaced gaps the emitter needs to close before
+the real hosts can migrate. Below are the workload-triggered
+extensions the pilot identified.
+
+### Gap 1 — exported interfaces + resource-method dispatch
+
+**What the host does:** calls typed methods on Resource
+handles the guest exports:
+
+```rust
+let link_ops = bindings.zenoh_runtime_link();
+let bytes_written = link_ops.call_write(&mut store, resource_a, ping)?;
+let received = link_ops.call_read(&mut store, resource_b, len)?;
+```
+
+**What the emitter covers:** top-level exported functions
+via `Bindgen::emit_export_function` (Slice 3).
+
+**Gap:** exported INTERFACES + resource-method dispatch on
+exported resources. Requires a Slice 3 extension that:
+- Walks `world.exports` for `WorldItem::Interface` (not just
+  `WorldItem::Function`), emits per-interface accessor
+  structs.
+- For interfaces containing `resource X`, emits methods
+  keyed by resource handle: `link_ops.call_local_address(&mut store, resource_handle)`
+  matches the `[method]link.local-address` WIT function
+  shape (host calls guest with a resource ref).
+
+### Gap 2 — WASI host set
+
+**What the host does:**
+
+```rust
+wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+```
+
+**What the emitter covers:** consumer-authored `Host` trait
+impls registered via `add_to_host_imports`.
+
+**Gap:** wasmtime-wasi provides ~40 WASI interfaces
+(wasi:cli/*, wasi:io/*, wasi:filesystem/*, wasi:clocks/*,
+wasi:random/*, wasi:sockets/*) as a bundled set.
+`wasmos-runtime-api`'s equivalent is
+`ExecutionContext.wasi = Some(WasiEnvironment)` — but the
+guest's imports still need to be **satisfied** by that
+environment, which the adapter (wasmtime-v48) handles
+internally. The bindgen-emitted code doesn't need to
+`add_to_linker` for WASI at all; the adapter auto-wires
+when `ctx.wasi.is_some()`.
+
+Practically: migrating hosts just drop the
+`wasmtime_wasi::p2::add_to_linker_sync` call and set
+`ctx.wasi = Some(WasiEnvironment::sandboxed())` on the
+spec builder instead. No bindgen change needed; this is
+consumer-side.
+
+### Gap 3 — wasmtime::Store + ResourceAny lifecycle
+
+**What the host does:**
+
+```rust
+let mut store = Store::new(&engine, HostState { ctx, table });
+let bindings = LinkMemoryComponent::instantiate(&mut store, &component, &linker)?;
+// ... later:
+r.resource_drop(store).context("resource_drop")?;
+```
+
+**What the emitter covers:** consumers take a `&mut Instance`
+and call typed methods. `Instance::call_export` is async.
+
+**Gap:** the wasmtime pattern uses `Store<T>` as the
+generic per-instance state carrier and `ResourceAny` for
+untyped resource handles that need explicit drop. Wasmos's
+`Instance` + `Resource<T>` shape is different:
+- `Instance` owns adapter-internal state; consumers don't
+  parameterize it with a `T` (matches invariant I13's
+  authority-through-ExecutionContext model).
+- Consumer host state goes on `ExecutionContext.consumer_state`
+  (an `Any`-typed slot); the dispatcher's
+  `HostCallContext` exposes it via typed downcast.
+- Resource cleanup is either automatic on Instance drop
+  (Slice 3 of the execution-model arc — ResourceHierarchy)
+  or explicit via a `runtime.drop_resource(instance, handle)`
+  method that doesn't exist today.
+
+Migrating a wasmtime `Store<HostState>`-shaped host means
+moving `HostState` into `ExecutionContext.consumer_state`
+and refactoring the dispatch loop.
+
+### Recommendation
+
+The pilot's findings extend the arc's Slice 7 scope from
+"mechanical rename" (as the arc doc originally implied) to
+a real per-host refactoring arc. Each of the 8 host crates
+is 4-6h of concrete work PLUS the emitter needs the
+exported-interface + resource-method extension in Gap 1
+(estimated ~1 week).
+
+**Sequence:** land the Gap 1 extension first as a Slice 3b
+follow-on, THEN sequence host migrations one-at-a-time,
+each in its own commit. `zenoh-wasm-m5p1-host` stays a good
+first target once Gap 1 closes.
+
+**Not landing today:** the actual host code change on
+`zenoh-wasm-m5p1-host`. The arc's INFRASTRUCTURE is complete
+(Slices 0-6 + proc-macro); Slice 7's per-host work
+proceeds as a follow-on arc when a driver appears.
 
 ---
 
