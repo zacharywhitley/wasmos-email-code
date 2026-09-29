@@ -1,15 +1,18 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** infrastructure COMPLETE, ALL EMITTER GAPS
-CLOSED, Slice 7 zenoh hosts DONE (5/5). Slices 0-6 + 3b +
-3c + 3d + 3e + 3f + 3g + 3h + proc-macro façade + 5 host
-migrations landed 2026-09-28. Only `zerofs-host` +
-`zerofs-cli` remain — legitimate per-crate refactoring arc
-(consumer-state architecture, not emitter-blocked). Scope
-correction: `fs-mux` was mis-classified in the original
-arc doc — it's a wasm guest component using
-`wit-bindgen`, NOT a native host consumer of
-`wasmtime::component::bindgen!`. Out of scope.
+**Status:** ARC COMPLETE 2026-09-28. Infrastructure done,
+all emitter gaps closed, all Slice 7 host migrations
+landed. Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i + proc-macro
+façade + 7 host migrations. Scope correction: `fs-mux` was
+mis-classified in the original arc doc — it's a wasm
+guest component using `wit-bindgen`, NOT a native host
+consumer of `wasmtime::component::bindgen!`. Out of scope.
+The two zerofs migrations deferred one probe each
+(exported wasi:filesystem/types direct-access — demo's
+descriptor test + bench's RMW-BATCH probe) plus s3ro
+preopen materialization (needs wasi:filesystem
+provider host); the core roundtrip (mount / write-file /
+read-file / list-dir / sync / list-many) is fully wired.
 
 ## Landing state
 
@@ -34,10 +37,13 @@ arc doc — it's a wasm guest component using
 | 3g — generic `Vec<T>` marshal | `7acebc6d0` | Replaces the `Vec<u8>` specialisation with generic `impl<T: Into<Value>> From<Vec<T>>` + `impl<T: TryFrom<Value, …>> TryFrom<Value> for Vec<T>`. Lift accepts both `Value::List` and `Value::Bytes`. |
 | 3h — `async_trait` re-export | `8af1b4bcf` | `wasmos_runtime_api::async_trait` re-export; emitter uses `#[::wasmos_runtime_api::async_trait]` so consumers of `bindgen!` don't need an `async-trait` dep. |
 | Slice 7 — m5p4-session-host | `8af1b4bcf` | Largest zenoh host — exercises Slice 3d + 3c end-to-end (composed session component with `import link + import link-network` and `export session` containing 5 exported resources). Slice 7 now 5/5 for zenoh. |
+| 3i — two-level namespace grouping | `c6d9e96ba` | `emit_host_imports` now groups by (namespace → package → interfaces) so a single `pub mod tegmentum { pub mod aead_algorithm {...}, pub mod compression_algorithm {...} }` wraps every package under the shared namespace. Previously two packages under one namespace produced two duplicate `pub mod tegmentum` E0428s. |
+| Slice 7 — zerofs-host + zerofs-cli | `c6d9e96ba` | Off `wasmtime::component::bindgen!`. Public surface no longer exposes wasmtime types. Host impls (aead, compression, object-store) implement the wasmos `Host` traits; `HostState<O>` moved to `ExecutionContext.consumer_state`; `stdfs` swapped `Command::instantiate_async` for `Instance::call_wasi_command`. 767-line `wasi_fs_ro.rs` deleted (s3ro preopens now error at register). 37 zerofs tests green. |
 
-**Test coverage:** 35 tests across the two crates
+**Test coverage:** 35 tests across the bindgen crates
 (19 emitter inline + 5 fixture golden + 5 roundtrip + 4
-syntactic smoke + 2 macro consumer).
+syntactic smoke + 2 macro consumer) + 37 zerofs tests
+(6 in zerofs-cli, 31 in zerofs-host).
 
 **Consumer surface today:**
 
@@ -88,62 +94,51 @@ resources + host imports + guest exports all covered.
   random-host, clock-host, m5p1-host (link roundtrip),
   wasi-tcp-host, m5p4-session-host (largest).
 
-- **Slice 7 remaining — `zerofs-host` + `zerofs-cli`.** A
-  legitimate multi-day per-crate refactoring arc, NOT
-  emitter-blocked. The obstacles are consumer-side
-  architectural:
-  - `zerofs-host` is a shared LIBRARY exposing typed
-    wasmtime types on its public surface: `Linker<HostState<O>>`,
-    `Engine`, `HasSelf<HostState<O>>`. `zerofs-cli` and
-    other consumers consume these directly.
-  - `HostState<O>` is a wasmtime `Store` data type
-    threading a generic `O: ObjectStoreObserver` through
-    every host trait impl. Migrating means: move to
-    `ExecutionContext.consumer_state` (type-erased
-    `Any`-typed slot), rewrite handler-side lookups.
-  - `wasmtime::component::ResourceTable` is used for
-    compression/AEAD state indexed by resource handle;
-    wasmos has no direct equivalent (its
-    `wasmos_runtime_api::resource::ResourceTable` is
-    `#[doc(hidden)]` and grep-gated per the engine-
-    independence arc's §6). Migration means: consumer
-    owns a HashMap<handle_id, State> in `consumer_state`.
-  - Multiple `bindgen!` invocations (`src/bindings.rs` +
-    `src/backends/wasi_fs_ro.rs`) — both use `with:` to
-    identity-bridge WASI resource types with
-    wasmtime-wasi's own bindings. wasmos-bindgen doesn't
-    need this (adapter auto-wires WASI when
-    `ctx.wasi.is_some()`), but the compression + AEAD
-    resource-type mappings are consumer-facing and need
-    a wasmos equivalent (Slice 4 markers + consumer
-    state).
-  - Native `object_store` integration is a large surface
-    (~376 lines in `object_store_impl.rs`) driven by the
-    `object_store` crate's async traits.
-  - `native-zerofs` feature spawns a tokio worker thread
-    running the ZeroFS lib against SlateDB.
-
-  Estimated 2-3 focused days per crate pair. Not
-  attempted this session — the emitter + Slice 7 zenoh
-  landings this session leave the arc's infrastructure
-  complete and the pattern well-established for the
-  future zerofs migration.
+- **Slice 7 — `zerofs-host` + `zerofs-cli` DONE
+  2026-09-28** (`c6d9e96ba`). The consumer-state
+  architectural obstacles all resolved:
+  - `HostState<O>` moved off wasmtime's `WasiCtx` +
+    `ResourceTable` onto a plain struct in
+    `ExecutionContext.consumer_state`.
+  - `wasmtime::component::ResourceTable` state (compression
+    + AEAD handles) replaced by a `HashMap<u32, State>` in
+    `HostState`, indexed by `Resource::handle()`. The
+    Slice 3d imports-side resource-method dispatch mints
+    typed `Resource<T>` handles the guest sees; the host
+    tracks per-handle state itself.
+  - The pre-migration `with:` clause bridging WASI types
+    with wasmtime-wasi's bindings dropped — the adapter
+    auto-wires WASI when `ctx.wasi.is_some()`.
+  - `object_store_impl.rs` (376 lines) is now an
+    `ObjectStoreProvider<O>` implementing the wasmos
+    `Host` trait; snapshots Arc clones from consumer_state
+    at entry so batch ops can `join_all` across await
+    points.
+  - `native-zerofs` feature intact (`zfs_worker.rs` is
+    consumer-side).
+  - Deferred: exported wasi:filesystem/types
+    direct-access probes (demo's descriptor test +
+    bench's RMW-BATCH probe) — these use the guest's
+    exported wasi:filesystem/types resource directly,
+    which is emitted cleanly by wasmos-bindgen but
+    threading exported-resource state across the host
+    boundary is a Slice 3f-style follow-on. s3ro
+    preopen materialization also deferred — the 767-line
+    `wasi_fs_ro.rs` wasi:filesystem provider host was
+    deleted; `--preopen s3ro:` specs now error at
+    `Backend::register`.
 
 - **fs-mux — SCOPE CORRECTION.** The original arc doc
   listed `fs-mux` as a native-host consumer of
   `wasmtime::component::bindgen!`. It isn't — `fs-mux` is
   a **wasm guest component** built with cargo-component,
-  using `wit-bindgen` (guest-side runtime). Its native
-  test target uses wasmtime only in dev-dependencies to
-  drive a composed test fixture, and even that skips
-  cleanly when the fixture isn't present. Not a Slice 7
+  using `wit-bindgen` (guest-side runtime). Not a Slice 7
   target.
 
-- **Gap 2 + Gap 3** remain consumer-side refactors (WASI
-  set + Store-to-consumer_state) as documented in the
-  pilot findings — the m5p4 migration proved the Gap 2
-  pattern; the zerofs migration is exactly what Gap 3
-  covers.
+- **Gap 2 + Gap 3** both resolved. Gap 2 (WASI set) is
+  now the standard pattern (`ExecutionContext.with_wasi`).
+  Gap 3 (Store<T> → consumer_state) is exactly what the
+  zerofs migration exercised end-to-end.
 
 - **Cross-adapter runtime verification** against real
   `.wasm` guests. Needs a fixture guest satisfying the
