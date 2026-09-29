@@ -334,21 +334,23 @@ pub fn synthesize_adapters(
     // For each covered pair, produce an AdapterInsertion whose
     // `consumers` list names every consumer that co-imports the pair.
     //
-    // **F3 workaround (2026-09-29):** the wire-in surfaces a distinct
-    // wrapper-emission bug — the outer-import type for wasi:io/error
-    // gets emitted with just the resource shell (`(sub resource)`) and
-    // no method exports, so wasmparser fails with `missing expected
-    // export [method]error.to-debug-string`. Root cause is in the
-    // reencoder's outer-import lift for interfaces that adapter blobs
-    // transitively depend on. Until F3 is closed, cross-consumer
-    // wire-in is opt-IN via `WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH`
-    // rather than always-on — F1's specific workload composes cleanly
-    // without it (Slice-11 intra-consumer path suffices once the
-    // workload's WASI declarations are coherent). Callers hitting a
-    // true cross-consumer conflict shape can enable and eat the F3
-    // failure until it's fixed.
-    let enable_cross_consumer =
-        std::env::var_os("WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH").is_some();
+    // **F3 CLOSED 2026-09-29** — the wrapper-emission bug
+    // (resource methods stripped from imported wasi:io interfaces) was
+    // fixed by pre-emitting each cross-consumer adapter's outer-import
+    // declarations onto the wrapper before consumer reencoding runs.
+    // Adapters carry the canonical (full-method) shape from
+    // wit-component's encoder; pre-emit + first-declared-wins means
+    // consumers dedup against the fuller shape rather than the other
+    // way around. See `emit_outer_import_wrapper_component` for the
+    // pre-emit loop, gated on `!ins.consumers.is_empty()`.
+    //
+    // Cross-consumer wire-in now default-ON. Callers can still opt
+    // OUT via `WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH=1` as a
+    // regression-safety valve — this both stops the detection walk
+    // AND leaves the wire-in path completely empty.
+    let disable_cross_consumer =
+        std::env::var_os("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH").is_some();
+    let enable_cross_consumer = !disable_cross_consumer;
     // F2 (2026-09-29): always run detection when tracing so operators
     // see version-skew findings even with wire-in default off. Only
     // populate `cross` when wire-in is enabled (so we don't do more

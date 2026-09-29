@@ -2704,6 +2704,56 @@ fn emit_outer_import_wrapper_component(
         }
     }
 
+    // F3 fix (2026-09-29) — pre-emit cross-consumer adapter outer-import
+    // declarations onto the wrapper BEFORE consumer reencoding runs.
+    //
+    // Rationale (see docs/design/wasmos-compose-friction-ledger.md §F3):
+    //     Consumers' own outer-import declarations are STRIPPED by
+    //     wit-bindgen-rt — only the resource shell, no method exports.
+    //     Cross-consumer adapters need the FULL method set to type-check.
+    //     When consumer reencoding populates known_canonicals first, the
+    //     stripped shape becomes the wrapper's outer-import, and the
+    //     adapter's subcomponent instantiation fails wasmparser's
+    //     subtype check.
+    //
+    // Fix: reencode each cross-consumer adapter's top-level types +
+    // imports BEFORE the consumer loop. Adapters were built via
+    // wit-component's canonical encoding, so their outer-import
+    // declarations include full method sets. First-declared-wins means
+    // consumer reencoding then dedups against the fuller shape.
+    //
+    // Intra-consumer adapters (single-consumer, ins.consumers empty)
+    // are NOT pre-emitted here — they're wired through the existing
+    // per-consumer paths and don't cross the shared-outer-import
+    // boundary that trips F3.
+    for ins in &adapter_plan.insertions {
+        if ins.consumers.is_empty() {
+            continue;
+        }
+        let source_bytes = ins.blob_bytes.as_slice();
+        let already_emitted: HashSet<String> =
+            outer_import_by_name.keys().cloned().collect();
+        let filter = |name: &str| -> bool {
+            !already_emitted.contains(name)
+        };
+        let offsets = kind_counters.clone();
+        let summary = reencode_top_level_types_and_imports_with_options(
+            source_bytes,
+            filter,
+            &mut out,
+            &offsets,
+            kind_counters.clone(),
+            &canonical_aliases_running,
+        )?;
+        kind_counters = summary.outer_kind_counts;
+        for (name, kind, idx) in &summary.imports {
+            outer_import_by_name.insert(name.clone(), (*kind, *idx));
+        }
+        for (k, v) in summary.canonical_aliases {
+            canonical_aliases_running.entry(k).or_insert(v);
+        }
+    }
+
     for source_id in &reencode_order {
         let source_bytes = blob_bytes.get(source_id).ok_or_else(|| {
             Error::new(

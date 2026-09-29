@@ -281,21 +281,31 @@ for all interfaces that transitively `use` each other's types.
 
 ## F3 — Cross-consumer adapter wire-in drops resource methods from wasi:io imports
 
-**Status:** OPEN 2026-09-29, worked around by defaulting cross-consumer
-wire-in OFF. Surfaced during the F1 fix arc's Slice-6-close
+**Status:** CLOSED 2026-09-29. Preferred-approach fix landed: pre-emit
+each cross-consumer adapter's outer-import type declarations onto the
+wrapper BEFORE consumer reencoding runs. Adapters carry the canonical
+full-method shape from wit-component's encoder; first-declared-wins
+via `known_canonicals` then means consumer reencoding dedups against
+the fuller shape rather than the other way around. Cross-consumer
+wire-in is now **default ON**; regression safety valve remains at
+`WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH=1`.
+
+**Original diagnosis** kept below for context; the fix lands
+approach 1 from the "What a fix touches" section as documented.
+
+Original state: surfaced during the F1 fix arc's Slice-6-close
 verification after F1's version-skew workaround
 (aws-sigv4-wasm→0.2.3) removed the resource-identity mismatch on
-`wasi:cli/stdin`. Compose then advances past F1's failure point and
-fails on the next wasmparser check.
+`wasi:cli/stdin`. Compose then advanced past F1's failure point and
+failed on the next wasmparser check — `wasi:io/error@0.2.6` outer
+import missing the `[method]error.to-debug-string` export.
 
-**Isolated to the cross-consumer path** — verified by running the F1
-workload with `WASMOS_COMPOSE_ADAPTER_SYNTH_DISABLE=1`: compose
-succeeds fully (`s3 host smoke OK`). The intra-consumer Slice-11
-adapter path composes cleanly; the emergent-conflict cross-consumer
-wire-in (Slice 4 of the F1 arc) is what surfaces F3. Consequence:
-cross-consumer wire-in defaults OFF as of 2026-09-29, opt-in via
-`WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH=1` for callers who want
-to exercise it and eat the F3 failure.
+**Isolated to the cross-consumer path** — verified pre-fix by running
+with `WASMOS_COMPOSE_ADAPTER_SYNTH_DISABLE=1`: compose succeeded
+fully. Post-fix: default-on cross-consumer wire-in also succeeds
+(281024-byte composed component vs 246817-byte without cross-consumer
+— the extra ~35KB is the two adapter blobs + full-shape type
+declarations pre-emitted by the fix).
 
 **Reproducer**
 
