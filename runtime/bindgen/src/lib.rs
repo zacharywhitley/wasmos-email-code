@@ -2126,11 +2126,54 @@ impl<'a> Bindgen<'a> {
                     lowers.join(", ")
                 ))
             }
-            // Named non-composite types (records/variants/enums/
-            // flags without resources) fall through to the fast
-            // Value::from path — records with resource fields are
-            // rare in practice; if this becomes a real workload,
-            // extend here.
+            TypeDefKind::Record(r) => {
+                // Slice 3m (2026-09-29) — records with resource-
+                // typed fields. Destructure the record and lower
+                // each field independently; resource-typed fields
+                // route through `_ctx.new_host_resource`.
+                let mut field_lowers: Vec<String> = Vec::new();
+                for f in &r.fields {
+                    let f_ident = rust_ident(&f.name);
+                    let f_expr = format!("__rec.{f_ident}");
+                    let f_lower = self.emit_value_lower_expr(&f_expr, &f.ty, iface_canonical)?;
+                    field_lowers.push(format!("(\"{}\".to_string(), {f_lower})", f.name));
+                }
+                Ok(format!(
+                    "{{ let __rec = {expr}; ::wasmos_runtime_api::Value::Record(vec![{}]) }}",
+                    field_lowers.join(", ")
+                ))
+            }
+            TypeDefKind::Variant(v) => {
+                let variant_pascal = self.rust_name_for(id)?;
+                let mut arms: Vec<String> = Vec::new();
+                for c in &v.cases {
+                    let case_pascal = rust_type_name(&c.name);
+                    if let Some(inner_ty) = &c.ty {
+                        let inner_lower =
+                            self.emit_value_lower_expr("__inner", inner_ty, iface_canonical)?;
+                        arms.push(format!(
+                            "{variant_pascal}::{case_pascal}(__inner) => ::wasmos_runtime_api::Value::Variant {{ discriminant: \"{}\".to_string(), payload: Some(Box::new({inner_lower})) }}",
+                            c.name
+                        ));
+                    } else {
+                        arms.push(format!(
+                            "{variant_pascal}::{case_pascal} => ::wasmos_runtime_api::Value::Variant {{ discriminant: \"{}\".to_string(), payload: None }}",
+                            c.name
+                        ));
+                    }
+                }
+                Ok(format!(
+                    "(match ({expr}) {{ {} }})",
+                    arms.join(", ")
+                ))
+            }
+            // Non-resource-touching leaf types (enums, flags,
+            // records/variants without resources) fall through
+            // to the fast Value::from path — ty_contains_resource
+            // upstream already gates the whole walker so this
+            // arm only ever fires when the emitter's is-resource
+            // check has a false-negative bug, in which case the
+            // adapter's error will surface it.
             _ => Ok(format!("<::wasmos_runtime_api::Value>::from({expr})")),
         }
     }
@@ -2246,11 +2289,55 @@ impl<'a> Bindgen<'a> {
                     idx_lifts.join(", "),
                 ))
             }
-            // Named non-composite types (records/variants/enums/flags
-            // without resources) fall through to the fast
-            // TryFrom<Value> path. Records/variants with resource
-            // fields would need per-type helper emission; extend
-            // here when a real workload asks.
+            TypeDefKind::Record(r) => {
+                // Slice 3m (2026-09-29) — records with resource
+                // fields. Extract Value::Record, look up each
+                // field by name, lift recursively.
+                let record_pascal = self.rust_name_for(id)?;
+                let mut field_lifts: Vec<String> = Vec::new();
+                for f in &r.fields {
+                    let f_ident = rust_ident(&f.name);
+                    let f_name = &f.name;
+                    let lookup = format!(
+                        "__fields.iter().find(|(k, _)| k == \"{f_name}\").map(|(_, v)| v.clone()).ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"missing field `{f_name}`\"))?"
+                    );
+                    let f_lift = self.emit_value_lift_expr(&lookup, &f.ty)?;
+                    field_lifts.push(format!("{f_ident}: {f_lift}"));
+                }
+                Ok(format!(
+                    "{{ let __fields = match ({expr}) {{ ::wasmos_runtime_api::Value::Record(f) => f, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Record, got {{__other:?}}\"))) }}; {record_pascal} {{ {} }} }}",
+                    field_lifts.join(", ")
+                ))
+            }
+            TypeDefKind::Variant(v) => {
+                let variant_pascal = self.rust_name_for(id)?;
+                let mut arms: Vec<String> = Vec::new();
+                for c in &v.cases {
+                    let case_pascal = rust_type_name(&c.name);
+                    if let Some(inner_ty) = &c.ty {
+                        let inner_lift = self.emit_value_lift_expr(
+                            &format!("*__payload.ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"case `{}` missing payload\"))?", c.name),
+                            inner_ty,
+                        )?;
+                        arms.push(format!(
+                            "\"{}\" => {variant_pascal}::{case_pascal}({inner_lift})",
+                            c.name
+                        ));
+                    } else {
+                        arms.push(format!(
+                            "\"{}\" => {{ let _ = __payload; {variant_pascal}::{case_pascal} }}",
+                            c.name
+                        ));
+                    }
+                }
+                Ok(format!(
+                    "{{ let (__disc, __payload) = match ({expr}) {{ ::wasmos_runtime_api::Value::Variant {{ discriminant, payload }} => (discriminant, payload), __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Variant, got {{__other:?}}\"))) }}; match __disc.as_str() {{ {}, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"unknown variant case `{{__other}}`\"))) }} }}",
+                    arms.join(", ")
+                ))
+            }
+            // Non-resource-touching leaf types fall through to the
+            // fast TryFrom<Value> path — ty_contains_resource
+            // upstream already gates the whole walker.
             _ => {
                 let rust_ty = self.emit_type_ref(&Type::Id(id))?;
                 Ok(format!("<{rust_ty}>::try_from({expr})?"))
@@ -2867,6 +2954,103 @@ mod tests {
             "Slice 3l: Result<Resource<T>, E> arg lift missing resource_rep:\n{arm_scope}"
         );
         syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3l Result arg invalid Rust:\n{e}\n{out}"));
+    }
+
+    // ---- Slice 3m: records + variants with resource-typed fields ----
+
+    #[test]
+    fn imports_side_record_with_resource_field_walks_recursively() {
+        // A record with a resource-typed field appearing in both
+        // arg and return position. Slice 3m walks the record and
+        // routes the resource field through
+        // `_ctx.resource_rep` on lift + `_ctx.new_host_resource`
+        // on lower — without needing per-field context on the
+        // standalone record's From/TryFrom impls.
+        let src = r#"
+            package demo:record-with-res@0.1.0;
+            interface fs {
+                resource handle-inner;
+                record view {
+                    label: string,
+                    inner: handle-inner,
+                }
+                make: func(label: string, inner: handle-inner) -> view;
+                consume: func(v: view);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // On the `make` return path (lower): the record walker
+        // emits Value::Record(vec![... resource-field via
+        // new_host_resource ...]).
+        assert!(
+            out.contains(r#"::wasmos_runtime_api::Value::Record(vec!["#),
+            "Slice 3m: record lowering to Value::Record missing:\n{out}"
+        );
+        // On the `consume` arg path (lift): the record walker
+        // emits `let __fields = match ...; View { inner: <lifted with resource_rep> ... }`.
+        let consume_arm_start = out
+            .find(r#""consume" =>"#)
+            .expect("dispatcher arm for consume missing");
+        let end = (consume_arm_start + 3000).min(out.len());
+        let arm_scope = &out[consume_arm_start..end];
+        assert!(
+            arm_scope.contains("Value::Record(f)"),
+            "Slice 3m: consume arg lift missing Value::Record destructure:\n{arm_scope}"
+        );
+        assert!(
+            arm_scope.contains("_ctx.resource_rep(&"),
+            "Slice 3m: consume arg lift missing resource_rep for inner field:\n{arm_scope}"
+        );
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3m record output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn imports_side_variant_with_resource_payload_walks_recursively() {
+        // A variant with a resource-typed case payload.
+        let src = r#"
+            package demo:variant-with-res@0.1.0;
+            interface fs {
+                resource handle-inner;
+                variant outcome {
+                    ok(handle-inner),
+                    denied(string),
+                    pending,
+                }
+                make: func(label: string) -> outcome;
+                consume: func(o: outcome);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // The variant lowering must produce
+        // `Value::Variant { discriminant: "ok".to_string(),
+        //   payload: Some(Box::new(_ctx.new_host_resource(...)?)) }`
+        // for the Ok case.
+        assert!(
+            out.contains(r#"discriminant: "ok".to_string()"#),
+            "Slice 3m: variant lowering missing discriminant `ok`:\n{out}"
+        );
+        // Consume arg path: match on Value::Variant, per-case
+        // lifting, with resource_rep for the `ok` case.
+        let consume_arm_start = out
+            .find(r#""consume" =>"#)
+            .expect("dispatcher arm for consume missing");
+        let end = (consume_arm_start + 3000).min(out.len());
+        let arm_scope = &out[consume_arm_start..end];
+        assert!(
+            arm_scope.contains("Value::Variant"),
+            "Slice 3m: consume arg lift missing Value::Variant destructure:\n{arm_scope}"
+        );
+        assert!(
+            arm_scope.contains("_ctx.resource_rep(&"),
+            "Slice 3m: consume arg lift missing resource_rep for ok payload:\n{arm_scope}"
+        );
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3m variant output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3d: imports-side resource-method dispatch ----
