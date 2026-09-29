@@ -1,18 +1,26 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** ARC COMPLETE 2026-09-28 (finalization 2026-09-29).
+**Status:** ARC FULLY CLOSED 2026-09-29 (`378b547b2`).
 Infrastructure done, all emitter gaps closed, all Slice 7
 host migrations landed with the wasi:filesystem/types
-descriptor probes restored (demo + bench, `57ee18bf8`).
-Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i + proc-macro façade +
-7 host migrations. Scope correction: `fs-mux` was
+descriptor probes restored (`57ee18bf8`) and the s3ro
+wasi:filesystem provider path re-implemented on wasmos
+(`378b547b2`). Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i +
+proc-macro façade + 7 host migrations + 1 WASI-provider
+hosting seam. Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
-consumer of `wasmtime::component::bindgen!`. Out of scope.
-The only genuinely-deferred sub-scope is s3ro preopen
-materialization (needs a wasmos-native wasi:filesystem
-provider hosting seam that doesn't exist yet — a real
-follow-on arc, not a bindgen issue).
+consumer. Out of scope.
+
+The s3ro provider (`backends/wasi_fs_ro.rs`, ~500 lines)
+built on wasmos's silent-last-wins WASI override
+semantics — consumers can register their own
+wasi:filesystem/{types,preopens} providers on
+`HostImports` and they'll replace the adapter's defaults.
+The pattern generalises: any consumer wanting to serve a
+custom wasi:filesystem view follows the same shape
+(bindgen against `fs-provider-ro` world + implement
+traits + register via HostImports).
 
 ## Landing state
 
@@ -40,6 +48,7 @@ follow-on arc, not a bindgen issue).
 | 3i — two-level namespace grouping | `c6d9e96ba` | `emit_host_imports` now groups by (namespace → package → interfaces) so a single `pub mod tegmentum { pub mod aead_algorithm {...}, pub mod compression_algorithm {...} }` wraps every package under the shared namespace. Previously two packages under one namespace produced two duplicate `pub mod tegmentum` E0428s. |
 | Slice 7 — zerofs-host + zerofs-cli | `c6d9e96ba` | Off `wasmtime::component::bindgen!`. Public surface no longer exposes wasmtime types. Host impls (aead, compression, object-store) implement the wasmos `Host` traits; `HostState<O>` moved to `ExecutionContext.consumer_state`; `stdfs` swapped `Command::instantiate_async` for `Instance::call_wasi_command`. 767-line `wasi_fs_ro.rs` deleted (s3ro preopens now error at register). 37 zerofs tests green. |
 | Slice 7 finalization — descriptor probes | `57ee18bf8` | Restore demo's wasi.txt descriptor round-trip + wasi-counter durability probe + bench's RMW-BATCH probe against 512 KiB with partial [16 KiB, 496 KiB) overwrite. Proves the Slice 3c exported-resource-method pattern applies at scale against wasip2 wasi:filesystem/types (open-at / write / read / set-size / sync on `Resource<Descriptor>` handles). |
+| Slice 7 closure — s3ro wasi:filesystem provider | `378b547b2` | Rebuild the deleted `wasi_fs_ro.rs` wasi:filesystem host on wasmos. Two-part surface: (a) `wasi_fs_ro_bindings.rs` — second `bindgen!` against the `fs-provider-ro` world; (b) `backends/wasi_fs_ro.rs` — 500-line `WasiFsRoProvider<O>` implementing `wasi:filesystem/{types, preopens}::Host` traits (26 method impls: read-side backed by object_store::ObjectStore calls, write/link-side return NotPermitted, streams return Unsupported). Consumer state (RoFsRegistry + per-Descriptor + per-DirectoryEntryStream HashMaps) lives on HostState. `build_host_imports_with_ro<O>()` registers the RO provider on top of the base host imports; the adapter's silent-last-wins semantics let this replace the adapter's default wasi:filesystem set. Establishes the general pattern for consumers wanting to serve custom wasi:filesystem views. |
 
 **Test coverage:** 35 tests across the bindgen crates
 (19 emitter inline + 5 fixture golden + 5 roundtrip + 4
@@ -120,12 +129,13 @@ resources + host imports + guest exports all covered.
   - Descriptor probes restored 2026-09-29
     (`57ee18bf8`) — the Slice 3c pattern m5p1 proved
     ported mechanically to wasi:filesystem/types.
-  - s3ro preopen materialization remains deferred as
-    a real follow-on arc — the 767-line
-    `wasi_fs_ro.rs` wasi:filesystem provider host was
-    deleted; `--preopen s3ro:` specs now error at
-    `Backend::register` pending a wasmos-native
-    wasi:filesystem provider hosting seam.
+  - s3ro wasi:filesystem provider re-implemented
+    2026-09-29 (`378b547b2`) — 500-line
+    `WasiFsRoProvider<O>` on wasmos's silent-last-wins
+    WASI override semantics. `--preopen s3ro:*` works
+    end-to-end at the API level; runtime verification
+    against a real S3 backend + wasip2 guest still
+    needs cargo-component + credentials.
 
 - **fs-mux — SCOPE CORRECTION.** The original arc doc
   listed `fs-mux` as a native-host consumer of
