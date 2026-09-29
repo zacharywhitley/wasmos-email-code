@@ -1,20 +1,38 @@
 package component:s3-wasm;
 
-/// S3 library world - exports the S3 interfaces for use by other components
+/// S3 library world — exports the S3-shaped interfaces (base, types,
+/// aws) that adapters (like `s3-blobstore-adapter`) plug against, and
+/// imports the WASI + AWS SigV4 facilities the wire client actually
+/// uses (HTTP, streams, wall-clock, SigV4 signer).
+///
+/// Version choice: WASI 0.2.3 matches the dicomweb-wasm ecosystem. If a
+/// consumer stack is on a different WASI version, `wac plug` handles
+/// the interface shim as long as the interface bytes match.
 world s3-lib {
     export s3-types;
     export s3-base;
     export s3-aws;
-}
 
-/// S3 CLI world - command-line tool that uses S3
-world s3-cli {
-    include wasi:cli/imports@0.2.0;
-    import wasi:http/outgoing-handler@0.2.0;
+    // Wire-level imports used by the SigV4 + HTTP + XML client body.
+    import wasi:http/outgoing-handler@0.2.3;
+    import wasi:http/types@0.2.3;
+    import wasi:io/streams@0.2.3;
+    import wasi:io/error@0.2.3;
+    import wasi:io/poll@0.2.3;
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.3;
 
-    /// Import AWS SigV4 signer
+    // AWS SigV4 signer. Satisfied at compose time by `aws-sigv4-wasm`.
     import aws:sigv4/types@0.1.0;
     import aws:sigv4/signer@0.1.0;
+}
 
-    export wasi:cli/run@0.2.0;
+/// S3 CLI world — command-line tool that uses S3. Retained for the
+/// existing `src/main.rs`; not used by the library composition path.
+world s3-cli {
+    include wasi:cli/imports@0.2.3;
+    import wasi:http/outgoing-handler@0.2.3;
+    import aws:sigv4/types@0.1.0;
+    import aws:sigv4/signer@0.1.0;
+    export wasi:cli/run@0.2.3;
 }

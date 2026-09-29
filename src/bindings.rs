@@ -886,556 +886,6 @@ pub mod aws {
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
 pub mod wasi {
-    pub mod cli {
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod environment {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Get the POSIX-style environment variables.
-            ///
-            /// Each environment variable is provided as a pair of string variable names
-            /// and string value.
-            ///
-            /// Morally, these are a value import, but until value imports are available
-            /// in the component model, this import function should return the same
-            /// values each time it is called.
-            pub fn get_environment() -> _rt::Vec<(_rt::String, _rt::String)> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/environment@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-environment"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base10 = l2;
-                    let len10 = l3;
-                    let mut result10 = _rt::Vec::with_capacity(len10);
-                    for i in 0..len10 {
-                        let base = base10
-                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
-                        let e10 = {
-                            let l4 = *base.add(0).cast::<*mut u8>();
-                            let l5 = *base
-                                .add(::core::mem::size_of::<*const u8>())
-                                .cast::<usize>();
-                            let len6 = l5;
-                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
-                            let l7 = *base
-                                .add(2 * ::core::mem::size_of::<*const u8>())
-                                .cast::<*mut u8>();
-                            let l8 = *base
-                                .add(3 * ::core::mem::size_of::<*const u8>())
-                                .cast::<usize>();
-                            let len9 = l8;
-                            let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
-                            (_rt::string_lift(bytes6), _rt::string_lift(bytes9))
-                        };
-                        result10.push(e10);
-                    }
-                    _rt::cabi_dealloc(
-                        base10,
-                        len10 * (4 * ::core::mem::size_of::<*const u8>()),
-                        ::core::mem::size_of::<*const u8>(),
-                    );
-                    let result11 = result10;
-                    result11
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Get the POSIX-style arguments to the program.
-            pub fn get_arguments() -> _rt::Vec<_rt::String> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/environment@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-arguments"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base7 = l2;
-                    let len7 = l3;
-                    let mut result7 = _rt::Vec::with_capacity(len7);
-                    for i in 0..len7 {
-                        let base = base7
-                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
-                        let e7 = {
-                            let l4 = *base.add(0).cast::<*mut u8>();
-                            let l5 = *base
-                                .add(::core::mem::size_of::<*const u8>())
-                                .cast::<usize>();
-                            let len6 = l5;
-                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
-                            _rt::string_lift(bytes6)
-                        };
-                        result7.push(e7);
-                    }
-                    _rt::cabi_dealloc(
-                        base7,
-                        len7 * (2 * ::core::mem::size_of::<*const u8>()),
-                        ::core::mem::size_of::<*const u8>(),
-                    );
-                    let result8 = result7;
-                    result8
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return a path that programs should use as their initial current working
-            /// directory, interpreting `.` as shorthand for this.
-            pub fn initial_cwd() -> Option<_rt::String> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 3 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 3
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/environment@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "initial-cwd"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result6 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = *ptr0
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l4 = *ptr0
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len5 = l4;
-                                let bytes5 = _rt::Vec::from_raw_parts(
-                                    l3.cast(),
-                                    len5,
-                                    len5,
-                                );
-                                _rt::string_lift(bytes5)
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result6
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod exit {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Exit the current instance and any linked instances.
-            pub fn exit(status: Result<(), ()>) -> () {
-                unsafe {
-                    let result0 = match status {
-                        Ok(_) => 0i32,
-                        Err(_) => 1i32,
-                    };
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/exit@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "exit"]
-                        fn wit_import1(_: i32);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(result0) };
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod stdin {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            pub type InputStream = super::super::super::wasi::io::streams::InputStream;
-            #[allow(unused_unsafe, clippy::all)]
-            pub fn get_stdin() -> InputStream {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/stdin@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-stdin"]
-                        fn wit_import0() -> i32;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i32 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    unsafe {
-                        super::super::super::wasi::io::streams::InputStream::from_handle(
-                            ret as u32,
-                        )
-                    }
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod stdout {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            pub type OutputStream = super::super::super::wasi::io::streams::OutputStream;
-            #[allow(unused_unsafe, clippy::all)]
-            pub fn get_stdout() -> OutputStream {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/stdout@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-stdout"]
-                        fn wit_import0() -> i32;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i32 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    unsafe {
-                        super::super::super::wasi::io::streams::OutputStream::from_handle(
-                            ret as u32,
-                        )
-                    }
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod stderr {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            pub type OutputStream = super::super::super::wasi::io::streams::OutputStream;
-            #[allow(unused_unsafe, clippy::all)]
-            pub fn get_stderr() -> OutputStream {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/stderr@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-stderr"]
-                        fn wit_import0() -> i32;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i32 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    unsafe {
-                        super::super::super::wasi::io::streams::OutputStream::from_handle(
-                            ret as u32,
-                        )
-                    }
-                }
-            }
-        }
-        /// Terminal input.
-        ///
-        /// In the future, this may include functions for disabling echoing,
-        /// disabling input buffering so that keyboard events are sent through
-        /// immediately, querying supported features, and so on.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod terminal_input {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            /// The input side of a terminal.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct TerminalInput {
-                handle: _rt::Resource<TerminalInput>,
-            }
-            impl TerminalInput {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for TerminalInput {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:cli/terminal-input@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]terminal-input"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-        }
-        /// Terminal output.
-        ///
-        /// In the future, this may include functions for querying the terminal
-        /// size, being notified of terminal size changes, querying supported
-        /// features, and so on.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod terminal_output {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            /// The output side of a terminal.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct TerminalOutput {
-                handle: _rt::Resource<TerminalOutput>,
-            }
-            impl TerminalOutput {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for TerminalOutput {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:cli/terminal-output@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]terminal-output"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-        }
-        /// An interface providing an optional `terminal-input` for stdin as a
-        /// link-time authority.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod terminal_stdin {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type TerminalInput = super::super::super::wasi::cli::terminal_input::TerminalInput;
-            #[allow(unused_unsafe, clippy::all)]
-            /// If stdin is connected to a terminal, return a `terminal-input` handle
-            /// allowing further interaction with it.
-            pub fn get_terminal_stdin() -> Option<TerminalInput> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/terminal-stdin@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-terminal-stdin"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result4 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = *ptr0.add(4).cast::<i32>();
-                                unsafe {
-                                    super::super::super::wasi::cli::terminal_input::TerminalInput::from_handle(
-                                        l3 as u32,
-                                    )
-                                }
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result4
-                }
-            }
-        }
-        /// An interface providing an optional `terminal-output` for stdout as a
-        /// link-time authority.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod terminal_stdout {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type TerminalOutput = super::super::super::wasi::cli::terminal_output::TerminalOutput;
-            #[allow(unused_unsafe, clippy::all)]
-            /// If stdout is connected to a terminal, return a `terminal-output` handle
-            /// allowing further interaction with it.
-            pub fn get_terminal_stdout() -> Option<TerminalOutput> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/terminal-stdout@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-terminal-stdout"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result4 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = *ptr0.add(4).cast::<i32>();
-                                unsafe {
-                                    super::super::super::wasi::cli::terminal_output::TerminalOutput::from_handle(
-                                        l3 as u32,
-                                    )
-                                }
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result4
-                }
-            }
-        }
-        /// An interface providing an optional `terminal-output` for stderr as a
-        /// link-time authority.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod terminal_stderr {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type TerminalOutput = super::super::super::wasi::cli::terminal_output::TerminalOutput;
-            #[allow(unused_unsafe, clippy::all)]
-            /// If stderr is connected to a terminal, return a `terminal-output` handle
-            /// allowing further interaction with it.
-            pub fn get_terminal_stderr() -> Option<TerminalOutput> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:cli/terminal-stderr@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-terminal-stderr"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result4 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = *ptr0.add(4).cast::<i32>();
-                                unsafe {
-                                    super::super::super::wasi::cli::terminal_output::TerminalOutput::from_handle(
-                                        l3 as u32,
-                                    )
-                                }
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result4
-                }
-            }
-        }
-    }
     pub mod clocks {
         /// WASI Monotonic Clock is a clock API intended to let users measure elapsed
         /// time.
@@ -1445,8 +895,6 @@ pub mod wasi {
         ///
         /// A monotonic clock is a clock which has an unspecified initial value, and
         /// successive reads of the clock will produce non-decreasing values.
-        ///
-        /// It is intended for measuring elapsed time.
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
         pub mod monotonic_clock {
             #[used]
@@ -1468,7 +916,7 @@ pub mod wasi {
             pub fn now() -> Instant {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "now"]
                         fn wit_import0() -> i64;
@@ -1487,7 +935,7 @@ pub mod wasi {
             pub fn resolution() -> Duration {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "resolution"]
                         fn wit_import0() -> i64;
@@ -1502,11 +950,11 @@ pub mod wasi {
             }
             #[allow(unused_unsafe, clippy::all)]
             /// Create a `pollable` which will resolve once the specified instant
-            /// occured.
+            /// has occurred.
             pub fn subscribe_instant(when: Instant) -> Pollable {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "subscribe-instant"]
                         fn wit_import0(_: i64) -> i32;
@@ -1524,13 +972,12 @@ pub mod wasi {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
-            /// Create a `pollable` which will resolve once the given duration has
-            /// elapsed, starting at the time at which this function was called.
-            /// occured.
+            /// Create a `pollable` that will resolve after the specified duration has
+            /// elapsed from the time this function is invoked.
             pub fn subscribe_duration(when: Duration) -> Pollable {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/monotonic-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "subscribe-duration"]
                         fn wit_import0(_: i64) -> i32;
@@ -1548,11 +995,26 @@ pub mod wasi {
                 }
             }
         }
+        /// WASI Wall Clock is a clock API intended to let users query the current
+        /// time. The name "wall" makes an analogy to a "clock on the wall", which
+        /// is not necessarily monotonic as it may be reset.
+        ///
+        /// It is intended to be portable at least between Unix-family platforms and
+        /// Windows.
+        ///
+        /// A wall clock is a clock which measures the date and time according to
+        /// some external reference.
+        ///
+        /// External references may be reset, so this clock is not necessarily
+        /// monotonic, making it unsuitable for measuring elapsed time.
+        ///
+        /// It is intended for reporting the current date and time for humans.
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
         pub mod wall_clock {
             #[used]
             #[doc(hidden)]
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            /// A time and date in seconds plus nanoseconds.
             #[repr(C)]
             #[derive(Clone, Copy)]
             pub struct Datetime {
@@ -1571,6 +1033,19 @@ pub mod wasi {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
+            /// Read the current value of the clock.
+            ///
+            /// This clock is not monotonic, therefore calling this function repeatedly
+            /// will not necessarily produce a sequence of non-decreasing values.
+            ///
+            /// The returned timestamps represent the number of seconds since
+            /// 1970-01-01T00:00:00Z, also known as [POSIX's Seconds Since the Epoch],
+            /// also known as [Unix Time].
+            ///
+            /// The nanoseconds field of the output is always less than 1000000000.
+            ///
+            /// [POSIX's Seconds Since the Epoch]: https://pubs.opengroup.org/onlinepubs/9699919799/xrat/V4_xbd_chap04.html#tag_21_04_16
+            /// [Unix Time]: https://en.wikipedia.org/wiki/Unix_time
             pub fn now() -> Datetime {
                 unsafe {
                     #[repr(align(8))]
@@ -1578,7 +1053,7 @@ pub mod wasi {
                     let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 16]);
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/wall-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/wall-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "now"]
                         fn wit_import1(_: *mut u8);
@@ -1598,6 +1073,9 @@ pub mod wasi {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
+            /// Query the resolution of the clock.
+            ///
+            /// The nanoseconds field of the output is always less than 1000000000.
             pub fn resolution() -> Datetime {
                 unsafe {
                     #[repr(align(8))]
@@ -1605,7 +1083,7 @@ pub mod wasi {
                     let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 16]);
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:clocks/wall-clock@0.2.0")]
+                    #[link(wasm_import_module = "wasi:clocks/wall-clock@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "resolution"]
                         fn wit_import1(_: *mut u8);
@@ -1622,2876 +1100,6 @@ pub mod wasi {
                         nanoseconds: l3 as u32,
                     };
                     result4
-                }
-            }
-        }
-    }
-    pub mod filesystem {
-        /// WASI filesystem is a filesystem API primarily intended to let users run WASI
-        /// programs that access their files on their existing filesystems, without
-        /// significant overhead.
-        ///
-        /// It is intended to be roughly portable between Unix-family platforms and
-        /// Windows, though it does not hide many of the major differences.
-        ///
-        /// Paths are passed as interface-type `string`s, meaning they must consist of
-        /// a sequence of Unicode Scalar Values (USVs). Some filesystems may contain
-        /// paths which are not accessible by this API.
-        ///
-        /// The directory separator in WASI is always the forward-slash (`/`).
-        ///
-        /// All paths in WASI are relative paths, and are interpreted relative to a
-        /// `descriptor` referring to a base directory. If a `path` argument to any WASI
-        /// function starts with `/`, or if any step of resolving a `path`, including
-        /// `..` and symbolic link steps, reaches a directory outside of the base
-        /// directory, or reaches a symlink to an absolute or rooted path in the
-        /// underlying filesystem, the function fails with `error-code::not-permitted`.
-        ///
-        /// For more information about WASI path resolution and sandboxing, see
-        /// [WASI filesystem path resolution].
-        ///
-        /// [WASI filesystem path resolution]: https://github.com/WebAssembly/wasi-filesystem/blob/main/path-resolution.md
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod types {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type InputStream = super::super::super::wasi::io::streams::InputStream;
-            pub type OutputStream = super::super::super::wasi::io::streams::OutputStream;
-            pub type Error = super::super::super::wasi::io::streams::Error;
-            pub type Datetime = super::super::super::wasi::clocks::wall_clock::Datetime;
-            /// File size or length of a region within a file.
-            pub type Filesize = u64;
-            /// The type of a filesystem object referenced by a descriptor.
-            ///
-            /// Note: This was called `filetype` in earlier versions of WASI.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum DescriptorType {
-                /// The type of the descriptor or file is unknown or is different from
-                /// any of the other types specified.
-                Unknown,
-                /// The descriptor refers to a block device inode.
-                BlockDevice,
-                /// The descriptor refers to a character device inode.
-                CharacterDevice,
-                /// The descriptor refers to a directory inode.
-                Directory,
-                /// The descriptor refers to a named pipe.
-                Fifo,
-                /// The file refers to a symbolic link inode.
-                SymbolicLink,
-                /// The descriptor refers to a regular file inode.
-                RegularFile,
-                /// The descriptor refers to a socket.
-                Socket,
-            }
-            impl ::core::fmt::Debug for DescriptorType {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        DescriptorType::Unknown => {
-                            f.debug_tuple("DescriptorType::Unknown").finish()
-                        }
-                        DescriptorType::BlockDevice => {
-                            f.debug_tuple("DescriptorType::BlockDevice").finish()
-                        }
-                        DescriptorType::CharacterDevice => {
-                            f.debug_tuple("DescriptorType::CharacterDevice").finish()
-                        }
-                        DescriptorType::Directory => {
-                            f.debug_tuple("DescriptorType::Directory").finish()
-                        }
-                        DescriptorType::Fifo => {
-                            f.debug_tuple("DescriptorType::Fifo").finish()
-                        }
-                        DescriptorType::SymbolicLink => {
-                            f.debug_tuple("DescriptorType::SymbolicLink").finish()
-                        }
-                        DescriptorType::RegularFile => {
-                            f.debug_tuple("DescriptorType::RegularFile").finish()
-                        }
-                        DescriptorType::Socket => {
-                            f.debug_tuple("DescriptorType::Socket").finish()
-                        }
-                    }
-                }
-            }
-            impl DescriptorType {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> DescriptorType {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => DescriptorType::Unknown,
-                        1 => DescriptorType::BlockDevice,
-                        2 => DescriptorType::CharacterDevice,
-                        3 => DescriptorType::Directory,
-                        4 => DescriptorType::Fifo,
-                        5 => DescriptorType::SymbolicLink,
-                        6 => DescriptorType::RegularFile,
-                        7 => DescriptorType::Socket,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            wit_bindgen_rt::bitflags::bitflags! {
-                #[doc = " Descriptor flags."] #[doc = ""] #[doc =
-                " Note: This was called `fdflags` in earlier versions of WASI."]
-                #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)] pub
-                struct DescriptorFlags : u8 { #[doc = " Read mode: Data can be read."]
-                const READ = 1 << 0; #[doc = " Write mode: Data can be written to."]
-                const WRITE = 1 << 1; #[doc =
-                " Request that writes be performed according to synchronized I/O file"]
-                #[doc =
-                " integrity completion. The data stored in the file and the file's"]
-                #[doc =
-                " metadata are synchronized. This is similar to `O_SYNC` in POSIX."]
-                #[doc = ""] #[doc =
-                " The precise semantics of this operation have not yet been defined for"]
-                #[doc =
-                " WASI. At this time, it should be interpreted as a request, and not a"]
-                #[doc = " requirement."] const FILE_INTEGRITY_SYNC = 1 << 2; #[doc =
-                " Request that writes be performed according to synchronized I/O data"]
-                #[doc = " integrity completion. Only the data stored in the file is"]
-                #[doc = " synchronized. This is similar to `O_DSYNC` in POSIX."] #[doc =
-                ""] #[doc =
-                " The precise semantics of this operation have not yet been defined for"]
-                #[doc =
-                " WASI. At this time, it should be interpreted as a request, and not a"]
-                #[doc = " requirement."] const DATA_INTEGRITY_SYNC = 1 << 3; #[doc =
-                " Requests that reads be performed at the same level of integrety"] #[doc
-                = " requested for writes. This is similar to `O_RSYNC` in POSIX."] #[doc
-                = ""] #[doc =
-                " The precise semantics of this operation have not yet been defined for"]
-                #[doc =
-                " WASI. At this time, it should be interpreted as a request, and not a"]
-                #[doc = " requirement."] const REQUESTED_WRITE_SYNC = 1 << 4; #[doc =
-                " Mutating directories mode: Directory contents may be mutated."] #[doc =
-                ""] #[doc =
-                " When this flag is unset on a descriptor, operations using the"] #[doc =
-                " descriptor which would create, rename, delete, modify the data or"]
-                #[doc =
-                " metadata of filesystem objects, or obtain another handle which"] #[doc
-                =
-                " would permit any of those, shall fail with `error-code::read-only` if"]
-                #[doc = " they would otherwise succeed."] #[doc = ""] #[doc =
-                " This may only be set on directories."] const MUTATE_DIRECTORY = 1 << 5;
-                }
-            }
-            wit_bindgen_rt::bitflags::bitflags! {
-                #[doc = " Flags determining the method of how paths are resolved."]
-                #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)] pub
-                struct PathFlags : u8 { #[doc =
-                " As long as the resolved path corresponds to a symbolic link, it is"]
-                #[doc = " expanded."] const SYMLINK_FOLLOW = 1 << 0; }
-            }
-            wit_bindgen_rt::bitflags::bitflags! {
-                #[doc = " Open flags used by `open-at`."] #[derive(PartialEq, Eq,
-                PartialOrd, Ord, Hash, Debug, Clone, Copy)] pub struct OpenFlags : u8 {
-                #[doc =
-                " Create file if it does not exist, similar to `O_CREAT` in POSIX."]
-                const CREATE = 1 << 0; #[doc =
-                " Fail if not a directory, similar to `O_DIRECTORY` in POSIX."] const
-                DIRECTORY = 1 << 1; #[doc =
-                " Fail if file already exists, similar to `O_EXCL` in POSIX."] const
-                EXCLUSIVE = 1 << 2; #[doc =
-                " Truncate file to size 0, similar to `O_TRUNC` in POSIX."] const
-                TRUNCATE = 1 << 3; }
-            }
-            /// Number of hard links to an inode.
-            pub type LinkCount = u64;
-            /// File attributes.
-            ///
-            /// Note: This was called `filestat` in earlier versions of WASI.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct DescriptorStat {
-                /// File type.
-                pub type_: DescriptorType,
-                /// Number of hard links to the file.
-                pub link_count: LinkCount,
-                /// For regular files, the file size in bytes. For symbolic links, the
-                /// length in bytes of the pathname contained in the symbolic link.
-                pub size: Filesize,
-                /// Last data access timestamp.
-                ///
-                /// If the `option` is none, the platform doesn't maintain an access
-                /// timestamp for this file.
-                pub data_access_timestamp: Option<Datetime>,
-                /// Last data modification timestamp.
-                ///
-                /// If the `option` is none, the platform doesn't maintain a
-                /// modification timestamp for this file.
-                pub data_modification_timestamp: Option<Datetime>,
-                /// Last file status-change timestamp.
-                ///
-                /// If the `option` is none, the platform doesn't maintain a
-                /// status-change timestamp for this file.
-                pub status_change_timestamp: Option<Datetime>,
-            }
-            impl ::core::fmt::Debug for DescriptorStat {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("DescriptorStat")
-                        .field("type", &self.type_)
-                        .field("link-count", &self.link_count)
-                        .field("size", &self.size)
-                        .field("data-access-timestamp", &self.data_access_timestamp)
-                        .field(
-                            "data-modification-timestamp",
-                            &self.data_modification_timestamp,
-                        )
-                        .field("status-change-timestamp", &self.status_change_timestamp)
-                        .finish()
-                }
-            }
-            /// When setting a timestamp, this gives the value to set it to.
-            #[derive(Clone, Copy)]
-            pub enum NewTimestamp {
-                /// Leave the timestamp set to its previous value.
-                NoChange,
-                /// Set the timestamp to the current time of the system clock associated
-                /// with the filesystem.
-                Now,
-                /// Set the timestamp to the given value.
-                Timestamp(Datetime),
-            }
-            impl ::core::fmt::Debug for NewTimestamp {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        NewTimestamp::NoChange => {
-                            f.debug_tuple("NewTimestamp::NoChange").finish()
-                        }
-                        NewTimestamp::Now => f.debug_tuple("NewTimestamp::Now").finish(),
-                        NewTimestamp::Timestamp(e) => {
-                            f.debug_tuple("NewTimestamp::Timestamp").field(e).finish()
-                        }
-                    }
-                }
-            }
-            /// A directory entry.
-            #[derive(Clone)]
-            pub struct DirectoryEntry {
-                /// The type of the file referred to by this directory entry.
-                pub type_: DescriptorType,
-                /// The name of the object.
-                pub name: _rt::String,
-            }
-            impl ::core::fmt::Debug for DirectoryEntry {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("DirectoryEntry")
-                        .field("type", &self.type_)
-                        .field("name", &self.name)
-                        .finish()
-                }
-            }
-            /// Error codes returned by functions, similar to `errno` in POSIX.
-            /// Not all of these error codes are returned by the functions provided by this
-            /// API; some are used in higher-level library layers, and others are provided
-            /// merely for alignment with POSIX.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum ErrorCode {
-                /// Permission denied, similar to `EACCES` in POSIX.
-                Access,
-                /// Resource unavailable, or operation would block, similar to `EAGAIN` and `EWOULDBLOCK` in POSIX.
-                WouldBlock,
-                /// Connection already in progress, similar to `EALREADY` in POSIX.
-                Already,
-                /// Bad descriptor, similar to `EBADF` in POSIX.
-                BadDescriptor,
-                /// Device or resource busy, similar to `EBUSY` in POSIX.
-                Busy,
-                /// Resource deadlock would occur, similar to `EDEADLK` in POSIX.
-                Deadlock,
-                /// Storage quota exceeded, similar to `EDQUOT` in POSIX.
-                Quota,
-                /// File exists, similar to `EEXIST` in POSIX.
-                Exist,
-                /// File too large, similar to `EFBIG` in POSIX.
-                FileTooLarge,
-                /// Illegal byte sequence, similar to `EILSEQ` in POSIX.
-                IllegalByteSequence,
-                /// Operation in progress, similar to `EINPROGRESS` in POSIX.
-                InProgress,
-                /// Interrupted function, similar to `EINTR` in POSIX.
-                Interrupted,
-                /// Invalid argument, similar to `EINVAL` in POSIX.
-                Invalid,
-                /// I/O error, similar to `EIO` in POSIX.
-                Io,
-                /// Is a directory, similar to `EISDIR` in POSIX.
-                IsDirectory,
-                /// Too many levels of symbolic links, similar to `ELOOP` in POSIX.
-                Loop,
-                /// Too many links, similar to `EMLINK` in POSIX.
-                TooManyLinks,
-                /// Message too large, similar to `EMSGSIZE` in POSIX.
-                MessageSize,
-                /// Filename too long, similar to `ENAMETOOLONG` in POSIX.
-                NameTooLong,
-                /// No such device, similar to `ENODEV` in POSIX.
-                NoDevice,
-                /// No such file or directory, similar to `ENOENT` in POSIX.
-                NoEntry,
-                /// No locks available, similar to `ENOLCK` in POSIX.
-                NoLock,
-                /// Not enough space, similar to `ENOMEM` in POSIX.
-                InsufficientMemory,
-                /// No space left on device, similar to `ENOSPC` in POSIX.
-                InsufficientSpace,
-                /// Not a directory or a symbolic link to a directory, similar to `ENOTDIR` in POSIX.
-                NotDirectory,
-                /// Directory not empty, similar to `ENOTEMPTY` in POSIX.
-                NotEmpty,
-                /// State not recoverable, similar to `ENOTRECOVERABLE` in POSIX.
-                NotRecoverable,
-                /// Not supported, similar to `ENOTSUP` and `ENOSYS` in POSIX.
-                Unsupported,
-                /// Inappropriate I/O control operation, similar to `ENOTTY` in POSIX.
-                NoTty,
-                /// No such device or address, similar to `ENXIO` in POSIX.
-                NoSuchDevice,
-                /// Value too large to be stored in data type, similar to `EOVERFLOW` in POSIX.
-                Overflow,
-                /// Operation not permitted, similar to `EPERM` in POSIX.
-                NotPermitted,
-                /// Broken pipe, similar to `EPIPE` in POSIX.
-                Pipe,
-                /// Read-only file system, similar to `EROFS` in POSIX.
-                ReadOnly,
-                /// Invalid seek, similar to `ESPIPE` in POSIX.
-                InvalidSeek,
-                /// Text file busy, similar to `ETXTBSY` in POSIX.
-                TextFileBusy,
-                /// Cross-device link, similar to `EXDEV` in POSIX.
-                CrossDevice,
-            }
-            impl ErrorCode {
-                pub fn name(&self) -> &'static str {
-                    match self {
-                        ErrorCode::Access => "access",
-                        ErrorCode::WouldBlock => "would-block",
-                        ErrorCode::Already => "already",
-                        ErrorCode::BadDescriptor => "bad-descriptor",
-                        ErrorCode::Busy => "busy",
-                        ErrorCode::Deadlock => "deadlock",
-                        ErrorCode::Quota => "quota",
-                        ErrorCode::Exist => "exist",
-                        ErrorCode::FileTooLarge => "file-too-large",
-                        ErrorCode::IllegalByteSequence => "illegal-byte-sequence",
-                        ErrorCode::InProgress => "in-progress",
-                        ErrorCode::Interrupted => "interrupted",
-                        ErrorCode::Invalid => "invalid",
-                        ErrorCode::Io => "io",
-                        ErrorCode::IsDirectory => "is-directory",
-                        ErrorCode::Loop => "loop",
-                        ErrorCode::TooManyLinks => "too-many-links",
-                        ErrorCode::MessageSize => "message-size",
-                        ErrorCode::NameTooLong => "name-too-long",
-                        ErrorCode::NoDevice => "no-device",
-                        ErrorCode::NoEntry => "no-entry",
-                        ErrorCode::NoLock => "no-lock",
-                        ErrorCode::InsufficientMemory => "insufficient-memory",
-                        ErrorCode::InsufficientSpace => "insufficient-space",
-                        ErrorCode::NotDirectory => "not-directory",
-                        ErrorCode::NotEmpty => "not-empty",
-                        ErrorCode::NotRecoverable => "not-recoverable",
-                        ErrorCode::Unsupported => "unsupported",
-                        ErrorCode::NoTty => "no-tty",
-                        ErrorCode::NoSuchDevice => "no-such-device",
-                        ErrorCode::Overflow => "overflow",
-                        ErrorCode::NotPermitted => "not-permitted",
-                        ErrorCode::Pipe => "pipe",
-                        ErrorCode::ReadOnly => "read-only",
-                        ErrorCode::InvalidSeek => "invalid-seek",
-                        ErrorCode::TextFileBusy => "text-file-busy",
-                        ErrorCode::CrossDevice => "cross-device",
-                    }
-                }
-                pub fn message(&self) -> &'static str {
-                    match self {
-                        ErrorCode::Access => {
-                            "Permission denied, similar to `EACCES` in POSIX."
-                        }
-                        ErrorCode::WouldBlock => {
-                            "Resource unavailable, or operation would block, similar to `EAGAIN` and `EWOULDBLOCK` in POSIX."
-                        }
-                        ErrorCode::Already => {
-                            "Connection already in progress, similar to `EALREADY` in POSIX."
-                        }
-                        ErrorCode::BadDescriptor => {
-                            "Bad descriptor, similar to `EBADF` in POSIX."
-                        }
-                        ErrorCode::Busy => {
-                            "Device or resource busy, similar to `EBUSY` in POSIX."
-                        }
-                        ErrorCode::Deadlock => {
-                            "Resource deadlock would occur, similar to `EDEADLK` in POSIX."
-                        }
-                        ErrorCode::Quota => {
-                            "Storage quota exceeded, similar to `EDQUOT` in POSIX."
-                        }
-                        ErrorCode::Exist => "File exists, similar to `EEXIST` in POSIX.",
-                        ErrorCode::FileTooLarge => {
-                            "File too large, similar to `EFBIG` in POSIX."
-                        }
-                        ErrorCode::IllegalByteSequence => {
-                            "Illegal byte sequence, similar to `EILSEQ` in POSIX."
-                        }
-                        ErrorCode::InProgress => {
-                            "Operation in progress, similar to `EINPROGRESS` in POSIX."
-                        }
-                        ErrorCode::Interrupted => {
-                            "Interrupted function, similar to `EINTR` in POSIX."
-                        }
-                        ErrorCode::Invalid => {
-                            "Invalid argument, similar to `EINVAL` in POSIX."
-                        }
-                        ErrorCode::Io => "I/O error, similar to `EIO` in POSIX.",
-                        ErrorCode::IsDirectory => {
-                            "Is a directory, similar to `EISDIR` in POSIX."
-                        }
-                        ErrorCode::Loop => {
-                            "Too many levels of symbolic links, similar to `ELOOP` in POSIX."
-                        }
-                        ErrorCode::TooManyLinks => {
-                            "Too many links, similar to `EMLINK` in POSIX."
-                        }
-                        ErrorCode::MessageSize => {
-                            "Message too large, similar to `EMSGSIZE` in POSIX."
-                        }
-                        ErrorCode::NameTooLong => {
-                            "Filename too long, similar to `ENAMETOOLONG` in POSIX."
-                        }
-                        ErrorCode::NoDevice => {
-                            "No such device, similar to `ENODEV` in POSIX."
-                        }
-                        ErrorCode::NoEntry => {
-                            "No such file or directory, similar to `ENOENT` in POSIX."
-                        }
-                        ErrorCode::NoLock => {
-                            "No locks available, similar to `ENOLCK` in POSIX."
-                        }
-                        ErrorCode::InsufficientMemory => {
-                            "Not enough space, similar to `ENOMEM` in POSIX."
-                        }
-                        ErrorCode::InsufficientSpace => {
-                            "No space left on device, similar to `ENOSPC` in POSIX."
-                        }
-                        ErrorCode::NotDirectory => {
-                            "Not a directory or a symbolic link to a directory, similar to `ENOTDIR` in POSIX."
-                        }
-                        ErrorCode::NotEmpty => {
-                            "Directory not empty, similar to `ENOTEMPTY` in POSIX."
-                        }
-                        ErrorCode::NotRecoverable => {
-                            "State not recoverable, similar to `ENOTRECOVERABLE` in POSIX."
-                        }
-                        ErrorCode::Unsupported => {
-                            "Not supported, similar to `ENOTSUP` and `ENOSYS` in POSIX."
-                        }
-                        ErrorCode::NoTty => {
-                            "Inappropriate I/O control operation, similar to `ENOTTY` in POSIX."
-                        }
-                        ErrorCode::NoSuchDevice => {
-                            "No such device or address, similar to `ENXIO` in POSIX."
-                        }
-                        ErrorCode::Overflow => {
-                            "Value too large to be stored in data type, similar to `EOVERFLOW` in POSIX."
-                        }
-                        ErrorCode::NotPermitted => {
-                            "Operation not permitted, similar to `EPERM` in POSIX."
-                        }
-                        ErrorCode::Pipe => "Broken pipe, similar to `EPIPE` in POSIX.",
-                        ErrorCode::ReadOnly => {
-                            "Read-only file system, similar to `EROFS` in POSIX."
-                        }
-                        ErrorCode::InvalidSeek => {
-                            "Invalid seek, similar to `ESPIPE` in POSIX."
-                        }
-                        ErrorCode::TextFileBusy => {
-                            "Text file busy, similar to `ETXTBSY` in POSIX."
-                        }
-                        ErrorCode::CrossDevice => {
-                            "Cross-device link, similar to `EXDEV` in POSIX."
-                        }
-                    }
-                }
-            }
-            impl ::core::fmt::Debug for ErrorCode {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("ErrorCode")
-                        .field("code", &(*self as i32))
-                        .field("name", &self.name())
-                        .field("message", &self.message())
-                        .finish()
-                }
-            }
-            impl ::core::fmt::Display for ErrorCode {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    write!(f, "{} (error {})", self.name(), * self as i32)
-                }
-            }
-            impl std::error::Error for ErrorCode {}
-            impl ErrorCode {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> ErrorCode {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => ErrorCode::Access,
-                        1 => ErrorCode::WouldBlock,
-                        2 => ErrorCode::Already,
-                        3 => ErrorCode::BadDescriptor,
-                        4 => ErrorCode::Busy,
-                        5 => ErrorCode::Deadlock,
-                        6 => ErrorCode::Quota,
-                        7 => ErrorCode::Exist,
-                        8 => ErrorCode::FileTooLarge,
-                        9 => ErrorCode::IllegalByteSequence,
-                        10 => ErrorCode::InProgress,
-                        11 => ErrorCode::Interrupted,
-                        12 => ErrorCode::Invalid,
-                        13 => ErrorCode::Io,
-                        14 => ErrorCode::IsDirectory,
-                        15 => ErrorCode::Loop,
-                        16 => ErrorCode::TooManyLinks,
-                        17 => ErrorCode::MessageSize,
-                        18 => ErrorCode::NameTooLong,
-                        19 => ErrorCode::NoDevice,
-                        20 => ErrorCode::NoEntry,
-                        21 => ErrorCode::NoLock,
-                        22 => ErrorCode::InsufficientMemory,
-                        23 => ErrorCode::InsufficientSpace,
-                        24 => ErrorCode::NotDirectory,
-                        25 => ErrorCode::NotEmpty,
-                        26 => ErrorCode::NotRecoverable,
-                        27 => ErrorCode::Unsupported,
-                        28 => ErrorCode::NoTty,
-                        29 => ErrorCode::NoSuchDevice,
-                        30 => ErrorCode::Overflow,
-                        31 => ErrorCode::NotPermitted,
-                        32 => ErrorCode::Pipe,
-                        33 => ErrorCode::ReadOnly,
-                        34 => ErrorCode::InvalidSeek,
-                        35 => ErrorCode::TextFileBusy,
-                        36 => ErrorCode::CrossDevice,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// File or memory access pattern advisory information.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum Advice {
-                /// The application has no advice to give on its behavior with respect
-                /// to the specified data.
-                Normal,
-                /// The application expects to access the specified data sequentially
-                /// from lower offsets to higher offsets.
-                Sequential,
-                /// The application expects to access the specified data in a random
-                /// order.
-                Random,
-                /// The application expects to access the specified data in the near
-                /// future.
-                WillNeed,
-                /// The application expects that it will not access the specified data
-                /// in the near future.
-                DontNeed,
-                /// The application expects to access the specified data once and then
-                /// not reuse it thereafter.
-                NoReuse,
-            }
-            impl ::core::fmt::Debug for Advice {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        Advice::Normal => f.debug_tuple("Advice::Normal").finish(),
-                        Advice::Sequential => {
-                            f.debug_tuple("Advice::Sequential").finish()
-                        }
-                        Advice::Random => f.debug_tuple("Advice::Random").finish(),
-                        Advice::WillNeed => f.debug_tuple("Advice::WillNeed").finish(),
-                        Advice::DontNeed => f.debug_tuple("Advice::DontNeed").finish(),
-                        Advice::NoReuse => f.debug_tuple("Advice::NoReuse").finish(),
-                    }
-                }
-            }
-            impl Advice {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> Advice {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => Advice::Normal,
-                        1 => Advice::Sequential,
-                        2 => Advice::Random,
-                        3 => Advice::WillNeed,
-                        4 => Advice::DontNeed,
-                        5 => Advice::NoReuse,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// A 128-bit hash value, split into parts because wasm doesn't have a
-            /// 128-bit integer type.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct MetadataHashValue {
-                /// 64 bits of a 128-bit hash value.
-                pub lower: u64,
-                /// Another 64 bits of a 128-bit hash value.
-                pub upper: u64,
-            }
-            impl ::core::fmt::Debug for MetadataHashValue {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("MetadataHashValue")
-                        .field("lower", &self.lower)
-                        .field("upper", &self.upper)
-                        .finish()
-                }
-            }
-            /// A descriptor is a reference to a filesystem object, which may be a file,
-            /// directory, named pipe, special file, or other object on which filesystem
-            /// calls may be made.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct Descriptor {
-                handle: _rt::Resource<Descriptor>,
-            }
-            impl Descriptor {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for Descriptor {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]descriptor"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            /// A stream of directory entries.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct DirectoryEntryStream {
-                handle: _rt::Resource<DirectoryEntryStream>,
-            }
-            impl DirectoryEntryStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for DirectoryEntryStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]directory-entry-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return a stream for reading from a file, if available.
-                ///
-                /// May fail with an error-code describing why the file cannot be read.
-                ///
-                /// Multiple read, write, and append streams may be active on the same open
-                /// file and they do not interfere with each other.
-                ///
-                /// Note: This allows using `read-stream`, which is similar to `read` in POSIX.
-                pub fn read_via_stream(
-                    &self,
-                    offset: Filesize,
-                ) -> Result<InputStream, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.read-via-stream"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(offset),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    unsafe {
-                                        super::super::super::wasi::io::streams::InputStream::from_handle(
-                                            l3 as u32,
-                                        )
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return a stream for writing to a file, if available.
-                ///
-                /// May fail with an error-code describing why the file cannot be written.
-                ///
-                /// Note: This allows using `write-stream`, which is similar to `write` in
-                /// POSIX.
-                pub fn write_via_stream(
-                    &self,
-                    offset: Filesize,
-                ) -> Result<OutputStream, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.write-via-stream"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(offset),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    unsafe {
-                                        super::super::super::wasi::io::streams::OutputStream::from_handle(
-                                            l3 as u32,
-                                        )
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return a stream for appending to a file, if available.
-                ///
-                /// May fail with an error-code describing why the file cannot be appended.
-                ///
-                /// Note: This allows using `write-stream`, which is similar to `write` with
-                /// `O_APPEND` in in POSIX.
-                pub fn append_via_stream(&self) -> Result<OutputStream, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.append-via-stream"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    unsafe {
-                                        super::super::super::wasi::io::streams::OutputStream::from_handle(
-                                            l3 as u32,
-                                        )
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Provide file advisory information on a descriptor.
-                ///
-                /// This is similar to `posix_fadvise` in POSIX.
-                pub fn advise(
-                    &self,
-                    offset: Filesize,
-                    length: Filesize,
-                    advice: Advice,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.advise"]
-                            fn wit_import1(_: i32, _: i64, _: i64, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(
-                            _: i32,
-                            _: i64,
-                            _: i64,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(offset),
-                                _rt::as_i64(length),
-                                advice.clone() as i32,
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l3 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Synchronize the data of a file to disk.
-                ///
-                /// This function succeeds with no effect if the file descriptor is not
-                /// opened for writing.
-                ///
-                /// Note: This is similar to `fdatasync` in POSIX.
-                pub fn sync_data(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.sync-data"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l3 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get flags associated with a descriptor.
-                ///
-                /// Note: This returns similar flags to `fcntl(fd, F_GETFL)` in POSIX.
-                ///
-                /// Note: This returns the value that was the `fs_flags` value returned
-                /// from `fdstat_get` in earlier versions of WASI.
-                pub fn get_flags(&self) -> Result<DescriptorFlags, ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.get-flags"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    DescriptorFlags::empty()
-                                        | DescriptorFlags::from_bits_retain(((l3 as u8) << 0) as _)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get the dynamic type of a descriptor.
-                ///
-                /// Note: This returns the same value as the `type` field of the `fd-stat`
-                /// returned by `stat`, `stat-at` and similar.
-                ///
-                /// Note: This returns similar flags to the `st_mode & S_IFMT` value provided
-                /// by `fstat` in POSIX.
-                ///
-                /// Note: This returns the value that was the `fs_filetype` value returned
-                /// from `fdstat_get` in earlier versions of WASI.
-                pub fn get_type(&self) -> Result<DescriptorType, ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.get-type"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    DescriptorType::_lift(l3 as u8)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Adjust the size of an open file. If this increases the file's size, the
-                /// extra bytes are filled with zeros.
-                ///
-                /// Note: This was called `fd_filestat_set_size` in earlier versions of WASI.
-                pub fn set_size(&self, size: Filesize) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.set-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(size), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l3 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Adjust the timestamps of an open file or directory.
-                ///
-                /// Note: This is similar to `futimens` in POSIX.
-                ///
-                /// Note: This was called `fd_filestat_set_times` in earlier versions of WASI.
-                pub fn set_times(
-                    &self,
-                    data_access_timestamp: NewTimestamp,
-                    data_modification_timestamp: NewTimestamp,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let (result1_0, result1_1, result1_2) = match data_access_timestamp {
-                            NewTimestamp::NoChange => (0i32, 0i64, 0i32),
-                            NewTimestamp::Now => (1i32, 0i64, 0i32),
-                            NewTimestamp::Timestamp(e) => {
-                                let super::super::super::wasi::clocks::wall_clock::Datetime {
-                                    seconds: seconds0,
-                                    nanoseconds: nanoseconds0,
-                                } = e;
-                                (2i32, _rt::as_i64(seconds0), _rt::as_i32(nanoseconds0))
-                            }
-                        };
-                        let (result3_0, result3_1, result3_2) = match data_modification_timestamp {
-                            NewTimestamp::NoChange => (0i32, 0i64, 0i32),
-                            NewTimestamp::Now => (1i32, 0i64, 0i32),
-                            NewTimestamp::Timestamp(e) => {
-                                let super::super::super::wasi::clocks::wall_clock::Datetime {
-                                    seconds: seconds2,
-                                    nanoseconds: nanoseconds2,
-                                } = e;
-                                (2i32, _rt::as_i64(seconds2), _rt::as_i32(nanoseconds2))
-                            }
-                        };
-                        let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.set-times"]
-                            fn wit_import5(
-                                _: i32,
-                                _: i32,
-                                _: i64,
-                                _: i32,
-                                _: i32,
-                                _: i64,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import5(
-                            _: i32,
-                            _: i32,
-                            _: i64,
-                            _: i32,
-                            _: i32,
-                            _: i64,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import5(
-                                (self).handle() as i32,
-                                result1_0,
-                                result1_1,
-                                result1_2,
-                                result3_0,
-                                result3_1,
-                                result3_2,
-                                ptr4,
-                            )
-                        };
-                        let l6 = i32::from(*ptr4.add(0).cast::<u8>());
-                        let result8 = match l6 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(*ptr4.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read from a descriptor, without using and updating the descriptor's offset.
-                ///
-                /// This function returns a list of bytes containing the data that was
-                /// read, along with a bool which, when true, indicates that the end of the
-                /// file was reached. The returned list will contain up to `length` bytes; it
-                /// may return fewer than requested, if the end of the file is reached or
-                /// if the I/O operation is interrupted.
-                ///
-                /// In the future, this may change to return a `stream<u8, error-code>`.
-                ///
-                /// Note: This is similar to `pread` in POSIX.
-                pub fn read(
-                    &self,
-                    length: Filesize,
-                    offset: Filesize,
-                ) -> Result<(_rt::Vec<u8>, bool), ErrorCode> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 4 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 4
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.read"]
-                            fn wit_import1(_: i32, _: i64, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(
-                            _: i32,
-                            _: i64,
-                            _: i64,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(length),
-                                _rt::as_i64(offset),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result8 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l4 = *ptr0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    let len5 = l4;
-                                    let l6 = i32::from(
-                                        *ptr0
-                                            .add(3 * ::core::mem::size_of::<*const u8>())
-                                            .cast::<u8>(),
-                                    );
-                                    (
-                                        _rt::Vec::from_raw_parts(l3.cast(), len5, len5),
-                                        _rt::bool_lift(l6 as u8),
-                                    )
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Write to a descriptor, without using and updating the descriptor's offset.
-                ///
-                /// It is valid to write past the end of a file; the file is extended to the
-                /// extent of the write, with bytes between the previous end and the start of
-                /// the write set to zero.
-                ///
-                /// In the future, this may change to take a `stream<u8, error-code>`.
-                ///
-                /// Note: This is similar to `pwrite` in POSIX.
-                pub fn write(
-                    &self,
-                    buffer: &[u8],
-                    offset: Filesize,
-                ) -> Result<Filesize, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let vec0 = buffer;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.write"]
-                            fn wit_import2(
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i64,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i64,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                _rt::as_i64(offset),
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result6 = match l3 {
-                            0 => {
-                                let e = {
-                                    let l4 = *ptr1.add(8).cast::<i64>();
-                                    l4 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr1.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l5 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read directory entries from a directory.
-                ///
-                /// On filesystems where directories contain entries referring to themselves
-                /// and their parents, often named `.` and `..` respectively, these entries
-                /// are omitted.
-                ///
-                /// This always returns a new stream which starts at the beginning of the
-                /// directory. Multiple streams may be active on the same directory, and they
-                /// do not interfere with each other.
-                pub fn read_directory(&self) -> Result<DirectoryEntryStream, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.read-directory"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    unsafe { DirectoryEntryStream::from_handle(l3 as u32) }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Synchronize the data and metadata of a file to disk.
-                ///
-                /// This function succeeds with no effect if the file descriptor is not
-                /// opened for writing.
-                ///
-                /// Note: This is similar to `fsync` in POSIX.
-                pub fn sync(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.sync"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l3 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a directory.
-                ///
-                /// Note: This is similar to `mkdirat` in POSIX.
-                pub fn create_directory_at(&self, path: &str) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.create-directory-at"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result5 = match l3 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return the attributes of an open file or directory.
-                ///
-                /// Note: This is similar to `fstat` in POSIX, except that it does not return
-                /// device and inode information. For testing whether two descriptors refer to
-                /// the same underlying filesystem object, use `is-same-object`. To obtain
-                /// additional data that can be used do determine whether a file has been
-                /// modified, use `metadata-hash`.
-                ///
-                /// Note: This was called `fd_filestat_get` in earlier versions of WASI.
-                pub fn stat(&self) -> Result<DescriptorStat, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 104]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 104],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.stat"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result16 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let l4 = *ptr0.add(16).cast::<i64>();
-                                    let l5 = *ptr0.add(24).cast::<i64>();
-                                    let l6 = i32::from(*ptr0.add(32).cast::<u8>());
-                                    let l9 = i32::from(*ptr0.add(56).cast::<u8>());
-                                    let l12 = i32::from(*ptr0.add(80).cast::<u8>());
-                                    DescriptorStat {
-                                        type_: DescriptorType::_lift(l3 as u8),
-                                        link_count: l4 as u64,
-                                        size: l5 as u64,
-                                        data_access_timestamp: match l6 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l7 = *ptr0.add(40).cast::<i64>();
-                                                    let l8 = *ptr0.add(48).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l7 as u64,
-                                                        nanoseconds: l8 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                        data_modification_timestamp: match l9 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l10 = *ptr0.add(64).cast::<i64>();
-                                                    let l11 = *ptr0.add(72).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l10 as u64,
-                                                        nanoseconds: l11 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                        status_change_timestamp: match l12 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l13 = *ptr0.add(88).cast::<i64>();
-                                                    let l14 = *ptr0.add(96).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l13 as u64,
-                                                        nanoseconds: l14 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l15 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l15 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result16
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return the attributes of a file or directory.
-                ///
-                /// Note: This is similar to `fstatat` in POSIX, except that it does not
-                /// return device and inode information. See the `stat` description for a
-                /// discussion of alternatives.
-                ///
-                /// Note: This was called `path_filestat_get` in earlier versions of WASI.
-                pub fn stat_at(
-                    &self,
-                    path_flags: PathFlags,
-                    path: &str,
-                ) -> Result<DescriptorStat, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 104]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 104],
-                        );
-                        let flags0 = path_flags;
-                        let vec1 = path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.stat-at"]
-                            fn wit_import3(
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import3(
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import3(
-                                (self).handle() as i32,
-                                (flags0.bits() >> 0) as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                ptr2,
-                            )
-                        };
-                        let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                        let result18 = match l4 {
-                            0 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr2.add(8).cast::<u8>());
-                                    let l6 = *ptr2.add(16).cast::<i64>();
-                                    let l7 = *ptr2.add(24).cast::<i64>();
-                                    let l8 = i32::from(*ptr2.add(32).cast::<u8>());
-                                    let l11 = i32::from(*ptr2.add(56).cast::<u8>());
-                                    let l14 = i32::from(*ptr2.add(80).cast::<u8>());
-                                    DescriptorStat {
-                                        type_: DescriptorType::_lift(l5 as u8),
-                                        link_count: l6 as u64,
-                                        size: l7 as u64,
-                                        data_access_timestamp: match l8 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l9 = *ptr2.add(40).cast::<i64>();
-                                                    let l10 = *ptr2.add(48).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l9 as u64,
-                                                        nanoseconds: l10 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                        data_modification_timestamp: match l11 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l12 = *ptr2.add(64).cast::<i64>();
-                                                    let l13 = *ptr2.add(72).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l12 as u64,
-                                                        nanoseconds: l13 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                        status_change_timestamp: match l14 {
-                                            0 => None,
-                                            1 => {
-                                                let e = {
-                                                    let l15 = *ptr2.add(88).cast::<i64>();
-                                                    let l16 = *ptr2.add(96).cast::<i32>();
-                                                    super::super::super::wasi::clocks::wall_clock::Datetime {
-                                                        seconds: l15 as u64,
-                                                        nanoseconds: l16 as u32,
-                                                    }
-                                                };
-                                                Some(e)
-                                            }
-                                            _ => _rt::invalid_enum_discriminant(),
-                                        },
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l17 = i32::from(*ptr2.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l17 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result18
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Adjust the timestamps of a file or directory.
-                ///
-                /// Note: This is similar to `utimensat` in POSIX.
-                ///
-                /// Note: This was called `path_filestat_set_times` in earlier versions of
-                /// WASI.
-                pub fn set_times_at(
-                    &self,
-                    path_flags: PathFlags,
-                    path: &str,
-                    data_access_timestamp: NewTimestamp,
-                    data_modification_timestamp: NewTimestamp,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let flags0 = path_flags;
-                        let vec1 = path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let (result3_0, result3_1, result3_2) = match data_access_timestamp {
-                            NewTimestamp::NoChange => (0i32, 0i64, 0i32),
-                            NewTimestamp::Now => (1i32, 0i64, 0i32),
-                            NewTimestamp::Timestamp(e) => {
-                                let super::super::super::wasi::clocks::wall_clock::Datetime {
-                                    seconds: seconds2,
-                                    nanoseconds: nanoseconds2,
-                                } = e;
-                                (2i32, _rt::as_i64(seconds2), _rt::as_i32(nanoseconds2))
-                            }
-                        };
-                        let (result5_0, result5_1, result5_2) = match data_modification_timestamp {
-                            NewTimestamp::NoChange => (0i32, 0i64, 0i32),
-                            NewTimestamp::Now => (1i32, 0i64, 0i32),
-                            NewTimestamp::Timestamp(e) => {
-                                let super::super::super::wasi::clocks::wall_clock::Datetime {
-                                    seconds: seconds4,
-                                    nanoseconds: nanoseconds4,
-                                } = e;
-                                (2i32, _rt::as_i64(seconds4), _rt::as_i32(nanoseconds4))
-                            }
-                        };
-                        let ptr6 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.set-times-at"]
-                            fn wit_import7(
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: i64,
-                                _: i32,
-                                _: i32,
-                                _: i64,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import7(
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: i64,
-                            _: i32,
-                            _: i32,
-                            _: i64,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import7(
-                                (self).handle() as i32,
-                                (flags0.bits() >> 0) as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                result3_0,
-                                result3_1,
-                                result3_2,
-                                result5_0,
-                                result5_1,
-                                result5_2,
-                                ptr6,
-                            )
-                        };
-                        let l8 = i32::from(*ptr6.add(0).cast::<u8>());
-                        let result10 = match l8 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l9 = i32::from(*ptr6.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l9 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result10
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a hard link.
-                ///
-                /// Note: This is similar to `linkat` in POSIX.
-                pub fn link_at(
-                    &self,
-                    old_path_flags: PathFlags,
-                    old_path: &str,
-                    new_descriptor: &Descriptor,
-                    new_path: &str,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let flags0 = old_path_flags;
-                        let vec1 = old_path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let vec2 = new_path;
-                        let ptr2 = vec2.as_ptr().cast::<u8>();
-                        let len2 = vec2.len();
-                        let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.link-at"]
-                            fn wit_import4(
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import4(
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import4(
-                                (self).handle() as i32,
-                                (flags0.bits() >> 0) as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                (new_descriptor).handle() as i32,
-                                ptr2.cast_mut(),
-                                len2,
-                                ptr3,
-                            )
-                        };
-                        let l5 = i32::from(*ptr3.add(0).cast::<u8>());
-                        let result7 = match l5 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l6 = i32::from(*ptr3.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l6 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Open a file or directory.
-                ///
-                /// The returned descriptor is not guaranteed to be the lowest-numbered
-                /// descriptor not currently open/ it is randomized to prevent applications
-                /// from depending on making assumptions about indexes, since this is
-                /// error-prone in multi-threaded contexts. The returned descriptor is
-                /// guaranteed to be less than 2**31.
-                ///
-                /// If `flags` contains `descriptor-flags::mutate-directory`, and the base
-                /// descriptor doesn't have `descriptor-flags::mutate-directory` set,
-                /// `open-at` fails with `error-code::read-only`.
-                ///
-                /// If `flags` contains `write` or `mutate-directory`, or `open-flags`
-                /// contains `truncate` or `create`, and the base descriptor doesn't have
-                /// `descriptor-flags::mutate-directory` set, `open-at` fails with
-                /// `error-code::read-only`.
-                ///
-                /// Note: This is similar to `openat` in POSIX.
-                pub fn open_at(
-                    &self,
-                    path_flags: PathFlags,
-                    path: &str,
-                    open_flags: OpenFlags,
-                    flags: DescriptorFlags,
-                ) -> Result<Descriptor, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let flags0 = path_flags;
-                        let vec1 = path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let flags2 = open_flags;
-                        let flags3 = flags;
-                        let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.open-at"]
-                            fn wit_import5(
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import5(
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import5(
-                                (self).handle() as i32,
-                                (flags0.bits() >> 0) as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                (flags2.bits() >> 0) as i32,
-                                (flags3.bits() >> 0) as i32,
-                                ptr4,
-                            )
-                        };
-                        let l6 = i32::from(*ptr4.add(0).cast::<u8>());
-                        let result9 = match l6 {
-                            0 => {
-                                let e = {
-                                    let l7 = *ptr4.add(4).cast::<i32>();
-                                    unsafe { Descriptor::from_handle(l7 as u32) }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l8 = i32::from(*ptr4.add(4).cast::<u8>());
-                                    ErrorCode::_lift(l8 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result9
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read the contents of a symbolic link.
-                ///
-                /// If the contents contain an absolute or rooted path in the underlying
-                /// filesystem, this function fails with `error-code::not-permitted`.
-                ///
-                /// Note: This is similar to `readlinkat` in POSIX.
-                pub fn readlink_at(&self, path: &str) -> Result<_rt::String, ErrorCode> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 3 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 3
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let vec0 = path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.readlink-at"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result8 = match l3 {
-                            0 => {
-                                let e = {
-                                    let l4 = *ptr1
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l5 = *ptr1
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    let len6 = l5;
-                                    let bytes6 = _rt::Vec::from_raw_parts(
-                                        l4.cast(),
-                                        len6,
-                                        len6,
-                                    );
-                                    _rt::string_lift(bytes6)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(
-                                        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Remove a directory.
-                ///
-                /// Return `error-code::not-empty` if the directory is not empty.
-                ///
-                /// Note: This is similar to `unlinkat(fd, path, AT_REMOVEDIR)` in POSIX.
-                pub fn remove_directory_at(&self, path: &str) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.remove-directory-at"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result5 = match l3 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Rename a filesystem object.
-                ///
-                /// Note: This is similar to `renameat` in POSIX.
-                pub fn rename_at(
-                    &self,
-                    old_path: &str,
-                    new_descriptor: &Descriptor,
-                    new_path: &str,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = old_path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let vec1 = new_path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.rename-at"]
-                            fn wit_import3(
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import3(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import3(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                (new_descriptor).handle() as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                ptr2,
-                            )
-                        };
-                        let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                        let result6 = match l4 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr2.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l5 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a symbolic link (also known as a "symlink").
-                ///
-                /// If `old-path` starts with `/`, the function fails with
-                /// `error-code::not-permitted`.
-                ///
-                /// Note: This is similar to `symlinkat` in POSIX.
-                pub fn symlink_at(
-                    &self,
-                    old_path: &str,
-                    new_path: &str,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = old_path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let vec1 = new_path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.symlink-at"]
-                            fn wit_import3(
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import3(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import3(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1.cast_mut(),
-                                len1,
-                                ptr2,
-                            )
-                        };
-                        let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                        let result6 = match l4 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr2.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l5 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Unlink a filesystem object that is not a directory.
-                ///
-                /// Return `error-code::is-directory` if the path refers to a directory.
-                /// Note: This is similar to `unlinkat(fd, path, 0)` in POSIX.
-                pub fn unlink_file_at(&self, path: &str) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = path;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.unlink-file-at"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result5 = match l3 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l4 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Test whether two descriptors refer to the same filesystem object.
-                ///
-                /// In POSIX, this corresponds to testing whether the two descriptors have the
-                /// same device (`st_dev`) and inode (`st_ino` or `d_ino`) numbers.
-                /// wasi-filesystem does not expose device and inode numbers, so this function
-                /// may be used instead.
-                pub fn is_same_object(&self, other: &Descriptor) -> bool {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.is-same-object"]
-                            fn wit_import0(_: i32, _: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32, _: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe {
-                            wit_import0((self).handle() as i32, (other).handle() as i32)
-                        };
-                        _rt::bool_lift(ret as u8)
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return a hash of the metadata associated with a filesystem object referred
-                /// to by a descriptor.
-                ///
-                /// This returns a hash of the last-modification timestamp and file size, and
-                /// may also include the inode number, device number, birth timestamp, and
-                /// other metadata fields that may change when the file is modified or
-                /// replaced. It may also include a secret value chosen by the
-                /// implementation and not otherwise exposed.
-                ///
-                /// Implementations are encourated to provide the following properties:
-                ///
-                /// - If the file is not modified or replaced, the computed hash value should
-                /// usually not change.
-                /// - If the object is modified or replaced, the computed hash value should
-                /// usually change.
-                /// - The inputs to the hash should not be easily computable from the
-                /// computed hash.
-                ///
-                /// However, none of these is required.
-                pub fn metadata_hash(&self) -> Result<MetadataHashValue, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 24]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 24],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.metadata-hash"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    let l4 = *ptr0.add(16).cast::<i64>();
-                                    MetadataHashValue {
-                                        lower: l3 as u64,
-                                        upper: l4 as u64,
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l5 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl Descriptor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return a hash of the metadata associated with a filesystem object referred
-                /// to by a directory descriptor and a relative path.
-                ///
-                /// This performs the same hash computation as `metadata-hash`.
-                pub fn metadata_hash_at(
-                    &self,
-                    path_flags: PathFlags,
-                    path: &str,
-                ) -> Result<MetadataHashValue, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 24]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 24],
-                        );
-                        let flags0 = path_flags;
-                        let vec1 = path;
-                        let ptr1 = vec1.as_ptr().cast::<u8>();
-                        let len1 = vec1.len();
-                        let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]descriptor.metadata-hash-at"]
-                            fn wit_import3(
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import3(
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import3(
-                                (self).handle() as i32,
-                                (flags0.bits() >> 0) as i32,
-                                ptr1.cast_mut(),
-                                len1,
-                                ptr2,
-                            )
-                        };
-                        let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                        let result8 = match l4 {
-                            0 => {
-                                let e = {
-                                    let l5 = *ptr2.add(8).cast::<i64>();
-                                    let l6 = *ptr2.add(16).cast::<i64>();
-                                    MetadataHashValue {
-                                        lower: l5 as u64,
-                                        upper: l6 as u64,
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(*ptr2.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl DirectoryEntryStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read a single directory entry from a `directory-entry-stream`.
-                pub fn read_directory_entry(
-                    &self,
-                ) -> Result<Option<DirectoryEntry>, ErrorCode> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 5 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 5
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]directory-entry-stream.read-directory-entry"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result9 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    match l3 {
-                                        0 => None,
-                                        1 => {
-                                            let e = {
-                                                let l4 = i32::from(
-                                                    *ptr0
-                                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                                        .cast::<u8>(),
-                                                );
-                                                let l5 = *ptr0
-                                                    .add(3 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<*mut u8>();
-                                                let l6 = *ptr0
-                                                    .add(4 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<usize>();
-                                                let len7 = l6;
-                                                let bytes7 = _rt::Vec::from_raw_parts(
-                                                    l5.cast(),
-                                                    len7,
-                                                    len7,
-                                                );
-                                                DirectoryEntry {
-                                                    type_: DescriptorType::_lift(l4 as u8),
-                                                    name: _rt::string_lift(bytes7),
-                                                }
-                                            };
-                                            Some(e)
-                                        }
-                                        _ => _rt::invalid_enum_discriminant(),
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l8 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    ErrorCode::_lift(l8 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result9
-                    }
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Attempts to extract a filesystem-related `error-code` from the stream
-            /// `error` provided.
-            ///
-            /// Stream operations which return `stream-error::last-operation-failed`
-            /// have a payload with more information about the operation that failed.
-            /// This payload can be passed through to this function to see if there's
-            /// filesystem-related information about the error to return.
-            ///
-            /// Note that this function is fallible because not all stream-related
-            /// errors are filesystem-related errors.
-            pub fn filesystem_error_code(err: &Error) -> Option<ErrorCode> {
-                unsafe {
-                    #[repr(align(1))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 2]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:filesystem/types@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "filesystem-error-code"]
-                        fn wit_import1(_: i32, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1((err).handle() as i32, ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result4 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                ErrorCode::_lift(l3 as u8)
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result4
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod preopens {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type Descriptor = super::super::super::wasi::filesystem::types::Descriptor;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return the set of preopened directories, and their path.
-            pub fn get_directories() -> _rt::Vec<(Descriptor, _rt::String)> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:filesystem/preopens@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-directories"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base8 = l2;
-                    let len8 = l3;
-                    let mut result8 = _rt::Vec::with_capacity(len8);
-                    for i in 0..len8 {
-                        let base = base8
-                            .add(i * (3 * ::core::mem::size_of::<*const u8>()));
-                        let e8 = {
-                            let l4 = *base.add(0).cast::<i32>();
-                            let l5 = *base
-                                .add(::core::mem::size_of::<*const u8>())
-                                .cast::<*mut u8>();
-                            let l6 = *base
-                                .add(2 * ::core::mem::size_of::<*const u8>())
-                                .cast::<usize>();
-                            let len7 = l6;
-                            let bytes7 = _rt::Vec::from_raw_parts(l5.cast(), len7, len7);
-                            (
-                                unsafe {
-                                    super::super::super::wasi::filesystem::types::Descriptor::from_handle(
-                                        l4 as u32,
-                                    )
-                                },
-                                _rt::string_lift(bytes7),
-                            )
-                        };
-                        result8.push(e8);
-                    }
-                    _rt::cabi_dealloc(
-                        base8,
-                        len8 * (3 * ::core::mem::size_of::<*const u8>()),
-                        ::core::mem::size_of::<*const u8>(),
-                    );
-                    let result9 = result8;
-                    result9
                 }
             }
         }
@@ -4619,7 +1227,7 @@ pub mod wasi {
                 }
             }
             /// These cases are inspired by the IANA HTTP Proxy Error Types:
-            /// https://www.iana.org/assignments/http-proxy-status/http-proxy-status.xhtml#table-http-proxy-error-types
+            ///   <https://www.iana.org/assignments/http-proxy-status/http-proxy-status.xhtml#table-http-proxy-error-types>
             #[derive(Clone)]
             pub enum ErrorCode {
                 DnsTimeout,
@@ -4833,11 +1441,11 @@ pub mod wasi {
             /// setting or appending to a `fields` resource.
             #[derive(Clone, Copy)]
             pub enum HeaderError {
-                /// This error indicates that a `field-key` or `field-value` was
+                /// This error indicates that a `field-name` or `field-value` was
                 /// syntactically invalid when used with an operation that sets headers in a
                 /// `fields`.
                 InvalidSyntax,
-                /// This error indicates that a forbidden `field-key` was used when trying
+                /// This error indicates that a forbidden `field-name` was used when trying
                 /// to set a header in a `fields`.
                 Forbidden,
                 /// This error indicates that the operation on the `fields` was not
@@ -4872,7 +1480,19 @@ pub mod wasi {
             }
             impl std::error::Error for HeaderError {}
             /// Field keys are always strings.
+            ///
+            /// Field keys should always be treated as case insensitive by the `fields`
+            /// resource for the purposes of equality checking.
+            ///
+            /// # Deprecation
+            ///
+            /// This type has been deprecated in favor of the `field-name` type.
             pub type FieldKey = _rt::String;
+            /// Field names are always strings.
+            ///
+            /// Field names should always be treated as case insensitive by the `fields`
+            /// resource for the purposes of equality checking.
+            pub type FieldName = FieldKey;
             /// Field values should always be ASCII strings. However, in
             /// reality, HTTP implementations often have to interpret malformed values,
             /// so they are provided as a list of bytes.
@@ -4915,7 +1535,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]fields"]
                             fn drop(_: u32);
@@ -4957,7 +1577,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]incoming-request"]
                             fn drop(_: u32);
@@ -4995,7 +1615,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]outgoing-request"]
                             fn drop(_: u32);
@@ -5038,7 +1658,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]request-options"]
                             fn drop(_: u32);
@@ -5080,7 +1700,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]response-outparam"]
                             fn drop(_: u32);
@@ -5120,7 +1740,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]incoming-response"]
                             fn drop(_: u32);
@@ -5165,7 +1785,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]incoming-body"]
                             fn drop(_: u32);
@@ -5174,7 +1794,7 @@ pub mod wasi {
                     }
                 }
             }
-            /// Represents a future which may eventaully return trailers, or an error.
+            /// Represents a future which may eventually return trailers, or an error.
             ///
             /// In the case that the incoming HTTP Request or Response did not have any
             /// trailers, this future will resolve to the empty set of trailers once the
@@ -5207,7 +1827,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]future-trailers"]
                             fn drop(_: u32);
@@ -5245,7 +1865,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]outgoing-response"]
                             fn drop(_: u32);
@@ -5266,7 +1886,7 @@ pub mod wasi {
             ///
             /// If the user code drops this resource, as opposed to calling the static
             /// method `finish`, the implementation should treat the body as incomplete,
-            /// and that an error has occured. The implementation should propogate this
+            /// and that an error has occurred. The implementation should propagate this
             /// error to the HTTP protocol by whatever means it has available,
             /// including: corrupting the body on the wire, aborting the associated
             /// Request, or sending a late status code for the Response.
@@ -5298,7 +1918,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]outgoing-body"]
                             fn drop(_: u32);
@@ -5307,7 +1927,7 @@ pub mod wasi {
                     }
                 }
             }
-            /// Represents a future which may eventaully return an incoming HTTP
+            /// Represents a future which may eventually return an incoming HTTP
             /// Response, or an error.
             ///
             /// This resource is returned by the `wasi:http/outgoing-handler` interface to
@@ -5340,13 +1960,579 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]future-incoming-response"]
                             fn drop(_: u32);
                         }
                         unsafe { drop(_handle) };
                     }
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Attempts to extract a http-related `error` from the wasi:io `error`
+            /// provided.
+            ///
+            /// Stream operations which return
+            /// `wasi:io/stream/stream-error::last-operation-failed` have a payload of
+            /// type `wasi:io/error/error` with more information about the operation
+            /// that failed. This payload can be passed through to this function to see
+            /// if there's http-related information about the error to return.
+            ///
+            /// Note that this function is fallible because not all io-errors are
+            /// http-related errors.
+            pub fn http_error_code(err: &IoError) -> Option<ErrorCode> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 24 + 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 24
+                            + 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasi:http/types@0.2.3")]
+                    unsafe extern "C" {
+                        #[link_name = "http-error-code"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1((err).handle() as i32, ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result66 = match l2 {
+                        0 => None,
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(*ptr0.add(8).cast::<u8>());
+                                let v65 = match l3 {
+                                    0 => ErrorCode::DnsTimeout,
+                                    1 => {
+                                        let e65 = {
+                                            let l4 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            let l8 = i32::from(
+                                                *ptr0
+                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            DnsErrorPayload {
+                                                rcode: match l4 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l5 = *ptr0
+                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<*mut u8>();
+                                                            let l6 = *ptr0
+                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<usize>();
+                                                            let len7 = l6;
+                                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                                l5.cast(),
+                                                                len7,
+                                                                len7,
+                                                            );
+                                                            _rt::string_lift(bytes7)
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                                info_code: match l8 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l9 = i32::from(
+                                                                *ptr0
+                                                                    .add(18 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                    .cast::<u16>(),
+                                                            );
+                                                            l9 as u16
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                            }
+                                        };
+                                        ErrorCode::DnsError(e65)
+                                    }
+                                    2 => ErrorCode::DestinationNotFound,
+                                    3 => ErrorCode::DestinationUnavailable,
+                                    4 => ErrorCode::DestinationIpProhibited,
+                                    5 => ErrorCode::DestinationIpUnroutable,
+                                    6 => ErrorCode::ConnectionRefused,
+                                    7 => ErrorCode::ConnectionTerminated,
+                                    8 => ErrorCode::ConnectionTimeout,
+                                    9 => ErrorCode::ConnectionReadTimeout,
+                                    10 => ErrorCode::ConnectionWriteTimeout,
+                                    11 => ErrorCode::ConnectionLimitReached,
+                                    12 => ErrorCode::TlsProtocolError,
+                                    13 => ErrorCode::TlsCertificateError,
+                                    14 => {
+                                        let e65 = {
+                                            let l10 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            let l12 = i32::from(
+                                                *ptr0
+                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            TlsAlertReceivedPayload {
+                                                alert_id: match l10 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l11 = i32::from(*ptr0.add(17).cast::<u8>());
+                                                            l11 as u8
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                                alert_message: match l12 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l13 = *ptr0
+                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<*mut u8>();
+                                                            let l14 = *ptr0
+                                                                .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<usize>();
+                                                            let len15 = l14;
+                                                            let bytes15 = _rt::Vec::from_raw_parts(
+                                                                l13.cast(),
+                                                                len15,
+                                                                len15,
+                                                            );
+                                                            _rt::string_lift(bytes15)
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                            }
+                                        };
+                                        ErrorCode::TlsAlertReceived(e65)
+                                    }
+                                    15 => ErrorCode::HttpRequestDenied,
+                                    16 => ErrorCode::HttpRequestLengthRequired,
+                                    17 => {
+                                        let e65 = {
+                                            let l16 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l16 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l17 = *ptr0.add(24).cast::<i64>();
+                                                        l17 as u64
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpRequestBodySize(e65)
+                                    }
+                                    18 => ErrorCode::HttpRequestMethodInvalid,
+                                    19 => ErrorCode::HttpRequestUriInvalid,
+                                    20 => ErrorCode::HttpRequestUriTooLong,
+                                    21 => {
+                                        let e65 = {
+                                            let l18 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l18 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l19 = *ptr0.add(20).cast::<i32>();
+                                                        l19 as u32
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpRequestHeaderSectionSize(e65)
+                                    }
+                                    22 => {
+                                        let e65 = {
+                                            let l20 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l20 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l21 = i32::from(
+                                                            *ptr0
+                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<u8>(),
+                                                        );
+                                                        let l25 = i32::from(
+                                                            *ptr0
+                                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<u8>(),
+                                                        );
+                                                        FieldSizePayload {
+                                                            field_name: match l21 {
+                                                                0 => None,
+                                                                1 => {
+                                                                    let e = {
+                                                                        let l22 = *ptr0
+                                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                            .cast::<*mut u8>();
+                                                                        let l23 = *ptr0
+                                                                            .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                            .cast::<usize>();
+                                                                        let len24 = l23;
+                                                                        let bytes24 = _rt::Vec::from_raw_parts(
+                                                                            l22.cast(),
+                                                                            len24,
+                                                                            len24,
+                                                                        );
+                                                                        _rt::string_lift(bytes24)
+                                                                    };
+                                                                    Some(e)
+                                                                }
+                                                                _ => _rt::invalid_enum_discriminant(),
+                                                            },
+                                                            field_size: match l25 {
+                                                                0 => None,
+                                                                1 => {
+                                                                    let e = {
+                                                                        let l26 = *ptr0
+                                                                            .add(20 + 4 * ::core::mem::size_of::<*const u8>())
+                                                                            .cast::<i32>();
+                                                                        l26 as u32
+                                                                    };
+                                                                    Some(e)
+                                                                }
+                                                                _ => _rt::invalid_enum_discriminant(),
+                                                            },
+                                                        }
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpRequestHeaderSize(e65)
+                                    }
+                                    23 => {
+                                        let e65 = {
+                                            let l27 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l27 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l28 = *ptr0.add(20).cast::<i32>();
+                                                        l28 as u32
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpRequestTrailerSectionSize(e65)
+                                    }
+                                    24 => {
+                                        let e65 = {
+                                            let l29 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            let l33 = i32::from(
+                                                *ptr0
+                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            FieldSizePayload {
+                                                field_name: match l29 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l30 = *ptr0
+                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<*mut u8>();
+                                                            let l31 = *ptr0
+                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<usize>();
+                                                            let len32 = l31;
+                                                            let bytes32 = _rt::Vec::from_raw_parts(
+                                                                l30.cast(),
+                                                                len32,
+                                                                len32,
+                                                            );
+                                                            _rt::string_lift(bytes32)
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                                field_size: match l33 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l34 = *ptr0
+                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<i32>();
+                                                            l34 as u32
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                            }
+                                        };
+                                        ErrorCode::HttpRequestTrailerSize(e65)
+                                    }
+                                    25 => ErrorCode::HttpResponseIncomplete,
+                                    26 => {
+                                        let e65 = {
+                                            let l35 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l35 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l36 = *ptr0.add(20).cast::<i32>();
+                                                        l36 as u32
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseHeaderSectionSize(e65)
+                                    }
+                                    27 => {
+                                        let e65 = {
+                                            let l37 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            let l41 = i32::from(
+                                                *ptr0
+                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            FieldSizePayload {
+                                                field_name: match l37 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l38 = *ptr0
+                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<*mut u8>();
+                                                            let l39 = *ptr0
+                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<usize>();
+                                                            let len40 = l39;
+                                                            let bytes40 = _rt::Vec::from_raw_parts(
+                                                                l38.cast(),
+                                                                len40,
+                                                                len40,
+                                                            );
+                                                            _rt::string_lift(bytes40)
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                                field_size: match l41 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l42 = *ptr0
+                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<i32>();
+                                                            l42 as u32
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseHeaderSize(e65)
+                                    }
+                                    28 => {
+                                        let e65 = {
+                                            let l43 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l43 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l44 = *ptr0.add(24).cast::<i64>();
+                                                        l44 as u64
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseBodySize(e65)
+                                    }
+                                    29 => {
+                                        let e65 = {
+                                            let l45 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l45 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l46 = *ptr0.add(20).cast::<i32>();
+                                                        l46 as u32
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseTrailerSectionSize(e65)
+                                    }
+                                    30 => {
+                                        let e65 = {
+                                            let l47 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            let l51 = i32::from(
+                                                *ptr0
+                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            FieldSizePayload {
+                                                field_name: match l47 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l48 = *ptr0
+                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<*mut u8>();
+                                                            let l49 = *ptr0
+                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<usize>();
+                                                            let len50 = l49;
+                                                            let bytes50 = _rt::Vec::from_raw_parts(
+                                                                l48.cast(),
+                                                                len50,
+                                                                len50,
+                                                            );
+                                                            _rt::string_lift(bytes50)
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                                field_size: match l51 {
+                                                    0 => None,
+                                                    1 => {
+                                                        let e = {
+                                                            let l52 = *ptr0
+                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<i32>();
+                                                            l52 as u32
+                                                        };
+                                                        Some(e)
+                                                    }
+                                                    _ => _rt::invalid_enum_discriminant(),
+                                                },
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseTrailerSize(e65)
+                                    }
+                                    31 => {
+                                        let e65 = {
+                                            let l53 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l53 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l54 = *ptr0
+                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<*mut u8>();
+                                                        let l55 = *ptr0
+                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<usize>();
+                                                        let len56 = l55;
+                                                        let bytes56 = _rt::Vec::from_raw_parts(
+                                                            l54.cast(),
+                                                            len56,
+                                                            len56,
+                                                        );
+                                                        _rt::string_lift(bytes56)
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseTransferCoding(e65)
+                                    }
+                                    32 => {
+                                        let e65 = {
+                                            let l57 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l57 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l58 = *ptr0
+                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<*mut u8>();
+                                                        let l59 = *ptr0
+                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<usize>();
+                                                        let len60 = l59;
+                                                        let bytes60 = _rt::Vec::from_raw_parts(
+                                                            l58.cast(),
+                                                            len60,
+                                                            len60,
+                                                        );
+                                                        _rt::string_lift(bytes60)
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::HttpResponseContentCoding(e65)
+                                    }
+                                    33 => ErrorCode::HttpResponseTimeout,
+                                    34 => ErrorCode::HttpUpgradeFailed,
+                                    35 => ErrorCode::HttpProtocolError,
+                                    36 => ErrorCode::LoopDetected,
+                                    37 => ErrorCode::ConfigurationError,
+                                    n => {
+                                        debug_assert_eq!(n, 38, "invalid enum discriminant");
+                                        let e65 = {
+                                            let l61 = i32::from(*ptr0.add(16).cast::<u8>());
+                                            match l61 {
+                                                0 => None,
+                                                1 => {
+                                                    let e = {
+                                                        let l62 = *ptr0
+                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<*mut u8>();
+                                                        let l63 = *ptr0
+                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<usize>();
+                                                        let len64 = l63;
+                                                        let bytes64 = _rt::Vec::from_raw_parts(
+                                                            l62.cast(),
+                                                            len64,
+                                                            len64,
+                                                        );
+                                                        _rt::string_lift(bytes64)
+                                                    };
+                                                    Some(e)
+                                                }
+                                                _ => _rt::invalid_enum_discriminant(),
+                                            }
+                                        };
+                                        ErrorCode::InternalError(e65)
+                                    }
+                                };
+                                v65
+                            };
+                            Some(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result66
                 }
             }
             impl Fields {
@@ -5357,7 +2543,7 @@ pub mod wasi {
                 pub fn new() -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]fields"]
                             fn wit_import0() -> i32;
@@ -5377,19 +2563,17 @@ pub mod wasi {
                 ///
                 /// The resulting `fields` is mutable.
                 ///
-                /// The list represents each key-value pair in the Fields. Keys
+                /// The list represents each name-value pair in the Fields. Names
                 /// which have multiple values are represented by multiple entries in this
-                /// list with the same key.
+                /// list with the same name.
                 ///
-                /// The tuple is a pair of the field key, represented as a string, and
-                /// Value, represented as a list of bytes. In a valid Fields, all keys
-                /// and values are valid UTF-8 strings. However, values are not always
-                /// well-formed, so they are represented as a raw list of bytes.
+                /// The tuple is a pair of the field name, represented as a string, and
+                /// Value, represented as a list of bytes.
                 ///
-                /// An error result will be returned if any header or value was
-                /// syntactically invalid, or if a header was forbidden.
+                /// An error result will be returned if any `field-name` or `field-value` is
+                /// syntactically invalid, or if a field is forbidden.
                 pub fn from_list(
-                    entries: &[(FieldKey, FieldValue)],
+                    entries: &[(FieldName, FieldValue)],
                 ) -> Result<Fields, HeaderError> {
                     unsafe {
                         #[repr(align(4))]
@@ -5437,7 +2621,7 @@ pub mod wasi {
                         }
                         let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[static]fields.from-list"]
                             fn wit_import5(_: *mut u8, _: usize, _: *mut u8);
@@ -5486,10 +2670,10 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Get all of the values corresponding to a key. If the key is not present
-                /// in this `fields`, an empty list is returned. However, if the key is
-                /// present but empty, this is represented by a list with one or more
-                /// empty field-values present.
+                /// Get all of the values corresponding to a name. If the name is not present
+                /// in this `fields` or is syntactically invalid, an empty list is returned.
+                /// However, if the name is present but empty, this is represented by a list
+                /// with one or more empty field-values present.
                 pub fn get(&self, name: &str) -> _rt::Vec<FieldValue> {
                     unsafe {
                         #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -5508,7 +2692,7 @@ pub mod wasi {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.get"]
                             fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
@@ -5562,7 +2746,7 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Returns `true` when the key is present in this `fields`. If the key is
+                /// Returns `true` when the name is present in this `fields`. If the name is
                 /// syntactically invalid, `false` is returned.
                 pub fn has(&self, name: &str) -> bool {
                     unsafe {
@@ -5570,7 +2754,7 @@ pub mod wasi {
                         let ptr0 = vec0.as_ptr().cast::<u8>();
                         let len0 = vec0.len();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.has"]
                             fn wit_import1(_: i32, _: *mut u8, _: usize) -> i32;
@@ -5592,10 +2776,13 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Set all of the values for a key. Clears any existing values for that
-                /// key, if they have been set.
+                /// Set all of the values for a name. Clears any existing values for that
+                /// name, if they have been set.
                 ///
                 /// Fails with `header-error.immutable` if the `fields` are immutable.
+                ///
+                /// Fails with `header-error.invalid-syntax` if the `field-name` or any of
+                /// the `field-value`s are syntactically invalid.
                 pub fn set(
                     &self,
                     name: &str,
@@ -5640,7 +2827,7 @@ pub mod wasi {
                         }
                         let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.set"]
                             fn wit_import4(
@@ -5705,10 +2892,13 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Delete all values for a key. Does nothing if no values for the key
+                /// Delete all values for a name. Does nothing if no values for the name
                 /// exist.
                 ///
                 /// Fails with `header-error.immutable` if the `fields` are immutable.
+                ///
+                /// Fails with `header-error.invalid-syntax` if the `field-name` is
+                /// syntactically invalid.
                 pub fn delete(&self, name: &str) -> Result<(), HeaderError> {
                     unsafe {
                         #[repr(align(1))]
@@ -5721,7 +2911,7 @@ pub mod wasi {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.delete"]
                             fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
@@ -5772,10 +2962,13 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Append a value for a key. Does not change or delete any existing
-                /// values for that key.
+                /// Append a value for a name. Does not change or delete any existing
+                /// values for that name.
                 ///
                 /// Fails with `header-error.immutable` if the `fields` are immutable.
+                ///
+                /// Fails with `header-error.invalid-syntax` if the `field-name` or
+                /// `field-value` are syntactically invalid.
                 pub fn append(
                     &self,
                     name: &str,
@@ -5795,7 +2988,7 @@ pub mod wasi {
                         let len1 = vec1.len();
                         let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.append"]
                             fn wit_import3(
@@ -5857,13 +3050,16 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Retrieve the full set of keys and values in the Fields. Like the
-                /// constructor, the list represents each key-value pair.
+                /// Retrieve the full set of names and values in the Fields. Like the
+                /// constructor, the list represents each name-value pair.
                 ///
-                /// The outer list represents each key-value pair in the Fields. Keys
+                /// The outer list represents each name-value pair in the Fields. Names
                 /// which have multiple values are represented by multiple entries in this
-                /// list with the same key.
-                pub fn entries(&self) -> _rt::Vec<(FieldKey, FieldValue)> {
+                /// list with the same name.
+                ///
+                /// The names and values are always returned in the original casing and in
+                /// the order in which they will be serialized for transport.
+                pub fn entries(&self) -> _rt::Vec<(FieldName, FieldValue)> {
                     unsafe {
                         #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
                         #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
@@ -5878,7 +3074,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.entries"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -5935,13 +3131,13 @@ pub mod wasi {
             }
             impl Fields {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Make a deep copy of the Fields. Equivelant in behavior to calling the
+                /// Make a deep copy of the Fields. Equivalent in behavior to calling the
                 /// `fields` constructor on the return value of `entries`. The resulting
                 /// `fields` is mutable.
                 pub fn clone(&self) -> Fields {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]fields.clone"]
                             fn wit_import0(_: i32) -> i32;
@@ -5973,7 +3169,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.method"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6037,7 +3233,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.path-with-query"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6092,7 +3288,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.scheme"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6145,7 +3341,7 @@ pub mod wasi {
             }
             impl IncomingRequest {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Returns the authority from the request, if it was present.
+                /// Returns the authority of the Request's target URI, if present.
                 pub fn authority(&self) -> Option<_rt::String> {
                     unsafe {
                         #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -6161,7 +3357,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.authority"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6211,7 +3407,7 @@ pub mod wasi {
                 pub fn headers(&self) -> Headers {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.headers"]
                             fn wit_import0(_: i32) -> i32;
@@ -6238,7 +3434,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-request.consume"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6282,7 +3478,7 @@ pub mod wasi {
                 pub fn new(headers: Headers) -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]outgoing-request"]
                             fn wit_import0(_: i32) -> i32;
@@ -6315,7 +3511,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.body"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6362,7 +3558,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.method"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6432,7 +3628,7 @@ pub mod wasi {
                             }
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.set-method"]
                             fn wit_import2(_: i32, _: i32, _: *mut u8, _: usize) -> i32;
@@ -6487,7 +3683,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.path-with-query"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6544,7 +3740,7 @@ pub mod wasi {
                             None => (0i32, ::core::ptr::null_mut(), 0usize),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.set-path-with-query"]
                             fn wit_import2(_: i32, _: i32, _: *mut u8, _: usize) -> i32;
@@ -6599,7 +3795,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.scheme"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6674,7 +3870,7 @@ pub mod wasi {
                             None => (0i32, 0i32, ::core::ptr::null_mut(), 0usize),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.set-scheme"]
                             fn wit_import3(
@@ -6720,8 +3916,8 @@ pub mod wasi {
             }
             impl OutgoingRequest {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Get the HTTP Authority for the Request. A value of `none` may be used
-                /// with Related Schemes which do not require an Authority. The HTTP and
+                /// Get the authority of the Request's target URI. A value of `none` may be used
+                /// with Related Schemes which do not require an authority. The HTTP and
                 /// HTTPS schemes always require an authority.
                 pub fn authority(&self) -> Option<_rt::String> {
                     unsafe {
@@ -6738,7 +3934,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.authority"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6777,10 +3973,10 @@ pub mod wasi {
             }
             impl OutgoingRequest {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Set the HTTP Authority for the Request. A value of `none` may be used
-                /// with Related Schemes which do not require an Authority. The HTTP and
+                /// Set the authority of the Request's target URI. A value of `none` may be used
+                /// with Related Schemes which do not require an authority. The HTTP and
                 /// HTTPS schemes always require an authority. Fails if the string given is
-                /// not a syntactically valid uri authority.
+                /// not a syntactically valid URI authority.
                 pub fn set_authority(&self, authority: Option<&str>) -> Result<(), ()> {
                     unsafe {
                         let (result1_0, result1_1, result1_2) = match authority {
@@ -6793,7 +3989,7 @@ pub mod wasi {
                             None => (0i32, ::core::ptr::null_mut(), 0usize),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.set-authority"]
                             fn wit_import2(_: i32, _: i32, _: *mut u8, _: usize) -> i32;
@@ -6837,12 +4033,12 @@ pub mod wasi {
                 /// `delete` operations will fail with `header-error.immutable`.
                 ///
                 /// This headers resource is a child: it must be dropped before the parent
-                /// `outgoing-request` is dropped, or its ownership is transfered to
+                /// `outgoing-request` is dropped, or its ownership is transferred to
                 /// another component by e.g. `outgoing-handler.handle`.
                 pub fn headers(&self) -> Headers {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-request.headers"]
                             fn wit_import0(_: i32) -> i32;
@@ -6862,7 +4058,7 @@ pub mod wasi {
                 pub fn new() -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]request-options"]
                             fn wit_import0() -> i32;
@@ -6888,7 +4084,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.connect-timeout"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -6928,7 +4124,7 @@ pub mod wasi {
                             None => (0i32, 0i64),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.set-connect-timeout"]
                             fn wit_import1(_: i32, _: i32, _: i64) -> i32;
@@ -6966,7 +4162,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.first-byte-timeout"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -7006,7 +4202,7 @@ pub mod wasi {
                             None => (0i32, 0i64),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.set-first-byte-timeout"]
                             fn wit_import1(_: i32, _: i32, _: i64) -> i32;
@@ -7045,7 +4241,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.between-bytes-timeout"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -7086,7 +4282,7 @@ pub mod wasi {
                             None => (0i32, 0i64),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]request-options.set-between-bytes-timeout"]
                             fn wit_import1(_: i32, _: i32, _: i64) -> i32;
@@ -7806,7 +5002,7 @@ pub mod wasi {
                             }
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[static]response-outparam.set"]
                             fn wit_import39(
@@ -7857,7 +5053,7 @@ pub mod wasi {
                 pub fn status(&self) -> StatusCode {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-response.status"]
                             fn wit_import0(_: i32) -> i32;
@@ -7883,7 +5079,7 @@ pub mod wasi {
                 pub fn headers(&self) -> Headers {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-response.headers"]
                             fn wit_import0(_: i32) -> i32;
@@ -7910,7 +5106,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-response.consume"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -7965,7 +5161,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]incoming-body.stream"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -8005,7 +5201,7 @@ pub mod wasi {
                 pub fn finish(this: IncomingBody) -> FutureTrailers {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[static]incoming-body.finish"]
                             fn wit_import0(_: i32) -> i32;
@@ -8022,12 +5218,12 @@ pub mod wasi {
             impl FutureTrailers {
                 #[allow(unused_unsafe, clippy::all)]
                 /// Returns a pollable which becomes ready when either the trailers have
-                /// been received, or an error has occured. When this pollable is ready,
+                /// been received, or an error has occurred. When this pollable is ready,
                 /// the `get` method will return `some`.
                 pub fn subscribe(&self) -> Pollable {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]future-trailers.subscribe"]
                             fn wit_import0(_: i32) -> i32;
@@ -8047,7 +5243,7 @@ pub mod wasi {
             }
             impl FutureTrailers {
                 #[allow(unused_unsafe, clippy::all)]
-                /// Returns the contents of the trailers, or an error which occured,
+                /// Returns the contents of the trailers, or an error which occurred,
                 /// once the future is ready.
                 ///
                 /// The outer `option` represents future readiness. Users can wait on this
@@ -8059,7 +5255,7 @@ pub mod wasi {
                 ///
                 /// The inner `result` represents that either the HTTP Request or Response
                 /// body, as well as any trailers, were received successfully, or that an
-                /// error occured receiving them. The optional `trailers` indicates whether
+                /// error occurred receiving them. The optional `trailers` indicates whether
                 /// or not trailers were present in the body.
                 ///
                 /// When some `trailers` are returned by this method, the `trailers`
@@ -8082,7 +5278,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]future-trailers.get"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -8672,7 +5868,7 @@ pub mod wasi {
                 pub fn new(headers: Headers) -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]outgoing-response"]
                             fn wit_import0(_: i32) -> i32;
@@ -8694,7 +5890,7 @@ pub mod wasi {
                 pub fn status_code(&self) -> StatusCode {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-response.status-code"]
                             fn wit_import0(_: i32) -> i32;
@@ -8718,7 +5914,7 @@ pub mod wasi {
                 ) -> Result<(), ()> {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-response.set-status-code"]
                             fn wit_import0(_: i32, _: i32) -> i32;
@@ -8752,12 +5948,12 @@ pub mod wasi {
                 /// `delete` operations will fail with `header-error.immutable`.
                 ///
                 /// This headers resource is a child: it must be dropped before the parent
-                /// `outgoing-request` is dropped, or its ownership is transfered to
+                /// `outgoing-request` is dropped, or its ownership is transferred to
                 /// another component by e.g. `outgoing-handler.handle`.
                 pub fn headers(&self) -> Headers {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-response.headers"]
                             fn wit_import0(_: i32) -> i32;
@@ -8787,7 +5983,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-response.body"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -8836,7 +6032,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]outgoing-body.write"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -8901,7 +6097,7 @@ pub mod wasi {
                         };
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[static]outgoing-body.finish"]
                             fn wit_import2(_: i32, _: i32, _: i32, _: *mut u8);
@@ -9460,12 +6656,12 @@ pub mod wasi {
             impl FutureIncomingResponse {
                 #[allow(unused_unsafe, clippy::all)]
                 /// Returns a pollable which becomes ready when either the Response has
-                /// been received, or an error has occured. When this pollable is ready,
+                /// been received, or an error has occurred. When this pollable is ready,
                 /// the `get` method will return `some`.
                 pub fn subscribe(&self) -> Pollable {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]future-incoming-response.subscribe"]
                             fn wit_import0(_: i32) -> i32;
@@ -9495,8 +6691,8 @@ pub mod wasi {
                 /// is `some`, and error on subsequent calls.
                 ///
                 /// The inner `result` represents that either the incoming HTTP Response
-                /// status and headers have recieved successfully, or that an error
-                /// occured. Errors may also occur while consuming the response body,
+                /// status and headers have received successfully, or that an error
+                /// occurred. Errors may also occur while consuming the response body,
                 /// but those will be reported by the `incoming-body` and its
                 /// `output-stream` child.
                 pub fn get(
@@ -9515,7 +6711,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:http/types@0.2.0")]
+                        #[link(wasm_import_module = "wasi:http/types@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]future-incoming-response.get"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -10085,572 +7281,6 @@ pub mod wasi {
                     }
                 }
             }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Attempts to extract a http-related `error` from the wasi:io `error`
-            /// provided.
-            ///
-            /// Stream operations which return
-            /// `wasi:io/stream/stream-error::last-operation-failed` have a payload of
-            /// type `wasi:io/error/error` with more information about the operation
-            /// that failed. This payload can be passed through to this function to see
-            /// if there's http-related information about the error to return.
-            ///
-            /// Note that this function is fallible because not all io-errors are
-            /// http-related errors.
-            pub fn http_error_code(err: &IoError) -> Option<ErrorCode> {
-                unsafe {
-                    #[repr(align(8))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 24 + 4 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 24
-                            + 4 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:http/types@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "http-error-code"]
-                        fn wit_import1(_: i32, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1((err).handle() as i32, ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result66 = match l2 {
-                        0 => None,
-                        1 => {
-                            let e = {
-                                let l3 = i32::from(*ptr0.add(8).cast::<u8>());
-                                let v65 = match l3 {
-                                    0 => ErrorCode::DnsTimeout,
-                                    1 => {
-                                        let e65 = {
-                                            let l4 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            let l8 = i32::from(
-                                                *ptr0
-                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            DnsErrorPayload {
-                                                rcode: match l4 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l5 = *ptr0
-                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<*mut u8>();
-                                                            let l6 = *ptr0
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<usize>();
-                                                            let len7 = l6;
-                                                            let bytes7 = _rt::Vec::from_raw_parts(
-                                                                l5.cast(),
-                                                                len7,
-                                                                len7,
-                                                            );
-                                                            _rt::string_lift(bytes7)
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                                info_code: match l8 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l9 = i32::from(
-                                                                *ptr0
-                                                                    .add(18 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                    .cast::<u16>(),
-                                                            );
-                                                            l9 as u16
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                            }
-                                        };
-                                        ErrorCode::DnsError(e65)
-                                    }
-                                    2 => ErrorCode::DestinationNotFound,
-                                    3 => ErrorCode::DestinationUnavailable,
-                                    4 => ErrorCode::DestinationIpProhibited,
-                                    5 => ErrorCode::DestinationIpUnroutable,
-                                    6 => ErrorCode::ConnectionRefused,
-                                    7 => ErrorCode::ConnectionTerminated,
-                                    8 => ErrorCode::ConnectionTimeout,
-                                    9 => ErrorCode::ConnectionReadTimeout,
-                                    10 => ErrorCode::ConnectionWriteTimeout,
-                                    11 => ErrorCode::ConnectionLimitReached,
-                                    12 => ErrorCode::TlsProtocolError,
-                                    13 => ErrorCode::TlsCertificateError,
-                                    14 => {
-                                        let e65 = {
-                                            let l10 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            let l12 = i32::from(
-                                                *ptr0
-                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            TlsAlertReceivedPayload {
-                                                alert_id: match l10 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l11 = i32::from(*ptr0.add(17).cast::<u8>());
-                                                            l11 as u8
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                                alert_message: match l12 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l13 = *ptr0
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<*mut u8>();
-                                                            let l14 = *ptr0
-                                                                .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<usize>();
-                                                            let len15 = l14;
-                                                            let bytes15 = _rt::Vec::from_raw_parts(
-                                                                l13.cast(),
-                                                                len15,
-                                                                len15,
-                                                            );
-                                                            _rt::string_lift(bytes15)
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                            }
-                                        };
-                                        ErrorCode::TlsAlertReceived(e65)
-                                    }
-                                    15 => ErrorCode::HttpRequestDenied,
-                                    16 => ErrorCode::HttpRequestLengthRequired,
-                                    17 => {
-                                        let e65 = {
-                                            let l16 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l16 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l17 = *ptr0.add(24).cast::<i64>();
-                                                        l17 as u64
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpRequestBodySize(e65)
-                                    }
-                                    18 => ErrorCode::HttpRequestMethodInvalid,
-                                    19 => ErrorCode::HttpRequestUriInvalid,
-                                    20 => ErrorCode::HttpRequestUriTooLong,
-                                    21 => {
-                                        let e65 = {
-                                            let l18 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l18 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l19 = *ptr0.add(20).cast::<i32>();
-                                                        l19 as u32
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpRequestHeaderSectionSize(e65)
-                                    }
-                                    22 => {
-                                        let e65 = {
-                                            let l20 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l20 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l21 = i32::from(
-                                                            *ptr0
-                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        let l25 = i32::from(
-                                                            *ptr0
-                                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        FieldSizePayload {
-                                                            field_name: match l21 {
-                                                                0 => None,
-                                                                1 => {
-                                                                    let e = {
-                                                                        let l22 = *ptr0
-                                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                            .cast::<*mut u8>();
-                                                                        let l23 = *ptr0
-                                                                            .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                            .cast::<usize>();
-                                                                        let len24 = l23;
-                                                                        let bytes24 = _rt::Vec::from_raw_parts(
-                                                                            l22.cast(),
-                                                                            len24,
-                                                                            len24,
-                                                                        );
-                                                                        _rt::string_lift(bytes24)
-                                                                    };
-                                                                    Some(e)
-                                                                }
-                                                                _ => _rt::invalid_enum_discriminant(),
-                                                            },
-                                                            field_size: match l25 {
-                                                                0 => None,
-                                                                1 => {
-                                                                    let e = {
-                                                                        let l26 = *ptr0
-                                                                            .add(20 + 4 * ::core::mem::size_of::<*const u8>())
-                                                                            .cast::<i32>();
-                                                                        l26 as u32
-                                                                    };
-                                                                    Some(e)
-                                                                }
-                                                                _ => _rt::invalid_enum_discriminant(),
-                                                            },
-                                                        }
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpRequestHeaderSize(e65)
-                                    }
-                                    23 => {
-                                        let e65 = {
-                                            let l27 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l27 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l28 = *ptr0.add(20).cast::<i32>();
-                                                        l28 as u32
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpRequestTrailerSectionSize(e65)
-                                    }
-                                    24 => {
-                                        let e65 = {
-                                            let l29 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            let l33 = i32::from(
-                                                *ptr0
-                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            FieldSizePayload {
-                                                field_name: match l29 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l30 = *ptr0
-                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<*mut u8>();
-                                                            let l31 = *ptr0
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<usize>();
-                                                            let len32 = l31;
-                                                            let bytes32 = _rt::Vec::from_raw_parts(
-                                                                l30.cast(),
-                                                                len32,
-                                                                len32,
-                                                            );
-                                                            _rt::string_lift(bytes32)
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                                field_size: match l33 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l34 = *ptr0
-                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<i32>();
-                                                            l34 as u32
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                            }
-                                        };
-                                        ErrorCode::HttpRequestTrailerSize(e65)
-                                    }
-                                    25 => ErrorCode::HttpResponseIncomplete,
-                                    26 => {
-                                        let e65 = {
-                                            let l35 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l35 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l36 = *ptr0.add(20).cast::<i32>();
-                                                        l36 as u32
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseHeaderSectionSize(e65)
-                                    }
-                                    27 => {
-                                        let e65 = {
-                                            let l37 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            let l41 = i32::from(
-                                                *ptr0
-                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            FieldSizePayload {
-                                                field_name: match l37 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l38 = *ptr0
-                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<*mut u8>();
-                                                            let l39 = *ptr0
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<usize>();
-                                                            let len40 = l39;
-                                                            let bytes40 = _rt::Vec::from_raw_parts(
-                                                                l38.cast(),
-                                                                len40,
-                                                                len40,
-                                                            );
-                                                            _rt::string_lift(bytes40)
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                                field_size: match l41 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l42 = *ptr0
-                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<i32>();
-                                                            l42 as u32
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseHeaderSize(e65)
-                                    }
-                                    28 => {
-                                        let e65 = {
-                                            let l43 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l43 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l44 = *ptr0.add(24).cast::<i64>();
-                                                        l44 as u64
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseBodySize(e65)
-                                    }
-                                    29 => {
-                                        let e65 = {
-                                            let l45 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l45 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l46 = *ptr0.add(20).cast::<i32>();
-                                                        l46 as u32
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseTrailerSectionSize(e65)
-                                    }
-                                    30 => {
-                                        let e65 = {
-                                            let l47 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            let l51 = i32::from(
-                                                *ptr0
-                                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            FieldSizePayload {
-                                                field_name: match l47 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l48 = *ptr0
-                                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<*mut u8>();
-                                                            let l49 = *ptr0
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<usize>();
-                                                            let len50 = l49;
-                                                            let bytes50 = _rt::Vec::from_raw_parts(
-                                                                l48.cast(),
-                                                                len50,
-                                                                len50,
-                                                            );
-                                                            _rt::string_lift(bytes50)
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                                field_size: match l51 {
-                                                    0 => None,
-                                                    1 => {
-                                                        let e = {
-                                                            let l52 = *ptr0
-                                                                .add(20 + 3 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<i32>();
-                                                            l52 as u32
-                                                        };
-                                                        Some(e)
-                                                    }
-                                                    _ => _rt::invalid_enum_discriminant(),
-                                                },
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseTrailerSize(e65)
-                                    }
-                                    31 => {
-                                        let e65 = {
-                                            let l53 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l53 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l54 = *ptr0
-                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<*mut u8>();
-                                                        let l55 = *ptr0
-                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<usize>();
-                                                        let len56 = l55;
-                                                        let bytes56 = _rt::Vec::from_raw_parts(
-                                                            l54.cast(),
-                                                            len56,
-                                                            len56,
-                                                        );
-                                                        _rt::string_lift(bytes56)
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseTransferCoding(e65)
-                                    }
-                                    32 => {
-                                        let e65 = {
-                                            let l57 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l57 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l58 = *ptr0
-                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<*mut u8>();
-                                                        let l59 = *ptr0
-                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<usize>();
-                                                        let len60 = l59;
-                                                        let bytes60 = _rt::Vec::from_raw_parts(
-                                                            l58.cast(),
-                                                            len60,
-                                                            len60,
-                                                        );
-                                                        _rt::string_lift(bytes60)
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::HttpResponseContentCoding(e65)
-                                    }
-                                    33 => ErrorCode::HttpResponseTimeout,
-                                    34 => ErrorCode::HttpUpgradeFailed,
-                                    35 => ErrorCode::HttpProtocolError,
-                                    36 => ErrorCode::LoopDetected,
-                                    37 => ErrorCode::ConfigurationError,
-                                    n => {
-                                        debug_assert_eq!(n, 38, "invalid enum discriminant");
-                                        let e65 = {
-                                            let l61 = i32::from(*ptr0.add(16).cast::<u8>());
-                                            match l61 {
-                                                0 => None,
-                                                1 => {
-                                                    let e = {
-                                                        let l62 = *ptr0
-                                                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<*mut u8>();
-                                                        let l63 = *ptr0
-                                                            .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<usize>();
-                                                        let len64 = l63;
-                                                        let bytes64 = _rt::Vec::from_raw_parts(
-                                                            l62.cast(),
-                                                            len64,
-                                                            len64,
-                                                        );
-                                                        _rt::string_lift(bytes64)
-                                                    };
-                                                    Some(e)
-                                                }
-                                                _ => _rt::invalid_enum_discriminant(),
-                                            }
-                                        };
-                                        ErrorCode::InternalError(e65)
-                                    }
-                                };
-                                v65
-                            };
-                            Some(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result66
-                }
-            }
         }
         /// This interface defines a handler of outgoing HTTP Requests. It should be
         /// imported by components which wish to make HTTP Requests.
@@ -10696,7 +7326,7 @@ pub mod wasi {
                     };
                     let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:http/outgoing-handler@0.2.0")]
+                    #[link(wasm_import_module = "wasi:http/outgoing-handler@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "handle"]
                         fn wit_import2(_: i32, _: i32, _: i32, _: *mut u8);
@@ -11262,12 +7892,15 @@ pub mod wasi {
         }
     }
     pub mod io {
+        /// A poll API intended to let users wait for I/O events on multiple handles
+        /// at once.
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
         pub mod poll {
             #[used]
             #[doc(hidden)]
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
             use super::super::super::_rt;
+            /// `pollable` represents a single I/O event which may be ready, or not.
             #[derive(Debug)]
             #[repr(transparent)]
             pub struct Pollable {
@@ -11296,7 +7929,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/poll@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]pollable"]
                             fn drop(_: u32);
@@ -11307,10 +7940,13 @@ pub mod wasi {
             }
             impl Pollable {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Return the readiness of a pollable. This function never blocks.
+                ///
+                /// Returns `true` when the pollable is ready, and `false` otherwise.
                 pub fn ready(&self) -> bool {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/poll@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]pollable.ready"]
                             fn wit_import0(_: i32) -> i32;
@@ -11326,10 +7962,15 @@ pub mod wasi {
             }
             impl Pollable {
                 #[allow(unused_unsafe, clippy::all)]
+                /// `block` returns immediately if the pollable is ready, and otherwise
+                /// blocks until ready.
+                ///
+                /// This function is equivalent to calling `poll.poll` on a list
+                /// containing only this pollable.
                 pub fn block(&self) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/poll@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]pollable.block"]
                             fn wit_import0(_: i32);
@@ -11343,6 +7984,25 @@ pub mod wasi {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
+            /// Poll for completion on a set of pollables.
+            ///
+            /// This function takes a list of pollables, which identify I/O sources of
+            /// interest, and waits until one or more of the events is ready for I/O.
+            ///
+            /// The result `list<u32>` contains one or more indices of handles in the
+            /// argument list that is ready for I/O.
+            ///
+            /// This function traps if either:
+            /// - the list is empty, or:
+            /// - the list contains more elements than can be indexed with a `u32` value.
+            ///
+            /// A timeout can be implemented by adding a pollable from the
+            /// wasi-clocks API to the list.
+            ///
+            /// This function does not return a `result`; polling in itself does not
+            /// do any I/O so it doesn't fail. If any of the I/O sources identified by
+            /// the pollables has an error, it is indicated by marking the source as
+            /// being ready for I/O.
             pub fn poll(in_: &[&Pollable]) -> _rt::Vec<u32> {
                 unsafe {
                     #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -11379,7 +8039,7 @@ pub mod wasi {
                     }
                     let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:io/poll@0.2.0")]
+                    #[link(wasm_import_module = "wasi:io/poll@0.2.3")]
                     unsafe extern "C" {
                         #[link_name = "poll"]
                         fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
@@ -11408,6 +8068,23 @@ pub mod wasi {
             #[doc(hidden)]
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
             use super::super::super::_rt;
+            /// A resource which represents some error information.
+            ///
+            /// The only method provided by this resource is `to-debug-string`,
+            /// which provides some human-readable information about the error.
+            ///
+            /// In the `wasi:io` package, this resource is returned through the
+            /// `wasi:io/streams/stream-error` type.
+            ///
+            /// To provide more specific error information, other interfaces may
+            /// offer functions to "downcast" this error into more specific types. For example,
+            /// errors returned from streams derived from filesystem types can be described using
+            /// the filesystem's own error-code type. This is done using the function
+            /// `wasi:filesystem/types/filesystem-error-code`, which takes a `borrow<error>`
+            /// parameter and returns an `option<wasi:filesystem/types/error-code>`.
+            ///
+            /// The set of functions which can "downcast" an `error` into a more
+            /// concrete type is open.
             #[derive(Debug)]
             #[repr(transparent)]
             pub struct Error {
@@ -11436,7 +8113,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:io/error@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/error@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]error"]
                             fn drop(_: u32);
@@ -11447,6 +8124,13 @@ pub mod wasi {
             }
             impl Error {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Returns a string that is suitable to assist humans in debugging
+                /// this error.
+                ///
+                /// WARNING: The returned string should not be consumed mechanically!
+                /// It may change across platforms, hosts, or other implementation
+                /// details. Parsing this string is a major platform-compatibility
+                /// hazard.
                 pub fn to_debug_string(&self) -> _rt::String {
                     unsafe {
                         #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -11462,7 +8146,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/error@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/error@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]error.to-debug-string"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -11484,6 +8168,11 @@ pub mod wasi {
                 }
             }
         }
+        /// WASI I/O is an I/O abstraction API which is currently focused on providing
+        /// stream types.
+        ///
+        /// In the future, the component model is expected to add built-in stream types;
+        /// when it does, they are expected to subsume this API.
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
         pub mod streams {
             #[used]
@@ -11492,8 +8181,18 @@ pub mod wasi {
             use super::super::super::_rt;
             pub type Error = super::super::super::wasi::io::error::Error;
             pub type Pollable = super::super::super::wasi::io::poll::Pollable;
+            /// An error for input-stream and output-stream operations.
             pub enum StreamError {
+                /// The last operation (a write or flush) failed before completion.
+                ///
+                /// More information is available in the `error` payload.
+                ///
+                /// After this, the stream will be closed. All future operations return
+                /// `stream-error::closed`.
                 LastOperationFailed(Error),
+                /// The stream is closed: no more input will be accepted by the
+                /// stream. A closed output-stream will return this error on all
+                /// future operations.
                 Closed,
             }
             impl ::core::fmt::Debug for StreamError {
@@ -11522,6 +8221,14 @@ pub mod wasi {
                 }
             }
             impl std::error::Error for StreamError {}
+            /// An input bytestream.
+            ///
+            /// `input-stream`s are *non-blocking* to the extent practical on underlying
+            /// platforms. I/O operations always return promptly; if fewer bytes are
+            /// promptly available than requested, they return the number of bytes promptly
+            /// available, which could even be zero. To wait for data to be available,
+            /// use the `subscribe` function to obtain a `pollable` which can be polled
+            /// for using `wasi:io/poll`.
             #[derive(Debug)]
             #[repr(transparent)]
             pub struct InputStream {
@@ -11550,7 +8257,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]input-stream"]
                             fn drop(_: u32);
@@ -11559,6 +8266,18 @@ pub mod wasi {
                     }
                 }
             }
+            /// An output bytestream.
+            ///
+            /// `output-stream`s are *non-blocking* to the extent practical on
+            /// underlying platforms. Except where specified otherwise, I/O operations also
+            /// always return promptly, after the number of bytes that can be written
+            /// promptly, which could even be zero. To wait for the stream to be ready to
+            /// accept data, the `subscribe` function to obtain a `pollable` which can be
+            /// polled for using `wasi:io/poll`.
+            ///
+            /// Dropping an `output-stream` while there's still an active write in
+            /// progress may result in the data being lost. Before dropping the stream,
+            /// be sure to fully flush your writes.
             #[derive(Debug)]
             #[repr(transparent)]
             pub struct OutputStream {
@@ -11587,7 +8306,7 @@ pub mod wasi {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]output-stream"]
                             fn drop(_: u32);
@@ -11598,6 +8317,32 @@ pub mod wasi {
             }
             impl InputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Perform a non-blocking read from the stream.
+                ///
+                /// When the source of a `read` is binary data, the bytes from the source
+                /// are returned verbatim. When the source of a `read` is known to the
+                /// implementation to be text, bytes containing the UTF-8 encoding of the
+                /// text are returned.
+                ///
+                /// This function returns a list of bytes containing the read data,
+                /// when successful. The returned list will contain up to `len` bytes;
+                /// it may return fewer than requested, but not more. The list is
+                /// empty when no bytes are available for reading at this time. The
+                /// pollable given by `subscribe` will be ready when more bytes are
+                /// available.
+                ///
+                /// This function fails with a `stream-error` when the operation
+                /// encounters an error, giving `last-operation-failed`, or when the
+                /// stream is closed, giving `closed`.
+                ///
+                /// When the caller gives a `len` of 0, it represents a request to
+                /// read 0 bytes. If the stream is still open, this call should
+                /// succeed and return an empty list, or otherwise fail with `closed`.
+                ///
+                /// The `len` parameter is a `u64`, which could represent a list of u8 which
+                /// is not possible to allocate in wasm32, or not desirable to allocate as
+                /// as a return value by the callee. The callee may return a list of bytes
+                /// less than `len` in size while more bytes are available for reading.
                 pub fn read(&self, len: u64) -> Result<_rt::Vec<u8>, StreamError> {
                     unsafe {
                         #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -11613,7 +8358,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]input-stream.read"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -11676,6 +8421,8 @@ pub mod wasi {
             }
             impl InputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Read bytes from a stream, after blocking until at least one byte can
+                /// be read. Except for blocking, behavior is identical to `read`.
                 pub fn blocking_read(
                     &self,
                     len: u64,
@@ -11694,7 +8441,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]input-stream.blocking-read"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -11757,6 +8504,10 @@ pub mod wasi {
             }
             impl InputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Skip bytes from a stream. Returns number of bytes skipped.
+                ///
+                /// Behaves identical to `read`, except instead of returning a list
+                /// of bytes, returns the number of bytes consumed from the stream.
                 pub fn skip(&self, len: u64) -> Result<u64, StreamError> {
                     unsafe {
                         #[repr(align(8))]
@@ -11766,7 +8517,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]input-stream.skip"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -11819,6 +8570,8 @@ pub mod wasi {
             }
             impl InputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Skip bytes from a stream, after blocking until at least one byte
+                /// can be skipped. Except for blocking behavior, identical to `skip`.
                 pub fn blocking_skip(&self, len: u64) -> Result<u64, StreamError> {
                     unsafe {
                         #[repr(align(8))]
@@ -11828,7 +8581,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]input-stream.blocking-skip"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -11881,10 +8634,16 @@ pub mod wasi {
             }
             impl InputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Create a `pollable` which will resolve once either the specified stream
+                /// has bytes available to read or the other end of the stream has been
+                /// closed.
+                /// The created `pollable` is a child resource of the `input-stream`.
+                /// Implementations may trap if the `input-stream` is dropped before
+                /// all derived `pollable`s created with this function are dropped.
                 pub fn subscribe(&self) -> Pollable {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]input-stream.subscribe"]
                             fn wit_import0(_: i32) -> i32;
@@ -11904,6 +8663,15 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Check readiness for writing. This function never blocks.
+                ///
+                /// Returns the number of bytes permitted for the next call to `write`,
+                /// or an error. Calling `write` with more bytes than this function has
+                /// permitted will trap.
+                ///
+                /// When this function returns 0 bytes, the `subscribe` pollable will
+                /// become ready when this function will report at least 1 byte, or an
+                /// error.
                 pub fn check_write(&self) -> Result<u64, StreamError> {
                     unsafe {
                         #[repr(align(8))]
@@ -11913,7 +8681,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.check-write"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -11964,6 +8732,19 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Perform a write. This function never blocks.
+                ///
+                /// When the destination of a `write` is binary data, the bytes from
+                /// `contents` are written verbatim. When the destination of a `write` is
+                /// known to the implementation to be text, the bytes of `contents` are
+                /// transcoded from UTF-8 into the encoding of the destination and then
+                /// written.
+                ///
+                /// Precondition: check-write gave permit of Ok(n) and contents has a
+                /// length of less than or equal to n. Otherwise, this function will trap.
+                ///
+                /// returns Err(closed) without writing if the stream has closed since
+                /// the last call to check-write provided a permit.
                 pub fn write(&self, contents: &[u8]) -> Result<(), StreamError> {
                     unsafe {
                         #[repr(align(4))]
@@ -11976,7 +8757,7 @@ pub mod wasi {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.write"]
                             fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
@@ -12036,6 +8817,30 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Perform a write of up to 4096 bytes, and then flush the stream. Block
+                /// until all of these operations are complete, or an error occurs.
+                ///
+                /// This is a convenience wrapper around the use of `check-write`,
+                /// `subscribe`, `write`, and `flush`, and is implemented with the
+                /// following pseudo-code:
+                ///
+                /// ```text
+                /// let pollable = this.subscribe();
+                /// while !contents.is_empty() {
+                ///     // Wait for the stream to become writable
+                ///     pollable.block();
+                ///     let Ok(n) = this.check-write(); // eliding error handling
+                ///     let len = min(n, contents.len());
+                ///     let (chunk, rest) = contents.split_at(len);
+                ///     this.write(chunk  );            // eliding error handling
+                ///     contents = rest;
+                /// }
+                /// this.flush();
+                /// // Wait for completion of `flush`
+                /// pollable.block();
+                /// // Check for any errors that arose during `flush`
+                /// let _ = this.check-write();         // eliding error handling
+                /// ```
                 pub fn blocking_write_and_flush(
                     &self,
                     contents: &[u8],
@@ -12051,7 +8856,7 @@ pub mod wasi {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.blocking-write-and-flush"]
                             fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
@@ -12111,6 +8916,16 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Request to flush buffered output. This function never blocks.
+                ///
+                /// This tells the output-stream that the caller intends any buffered
+                /// output to be flushed. the output which is expected to be flushed
+                /// is all that has been passed to `write` prior to this call.
+                ///
+                /// Upon calling this function, the `output-stream` will not accept any
+                /// writes (`check-write` will return `ok(0)`) until the flush has
+                /// completed. The `subscribe` pollable will become ready when the
+                /// flush has completed and the stream can accept more writes.
                 pub fn flush(&self) -> Result<(), StreamError> {
                     unsafe {
                         #[repr(align(4))]
@@ -12120,7 +8935,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.flush"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -12168,6 +8983,8 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Request to flush buffered output, and block until flush completes
+                /// and stream is ready for writing again.
                 pub fn blocking_flush(&self) -> Result<(), StreamError> {
                     unsafe {
                         #[repr(align(4))]
@@ -12177,7 +8994,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.blocking-flush"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -12225,10 +9042,20 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Create a `pollable` which will resolve once the output-stream
+                /// is ready for more writing, or an error has occurred. When this
+                /// pollable is ready, `check-write` will return `ok(n)` with n>0, or an
+                /// error.
+                ///
+                /// If the stream is closed, this pollable is always ready immediately.
+                ///
+                /// The created `pollable` is a child resource of the `output-stream`.
+                /// Implementations may trap if the `output-stream` is dropped before
+                /// all derived `pollable`s created with this function are dropped.
                 pub fn subscribe(&self) -> Pollable {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.subscribe"]
                             fn wit_import0(_: i32) -> i32;
@@ -12248,6 +9075,12 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Write zeroes to a stream.
+                ///
+                /// This should be used precisely like `write` with the exact same
+                /// preconditions (must use check-write first), but instead of
+                /// passing a list of bytes, you simply pass the number of zero-bytes
+                /// that should be written.
                 pub fn write_zeroes(&self, len: u64) -> Result<(), StreamError> {
                     unsafe {
                         #[repr(align(4))]
@@ -12257,7 +9090,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.write-zeroes"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -12307,6 +9140,30 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Perform a write of up to 4096 zeroes, and then flush the stream.
+                /// Block until all of these operations are complete, or an error
+                /// occurs.
+                ///
+                /// This is a convenience wrapper around the use of `check-write`,
+                /// `subscribe`, `write-zeroes`, and `flush`, and is implemented with
+                /// the following pseudo-code:
+                ///
+                /// ```text
+                /// let pollable = this.subscribe();
+                /// while num_zeroes != 0 {
+                ///     // Wait for the stream to become writable
+                ///     pollable.block();
+                ///     let Ok(n) = this.check-write(); // eliding error handling
+                ///     let len = min(n, num_zeroes);
+                ///     this.write-zeroes(len);         // eliding error handling
+                ///     num_zeroes -= len;
+                /// }
+                /// this.flush();
+                /// // Wait for completion of `flush`
+                /// pollable.block();
+                /// // Check for any errors that arose during `flush`
+                /// let _ = this.check-write();         // eliding error handling
+                /// ```
                 pub fn blocking_write_zeroes_and_flush(
                     &self,
                     len: u64,
@@ -12319,7 +9176,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.blocking-write-zeroes-and-flush"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -12369,6 +9226,19 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Read from one stream and write to another.
+                ///
+                /// The behavior of splice is equivalent to:
+                /// 1. calling `check-write` on the `output-stream`
+                /// 2. calling `read` on the `input-stream` with the smaller of the
+                /// `check-write` permitted length and the `len` provided to `splice`
+                /// 3. calling `write` on the `output-stream` with that read data.
+                ///
+                /// Any error reported by the call to `check-write`, `read`, or
+                /// `write` ends the splice and reports that error.
+                ///
+                /// This function returns the number of bytes transferred; it may be less
+                /// than `len`.
                 pub fn splice(
                     &self,
                     src: &InputStream,
@@ -12382,7 +9252,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.splice"]
                             fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
@@ -12445,6 +9315,11 @@ pub mod wasi {
             }
             impl OutputStream {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Read from one stream and write to another, with blocking.
+                ///
+                /// This is similar to `splice`, except that it blocks until the
+                /// `output-stream` is ready for writing, and the `input-stream`
+                /// is ready for reading, before performing the `splice`.
                 pub fn blocking_splice(
                     &self,
                     src: &InputStream,
@@ -12458,7 +9333,7 @@ pub mod wasi {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.0")]
+                        #[link(wasm_import_module = "wasi:io/streams@0.2.3")]
                         unsafe extern "C" {
                             #[link_name = "[method]output-stream.blocking-splice"]
                             fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
@@ -12521,4818 +9396,5169 @@ pub mod wasi {
             }
         }
     }
-    pub mod random {
-        /// WASI Random is a random data API.
-        ///
-        /// It is intended to be portable at least between Unix-family platforms and
-        /// Windows.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod random {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return `len` cryptographically-secure random or pseudo-random bytes.
-            ///
-            /// This function must produce data at least as cryptographically secure and
-            /// fast as an adequately seeded cryptographically-secure pseudo-random
-            /// number generator (CSPRNG). It must not block, from the perspective of
-            /// the calling program, under any circumstances, including on the first
-            /// request and on requests for numbers of bytes. The returned data must
-            /// always be unpredictable.
-            ///
-            /// This function must always return fresh data. Deterministic environments
-            /// must omit this function, rather than implementing it with deterministic
-            /// data.
-            pub fn get_random_bytes(len: u64) -> _rt::Vec<u8> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:random/random@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-random-bytes"]
-                        fn wit_import1(_: i64, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i64, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(_rt::as_i64(&len), ptr0) };
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let len4 = l3;
-                    let result5 = _rt::Vec::from_raw_parts(l2.cast(), len4, len4);
-                    result5
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return a cryptographically-secure random or pseudo-random `u64` value.
-            ///
-            /// This function returns the same type of data as `get-random-bytes`,
-            /// represented as a `u64`.
-            pub fn get_random_u64() -> u64 {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:random/random@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-random-u64"]
-                        fn wit_import0() -> i64;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i64 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    ret as u64
-                }
-            }
-        }
-        /// The insecure interface for insecure pseudo-random numbers.
-        ///
-        /// It is intended to be portable at least between Unix-family platforms and
-        /// Windows.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod insecure {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return `len` insecure pseudo-random bytes.
-            ///
-            /// This function is not cryptographically secure. Do not use it for
-            /// anything related to security.
-            ///
-            /// There are no requirements on the values of the returned bytes, however
-            /// implementations are encouraged to return evenly distributed values with
-            /// a long period.
-            pub fn get_insecure_random_bytes(len: u64) -> _rt::Vec<u8> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:random/insecure@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-insecure-random-bytes"]
-                        fn wit_import1(_: i64, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i64, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(_rt::as_i64(&len), ptr0) };
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let len4 = l3;
-                    let result5 = _rt::Vec::from_raw_parts(l2.cast(), len4, len4);
-                    result5
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return an insecure pseudo-random `u64` value.
-            ///
-            /// This function returns the same type of pseudo-random data as
-            /// `get-insecure-random-bytes`, represented as a `u64`.
-            pub fn get_insecure_random_u64() -> u64 {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:random/insecure@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "get-insecure-random-u64"]
-                        fn wit_import0() -> i64;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i64 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    ret as u64
-                }
-            }
-        }
-        /// The insecure-seed interface for seeding hash-map DoS resistance.
-        ///
-        /// It is intended to be portable at least between Unix-family platforms and
-        /// Windows.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod insecure_seed {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Return a 128-bit value that may contain a pseudo-random value.
-            ///
-            /// The returned value is not required to be computed from a CSPRNG, and may
-            /// even be entirely deterministic. Host implementations are encouraged to
-            /// provide pseudo-random values to any program exposed to
-            /// attacker-controlled content, to enable DoS protection built into many
-            /// languages' hash-map implementations.
-            ///
-            /// This function is intended to only be called once, by a source language
-            /// to initialize Denial Of Service (DoS) protection in its hash-map
-            /// implementation.
-            ///
-            /// # Expected future evolution
-            ///
-            /// This will likely be changed to a value import, to prevent it from being
-            /// called multiple times and potentially used for purposes other than DoS
-            /// protection.
-            pub fn insecure_seed() -> (u64, u64) {
-                unsafe {
-                    #[repr(align(8))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 16]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:random/insecure-seed@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "insecure-seed"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(ptr0) };
-                    let l2 = *ptr0.add(0).cast::<i64>();
-                    let l3 = *ptr0.add(8).cast::<i64>();
-                    let result4 = (l2 as u64, l3 as u64);
-                    result4
-                }
-            }
-        }
-    }
-    pub mod sockets {
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod network {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            /// An opaque resource that represents access to (a subset of) the network.
-            /// This enables context-based security for networking.
-            /// There is no need for this to map 1:1 to a physical network interface.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct Network {
-                handle: _rt::Resource<Network>,
-            }
-            impl Network {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for Network {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/network@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]network"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            /// Error codes.
-            ///
-            /// In theory, every API can return any error code.
-            /// In practice, API's typically only return the errors documented per API
-            /// combined with a couple of errors that are always possible:
-            /// - `unknown`
-            /// - `access-denied`
-            /// - `not-supported`
-            /// - `out-of-memory`
-            /// - `concurrency-conflict`
-            ///
-            /// See each individual API for what the POSIX equivalents are. They sometimes differ per API.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum ErrorCode {
-                /// Unknown error
-                Unknown,
-                /// Access denied.
-                ///
-                /// POSIX equivalent: EACCES, EPERM
-                AccessDenied,
-                /// The operation is not supported.
-                ///
-                /// POSIX equivalent: EOPNOTSUPP
-                NotSupported,
-                /// One of the arguments is invalid.
-                ///
-                /// POSIX equivalent: EINVAL
-                InvalidArgument,
-                /// Not enough memory to complete the operation.
-                ///
-                /// POSIX equivalent: ENOMEM, ENOBUFS, EAI_MEMORY
-                OutOfMemory,
-                /// The operation timed out before it could finish completely.
-                Timeout,
-                /// This operation is incompatible with another asynchronous operation that is already in progress.
-                ///
-                /// POSIX equivalent: EALREADY
-                ConcurrencyConflict,
-                /// Trying to finish an asynchronous operation that:
-                /// - has not been started yet, or:
-                /// - was already finished by a previous `finish-*` call.
-                ///
-                /// Note: this is scheduled to be removed when `future`s are natively supported.
-                NotInProgress,
-                /// The operation has been aborted because it could not be completed immediately.
-                ///
-                /// Note: this is scheduled to be removed when `future`s are natively supported.
-                WouldBlock,
-                /// The operation is not valid in the socket's current state.
-                InvalidState,
-                /// A new socket resource could not be created because of a system limit.
-                NewSocketLimit,
-                /// A bind operation failed because the provided address is not an address that the `network` can bind to.
-                AddressNotBindable,
-                /// A bind operation failed because the provided address is already in use or because there are no ephemeral ports available.
-                AddressInUse,
-                /// The remote address is not reachable
-                RemoteUnreachable,
-                /// The TCP connection was forcefully rejected
-                ConnectionRefused,
-                /// The TCP connection was reset.
-                ConnectionReset,
-                /// A TCP connection was aborted.
-                ConnectionAborted,
-                /// The size of a datagram sent to a UDP socket exceeded the maximum
-                /// supported size.
-                DatagramTooLarge,
-                /// Name does not exist or has no suitable associated IP addresses.
-                NameUnresolvable,
-                /// A temporary failure in name resolution occurred.
-                TemporaryResolverFailure,
-                /// A permanent failure in name resolution occurred.
-                PermanentResolverFailure,
-            }
-            impl ErrorCode {
-                pub fn name(&self) -> &'static str {
-                    match self {
-                        ErrorCode::Unknown => "unknown",
-                        ErrorCode::AccessDenied => "access-denied",
-                        ErrorCode::NotSupported => "not-supported",
-                        ErrorCode::InvalidArgument => "invalid-argument",
-                        ErrorCode::OutOfMemory => "out-of-memory",
-                        ErrorCode::Timeout => "timeout",
-                        ErrorCode::ConcurrencyConflict => "concurrency-conflict",
-                        ErrorCode::NotInProgress => "not-in-progress",
-                        ErrorCode::WouldBlock => "would-block",
-                        ErrorCode::InvalidState => "invalid-state",
-                        ErrorCode::NewSocketLimit => "new-socket-limit",
-                        ErrorCode::AddressNotBindable => "address-not-bindable",
-                        ErrorCode::AddressInUse => "address-in-use",
-                        ErrorCode::RemoteUnreachable => "remote-unreachable",
-                        ErrorCode::ConnectionRefused => "connection-refused",
-                        ErrorCode::ConnectionReset => "connection-reset",
-                        ErrorCode::ConnectionAborted => "connection-aborted",
-                        ErrorCode::DatagramTooLarge => "datagram-too-large",
-                        ErrorCode::NameUnresolvable => "name-unresolvable",
-                        ErrorCode::TemporaryResolverFailure => {
-                            "temporary-resolver-failure"
-                        }
-                        ErrorCode::PermanentResolverFailure => {
-                            "permanent-resolver-failure"
-                        }
-                    }
-                }
-                pub fn message(&self) -> &'static str {
-                    match self {
-                        ErrorCode::Unknown => "Unknown error",
-                        ErrorCode::AccessDenied => {
-                            "Access denied.
-
-            POSIX equivalent: EACCES, EPERM"
-                        }
-                        ErrorCode::NotSupported => {
-                            "The operation is not supported.
-
-            POSIX equivalent: EOPNOTSUPP"
-                        }
-                        ErrorCode::InvalidArgument => {
-                            "One of the arguments is invalid.
-
-            POSIX equivalent: EINVAL"
-                        }
-                        ErrorCode::OutOfMemory => {
-                            "Not enough memory to complete the operation.
-
-            POSIX equivalent: ENOMEM, ENOBUFS, EAI_MEMORY"
-                        }
-                        ErrorCode::Timeout => {
-                            "The operation timed out before it could finish completely."
-                        }
-                        ErrorCode::ConcurrencyConflict => {
-                            "This operation is incompatible with another asynchronous operation that is already in progress.
-
-            POSIX equivalent: EALREADY"
-                        }
-                        ErrorCode::NotInProgress => {
-                            "Trying to finish an asynchronous operation that:
-            - has not been started yet, or:
-            - was already finished by a previous `finish-*` call.
-
-            Note: this is scheduled to be removed when `future`s are natively supported."
-                        }
-                        ErrorCode::WouldBlock => {
-                            "The operation has been aborted because it could not be completed immediately.
-
-            Note: this is scheduled to be removed when `future`s are natively supported."
-                        }
-                        ErrorCode::InvalidState => {
-                            "The operation is not valid in the socket's current state."
-                        }
-                        ErrorCode::NewSocketLimit => {
-                            "A new socket resource could not be created because of a system limit."
-                        }
-                        ErrorCode::AddressNotBindable => {
-                            "A bind operation failed because the provided address is not an address that the `network` can bind to."
-                        }
-                        ErrorCode::AddressInUse => {
-                            "A bind operation failed because the provided address is already in use or because there are no ephemeral ports available."
-                        }
-                        ErrorCode::RemoteUnreachable => {
-                            "The remote address is not reachable"
-                        }
-                        ErrorCode::ConnectionRefused => {
-                            "The TCP connection was forcefully rejected"
-                        }
-                        ErrorCode::ConnectionReset => "The TCP connection was reset.",
-                        ErrorCode::ConnectionAborted => "A TCP connection was aborted.",
-                        ErrorCode::DatagramTooLarge => {
-                            "The size of a datagram sent to a UDP socket exceeded the maximum
-            supported size."
-                        }
-                        ErrorCode::NameUnresolvable => {
-                            "Name does not exist or has no suitable associated IP addresses."
-                        }
-                        ErrorCode::TemporaryResolverFailure => {
-                            "A temporary failure in name resolution occurred."
-                        }
-                        ErrorCode::PermanentResolverFailure => {
-                            "A permanent failure in name resolution occurred."
-                        }
-                    }
-                }
-            }
-            impl ::core::fmt::Debug for ErrorCode {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("ErrorCode")
-                        .field("code", &(*self as i32))
-                        .field("name", &self.name())
-                        .field("message", &self.message())
-                        .finish()
-                }
-            }
-            impl ::core::fmt::Display for ErrorCode {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    write!(f, "{} (error {})", self.name(), * self as i32)
-                }
-            }
-            impl std::error::Error for ErrorCode {}
-            impl ErrorCode {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> ErrorCode {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => ErrorCode::Unknown,
-                        1 => ErrorCode::AccessDenied,
-                        2 => ErrorCode::NotSupported,
-                        3 => ErrorCode::InvalidArgument,
-                        4 => ErrorCode::OutOfMemory,
-                        5 => ErrorCode::Timeout,
-                        6 => ErrorCode::ConcurrencyConflict,
-                        7 => ErrorCode::NotInProgress,
-                        8 => ErrorCode::WouldBlock,
-                        9 => ErrorCode::InvalidState,
-                        10 => ErrorCode::NewSocketLimit,
-                        11 => ErrorCode::AddressNotBindable,
-                        12 => ErrorCode::AddressInUse,
-                        13 => ErrorCode::RemoteUnreachable,
-                        14 => ErrorCode::ConnectionRefused,
-                        15 => ErrorCode::ConnectionReset,
-                        16 => ErrorCode::ConnectionAborted,
-                        17 => ErrorCode::DatagramTooLarge,
-                        18 => ErrorCode::NameUnresolvable,
-                        19 => ErrorCode::TemporaryResolverFailure,
-                        20 => ErrorCode::PermanentResolverFailure,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum IpAddressFamily {
-                /// Similar to `AF_INET` in POSIX.
-                Ipv4,
-                /// Similar to `AF_INET6` in POSIX.
-                Ipv6,
-            }
-            impl ::core::fmt::Debug for IpAddressFamily {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        IpAddressFamily::Ipv4 => {
-                            f.debug_tuple("IpAddressFamily::Ipv4").finish()
-                        }
-                        IpAddressFamily::Ipv6 => {
-                            f.debug_tuple("IpAddressFamily::Ipv6").finish()
-                        }
-                    }
-                }
-            }
-            impl IpAddressFamily {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> IpAddressFamily {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => IpAddressFamily::Ipv4,
-                        1 => IpAddressFamily::Ipv6,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            pub type Ipv4Address = (u8, u8, u8, u8);
-            pub type Ipv6Address = (u16, u16, u16, u16, u16, u16, u16, u16);
-            #[derive(Clone, Copy)]
-            pub enum IpAddress {
-                Ipv4(Ipv4Address),
-                Ipv6(Ipv6Address),
-            }
-            impl ::core::fmt::Debug for IpAddress {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        IpAddress::Ipv4(e) => {
-                            f.debug_tuple("IpAddress::Ipv4").field(e).finish()
-                        }
-                        IpAddress::Ipv6(e) => {
-                            f.debug_tuple("IpAddress::Ipv6").field(e).finish()
-                        }
-                    }
-                }
-            }
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct Ipv4SocketAddress {
-                /// sin_port
-                pub port: u16,
-                /// sin_addr
-                pub address: Ipv4Address,
-            }
-            impl ::core::fmt::Debug for Ipv4SocketAddress {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("Ipv4SocketAddress")
-                        .field("port", &self.port)
-                        .field("address", &self.address)
-                        .finish()
-                }
-            }
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct Ipv6SocketAddress {
-                /// sin6_port
-                pub port: u16,
-                /// sin6_flowinfo
-                pub flow_info: u32,
-                /// sin6_addr
-                pub address: Ipv6Address,
-                /// sin6_scope_id
-                pub scope_id: u32,
-            }
-            impl ::core::fmt::Debug for Ipv6SocketAddress {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("Ipv6SocketAddress")
-                        .field("port", &self.port)
-                        .field("flow-info", &self.flow_info)
-                        .field("address", &self.address)
-                        .field("scope-id", &self.scope_id)
-                        .finish()
-                }
-            }
-            #[derive(Clone, Copy)]
-            pub enum IpSocketAddress {
-                Ipv4(Ipv4SocketAddress),
-                Ipv6(Ipv6SocketAddress),
-            }
-            impl ::core::fmt::Debug for IpSocketAddress {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        IpSocketAddress::Ipv4(e) => {
-                            f.debug_tuple("IpSocketAddress::Ipv4").field(e).finish()
-                        }
-                        IpSocketAddress::Ipv6(e) => {
-                            f.debug_tuple("IpSocketAddress::Ipv6").field(e).finish()
-                        }
-                    }
-                }
-            }
-        }
-        /// This interface provides a value-export of the default network handle..
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod instance_network {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            pub type Network = super::super::super::wasi::sockets::network::Network;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Get a handle to the default network.
-            pub fn instance_network() -> Network {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:sockets/instance-network@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "instance-network"]
-                        fn wit_import0() -> i32;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i32 {
-                        unreachable!()
-                    }
-                    let ret = unsafe { wit_import0() };
-                    unsafe {
-                        super::super::super::wasi::sockets::network::Network::from_handle(
-                            ret as u32,
-                        )
-                    }
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod udp {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type Pollable = super::super::super::wasi::io::poll::Pollable;
-            pub type Network = super::super::super::wasi::sockets::network::Network;
-            pub type ErrorCode = super::super::super::wasi::sockets::network::ErrorCode;
-            pub type IpSocketAddress = super::super::super::wasi::sockets::network::IpSocketAddress;
-            pub type IpAddressFamily = super::super::super::wasi::sockets::network::IpAddressFamily;
-            /// A received datagram.
-            #[derive(Clone)]
-            pub struct IncomingDatagram {
-                /// The payload.
-                ///
-                /// Theoretical max size: ~64 KiB. In practice, typically less than 1500 bytes.
-                pub data: _rt::Vec<u8>,
-                /// The source address.
-                ///
-                /// This field is guaranteed to match the remote address the stream was initialized with, if any.
-                ///
-                /// Equivalent to the `src_addr` out parameter of `recvfrom`.
-                pub remote_address: IpSocketAddress,
-            }
-            impl ::core::fmt::Debug for IncomingDatagram {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("IncomingDatagram")
-                        .field("data", &self.data)
-                        .field("remote-address", &self.remote_address)
-                        .finish()
-                }
-            }
-            /// A datagram to be sent out.
-            #[derive(Clone)]
-            pub struct OutgoingDatagram {
-                /// The payload.
-                pub data: _rt::Vec<u8>,
-                /// The destination address.
-                ///
-                /// The requirements on this field depend on how the stream was initialized:
-                /// - with a remote address: this field must be None or match the stream's remote address exactly.
-                /// - without a remote address: this field is required.
-                ///
-                /// If this value is None, the send operation is equivalent to `send` in POSIX. Otherwise it is equivalent to `sendto`.
-                pub remote_address: Option<IpSocketAddress>,
-            }
-            impl ::core::fmt::Debug for OutgoingDatagram {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("OutgoingDatagram")
-                        .field("data", &self.data)
-                        .field("remote-address", &self.remote_address)
-                        .finish()
-                }
-            }
-            /// A UDP socket handle.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct UdpSocket {
-                handle: _rt::Resource<UdpSocket>,
-            }
-            impl UdpSocket {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for UdpSocket {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]udp-socket"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct IncomingDatagramStream {
-                handle: _rt::Resource<IncomingDatagramStream>,
-            }
-            impl IncomingDatagramStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for IncomingDatagramStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]incoming-datagram-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct OutgoingDatagramStream {
-                handle: _rt::Resource<OutgoingDatagramStream>,
-            }
-            impl OutgoingDatagramStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for OutgoingDatagramStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]outgoing-datagram-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Bind the socket to a specific network on the provided IP address and port.
-                ///
-                /// If the IP address is zero (`0.0.0.0` in IPv4, `::` in IPv6), it is left to the implementation to decide which
-                /// network interface(s) to bind to.
-                /// If the port is zero, the socket will be bound to a random free port.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:          The `local-address` has the wrong address family. (EAFNOSUPPORT, EFAULT on Windows)
-                /// - `invalid-state`:             The socket is already bound. (EINVAL)
-                /// - `address-in-use`:            No ephemeral ports available. (EADDRINUSE, ENOBUFS on Windows)
-                /// - `address-in-use`:            Address is already in use. (EADDRINUSE)
-                /// - `address-not-bindable`:      `local-address` is not an address that the `network` can bind to. (EADDRNOTAVAIL)
-                /// - `not-in-progress`:           A `bind` operation is not in progress.
-                /// - `would-block`:               Can't finish the operation, it is still in progress. (EWOULDBLOCK, EAGAIN)
-                ///
-                /// # Implementors note
-                /// Unlike in POSIX, in WASI the bind operation is async. This enables
-                /// interactive WASI hosts to inject permission prompts. Runtimes that
-                /// don't want to make use of this ability can simply call the native
-                /// `bind` as part of either `start-bind` or `finish-bind`.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/bind.html>
-                /// - <https://man7.org/linux/man-pages/man2/bind.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-bind>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=bind&sektion=2&format=html>
-                pub fn start_bind(
-                    &self,
-                    network: &Network,
-                    local_address: IpSocketAddress,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        use super::super::super::wasi::sockets::network::IpSocketAddress as V4;
-                        let (
-                            result5_0,
-                            result5_1,
-                            result5_2,
-                            result5_3,
-                            result5_4,
-                            result5_5,
-                            result5_6,
-                            result5_7,
-                            result5_8,
-                            result5_9,
-                            result5_10,
-                            result5_11,
-                        ) = match local_address {
-                            V4::Ipv4(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                    port: port0,
-                                    address: address0,
-                                } = e;
-                                let (t1_0, t1_1, t1_2, t1_3) = address0;
-                                (
-                                    0i32,
-                                    _rt::as_i32(port0),
-                                    _rt::as_i32(t1_0),
-                                    _rt::as_i32(t1_1),
-                                    _rt::as_i32(t1_2),
-                                    _rt::as_i32(t1_3),
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                )
-                            }
-                            V4::Ipv6(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                    port: port2,
-                                    flow_info: flow_info2,
-                                    address: address2,
-                                    scope_id: scope_id2,
-                                } = e;
-                                let (t3_0, t3_1, t3_2, t3_3, t3_4, t3_5, t3_6, t3_7) = address2;
-                                (
-                                    1i32,
-                                    _rt::as_i32(port2),
-                                    _rt::as_i32(flow_info2),
-                                    _rt::as_i32(t3_0),
-                                    _rt::as_i32(t3_1),
-                                    _rt::as_i32(t3_2),
-                                    _rt::as_i32(t3_3),
-                                    _rt::as_i32(t3_4),
-                                    _rt::as_i32(t3_5),
-                                    _rt::as_i32(t3_6),
-                                    _rt::as_i32(t3_7),
-                                    _rt::as_i32(scope_id2),
-                                )
-                            }
-                        };
-                        let ptr6 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.start-bind"]
-                            fn wit_import7(
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import7(
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import7(
-                                (self).handle() as i32,
-                                (network).handle() as i32,
-                                result5_0,
-                                result5_1,
-                                result5_2,
-                                result5_3,
-                                result5_4,
-                                result5_5,
-                                result5_6,
-                                result5_7,
-                                result5_8,
-                                result5_9,
-                                result5_10,
-                                result5_11,
-                                ptr6,
-                            )
-                        };
-                        let l8 = i32::from(*ptr6.add(0).cast::<u8>());
-                        let result10 = match l8 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l9 = i32::from(*ptr6.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l9 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result10
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn finish_bind(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.finish-bind"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Set up inbound & outbound communication channels, optionally to a specific peer.
-                ///
-                /// This function only changes the local socket configuration and does not generate any network traffic.
-                /// On success, the `remote-address` of the socket is updated. The `local-address` may be updated as well,
-                /// based on the best network path to `remote-address`.
-                ///
-                /// When a `remote-address` is provided, the returned streams are limited to communicating with that specific peer:
-                /// - `send` can only be used to send to this destination.
-                /// - `receive` will only return datagrams sent from the provided `remote-address`.
-                ///
-                /// This method may be called multiple times on the same socket to change its association, but
-                /// only the most recently returned pair of streams will be operational. Implementations may trap if
-                /// the streams returned by a previous invocation haven't been dropped yet before calling `stream` again.
-                ///
-                /// The POSIX equivalent in pseudo-code is:
-                /// ```text
-                /// if (was previously connected) {
-                /// connect(s, AF_UNSPEC)
-                /// }
-                /// if (remote_address is Some) {
-                /// connect(s, remote_address)
-                /// }
-                /// ```
-                ///
-                /// Unlike in POSIX, the socket must already be explicitly bound.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:          The `remote-address` has the wrong address family. (EAFNOSUPPORT)
-                /// - `invalid-argument`:          The IP address in `remote-address` is set to INADDR_ANY (`0.0.0.0` / `::`). (EDESTADDRREQ, EADDRNOTAVAIL)
-                /// - `invalid-argument`:          The port in `remote-address` is set to 0. (EDESTADDRREQ, EADDRNOTAVAIL)
-                /// - `invalid-state`:             The socket is not bound.
-                /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE, EADDRNOTAVAIL on Linux, EAGAIN on BSD)
-                /// - `remote-unreachable`:        The remote address is not reachable. (ECONNRESET, ENETRESET, EHOSTUNREACH, EHOSTDOWN, ENETUNREACH, ENETDOWN, ENONET)
-                /// - `connection-refused`:        The connection was refused. (ECONNREFUSED)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/connect.html>
-                /// - <https://man7.org/linux/man-pages/man2/connect.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-connect>
-                /// - <https://man.freebsd.org/cgi/man.cgi?connect>
-                pub fn stream(
-                    &self,
-                    remote_address: Option<IpSocketAddress>,
-                ) -> Result<
-                    (IncomingDatagramStream, OutgoingDatagramStream),
-                    ErrorCode,
-                > {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let (
-                            result6_0,
-                            result6_1,
-                            result6_2,
-                            result6_3,
-                            result6_4,
-                            result6_5,
-                            result6_6,
-                            result6_7,
-                            result6_8,
-                            result6_9,
-                            result6_10,
-                            result6_11,
-                            result6_12,
-                        ) = match remote_address {
-                            Some(e) => {
-                                use super::super::super::wasi::sockets::network::IpSocketAddress as V4;
-                                let (
-                                    result5_0,
-                                    result5_1,
-                                    result5_2,
-                                    result5_3,
-                                    result5_4,
-                                    result5_5,
-                                    result5_6,
-                                    result5_7,
-                                    result5_8,
-                                    result5_9,
-                                    result5_10,
-                                    result5_11,
-                                ) = match e {
-                                    V4::Ipv4(e) => {
-                                        let super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                            port: port0,
-                                            address: address0,
-                                        } = e;
-                                        let (t1_0, t1_1, t1_2, t1_3) = address0;
-                                        (
-                                            0i32,
-                                            _rt::as_i32(port0),
-                                            _rt::as_i32(t1_0),
-                                            _rt::as_i32(t1_1),
-                                            _rt::as_i32(t1_2),
-                                            _rt::as_i32(t1_3),
-                                            0i32,
-                                            0i32,
-                                            0i32,
-                                            0i32,
-                                            0i32,
-                                            0i32,
-                                        )
-                                    }
-                                    V4::Ipv6(e) => {
-                                        let super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                            port: port2,
-                                            flow_info: flow_info2,
-                                            address: address2,
-                                            scope_id: scope_id2,
-                                        } = e;
-                                        let (t3_0, t3_1, t3_2, t3_3, t3_4, t3_5, t3_6, t3_7) = address2;
-                                        (
-                                            1i32,
-                                            _rt::as_i32(port2),
-                                            _rt::as_i32(flow_info2),
-                                            _rt::as_i32(t3_0),
-                                            _rt::as_i32(t3_1),
-                                            _rt::as_i32(t3_2),
-                                            _rt::as_i32(t3_3),
-                                            _rt::as_i32(t3_4),
-                                            _rt::as_i32(t3_5),
-                                            _rt::as_i32(t3_6),
-                                            _rt::as_i32(t3_7),
-                                            _rt::as_i32(scope_id2),
-                                        )
-                                    }
-                                };
-                                (
-                                    1i32,
-                                    result5_0,
-                                    result5_1,
-                                    result5_2,
-                                    result5_3,
-                                    result5_4,
-                                    result5_5,
-                                    result5_6,
-                                    result5_7,
-                                    result5_8,
-                                    result5_9,
-                                    result5_10,
-                                    result5_11,
-                                )
-                            }
-                            None => {
-                                (
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                )
-                            }
-                        };
-                        let ptr7 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.stream"]
-                            fn wit_import8(
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import8(
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import8(
-                                (self).handle() as i32,
-                                result6_0,
-                                result6_1,
-                                result6_2,
-                                result6_3,
-                                result6_4,
-                                result6_5,
-                                result6_6,
-                                result6_7,
-                                result6_8,
-                                result6_9,
-                                result6_10,
-                                result6_11,
-                                result6_12,
-                                ptr7,
-                            )
-                        };
-                        let l9 = i32::from(*ptr7.add(0).cast::<u8>());
-                        let result13 = match l9 {
-                            0 => {
-                                let e = {
-                                    let l10 = *ptr7.add(4).cast::<i32>();
-                                    let l11 = *ptr7.add(8).cast::<i32>();
-                                    (
-                                        unsafe { IncomingDatagramStream::from_handle(l10 as u32) },
-                                        unsafe { OutgoingDatagramStream::from_handle(l11 as u32) },
-                                    )
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l12 = i32::from(*ptr7.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l12 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result13
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get the current bound address.
-                ///
-                /// POSIX mentions:
-                /// > If the socket has not been bound to a local name, the value
-                /// > stored in the object pointed to by `address` is unspecified.
-                ///
-                /// WASI is stricter and requires `local-address` to return `invalid-state` when the socket hasn't been bound yet.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`: The socket is not bound to any local address.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getsockname.html>
-                /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
-                /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
-                pub fn local_address(&self) -> Result<IpSocketAddress, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 36]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 36],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.local-address"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result22 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    use super::super::super::wasi::sockets::network::IpSocketAddress as V20;
-                                    let v20 = match l3 {
-                                        0 => {
-                                            let e20 = {
-                                                let l4 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l5 = i32::from(*ptr0.add(10).cast::<u8>());
-                                                let l6 = i32::from(*ptr0.add(11).cast::<u8>());
-                                                let l7 = i32::from(*ptr0.add(12).cast::<u8>());
-                                                let l8 = i32::from(*ptr0.add(13).cast::<u8>());
-                                                super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                    port: l4 as u16,
-                                                    address: (l5 as u8, l6 as u8, l7 as u8, l8 as u8),
-                                                }
-                                            };
-                                            V20::Ipv4(e20)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            let e20 = {
-                                                let l9 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l10 = *ptr0.add(12).cast::<i32>();
-                                                let l11 = i32::from(*ptr0.add(16).cast::<u16>());
-                                                let l12 = i32::from(*ptr0.add(18).cast::<u16>());
-                                                let l13 = i32::from(*ptr0.add(20).cast::<u16>());
-                                                let l14 = i32::from(*ptr0.add(22).cast::<u16>());
-                                                let l15 = i32::from(*ptr0.add(24).cast::<u16>());
-                                                let l16 = i32::from(*ptr0.add(26).cast::<u16>());
-                                                let l17 = i32::from(*ptr0.add(28).cast::<u16>());
-                                                let l18 = i32::from(*ptr0.add(30).cast::<u16>());
-                                                let l19 = *ptr0.add(32).cast::<i32>();
-                                                super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                    port: l9 as u16,
-                                                    flow_info: l10 as u32,
-                                                    address: (
-                                                        l11 as u16,
-                                                        l12 as u16,
-                                                        l13 as u16,
-                                                        l14 as u16,
-                                                        l15 as u16,
-                                                        l16 as u16,
-                                                        l17 as u16,
-                                                        l18 as u16,
-                                                    ),
-                                                    scope_id: l19 as u32,
-                                                }
-                                            };
-                                            V20::Ipv6(e20)
-                                        }
-                                    };
-                                    v20
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l21 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l21 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result22
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get the address the socket is currently streaming to.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`: The socket is not streaming to a specific remote address. (ENOTCONN)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
-                /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
-                pub fn remote_address(&self) -> Result<IpSocketAddress, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 36]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 36],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.remote-address"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result22 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    use super::super::super::wasi::sockets::network::IpSocketAddress as V20;
-                                    let v20 = match l3 {
-                                        0 => {
-                                            let e20 = {
-                                                let l4 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l5 = i32::from(*ptr0.add(10).cast::<u8>());
-                                                let l6 = i32::from(*ptr0.add(11).cast::<u8>());
-                                                let l7 = i32::from(*ptr0.add(12).cast::<u8>());
-                                                let l8 = i32::from(*ptr0.add(13).cast::<u8>());
-                                                super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                    port: l4 as u16,
-                                                    address: (l5 as u8, l6 as u8, l7 as u8, l8 as u8),
-                                                }
-                                            };
-                                            V20::Ipv4(e20)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            let e20 = {
-                                                let l9 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l10 = *ptr0.add(12).cast::<i32>();
-                                                let l11 = i32::from(*ptr0.add(16).cast::<u16>());
-                                                let l12 = i32::from(*ptr0.add(18).cast::<u16>());
-                                                let l13 = i32::from(*ptr0.add(20).cast::<u16>());
-                                                let l14 = i32::from(*ptr0.add(22).cast::<u16>());
-                                                let l15 = i32::from(*ptr0.add(24).cast::<u16>());
-                                                let l16 = i32::from(*ptr0.add(26).cast::<u16>());
-                                                let l17 = i32::from(*ptr0.add(28).cast::<u16>());
-                                                let l18 = i32::from(*ptr0.add(30).cast::<u16>());
-                                                let l19 = *ptr0.add(32).cast::<i32>();
-                                                super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                    port: l9 as u16,
-                                                    flow_info: l10 as u32,
-                                                    address: (
-                                                        l11 as u16,
-                                                        l12 as u16,
-                                                        l13 as u16,
-                                                        l14 as u16,
-                                                        l15 as u16,
-                                                        l16 as u16,
-                                                        l17 as u16,
-                                                        l18 as u16,
-                                                    ),
-                                                    scope_id: l19 as u32,
-                                                }
-                                            };
-                                            V20::Ipv6(e20)
-                                        }
-                                    };
-                                    v20
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l21 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l21 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result22
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Whether this is a IPv4 or IPv6 socket.
-                ///
-                /// Equivalent to the SO_DOMAIN socket option.
-                pub fn address_family(&self) -> IpAddressFamily {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.address-family"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        super::super::super::wasi::sockets::network::IpAddressFamily::_lift(
-                            ret as u8,
-                        )
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Equivalent to the IP_TTL & IPV6_UNICAST_HOPS socket options.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The TTL value must be 1 or higher.
-                pub fn unicast_hop_limit(&self) -> Result<u8, ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.unicast-hop-limit"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    l3 as u8
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_unicast_hop_limit(&self, value: u8) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.set-unicast-hop-limit"]
-                            fn wit_import1(_: i32, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i32(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// The kernel buffer space reserved for sends/receives on this socket.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                /// I.e. after setting a value, reading the same setting back may return a different value.
-                ///
-                /// Equivalent to the SO_RCVBUF and SO_SNDBUF socket options.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                pub fn receive_buffer_size(&self) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.receive-buffer-size"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_receive_buffer_size(
-                    &self,
-                    value: u64,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.set-receive-buffer-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn send_buffer_size(&self) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.send-buffer-size"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_send_buffer_size(&self, value: u64) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.set-send-buffer-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl UdpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once the socket is ready for I/O.
-                ///
-                /// Note: this function is here for WASI Preview2 only.
-                /// It's planned to be removed when `future` is natively supported in Preview3.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]udp-socket.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            impl IncomingDatagramStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Receive messages on the socket.
-                ///
-                /// This function attempts to receive up to `max-results` datagrams on the socket without blocking.
-                /// The returned list may contain fewer elements than requested, but never more.
-                ///
-                /// This function returns successfully with an empty list when either:
-                /// - `max-results` is 0, or:
-                /// - `max-results` is greater than 0, but no results are immediately available.
-                /// This function never returns `error(would-block)`.
-                ///
-                /// # Typical errors
-                /// - `remote-unreachable`: The remote address is not reachable. (ECONNRESET, ENETRESET on Windows, EHOSTUNREACH, EHOSTDOWN, ENETUNREACH, ENETDOWN, ENONET)
-                /// - `connection-refused`: The connection was refused. (ECONNREFUSED)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/recvfrom.html>
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/recvmsg.html>
-                /// - <https://man7.org/linux/man-pages/man2/recv.2.html>
-                /// - <https://man7.org/linux/man-pages/man2/recvmmsg.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-recv>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-recvfrom>
-                /// - <https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/ms741687(v=vs.85)>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=recv&sektion=2>
-                pub fn receive(
-                    &self,
-                    max_results: u64,
-                ) -> Result<_rt::Vec<IncomingDatagram>, ErrorCode> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 3 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 3
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]incoming-datagram-stream.receive"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&max_results),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result28 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l4 = *ptr0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    let base26 = l3;
-                                    let len26 = l4;
-                                    let mut result26 = _rt::Vec::with_capacity(len26);
-                                    for i in 0..len26 {
-                                        let base = base26
-                                            .add(i * (32 + 2 * ::core::mem::size_of::<*const u8>()));
-                                        let e26 = {
-                                            let l5 = *base.add(0).cast::<*mut u8>();
-                                            let l6 = *base
-                                                .add(::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len7 = l6;
-                                            let l8 = i32::from(
-                                                *base
-                                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            use super::super::super::wasi::sockets::network::IpSocketAddress as V25;
-                                            let v25 = match l8 {
-                                                0 => {
-                                                    let e25 = {
-                                                        let l9 = i32::from(
-                                                            *base
-                                                                .add(4 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l10 = i32::from(
-                                                            *base
-                                                                .add(6 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        let l11 = i32::from(
-                                                            *base
-                                                                .add(7 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        let l12 = i32::from(
-                                                            *base
-                                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        let l13 = i32::from(
-                                                            *base
-                                                                .add(9 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u8>(),
-                                                        );
-                                                        super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                            port: l9 as u16,
-                                                            address: (l10 as u8, l11 as u8, l12 as u8, l13 as u8),
-                                                        }
-                                                    };
-                                                    V25::Ipv4(e25)
-                                                }
-                                                n => {
-                                                    debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                                    let e25 = {
-                                                        let l14 = i32::from(
-                                                            *base
-                                                                .add(4 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l15 = *base
-                                                            .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<i32>();
-                                                        let l16 = i32::from(
-                                                            *base
-                                                                .add(12 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l17 = i32::from(
-                                                            *base
-                                                                .add(14 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l18 = i32::from(
-                                                            *base
-                                                                .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l19 = i32::from(
-                                                            *base
-                                                                .add(18 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l20 = i32::from(
-                                                            *base
-                                                                .add(20 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l21 = i32::from(
-                                                            *base
-                                                                .add(22 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l22 = i32::from(
-                                                            *base
-                                                                .add(24 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l23 = i32::from(
-                                                            *base
-                                                                .add(26 + 2 * ::core::mem::size_of::<*const u8>())
-                                                                .cast::<u16>(),
-                                                        );
-                                                        let l24 = *base
-                                                            .add(28 + 2 * ::core::mem::size_of::<*const u8>())
-                                                            .cast::<i32>();
-                                                        super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                            port: l14 as u16,
-                                                            flow_info: l15 as u32,
-                                                            address: (
-                                                                l16 as u16,
-                                                                l17 as u16,
-                                                                l18 as u16,
-                                                                l19 as u16,
-                                                                l20 as u16,
-                                                                l21 as u16,
-                                                                l22 as u16,
-                                                                l23 as u16,
-                                                            ),
-                                                            scope_id: l24 as u32,
-                                                        }
-                                                    };
-                                                    V25::Ipv6(e25)
-                                                }
-                                            };
-                                            IncomingDatagram {
-                                                data: _rt::Vec::from_raw_parts(l5.cast(), len7, len7),
-                                                remote_address: v25,
-                                            }
-                                        };
-                                        result26.push(e26);
-                                    }
-                                    _rt::cabi_dealloc(
-                                        base26,
-                                        len26 * (32 + 2 * ::core::mem::size_of::<*const u8>()),
-                                        ::core::mem::size_of::<*const u8>(),
-                                    );
-                                    result26
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l27 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l27 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result28
-                    }
-                }
-            }
-            impl IncomingDatagramStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once the stream is ready to receive again.
-                ///
-                /// Note: this function is here for WASI Preview2 only.
-                /// It's planned to be removed when `future` is natively supported in Preview3.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]incoming-datagram-stream.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            impl OutgoingDatagramStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Check readiness for sending. This function never blocks.
-                ///
-                /// Returns the number of datagrams permitted for the next call to `send`,
-                /// or an error. Calling `send` with more datagrams than this function has
-                /// permitted will trap.
-                ///
-                /// When this function returns ok(0), the `subscribe` pollable will
-                /// become ready when this function will report at least ok(1), or an
-                /// error.
-                ///
-                /// Never returns `would-block`.
-                pub fn check_send(&self) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]outgoing-datagram-stream.check-send"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl OutgoingDatagramStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Send messages on the socket.
-                ///
-                /// This function attempts to send all provided `datagrams` on the socket without blocking and
-                /// returns how many messages were actually sent (or queued for sending). This function never
-                /// returns `error(would-block)`. If none of the datagrams were able to be sent, `ok(0)` is returned.
-                ///
-                /// This function semantically behaves the same as iterating the `datagrams` list and sequentially
-                /// sending each individual datagram until either the end of the list has been reached or the first error occurred.
-                /// If at least one datagram has been sent successfully, this function never returns an error.
-                ///
-                /// If the input list is empty, the function returns `ok(0)`.
-                ///
-                /// Each call to `send` must be permitted by a preceding `check-send`. Implementations must trap if
-                /// either `check-send` was not called or `datagrams` contains more items than `check-send` permitted.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:        The `remote-address` has the wrong address family. (EAFNOSUPPORT)
-                /// - `invalid-argument`:        The IP address in `remote-address` is set to INADDR_ANY (`0.0.0.0` / `::`). (EDESTADDRREQ, EADDRNOTAVAIL)
-                /// - `invalid-argument`:        The port in `remote-address` is set to 0. (EDESTADDRREQ, EADDRNOTAVAIL)
-                /// - `invalid-argument`:        The socket is in "connected" mode and `remote-address` is `some` value that does not match the address passed to `stream`. (EISCONN)
-                /// - `invalid-argument`:        The socket is not "connected" and no value for `remote-address` was provided. (EDESTADDRREQ)
-                /// - `remote-unreachable`:      The remote address is not reachable. (ECONNRESET, ENETRESET on Windows, EHOSTUNREACH, EHOSTDOWN, ENETUNREACH, ENETDOWN, ENONET)
-                /// - `connection-refused`:      The connection was refused. (ECONNREFUSED)
-                /// - `datagram-too-large`:      The datagram is too large. (EMSGSIZE)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sendto.html>
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/sendmsg.html>
-                /// - <https://man7.org/linux/man-pages/man2/send.2.html>
-                /// - <https://man7.org/linux/man-pages/man2/sendmmsg.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-sendto>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasendmsg>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=send&sektion=2>
-                pub fn send(
-                    &self,
-                    datagrams: &[OutgoingDatagram],
-                ) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let vec7 = datagrams;
-                        let len7 = vec7.len();
-                        let layout7 = _rt::alloc::Layout::from_size_align_unchecked(
-                            vec7.len() * (32 + 3 * ::core::mem::size_of::<*const u8>()),
-                            ::core::mem::size_of::<*const u8>(),
-                        );
-                        let result7 = if layout7.size() != 0 {
-                            let ptr = _rt::alloc::alloc(layout7).cast::<u8>();
-                            if ptr.is_null() {
-                                _rt::alloc::handle_alloc_error(layout7);
-                            }
-                            ptr
-                        } else {
-                            ::core::ptr::null_mut()
-                        };
-                        for (i, e) in vec7.into_iter().enumerate() {
-                            let base = result7
-                                .add(i * (32 + 3 * ::core::mem::size_of::<*const u8>()));
-                            {
-                                let OutgoingDatagram {
-                                    data: data0,
-                                    remote_address: remote_address0,
-                                } = e;
-                                let vec1 = data0;
-                                let ptr1 = vec1.as_ptr().cast::<u8>();
-                                let len1 = vec1.len();
-                                *base
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>() = len1;
-                                *base.add(0).cast::<*mut u8>() = ptr1.cast_mut();
-                                match remote_address0 {
-                                    Some(e) => {
-                                        *base
-                                            .add(2 * ::core::mem::size_of::<*const u8>())
-                                            .cast::<u8>() = (1i32) as u8;
-                                        use super::super::super::wasi::sockets::network::IpSocketAddress as V6;
-                                        match e {
-                                            V6::Ipv4(e) => {
-                                                *base
-                                                    .add(4 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (0i32) as u8;
-                                                let super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                    port: port2,
-                                                    address: address2,
-                                                } = e;
-                                                *base
-                                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(port2)) as u16;
-                                                let (t3_0, t3_1, t3_2, t3_3) = address2;
-                                                *base
-                                                    .add(10 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (_rt::as_i32(t3_0)) as u8;
-                                                *base
-                                                    .add(11 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (_rt::as_i32(t3_1)) as u8;
-                                                *base
-                                                    .add(12 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (_rt::as_i32(t3_2)) as u8;
-                                                *base
-                                                    .add(13 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (_rt::as_i32(t3_3)) as u8;
-                                            }
-                                            V6::Ipv6(e) => {
-                                                *base
-                                                    .add(4 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>() = (1i32) as u8;
-                                                let super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                    port: port4,
-                                                    flow_info: flow_info4,
-                                                    address: address4,
-                                                    scope_id: scope_id4,
-                                                } = e;
-                                                *base
-                                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(port4)) as u16;
-                                                *base
-                                                    .add(12 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<i32>() = _rt::as_i32(flow_info4);
-                                                let (t5_0, t5_1, t5_2, t5_3, t5_4, t5_5, t5_6, t5_7) = address4;
-                                                *base
-                                                    .add(16 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_0)) as u16;
-                                                *base
-                                                    .add(18 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_1)) as u16;
-                                                *base
-                                                    .add(20 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_2)) as u16;
-                                                *base
-                                                    .add(22 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_3)) as u16;
-                                                *base
-                                                    .add(24 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_4)) as u16;
-                                                *base
-                                                    .add(26 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_5)) as u16;
-                                                *base
-                                                    .add(28 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_6)) as u16;
-                                                *base
-                                                    .add(30 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u16>() = (_rt::as_i32(t5_7)) as u16;
-                                                *base
-                                                    .add(32 + 2 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<i32>() = _rt::as_i32(scope_id4);
-                                            }
-                                        }
-                                    }
-                                    None => {
-                                        *base
-                                            .add(2 * ::core::mem::size_of::<*const u8>())
-                                            .cast::<u8>() = (0i32) as u8;
-                                    }
-                                };
-                            }
-                        }
-                        let ptr8 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]outgoing-datagram-stream.send"]
-                            fn wit_import9(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import9(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import9((self).handle() as i32, result7, len7, ptr8)
-                        };
-                        let l10 = i32::from(*ptr8.add(0).cast::<u8>());
-                        let result13 = match l10 {
-                            0 => {
-                                let e = {
-                                    let l11 = *ptr8.add(8).cast::<i64>();
-                                    l11 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l12 = i32::from(*ptr8.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l12 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        if layout7.size() != 0 {
-                            _rt::alloc::dealloc(result7.cast(), layout7);
-                        }
-                        result13
-                    }
-                }
-            }
-            impl OutgoingDatagramStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once the stream is ready to send again.
-                ///
-                /// Note: this function is here for WASI Preview2 only.
-                /// It's planned to be removed when `future` is natively supported in Preview3.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/udp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]outgoing-datagram-stream.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod udp_create_socket {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type ErrorCode = super::super::super::wasi::sockets::network::ErrorCode;
-            pub type IpAddressFamily = super::super::super::wasi::sockets::network::IpAddressFamily;
-            pub type UdpSocket = super::super::super::wasi::sockets::udp::UdpSocket;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Create a new UDP socket.
-            ///
-            /// Similar to `socket(AF_INET or AF_INET6, SOCK_DGRAM, IPPROTO_UDP)` in POSIX.
-            /// On IPv6 sockets, IPV6_V6ONLY is enabled by default and can't be configured otherwise.
-            ///
-            /// This function does not require a network capability handle. This is considered to be safe because
-            /// at time of creation, the socket is not bound to any `network` yet. Up to the moment `bind` is called,
-            /// the socket is effectively an in-memory configuration object, unable to communicate with the outside world.
-            ///
-            /// All sockets are non-blocking. Use the wasi-poll interface to block on asynchronous operations.
-            ///
-            /// # Typical errors
-            /// - `not-supported`:     The specified `address-family` is not supported. (EAFNOSUPPORT)
-            /// - `new-socket-limit`:  The new socket resource could not be created because of a system limit. (EMFILE, ENFILE)
-            ///
-            /// # References:
-            /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/socket.html>
-            /// - <https://man7.org/linux/man-pages/man2/socket.2.html>
-            /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketw>
-            /// - <https://man.freebsd.org/cgi/man.cgi?query=socket&sektion=2>
-            pub fn create_udp_socket(
-                address_family: IpAddressFamily,
-            ) -> Result<UdpSocket, ErrorCode> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:sockets/udp-create-socket@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "create-udp-socket"]
-                        fn wit_import1(_: i32, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(address_family.clone() as i32, ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result5 = match l2 {
-                        0 => {
-                            let e = {
-                                let l3 = *ptr0.add(4).cast::<i32>();
-                                unsafe {
-                                    super::super::super::wasi::sockets::udp::UdpSocket::from_handle(
-                                        l3 as u32,
-                                    )
-                                }
-                            };
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                    l4 as u8,
-                                )
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result5
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod tcp {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type InputStream = super::super::super::wasi::io::streams::InputStream;
-            pub type OutputStream = super::super::super::wasi::io::streams::OutputStream;
-            pub type Pollable = super::super::super::wasi::io::poll::Pollable;
-            pub type Duration = super::super::super::wasi::clocks::monotonic_clock::Duration;
-            pub type Network = super::super::super::wasi::sockets::network::Network;
-            pub type ErrorCode = super::super::super::wasi::sockets::network::ErrorCode;
-            pub type IpSocketAddress = super::super::super::wasi::sockets::network::IpSocketAddress;
-            pub type IpAddressFamily = super::super::super::wasi::sockets::network::IpAddressFamily;
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum ShutdownType {
-                /// Similar to `SHUT_RD` in POSIX.
-                Receive,
-                /// Similar to `SHUT_WR` in POSIX.
-                Send,
-                /// Similar to `SHUT_RDWR` in POSIX.
-                Both,
-            }
-            impl ::core::fmt::Debug for ShutdownType {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        ShutdownType::Receive => {
-                            f.debug_tuple("ShutdownType::Receive").finish()
-                        }
-                        ShutdownType::Send => {
-                            f.debug_tuple("ShutdownType::Send").finish()
-                        }
-                        ShutdownType::Both => {
-                            f.debug_tuple("ShutdownType::Both").finish()
-                        }
-                    }
-                }
-            }
-            impl ShutdownType {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> ShutdownType {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => ShutdownType::Receive,
-                        1 => ShutdownType::Send,
-                        2 => ShutdownType::Both,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// A TCP socket resource.
-            ///
-            /// The socket can be in one of the following states:
-            /// - `unbound`
-            /// - `bind-in-progress`
-            /// - `bound` (See note below)
-            /// - `listen-in-progress`
-            /// - `listening`
-            /// - `connect-in-progress`
-            /// - `connected`
-            /// - `closed`
-            /// See <https://github.com/WebAssembly/wasi-sockets/TcpSocketOperationalSemantics.md>
-            /// for a more information.
-            ///
-            /// Note: Except where explicitly mentioned, whenever this documentation uses
-            /// the term "bound" without backticks it actually means: in the `bound` state *or higher*.
-            /// (i.e. `bound`, `listen-in-progress`, `listening`, `connect-in-progress` or `connected`)
-            ///
-            /// In addition to the general error codes documented on the
-            /// `network::error-code` type, TCP socket methods may always return
-            /// `error(invalid-state)` when in the `closed` state.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct TcpSocket {
-                handle: _rt::Resource<TcpSocket>,
-            }
-            impl TcpSocket {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for TcpSocket {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]tcp-socket"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Bind the socket to a specific network on the provided IP address and port.
-                ///
-                /// If the IP address is zero (`0.0.0.0` in IPv4, `::` in IPv6), it is left to the implementation to decide which
-                /// network interface(s) to bind to.
-                /// If the TCP/UDP port is zero, the socket will be bound to a random free port.
-                ///
-                /// Bind can be attempted multiple times on the same socket, even with
-                /// different arguments on each iteration. But never concurrently and
-                /// only as long as the previous bind failed. Once a bind succeeds, the
-                /// binding can't be changed anymore.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:          The `local-address` has the wrong address family. (EAFNOSUPPORT, EFAULT on Windows)
-                /// - `invalid-argument`:          `local-address` is not a unicast address. (EINVAL)
-                /// - `invalid-argument`:          `local-address` is an IPv4-mapped IPv6 address. (EINVAL)
-                /// - `invalid-state`:             The socket is already bound. (EINVAL)
-                /// - `address-in-use`:            No ephemeral ports available. (EADDRINUSE, ENOBUFS on Windows)
-                /// - `address-in-use`:            Address is already in use. (EADDRINUSE)
-                /// - `address-not-bindable`:      `local-address` is not an address that the `network` can bind to. (EADDRNOTAVAIL)
-                /// - `not-in-progress`:           A `bind` operation is not in progress.
-                /// - `would-block`:               Can't finish the operation, it is still in progress. (EWOULDBLOCK, EAGAIN)
-                ///
-                /// # Implementors note
-                /// When binding to a non-zero port, this bind operation shouldn't be affected by the TIME_WAIT
-                /// state of a recently closed socket on the same local address. In practice this means that the SO_REUSEADDR
-                /// socket option should be set implicitly on all platforms, except on Windows where this is the default behavior
-                /// and SO_REUSEADDR performs something different entirely.
-                ///
-                /// Unlike in POSIX, in WASI the bind operation is async. This enables
-                /// interactive WASI hosts to inject permission prompts. Runtimes that
-                /// don't want to make use of this ability can simply call the native
-                /// `bind` as part of either `start-bind` or `finish-bind`.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/bind.html>
-                /// - <https://man7.org/linux/man-pages/man2/bind.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-bind>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=bind&sektion=2&format=html>
-                pub fn start_bind(
-                    &self,
-                    network: &Network,
-                    local_address: IpSocketAddress,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        use super::super::super::wasi::sockets::network::IpSocketAddress as V4;
-                        let (
-                            result5_0,
-                            result5_1,
-                            result5_2,
-                            result5_3,
-                            result5_4,
-                            result5_5,
-                            result5_6,
-                            result5_7,
-                            result5_8,
-                            result5_9,
-                            result5_10,
-                            result5_11,
-                        ) = match local_address {
-                            V4::Ipv4(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                    port: port0,
-                                    address: address0,
-                                } = e;
-                                let (t1_0, t1_1, t1_2, t1_3) = address0;
-                                (
-                                    0i32,
-                                    _rt::as_i32(port0),
-                                    _rt::as_i32(t1_0),
-                                    _rt::as_i32(t1_1),
-                                    _rt::as_i32(t1_2),
-                                    _rt::as_i32(t1_3),
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                )
-                            }
-                            V4::Ipv6(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                    port: port2,
-                                    flow_info: flow_info2,
-                                    address: address2,
-                                    scope_id: scope_id2,
-                                } = e;
-                                let (t3_0, t3_1, t3_2, t3_3, t3_4, t3_5, t3_6, t3_7) = address2;
-                                (
-                                    1i32,
-                                    _rt::as_i32(port2),
-                                    _rt::as_i32(flow_info2),
-                                    _rt::as_i32(t3_0),
-                                    _rt::as_i32(t3_1),
-                                    _rt::as_i32(t3_2),
-                                    _rt::as_i32(t3_3),
-                                    _rt::as_i32(t3_4),
-                                    _rt::as_i32(t3_5),
-                                    _rt::as_i32(t3_6),
-                                    _rt::as_i32(t3_7),
-                                    _rt::as_i32(scope_id2),
-                                )
-                            }
-                        };
-                        let ptr6 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.start-bind"]
-                            fn wit_import7(
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import7(
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import7(
-                                (self).handle() as i32,
-                                (network).handle() as i32,
-                                result5_0,
-                                result5_1,
-                                result5_2,
-                                result5_3,
-                                result5_4,
-                                result5_5,
-                                result5_6,
-                                result5_7,
-                                result5_8,
-                                result5_9,
-                                result5_10,
-                                result5_11,
-                                ptr6,
-                            )
-                        };
-                        let l8 = i32::from(*ptr6.add(0).cast::<u8>());
-                        let result10 = match l8 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l9 = i32::from(*ptr6.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l9 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result10
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn finish_bind(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.finish-bind"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Connect to a remote endpoint.
-                ///
-                /// On success:
-                /// - the socket is transitioned into the `connection` state.
-                /// - a pair of streams is returned that can be used to read & write to the connection
-                ///
-                /// After a failed connection attempt, the socket will be in the `closed`
-                /// state and the only valid action left is to `drop` the socket. A single
-                /// socket can not be used to connect more than once.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:          The `remote-address` has the wrong address family. (EAFNOSUPPORT)
-                /// - `invalid-argument`:          `remote-address` is not a unicast address. (EINVAL, ENETUNREACH on Linux, EAFNOSUPPORT on MacOS)
-                /// - `invalid-argument`:          `remote-address` is an IPv4-mapped IPv6 address. (EINVAL, EADDRNOTAVAIL on Illumos)
-                /// - `invalid-argument`:          The IP address in `remote-address` is set to INADDR_ANY (`0.0.0.0` / `::`). (EADDRNOTAVAIL on Windows)
-                /// - `invalid-argument`:          The port in `remote-address` is set to 0. (EADDRNOTAVAIL on Windows)
-                /// - `invalid-argument`:          The socket is already attached to a different network. The `network` passed to `connect` must be identical to the one passed to `bind`.
-                /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN)
-                /// - `invalid-state`:             The socket is already in the `listening` state. (EOPNOTSUPP, EINVAL on Windows)
-                /// - `timeout`:                   Connection timed out. (ETIMEDOUT)
-                /// - `connection-refused`:        The connection was forcefully rejected. (ECONNREFUSED)
-                /// - `connection-reset`:          The connection was reset. (ECONNRESET)
-                /// - `connection-aborted`:        The connection was aborted. (ECONNABORTED)
-                /// - `remote-unreachable`:        The remote address is not reachable. (EHOSTUNREACH, EHOSTDOWN, ENETUNREACH, ENETDOWN, ENONET)
-                /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE, EADDRNOTAVAIL on Linux, EAGAIN on BSD)
-                /// - `not-in-progress`:           A connect operation is not in progress.
-                /// - `would-block`:               Can't finish the operation, it is still in progress. (EWOULDBLOCK, EAGAIN)
-                ///
-                /// # Implementors note
-                /// The POSIX equivalent of `start-connect` is the regular `connect` syscall.
-                /// Because all WASI sockets are non-blocking this is expected to return
-                /// EINPROGRESS, which should be translated to `ok()` in WASI.
-                ///
-                /// The POSIX equivalent of `finish-connect` is a `poll` for event `POLLOUT`
-                /// with a timeout of 0 on the socket descriptor. Followed by a check for
-                /// the `SO_ERROR` socket option, in case the poll signaled readiness.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/connect.html>
-                /// - <https://man7.org/linux/man-pages/man2/connect.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-connect>
-                /// - <https://man.freebsd.org/cgi/man.cgi?connect>
-                pub fn start_connect(
-                    &self,
-                    network: &Network,
-                    remote_address: IpSocketAddress,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        use super::super::super::wasi::sockets::network::IpSocketAddress as V4;
-                        let (
-                            result5_0,
-                            result5_1,
-                            result5_2,
-                            result5_3,
-                            result5_4,
-                            result5_5,
-                            result5_6,
-                            result5_7,
-                            result5_8,
-                            result5_9,
-                            result5_10,
-                            result5_11,
-                        ) = match remote_address {
-                            V4::Ipv4(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                    port: port0,
-                                    address: address0,
-                                } = e;
-                                let (t1_0, t1_1, t1_2, t1_3) = address0;
-                                (
-                                    0i32,
-                                    _rt::as_i32(port0),
-                                    _rt::as_i32(t1_0),
-                                    _rt::as_i32(t1_1),
-                                    _rt::as_i32(t1_2),
-                                    _rt::as_i32(t1_3),
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                    0i32,
-                                )
-                            }
-                            V4::Ipv6(e) => {
-                                let super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                    port: port2,
-                                    flow_info: flow_info2,
-                                    address: address2,
-                                    scope_id: scope_id2,
-                                } = e;
-                                let (t3_0, t3_1, t3_2, t3_3, t3_4, t3_5, t3_6, t3_7) = address2;
-                                (
-                                    1i32,
-                                    _rt::as_i32(port2),
-                                    _rt::as_i32(flow_info2),
-                                    _rt::as_i32(t3_0),
-                                    _rt::as_i32(t3_1),
-                                    _rt::as_i32(t3_2),
-                                    _rt::as_i32(t3_3),
-                                    _rt::as_i32(t3_4),
-                                    _rt::as_i32(t3_5),
-                                    _rt::as_i32(t3_6),
-                                    _rt::as_i32(t3_7),
-                                    _rt::as_i32(scope_id2),
-                                )
-                            }
-                        };
-                        let ptr6 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.start-connect"]
-                            fn wit_import7(
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: i32,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import7(
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: i32,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import7(
-                                (self).handle() as i32,
-                                (network).handle() as i32,
-                                result5_0,
-                                result5_1,
-                                result5_2,
-                                result5_3,
-                                result5_4,
-                                result5_5,
-                                result5_6,
-                                result5_7,
-                                result5_8,
-                                result5_9,
-                                result5_10,
-                                result5_11,
-                                ptr6,
-                            )
-                        };
-                        let l8 = i32::from(*ptr6.add(0).cast::<u8>());
-                        let result10 = match l8 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l9 = i32::from(*ptr6.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l9 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result10
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn finish_connect(
-                    &self,
-                ) -> Result<(InputStream, OutputStream), ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.finish-connect"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    let l4 = *ptr0.add(8).cast::<i32>();
-                                    (
-                                        unsafe {
-                                            super::super::super::wasi::io::streams::InputStream::from_handle(
-                                                l3 as u32,
-                                            )
-                                        },
-                                        unsafe {
-                                            super::super::super::wasi::io::streams::OutputStream::from_handle(
-                                                l4 as u32,
-                                            )
-                                        },
-                                    )
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l5 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l5 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Start listening for new connections.
-                ///
-                /// Transitions the socket into the `listening` state.
-                ///
-                /// Unlike POSIX, the socket must already be explicitly bound.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`:             The socket is not bound to any local address. (EDESTADDRREQ)
-                /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
-                /// - `invalid-state`:             The socket is already in the `listening` state.
-                /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
-                /// - `not-in-progress`:           A listen operation is not in progress.
-                /// - `would-block`:               Can't finish the operation, it is still in progress. (EWOULDBLOCK, EAGAIN)
-                ///
-                /// # Implementors note
-                /// Unlike in POSIX, in WASI the listen operation is async. This enables
-                /// interactive WASI hosts to inject permission prompts. Runtimes that
-                /// don't want to make use of this ability can simply call the native
-                /// `listen` as part of either `start-listen` or `finish-listen`.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/listen.html>
-                /// - <https://man7.org/linux/man-pages/man2/listen.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-listen>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=listen&sektion=2>
-                pub fn start_listen(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.start-listen"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn finish_listen(&self) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.finish-listen"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Accept a new client socket.
-                ///
-                /// The returned socket is bound and in the `connected` state. The following properties are inherited from the listener socket:
-                /// - `address-family`
-                /// - `keep-alive-enabled`
-                /// - `keep-alive-idle-time`
-                /// - `keep-alive-interval`
-                /// - `keep-alive-count`
-                /// - `hop-limit`
-                /// - `receive-buffer-size`
-                /// - `send-buffer-size`
-                ///
-                /// On success, this function returns the newly accepted client socket along with
-                /// a pair of streams that can be used to read & write to the connection.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`:      Socket is not in the `listening` state. (EINVAL)
-                /// - `would-block`:        No pending connections at the moment. (EWOULDBLOCK, EAGAIN)
-                /// - `connection-aborted`: An incoming connection was pending, but was terminated by the client before this listener could accept it. (ECONNABORTED)
-                /// - `new-socket-limit`:   The new socket resource could not be created because of a system limit. (EMFILE, ENFILE)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/accept.html>
-                /// - <https://man7.org/linux/man-pages/man2/accept.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-accept>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=accept&sektion=2>
-                pub fn accept(
-                    &self,
-                ) -> Result<(TcpSocket, InputStream, OutputStream), ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.accept"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    let l4 = *ptr0.add(8).cast::<i32>();
-                                    let l5 = *ptr0.add(12).cast::<i32>();
-                                    (
-                                        unsafe { TcpSocket::from_handle(l3 as u32) },
-                                        unsafe {
-                                            super::super::super::wasi::io::streams::InputStream::from_handle(
-                                                l4 as u32,
-                                            )
-                                        },
-                                        unsafe {
-                                            super::super::super::wasi::io::streams::OutputStream::from_handle(
-                                                l5 as u32,
-                                            )
-                                        },
-                                    )
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l6 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l6 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get the bound local address.
-                ///
-                /// POSIX mentions:
-                /// > If the socket has not been bound to a local name, the value
-                /// > stored in the object pointed to by `address` is unspecified.
-                ///
-                /// WASI is stricter and requires `local-address` to return `invalid-state` when the socket hasn't been bound yet.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`: The socket is not bound to any local address.
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getsockname.html>
-                /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
-                /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
-                pub fn local_address(&self) -> Result<IpSocketAddress, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 36]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 36],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.local-address"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result22 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    use super::super::super::wasi::sockets::network::IpSocketAddress as V20;
-                                    let v20 = match l3 {
-                                        0 => {
-                                            let e20 = {
-                                                let l4 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l5 = i32::from(*ptr0.add(10).cast::<u8>());
-                                                let l6 = i32::from(*ptr0.add(11).cast::<u8>());
-                                                let l7 = i32::from(*ptr0.add(12).cast::<u8>());
-                                                let l8 = i32::from(*ptr0.add(13).cast::<u8>());
-                                                super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                    port: l4 as u16,
-                                                    address: (l5 as u8, l6 as u8, l7 as u8, l8 as u8),
-                                                }
-                                            };
-                                            V20::Ipv4(e20)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            let e20 = {
-                                                let l9 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l10 = *ptr0.add(12).cast::<i32>();
-                                                let l11 = i32::from(*ptr0.add(16).cast::<u16>());
-                                                let l12 = i32::from(*ptr0.add(18).cast::<u16>());
-                                                let l13 = i32::from(*ptr0.add(20).cast::<u16>());
-                                                let l14 = i32::from(*ptr0.add(22).cast::<u16>());
-                                                let l15 = i32::from(*ptr0.add(24).cast::<u16>());
-                                                let l16 = i32::from(*ptr0.add(26).cast::<u16>());
-                                                let l17 = i32::from(*ptr0.add(28).cast::<u16>());
-                                                let l18 = i32::from(*ptr0.add(30).cast::<u16>());
-                                                let l19 = *ptr0.add(32).cast::<i32>();
-                                                super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                    port: l9 as u16,
-                                                    flow_info: l10 as u32,
-                                                    address: (
-                                                        l11 as u16,
-                                                        l12 as u16,
-                                                        l13 as u16,
-                                                        l14 as u16,
-                                                        l15 as u16,
-                                                        l16 as u16,
-                                                        l17 as u16,
-                                                        l18 as u16,
-                                                    ),
-                                                    scope_id: l19 as u32,
-                                                }
-                                            };
-                                            V20::Ipv6(e20)
-                                        }
-                                    };
-                                    v20
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l21 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l21 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result22
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get the remote address.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
-                /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
-                pub fn remote_address(&self) -> Result<IpSocketAddress, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 36]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 36],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.remote-address"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result22 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    use super::super::super::wasi::sockets::network::IpSocketAddress as V20;
-                                    let v20 = match l3 {
-                                        0 => {
-                                            let e20 = {
-                                                let l4 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l5 = i32::from(*ptr0.add(10).cast::<u8>());
-                                                let l6 = i32::from(*ptr0.add(11).cast::<u8>());
-                                                let l7 = i32::from(*ptr0.add(12).cast::<u8>());
-                                                let l8 = i32::from(*ptr0.add(13).cast::<u8>());
-                                                super::super::super::wasi::sockets::network::Ipv4SocketAddress {
-                                                    port: l4 as u16,
-                                                    address: (l5 as u8, l6 as u8, l7 as u8, l8 as u8),
-                                                }
-                                            };
-                                            V20::Ipv4(e20)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            let e20 = {
-                                                let l9 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                let l10 = *ptr0.add(12).cast::<i32>();
-                                                let l11 = i32::from(*ptr0.add(16).cast::<u16>());
-                                                let l12 = i32::from(*ptr0.add(18).cast::<u16>());
-                                                let l13 = i32::from(*ptr0.add(20).cast::<u16>());
-                                                let l14 = i32::from(*ptr0.add(22).cast::<u16>());
-                                                let l15 = i32::from(*ptr0.add(24).cast::<u16>());
-                                                let l16 = i32::from(*ptr0.add(26).cast::<u16>());
-                                                let l17 = i32::from(*ptr0.add(28).cast::<u16>());
-                                                let l18 = i32::from(*ptr0.add(30).cast::<u16>());
-                                                let l19 = *ptr0.add(32).cast::<i32>();
-                                                super::super::super::wasi::sockets::network::Ipv6SocketAddress {
-                                                    port: l9 as u16,
-                                                    flow_info: l10 as u32,
-                                                    address: (
-                                                        l11 as u16,
-                                                        l12 as u16,
-                                                        l13 as u16,
-                                                        l14 as u16,
-                                                        l15 as u16,
-                                                        l16 as u16,
-                                                        l17 as u16,
-                                                        l18 as u16,
-                                                    ),
-                                                    scope_id: l19 as u32,
-                                                }
-                                            };
-                                            V20::Ipv6(e20)
-                                        }
-                                    };
-                                    v20
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l21 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l21 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result22
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Whether the socket is in the `listening` state.
-                ///
-                /// Equivalent to the SO_ACCEPTCONN socket option.
-                pub fn is_listening(&self) -> bool {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.is-listening"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        _rt::bool_lift(ret as u8)
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Whether this is a IPv4 or IPv6 socket.
-                ///
-                /// Equivalent to the SO_DOMAIN socket option.
-                pub fn address_family(&self) -> IpAddressFamily {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.address-family"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        super::super::super::wasi::sockets::network::IpAddressFamily::_lift(
-                            ret as u8,
-                        )
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Hints the desired listen queue size. Implementations are free to ignore this.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                ///
-                /// # Typical errors
-                /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                /// - `invalid-state`:        (set) The socket is in the `connect-in-progress` or `connected` state.
-                pub fn set_listen_backlog_size(
-                    &self,
-                    value: u64,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-listen-backlog-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Enables or disables keepalive.
-                ///
-                /// The keepalive behavior can be adjusted using:
-                /// - `keep-alive-idle-time`
-                /// - `keep-alive-interval`
-                /// - `keep-alive-count`
-                /// These properties can be configured while `keep-alive-enabled` is false, but only come into effect when `keep-alive-enabled` is true.
-                ///
-                /// Equivalent to the SO_KEEPALIVE socket option.
-                pub fn keep_alive_enabled(&self) -> Result<bool, ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.keep-alive-enabled"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    _rt::bool_lift(l3 as u8)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_keep_alive_enabled(
-                    &self,
-                    value: bool,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-keep-alive-enabled"]
-                            fn wit_import1(_: i32, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                match &value {
-                                    true => 1,
-                                    false => 0,
-                                },
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Amount of time the connection has to be idle before TCP starts sending keepalive packets.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                /// I.e. after setting a value, reading the same setting back may return a different value.
-                ///
-                /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                pub fn keep_alive_idle_time(&self) -> Result<Duration, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.keep-alive-idle-time"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_keep_alive_idle_time(
-                    &self,
-                    value: Duration,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-keep-alive-idle-time"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(value), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// The time between keepalive packets.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                /// I.e. after setting a value, reading the same setting back may return a different value.
-                ///
-                /// Equivalent to the TCP_KEEPINTVL socket option.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                pub fn keep_alive_interval(&self) -> Result<Duration, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.keep-alive-interval"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_keep_alive_interval(
-                    &self,
-                    value: Duration,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-keep-alive-interval"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(value), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// The maximum amount of keepalive packets TCP should send before aborting the connection.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                /// I.e. after setting a value, reading the same setting back may return a different value.
-                ///
-                /// Equivalent to the TCP_KEEPCNT socket option.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                pub fn keep_alive_count(&self) -> Result<u32, ErrorCode> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 8],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.keep-alive-count"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(4).cast::<i32>();
-                                    l3 as u32
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_keep_alive_count(&self, value: u32) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-keep-alive-count"]
-                            fn wit_import1(_: i32, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i32(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Equivalent to the IP_TTL & IPV6_UNICAST_HOPS socket options.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The TTL value must be 1 or higher.
-                pub fn hop_limit(&self) -> Result<u8, ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.hop-limit"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    l3 as u8
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_hop_limit(&self, value: u8) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-hop-limit"]
-                            fn wit_import1(_: i32, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i32(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// The kernel buffer space reserved for sends/receives on this socket.
-                ///
-                /// If the provided value is 0, an `invalid-argument` error is returned.
-                /// Any other value will never cause an error, but it might be silently clamped and/or rounded.
-                /// I.e. after setting a value, reading the same setting back may return a different value.
-                ///
-                /// Equivalent to the SO_RCVBUF and SO_SNDBUF socket options.
-                ///
-                /// # Typical errors
-                /// - `invalid-argument`:     (set) The provided value was 0.
-                pub fn receive_buffer_size(&self) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.receive-buffer-size"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_receive_buffer_size(
-                    &self,
-                    value: u64,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-receive-buffer-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn send_buffer_size(&self) -> Result<u64, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.send-buffer-size"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result5 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l4 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result5
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                pub fn set_send_buffer_size(&self, value: u64) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.set-send-buffer-size"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                _rt::as_i64(&value),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which can be used to poll for, or block on,
-                /// completion of any of the asynchronous operations of this socket.
-                ///
-                /// When `finish-bind`, `finish-listen`, `finish-connect` or `accept`
-                /// return `error(would-block)`, this pollable can be used to wait for
-                /// their success or failure, after which the method can be retried.
-                ///
-                /// The pollable is not limited to the async operation that happens to be
-                /// in progress at the time of calling `subscribe` (if any). Theoretically,
-                /// `subscribe` only has to be called once per socket and can then be
-                /// (re)used for the remainder of the socket's lifetime.
-                ///
-                /// See <https://github.com/WebAssembly/wasi-sockets/TcpSocketOperationalSemantics.md#Pollable-readiness>
-                /// for a more information.
-                ///
-                /// Note: this function is here for WASI Preview2 only.
-                /// It's planned to be removed when `future` is natively supported in Preview3.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            impl TcpSocket {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Initiate a graceful shutdown.
-                ///
-                /// - `receive`: The socket is not expecting to receive any data from
-                /// the peer. The `input-stream` associated with this socket will be
-                /// closed. Any data still in the receive queue at time of calling
-                /// this method will be discarded.
-                /// - `send`: The socket has no more data to send to the peer. The `output-stream`
-                /// associated with this socket will be closed and a FIN packet will be sent.
-                /// - `both`: Same effect as `receive` & `send` combined.
-                ///
-                /// This function is idempotent. Shutting a down a direction more than once
-                /// has no effect and returns `ok`.
-                ///
-                /// The shutdown function does not close (drop) the socket.
-                ///
-                /// # Typical errors
-                /// - `invalid-state`: The socket is not in the `connected` state. (ENOTCONN)
-                ///
-                /// # References
-                /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/shutdown.html>
-                /// - <https://man7.org/linux/man-pages/man2/shutdown.2.html>
-                /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-shutdown>
-                /// - <https://man.freebsd.org/cgi/man.cgi?query=shutdown&sektion=2>
-                pub fn shutdown(
-                    &self,
-                    shutdown_type: ShutdownType,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/tcp@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]tcp-socket.shutdown"]
-                            fn wit_import1(_: i32, _: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                shutdown_type.clone() as i32,
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result4 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l3 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result4
-                    }
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod tcp_create_socket {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type ErrorCode = super::super::super::wasi::sockets::network::ErrorCode;
-            pub type IpAddressFamily = super::super::super::wasi::sockets::network::IpAddressFamily;
-            pub type TcpSocket = super::super::super::wasi::sockets::tcp::TcpSocket;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Create a new TCP socket.
-            ///
-            /// Similar to `socket(AF_INET or AF_INET6, SOCK_STREAM, IPPROTO_TCP)` in POSIX.
-            /// On IPv6 sockets, IPV6_V6ONLY is enabled by default and can't be configured otherwise.
-            ///
-            /// This function does not require a network capability handle. This is considered to be safe because
-            /// at time of creation, the socket is not bound to any `network` yet. Up to the moment `bind`/`connect`
-            /// is called, the socket is effectively an in-memory configuration object, unable to communicate with the outside world.
-            ///
-            /// All sockets are non-blocking. Use the wasi-poll interface to block on asynchronous operations.
-            ///
-            /// # Typical errors
-            /// - `not-supported`:     The specified `address-family` is not supported. (EAFNOSUPPORT)
-            /// - `new-socket-limit`:  The new socket resource could not be created because of a system limit. (EMFILE, ENFILE)
-            ///
-            /// # References
-            /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/socket.html>
-            /// - <https://man7.org/linux/man-pages/man2/socket.2.html>
-            /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketw>
-            /// - <https://man.freebsd.org/cgi/man.cgi?query=socket&sektion=2>
-            pub fn create_tcp_socket(
-                address_family: IpAddressFamily,
-            ) -> Result<TcpSocket, ErrorCode> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:sockets/tcp-create-socket@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "create-tcp-socket"]
-                        fn wit_import1(_: i32, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import1(address_family.clone() as i32, ptr0) };
-                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result5 = match l2 {
-                        0 => {
-                            let e = {
-                                let l3 = *ptr0.add(4).cast::<i32>();
-                                unsafe {
-                                    super::super::super::wasi::sockets::tcp::TcpSocket::from_handle(
-                                        l3 as u32,
-                                    )
-                                }
-                            };
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                    l4 as u8,
-                                )
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result5
-                }
-            }
-        }
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod ip_name_lookup {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type Pollable = super::super::super::wasi::io::poll::Pollable;
-            pub type Network = super::super::super::wasi::sockets::network::Network;
-            pub type ErrorCode = super::super::super::wasi::sockets::network::ErrorCode;
-            pub type IpAddress = super::super::super::wasi::sockets::network::IpAddress;
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct ResolveAddressStream {
-                handle: _rt::Resource<ResolveAddressStream>,
-            }
-            impl ResolveAddressStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for ResolveAddressStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:sockets/ip-name-lookup@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]resolve-address-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl ResolveAddressStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Returns the next address from the resolver.
-                ///
-                /// This function should be called multiple times. On each call, it will
-                /// return the next address in connection order preference. If all
-                /// addresses have been exhausted, this function returns `none`.
-                ///
-                /// This function never returns IPv4-mapped IPv6 addresses.
-                ///
-                /// # Typical errors
-                /// - `name-unresolvable`:          Name does not exist or has no suitable associated IP addresses. (EAI_NONAME, EAI_NODATA, EAI_ADDRFAMILY)
-                /// - `temporary-resolver-failure`: A temporary failure in name resolution occurred. (EAI_AGAIN)
-                /// - `permanent-resolver-failure`: A permanent failure in name resolution occurred. (EAI_FAIL)
-                /// - `would-block`:                A result is not available yet. (EWOULDBLOCK, EAGAIN)
-                pub fn resolve_next_address(
-                    &self,
-                ) -> Result<Option<IpAddress>, ErrorCode> {
-                    unsafe {
-                        #[repr(align(2))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 22]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 22],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/ip-name-lookup@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]resolve-address-stream.resolve-next-address"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result19 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(2).cast::<u8>());
-                                    match l3 {
-                                        0 => None,
-                                        1 => {
-                                            let e = {
-                                                let l4 = i32::from(*ptr0.add(4).cast::<u8>());
-                                                use super::super::super::wasi::sockets::network::IpAddress as V17;
-                                                let v17 = match l4 {
-                                                    0 => {
-                                                        let e17 = {
-                                                            let l5 = i32::from(*ptr0.add(6).cast::<u8>());
-                                                            let l6 = i32::from(*ptr0.add(7).cast::<u8>());
-                                                            let l7 = i32::from(*ptr0.add(8).cast::<u8>());
-                                                            let l8 = i32::from(*ptr0.add(9).cast::<u8>());
-                                                            (l5 as u8, l6 as u8, l7 as u8, l8 as u8)
-                                                        };
-                                                        V17::Ipv4(e17)
-                                                    }
-                                                    n => {
-                                                        debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                                        let e17 = {
-                                                            let l9 = i32::from(*ptr0.add(6).cast::<u16>());
-                                                            let l10 = i32::from(*ptr0.add(8).cast::<u16>());
-                                                            let l11 = i32::from(*ptr0.add(10).cast::<u16>());
-                                                            let l12 = i32::from(*ptr0.add(12).cast::<u16>());
-                                                            let l13 = i32::from(*ptr0.add(14).cast::<u16>());
-                                                            let l14 = i32::from(*ptr0.add(16).cast::<u16>());
-                                                            let l15 = i32::from(*ptr0.add(18).cast::<u16>());
-                                                            let l16 = i32::from(*ptr0.add(20).cast::<u16>());
-                                                            (
-                                                                l9 as u16,
-                                                                l10 as u16,
-                                                                l11 as u16,
-                                                                l12 as u16,
-                                                                l13 as u16,
-                                                                l14 as u16,
-                                                                l15 as u16,
-                                                                l16 as u16,
-                                                            )
-                                                        };
-                                                        V17::Ipv6(e17)
-                                                    }
-                                                };
-                                                v17
-                                            };
-                                            Some(e)
-                                        }
-                                        _ => _rt::invalid_enum_discriminant(),
-                                    }
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l18 = i32::from(*ptr0.add(2).cast::<u8>());
-                                    super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                        l18 as u8,
-                                    )
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result19
-                    }
-                }
-            }
-            impl ResolveAddressStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once the stream is ready for I/O.
-                ///
-                /// Note: this function is here for WASI Preview2 only.
-                /// It's planned to be removed when `future` is natively supported in Preview3.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:sockets/ip-name-lookup@0.2.0")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]resolve-address-stream.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Resolve an internet host name to a list of IP addresses.
-            ///
-            /// Unicode domain names are automatically converted to ASCII using IDNA encoding.
-            /// If the input is an IP address string, the address is parsed and returned
-            /// as-is without making any external requests.
-            ///
-            /// See the wasi-socket proposal README.md for a comparison with getaddrinfo.
-            ///
-            /// This function never blocks. It either immediately fails or immediately
-            /// returns successfully with a `resolve-address-stream` that can be used
-            /// to (asynchronously) fetch the results.
-            ///
-            /// # Typical errors
-            /// - `invalid-argument`: `name` is a syntactically invalid domain name or IP address.
-            ///
-            /// # References:
-            /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getaddrinfo.html>
-            /// - <https://man7.org/linux/man-pages/man3/getaddrinfo.3.html>
-            /// - <https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-getaddrinfo>
-            /// - <https://man.freebsd.org/cgi/man.cgi?query=getaddrinfo&sektion=3>
-            pub fn resolve_addresses(
-                network: &Network,
-                name: &str,
-            ) -> Result<ResolveAddressStream, ErrorCode> {
-                unsafe {
-                    #[repr(align(4))]
-                    struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
-                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 8]);
-                    let vec0 = name;
-                    let ptr0 = vec0.as_ptr().cast::<u8>();
-                    let len0 = vec0.len();
-                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:sockets/ip-name-lookup@0.2.0")]
-                    unsafe extern "C" {
-                        #[link_name = "resolve-addresses"]
-                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import2(
-                        _: i32,
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                    ) {
-                        unreachable!()
-                    }
-                    unsafe {
-                        wit_import2(
-                            (network).handle() as i32,
-                            ptr0.cast_mut(),
-                            len0,
-                            ptr1,
-                        )
-                    };
-                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                    let result6 = match l3 {
-                        0 => {
-                            let e = {
-                                let l4 = *ptr1.add(4).cast::<i32>();
-                                unsafe { ResolveAddressStream::from_handle(l4 as u32) }
-                            };
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l5 = i32::from(*ptr1.add(4).cast::<u8>());
-                                super::super::super::wasi::sockets::network::ErrorCode::_lift(
-                                    l5 as u8,
-                                )
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result6
-                }
-            }
-        }
-    }
 }
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
 pub mod exports {
-    pub mod wasi {
-        pub mod cli {
+    pub mod component {
+        pub mod s3_wasm {
+            /// Common types for S3 operations
             #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-            pub mod run {
+            pub mod s3_types {
                 #[used]
                 #[doc(hidden)]
                 static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
                 use super::super::super::super::_rt;
+                /// S3 error types
+                #[derive(Clone)]
+                pub enum Error {
+                    /// Invalid credentials or signature
+                    AccessDenied,
+                    /// Bucket does not exist
+                    NoSuchBucket,
+                    /// Object does not exist
+                    NoSuchKey,
+                    /// Invalid bucket name
+                    InvalidBucketName,
+                    /// Invalid request parameters
+                    InvalidRequest(_rt::String),
+                    /// Network or connection error
+                    NetworkError(_rt::String),
+                    /// XML parsing error
+                    ParseError(_rt::String),
+                    /// Internal error
+                    Internal(_rt::String),
+                }
+                impl ::core::fmt::Debug for Error {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            Error::AccessDenied => {
+                                f.debug_tuple("Error::AccessDenied").finish()
+                            }
+                            Error::NoSuchBucket => {
+                                f.debug_tuple("Error::NoSuchBucket").finish()
+                            }
+                            Error::NoSuchKey => {
+                                f.debug_tuple("Error::NoSuchKey").finish()
+                            }
+                            Error::InvalidBucketName => {
+                                f.debug_tuple("Error::InvalidBucketName").finish()
+                            }
+                            Error::InvalidRequest(e) => {
+                                f.debug_tuple("Error::InvalidRequest").field(e).finish()
+                            }
+                            Error::NetworkError(e) => {
+                                f.debug_tuple("Error::NetworkError").field(e).finish()
+                            }
+                            Error::ParseError(e) => {
+                                f.debug_tuple("Error::ParseError").field(e).finish()
+                            }
+                            Error::Internal(e) => {
+                                f.debug_tuple("Error::Internal").field(e).finish()
+                            }
+                        }
+                    }
+                }
+                impl ::core::fmt::Display for Error {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        write!(f, "{:?}", self)
+                    }
+                }
+                impl std::error::Error for Error {}
+                /// Credentials for S3 authentication
+                #[derive(Clone)]
+                pub struct Credentials {
+                    pub access_key_id: _rt::String,
+                    pub secret_access_key: _rt::String,
+                    /// Optional session token for temporary credentials
+                    pub session_token: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for Credentials {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("Credentials")
+                            .field("access-key-id", &self.access_key_id)
+                            .field("secret-access-key", &self.secret_access_key)
+                            .field("session-token", &self.session_token)
+                            .finish()
+                    }
+                }
+                /// S3 endpoint configuration
+                #[derive(Clone)]
+                pub struct EndpointConfig {
+                    /// The endpoint URL (e.g., "https://s3.amazonaws.com" or "http://localhost:9000")
+                    pub url: _rt::String,
+                    /// Region for signing (e.g., "us-east-1")
+                    pub region: _rt::String,
+                    /// Use path-style URLs (bucket in path vs subdomain)
+                    pub path_style: bool,
+                }
+                impl ::core::fmt::Debug for EndpointConfig {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("EndpointConfig")
+                            .field("url", &self.url)
+                            .field("region", &self.region)
+                            .field("path-style", &self.path_style)
+                            .finish()
+                    }
+                }
+                /// Object metadata
+                #[derive(Clone)]
+                pub struct ObjectMetadata {
+                    /// Content type (MIME type)
+                    pub content_type: Option<_rt::String>,
+                    /// Content length in bytes
+                    pub content_length: Option<u64>,
+                    /// ETag (entity tag)
+                    pub etag: Option<_rt::String>,
+                    /// Last modified timestamp (Unix epoch seconds)
+                    pub last_modified: Option<u64>,
+                    /// Custom metadata key-value pairs
+                    pub custom: _rt::Vec<(_rt::String, _rt::String)>,
+                }
+                impl ::core::fmt::Debug for ObjectMetadata {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("ObjectMetadata")
+                            .field("content-type", &self.content_type)
+                            .field("content-length", &self.content_length)
+                            .field("etag", &self.etag)
+                            .field("last-modified", &self.last_modified)
+                            .field("custom", &self.custom)
+                            .finish()
+                    }
+                }
+                /// Object in a listing
+                #[derive(Clone)]
+                pub struct ObjectInfo {
+                    /// Object key
+                    pub key: _rt::String,
+                    /// Size in bytes
+                    pub size: u64,
+                    /// ETag
+                    pub etag: Option<_rt::String>,
+                    /// Last modified timestamp (Unix epoch seconds)
+                    pub last_modified: Option<u64>,
+                    /// Storage class
+                    pub storage_class: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for ObjectInfo {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("ObjectInfo")
+                            .field("key", &self.key)
+                            .field("size", &self.size)
+                            .field("etag", &self.etag)
+                            .field("last-modified", &self.last_modified)
+                            .field("storage-class", &self.storage_class)
+                            .finish()
+                    }
+                }
+                /// Result of a list objects operation
+                #[derive(Clone)]
+                pub struct ListObjectsOutput {
+                    /// List of objects
+                    pub objects: _rt::Vec<ObjectInfo>,
+                    /// Common prefixes (for delimiter queries)
+                    pub common_prefixes: _rt::Vec<_rt::String>,
+                    /// Continuation token for pagination
+                    pub next_continuation_token: Option<_rt::String>,
+                    /// Whether the result is truncated
+                    pub is_truncated: bool,
+                }
+                impl ::core::fmt::Debug for ListObjectsOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("ListObjectsOutput")
+                            .field("objects", &self.objects)
+                            .field("common-prefixes", &self.common_prefixes)
+                            .field(
+                                "next-continuation-token",
+                                &self.next_continuation_token,
+                            )
+                            .field("is-truncated", &self.is_truncated)
+                            .finish()
+                    }
+                }
+                /// Options for get-object
+                #[derive(Clone)]
+                pub struct GetObjectOptions {
+                    /// Range of bytes to fetch (start, end)
+                    pub range: Option<(u64, u64)>,
+                    /// Only return if ETag matches
+                    pub if_match: Option<_rt::String>,
+                    /// Only return if ETag doesn't match
+                    pub if_none_match: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for GetObjectOptions {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("GetObjectOptions")
+                            .field("range", &self.range)
+                            .field("if-match", &self.if_match)
+                            .field("if-none-match", &self.if_none_match)
+                            .finish()
+                    }
+                }
+                /// Options for put-object
+                #[derive(Clone)]
+                pub struct PutObjectOptions {
+                    /// Content type
+                    pub content_type: Option<_rt::String>,
+                    /// Custom metadata
+                    pub metadata: _rt::Vec<(_rt::String, _rt::String)>,
+                    /// Cache control header
+                    pub cache_control: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for PutObjectOptions {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("PutObjectOptions")
+                            .field("content-type", &self.content_type)
+                            .field("metadata", &self.metadata)
+                            .field("cache-control", &self.cache_control)
+                            .finish()
+                    }
+                }
+                /// Options for list-objects
+                #[derive(Clone)]
+                pub struct ListObjectsOptions {
+                    /// Filter by prefix
+                    pub prefix: Option<_rt::String>,
+                    /// Delimiter for grouping (usually "/")
+                    pub delimiter: Option<_rt::String>,
+                    /// Maximum number of keys to return
+                    pub max_keys: Option<u32>,
+                    /// Continuation token from previous request
+                    pub continuation_token: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for ListObjectsOptions {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("ListObjectsOptions")
+                            .field("prefix", &self.prefix)
+                            .field("delimiter", &self.delimiter)
+                            .field("max-keys", &self.max_keys)
+                            .field("continuation-token", &self.continuation_token)
+                            .finish()
+                    }
+                }
+                /// Result of get-object
+                #[derive(Clone)]
+                pub struct GetObjectOutput {
+                    /// Object body as bytes
+                    pub body: _rt::Vec<u8>,
+                    /// Object metadata
+                    pub metadata: ObjectMetadata,
+                }
+                impl ::core::fmt::Debug for GetObjectOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("GetObjectOutput")
+                            .field("body", &self.body)
+                            .field("metadata", &self.metadata)
+                            .finish()
+                    }
+                }
+                /// Result of put-object
+                #[derive(Clone)]
+                pub struct PutObjectOutput {
+                    /// ETag of the uploaded object
+                    pub etag: _rt::String,
+                }
+                impl ::core::fmt::Debug for PutObjectOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("PutObjectOutput")
+                            .field("etag", &self.etag)
+                            .finish()
+                    }
+                }
+                /// Result of head-object
+                #[derive(Clone)]
+                pub struct HeadObjectOutput {
+                    /// Object metadata
+                    pub metadata: ObjectMetadata,
+                }
+                impl ::core::fmt::Debug for HeadObjectOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("HeadObjectOutput")
+                            .field("metadata", &self.metadata)
+                            .finish()
+                    }
+                }
+                #[doc(hidden)]
+                macro_rules! __export_component_s3_wasm_s3_types_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = {};
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_component_s3_wasm_s3_types_cabi;
+            }
+            /// Base S3 interface - works with any S3-compatible service
+            /// (MinIO, Cloudflare R2, DigitalOcean Spaces, etc.)
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod s3_base {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                pub type Error = super::super::super::super::exports::component::s3_wasm::s3_types::Error;
+                pub type Credentials = super::super::super::super::exports::component::s3_wasm::s3_types::Credentials;
+                pub type EndpointConfig = super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig;
+                pub type GetObjectOptions = super::super::super::super::exports::component::s3_wasm::s3_types::GetObjectOptions;
+                pub type GetObjectOutput = super::super::super::super::exports::component::s3_wasm::s3_types::GetObjectOutput;
+                pub type PutObjectOptions = super::super::super::super::exports::component::s3_wasm::s3_types::PutObjectOptions;
+                pub type PutObjectOutput = super::super::super::super::exports::component::s3_wasm::s3_types::PutObjectOutput;
+                pub type HeadObjectOutput = super::super::super::super::exports::component::s3_wasm::s3_types::HeadObjectOutput;
+                pub type ListObjectsOptions = super::super::super::super::exports::component::s3_wasm::s3_types::ListObjectsOptions;
+                pub type ListObjectsOutput = super::super::super::super::exports::component::s3_wasm::s3_types::ListObjectsOutput;
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
-                pub unsafe fn _export_run_cabi<T: Guest>() -> i32 {
+                pub unsafe fn _export_get_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
                     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let result0 = T::run();
-                    let result1 = match result0 {
-                        Ok(_) => 0i32,
-                        Err(_) => 1i32,
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l4 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len5 = l4;
+                    let bytes5 = _rt::Vec::from_raw_parts(l3.cast(), len5, len5);
+                    let l6 = i32::from(
+                        *arg0.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l7 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l8 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len9 = l8;
+                    let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
+                    let l10 = *arg0
+                        .add(7 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l11 = *arg0
+                        .add(8 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len12 = l11;
+                    let bytes12 = _rt::Vec::from_raw_parts(l10.cast(), len12, len12);
+                    let l13 = i32::from(
+                        *arg0.add(9 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l17 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l18 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len19 = l18;
+                    let bytes19 = _rt::Vec::from_raw_parts(l17.cast(), len19, len19);
+                    let l20 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l21 = *arg0
+                        .add(15 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len22 = l21;
+                    let bytes22 = _rt::Vec::from_raw_parts(l20.cast(), len22, len22);
+                    let l23 = i32::from(
+                        *arg0.add(16 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let result35 = T::get_object(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes2),
+                            region: _rt::string_lift(bytes5),
+                            path_style: _rt::bool_lift(l6 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes9),
+                            secret_access_key: _rt::string_lift(bytes12),
+                            session_token: match l13 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l14 = *arg0
+                                            .add(10 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l15 = *arg0
+                                            .add(11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len16 = l15;
+                                        let bytes16 = _rt::Vec::from_raw_parts(
+                                            l14.cast(),
+                                            len16,
+                                            len16,
+                                        );
+                                        _rt::string_lift(bytes16)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes19),
+                        _rt::string_lift(bytes22),
+                        match l23 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l24 = i32::from(
+                                        *arg0
+                                            .add(8 + 16 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l27 = i32::from(
+                                        *arg0
+                                            .add(32 + 16 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l31 = i32::from(
+                                        *arg0
+                                            .add(32 + 19 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::super::exports::component::s3_wasm::s3_types::GetObjectOptions {
+                                        range: match l24 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l25 = *arg0
+                                                        .add(16 + 16 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<i64>();
+                                                    let l26 = *arg0
+                                                        .add(24 + 16 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<i64>();
+                                                    (l25 as u64, l26 as u64)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        if_match: match l27 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l28 = *arg0
+                                                        .add(32 + 17 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l29 = *arg0
+                                                        .add(32 + 18 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len30 = l29;
+                                                    let bytes30 = _rt::Vec::from_raw_parts(
+                                                        l28.cast(),
+                                                        len30,
+                                                        len30,
+                                                    );
+                                                    _rt::string_lift(bytes30)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        if_none_match: match l31 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l32 = *arg0
+                                                        .add(32 + 20 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l33 = *arg0
+                                                        .add(32 + 21 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len34 = l33;
+                                                    let bytes34 = _rt::Vec::from_raw_parts(
+                                                        l32.cast(),
+                                                        len34,
+                                                        len34,
+                                                    );
+                                                    _rt::string_lift(bytes34)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        32 + 22 * ::core::mem::size_of::<*const u8>(),
+                        8,
+                    );
+                    let ptr36 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result35 {
+                        Ok(e) => {
+                            *ptr36.add(0).cast::<u8>() = (0i32) as u8;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::GetObjectOutput {
+                                body: body37,
+                                metadata: metadata37,
+                            } = e;
+                            let vec38 = (body37).into_boxed_slice();
+                            let ptr38 = vec38.as_ptr().cast::<u8>();
+                            let len38 = vec38.len();
+                            ::core::mem::forget(vec38);
+                            *ptr36
+                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len38;
+                            *ptr36.add(8).cast::<*mut u8>() = ptr38.cast_mut();
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::ObjectMetadata {
+                                content_type: content_type39,
+                                content_length: content_length39,
+                                etag: etag39,
+                                last_modified: last_modified39,
+                                custom: custom39,
+                            } = metadata37;
+                            match content_type39 {
+                                Some(e) => {
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec40 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr40 = vec40.as_ptr().cast::<u8>();
+                                    let len40 = vec40.len();
+                                    ::core::mem::forget(vec40);
+                                    *ptr36
+                                        .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len40;
+                                    *ptr36
+                                        .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr40.cast_mut();
+                                }
+                                None => {
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match content_length39 {
+                                Some(e) => {
+                                    *ptr36
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    *ptr36
+                                        .add(24 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(e);
+                                }
+                                None => {
+                                    *ptr36
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match etag39 {
+                                Some(e) => {
+                                    *ptr36
+                                        .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec41 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr41 = vec41.as_ptr().cast::<u8>();
+                                    let len41 = vec41.len();
+                                    ::core::mem::forget(vec41);
+                                    *ptr36
+                                        .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len41;
+                                    *ptr36
+                                        .add(32 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr41.cast_mut();
+                                }
+                                None => {
+                                    *ptr36
+                                        .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match last_modified39 {
+                                Some(e) => {
+                                    *ptr36
+                                        .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    *ptr36
+                                        .add(48 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(e);
+                                }
+                                None => {
+                                    *ptr36
+                                        .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            let vec45 = custom39;
+                            let len45 = vec45.len();
+                            let layout45 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec45.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result45 = if layout45.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout45).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout45);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec45.into_iter().enumerate() {
+                                let base = result45
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let (t42_0, t42_1) = e;
+                                    let vec43 = (t42_0.into_bytes()).into_boxed_slice();
+                                    let ptr43 = vec43.as_ptr().cast::<u8>();
+                                    let len43 = vec43.len();
+                                    ::core::mem::forget(vec43);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len43;
+                                    *base.add(0).cast::<*mut u8>() = ptr43.cast_mut();
+                                    let vec44 = (t42_1.into_bytes()).into_boxed_slice();
+                                    let ptr44 = vec44.as_ptr().cast::<u8>();
+                                    let len44 = vec44.len();
+                                    ::core::mem::forget(vec44);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len44;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr44.cast_mut();
+                                }
+                            }
+                            *ptr36
+                                .add(56 + 7 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len45;
+                            *ptr36
+                                .add(56 + 6 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result45;
+                        }
+                        Err(e) => {
+                            *ptr36.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V50;
+                            match e {
+                                V50::AccessDenied => {
+                                    *ptr36.add(8).cast::<u8>() = (0i32) as u8;
+                                }
+                                V50::NoSuchBucket => {
+                                    *ptr36.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                                V50::NoSuchKey => {
+                                    *ptr36.add(8).cast::<u8>() = (2i32) as u8;
+                                }
+                                V50::InvalidBucketName => {
+                                    *ptr36.add(8).cast::<u8>() = (3i32) as u8;
+                                }
+                                V50::InvalidRequest(e) => {
+                                    *ptr36.add(8).cast::<u8>() = (4i32) as u8;
+                                    let vec46 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr46 = vec46.as_ptr().cast::<u8>();
+                                    let len46 = vec46.len();
+                                    ::core::mem::forget(vec46);
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len46;
+                                    *ptr36
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr46.cast_mut();
+                                }
+                                V50::NetworkError(e) => {
+                                    *ptr36.add(8).cast::<u8>() = (5i32) as u8;
+                                    let vec47 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr47 = vec47.as_ptr().cast::<u8>();
+                                    let len47 = vec47.len();
+                                    ::core::mem::forget(vec47);
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len47;
+                                    *ptr36
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr47.cast_mut();
+                                }
+                                V50::ParseError(e) => {
+                                    *ptr36.add(8).cast::<u8>() = (6i32) as u8;
+                                    let vec48 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr48 = vec48.as_ptr().cast::<u8>();
+                                    let len48 = vec48.len();
+                                    ::core::mem::forget(vec48);
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len48;
+                                    *ptr36
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr48.cast_mut();
+                                }
+                                V50::Internal(e) => {
+                                    *ptr36.add(8).cast::<u8>() = (7i32) as u8;
+                                    let vec49 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr49 = vec49.as_ptr().cast::<u8>();
+                                    let len49 = vec49.len();
+                                    ::core::mem::forget(vec49);
+                                    *ptr36
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len49;
+                                    *ptr36
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr49.cast_mut();
+                                }
+                            }
+                        }
                     };
-                    result1
+                    ptr36
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_get_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0.add(8).cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base3 = l1;
+                            let len3 = l2;
+                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                            let l4 = i32::from(
+                                *arg0
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l4 {
+                                0 => {}
+                                _ => {
+                                    let l5 = *arg0
+                                        .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *arg0
+                                        .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l5, l6, 1);
+                                }
+                            }
+                            let l7 = i32::from(
+                                *arg0
+                                    .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l7 {
+                                0 => {}
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(32 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                            let l10 = *arg0
+                                .add(56 + 6 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l11 = *arg0
+                                .add(56 + 7 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base16 = l10;
+                            let len16 = l11;
+                            for i in 0..len16 {
+                                let base = base16
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l12 = *base.add(0).cast::<*mut u8>();
+                                    let l13 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l12, l13, 1);
+                                    let l14 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l15 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l14, l15, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base16,
+                                len16 * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                        }
+                        _ => {
+                            let l17 = i32::from(*arg0.add(8).cast::<u8>());
+                            match l17 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l18 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l19 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l18, l19, 1);
+                                }
+                                5 => {
+                                    let l20 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l21 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l20, l21, 1);
+                                }
+                                6 => {
+                                    let l22 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l23 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l22, l23, 1);
+                                }
+                                _ => {
+                                    let l24 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l25 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l24, l25, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_put_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l4 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len5 = l4;
+                    let bytes5 = _rt::Vec::from_raw_parts(l3.cast(), len5, len5);
+                    let l6 = i32::from(
+                        *arg0.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l7 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l8 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len9 = l8;
+                    let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
+                    let l10 = *arg0
+                        .add(7 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l11 = *arg0
+                        .add(8 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len12 = l11;
+                    let bytes12 = _rt::Vec::from_raw_parts(l10.cast(), len12, len12);
+                    let l13 = i32::from(
+                        *arg0.add(9 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l17 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l18 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len19 = l18;
+                    let bytes19 = _rt::Vec::from_raw_parts(l17.cast(), len19, len19);
+                    let l20 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l21 = *arg0
+                        .add(15 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len22 = l21;
+                    let bytes22 = _rt::Vec::from_raw_parts(l20.cast(), len22, len22);
+                    let l23 = *arg0
+                        .add(16 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l24 = *arg0
+                        .add(17 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len25 = l24;
+                    let l26 = i32::from(
+                        *arg0.add(18 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let result44 = T::put_object(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes2),
+                            region: _rt::string_lift(bytes5),
+                            path_style: _rt::bool_lift(l6 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes9),
+                            secret_access_key: _rt::string_lift(bytes12),
+                            session_token: match l13 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l14 = *arg0
+                                            .add(10 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l15 = *arg0
+                                            .add(11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len16 = l15;
+                                        let bytes16 = _rt::Vec::from_raw_parts(
+                                            l14.cast(),
+                                            len16,
+                                            len16,
+                                        );
+                                        _rt::string_lift(bytes16)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes19),
+                        _rt::string_lift(bytes22),
+                        _rt::Vec::from_raw_parts(l23.cast(), len25, len25),
+                        match l26 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l27 = i32::from(
+                                        *arg0
+                                            .add(19 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l31 = *arg0
+                                        .add(22 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l32 = *arg0
+                                        .add(23 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let base39 = l31;
+                                    let len39 = l32;
+                                    let mut result39 = _rt::Vec::with_capacity(len39);
+                                    for i in 0..len39 {
+                                        let base = base39
+                                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                        let e39 = {
+                                            let l33 = *base.add(0).cast::<*mut u8>();
+                                            let l34 = *base
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len35 = l34;
+                                            let bytes35 = _rt::Vec::from_raw_parts(
+                                                l33.cast(),
+                                                len35,
+                                                len35,
+                                            );
+                                            let l36 = *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l37 = *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len38 = l37;
+                                            let bytes38 = _rt::Vec::from_raw_parts(
+                                                l36.cast(),
+                                                len38,
+                                                len38,
+                                            );
+                                            (_rt::string_lift(bytes35), _rt::string_lift(bytes38))
+                                        };
+                                        result39.push(e39);
+                                    }
+                                    _rt::cabi_dealloc(
+                                        base39,
+                                        len39 * (4 * ::core::mem::size_of::<*const u8>()),
+                                        ::core::mem::size_of::<*const u8>(),
+                                    );
+                                    let l40 = i32::from(
+                                        *arg0
+                                            .add(24 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::super::exports::component::s3_wasm::s3_types::PutObjectOptions {
+                                        content_type: match l27 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l28 = *arg0
+                                                        .add(20 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l29 = *arg0
+                                                        .add(21 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len30 = l29;
+                                                    let bytes30 = _rt::Vec::from_raw_parts(
+                                                        l28.cast(),
+                                                        len30,
+                                                        len30,
+                                                    );
+                                                    _rt::string_lift(bytes30)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        metadata: result39,
+                                        cache_control: match l40 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l41 = *arg0
+                                                        .add(25 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l42 = *arg0
+                                                        .add(26 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len43 = l42;
+                                                    let bytes43 = _rt::Vec::from_raw_parts(
+                                                        l41.cast(),
+                                                        len43,
+                                                        len43,
+                                                    );
+                                                    _rt::string_lift(bytes43)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        27 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr45 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result44 {
+                        Ok(e) => {
+                            *ptr45.add(0).cast::<u8>() = (0i32) as u8;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::PutObjectOutput {
+                                etag: etag46,
+                            } = e;
+                            let vec47 = (etag46.into_bytes()).into_boxed_slice();
+                            let ptr47 = vec47.as_ptr().cast::<u8>();
+                            let len47 = vec47.len();
+                            ::core::mem::forget(vec47);
+                            *ptr45
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len47;
+                            *ptr45
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr47.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr45.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V52;
+                            match e {
+                                V52::AccessDenied => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V52::NoSuchBucket => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V52::NoSuchKey => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V52::InvalidBucketName => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V52::InvalidRequest(e) => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec48 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr48 = vec48.as_ptr().cast::<u8>();
+                                    let len48 = vec48.len();
+                                    ::core::mem::forget(vec48);
+                                    *ptr45
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len48;
+                                    *ptr45
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr48.cast_mut();
+                                }
+                                V52::NetworkError(e) => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec49 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr49 = vec49.as_ptr().cast::<u8>();
+                                    let len49 = vec49.len();
+                                    ::core::mem::forget(vec49);
+                                    *ptr45
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len49;
+                                    *ptr45
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr49.cast_mut();
+                                }
+                                V52::ParseError(e) => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec50 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr50 = vec50.as_ptr().cast::<u8>();
+                                    let len50 = vec50.len();
+                                    ::core::mem::forget(vec50);
+                                    *ptr45
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len50;
+                                    *ptr45
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr50.cast_mut();
+                                }
+                                V52::Internal(e) => {
+                                    *ptr45
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec51 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr51 = vec51.as_ptr().cast::<u8>();
+                                    let len51 = vec51.len();
+                                    ::core::mem::forget(vec51);
+                                    *ptr45
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len51;
+                                    *ptr45
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr51.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr45
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_put_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l1, l2, 1);
+                        }
+                        _ => {
+                            let l3 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l3 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                5 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                6 => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                                _ => {
+                                    let l10 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l11 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l10, l11, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_delete_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                    arg2: *mut u8,
+                    arg3: usize,
+                    arg4: i32,
+                    arg5: *mut u8,
+                    arg6: usize,
+                    arg7: *mut u8,
+                    arg8: usize,
+                    arg9: i32,
+                    arg10: *mut u8,
+                    arg11: usize,
+                    arg12: *mut u8,
+                    arg13: usize,
+                    arg14: *mut u8,
+                    arg15: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg1;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+                    let len1 = arg3;
+                    let bytes1 = _rt::Vec::from_raw_parts(arg2.cast(), len1, len1);
+                    let len2 = arg6;
+                    let bytes2 = _rt::Vec::from_raw_parts(arg5.cast(), len2, len2);
+                    let len3 = arg8;
+                    let bytes3 = _rt::Vec::from_raw_parts(arg7.cast(), len3, len3);
+                    let len5 = arg13;
+                    let bytes5 = _rt::Vec::from_raw_parts(arg12.cast(), len5, len5);
+                    let len6 = arg15;
+                    let bytes6 = _rt::Vec::from_raw_parts(arg14.cast(), len6, len6);
+                    let result7 = T::delete_object(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes0),
+                            region: _rt::string_lift(bytes1),
+                            path_style: _rt::bool_lift(arg4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes2),
+                            secret_access_key: _rt::string_lift(bytes3),
+                            session_token: match arg9 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let len4 = arg11;
+                                        let bytes4 = _rt::Vec::from_raw_parts(
+                                            arg10.cast(),
+                                            len4,
+                                            len4,
+                                        );
+                                        _rt::string_lift(bytes4)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes5),
+                        _rt::string_lift(bytes6),
+                    );
+                    let ptr8 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result7 {
+                        Ok(_) => {
+                            *ptr8.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr8.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V13;
+                            match e {
+                                V13::AccessDenied => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V13::NoSuchBucket => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V13::NoSuchKey => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V13::InvalidBucketName => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V13::InvalidRequest(e) => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec9 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr9 = vec9.as_ptr().cast::<u8>();
+                                    let len9 = vec9.len();
+                                    ::core::mem::forget(vec9);
+                                    *ptr8
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len9;
+                                    *ptr8
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr9.cast_mut();
+                                }
+                                V13::NetworkError(e) => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec10 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr10 = vec10.as_ptr().cast::<u8>();
+                                    let len10 = vec10.len();
+                                    ::core::mem::forget(vec10);
+                                    *ptr8
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len10;
+                                    *ptr8
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr10.cast_mut();
+                                }
+                                V13::ParseError(e) => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec11 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr11 = vec11.as_ptr().cast::<u8>();
+                                    let len11 = vec11.len();
+                                    ::core::mem::forget(vec11);
+                                    *ptr8
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len11;
+                                    *ptr8
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr11.cast_mut();
+                                }
+                                V13::Internal(e) => {
+                                    *ptr8
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec12 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr12 = vec12.as_ptr().cast::<u8>();
+                                    let len12 = vec12.len();
+                                    ::core::mem::forget(vec12);
+                                    *ptr8
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len12;
+                                    *ptr8
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr12.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr8
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_delete_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                5 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                6 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_head_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                    arg2: *mut u8,
+                    arg3: usize,
+                    arg4: i32,
+                    arg5: *mut u8,
+                    arg6: usize,
+                    arg7: *mut u8,
+                    arg8: usize,
+                    arg9: i32,
+                    arg10: *mut u8,
+                    arg11: usize,
+                    arg12: *mut u8,
+                    arg13: usize,
+                    arg14: *mut u8,
+                    arg15: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg1;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+                    let len1 = arg3;
+                    let bytes1 = _rt::Vec::from_raw_parts(arg2.cast(), len1, len1);
+                    let len2 = arg6;
+                    let bytes2 = _rt::Vec::from_raw_parts(arg5.cast(), len2, len2);
+                    let len3 = arg8;
+                    let bytes3 = _rt::Vec::from_raw_parts(arg7.cast(), len3, len3);
+                    let len5 = arg13;
+                    let bytes5 = _rt::Vec::from_raw_parts(arg12.cast(), len5, len5);
+                    let len6 = arg15;
+                    let bytes6 = _rt::Vec::from_raw_parts(arg14.cast(), len6, len6);
+                    let result7 = T::head_object(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes0),
+                            region: _rt::string_lift(bytes1),
+                            path_style: _rt::bool_lift(arg4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes2),
+                            secret_access_key: _rt::string_lift(bytes3),
+                            session_token: match arg9 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let len4 = arg11;
+                                        let bytes4 = _rt::Vec::from_raw_parts(
+                                            arg10.cast(),
+                                            len4,
+                                            len4,
+                                        );
+                                        _rt::string_lift(bytes4)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes5),
+                        _rt::string_lift(bytes6),
+                    );
+                    let ptr8 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result7 {
+                        Ok(e) => {
+                            *ptr8.add(0).cast::<u8>() = (0i32) as u8;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::HeadObjectOutput {
+                                metadata: metadata9,
+                            } = e;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::ObjectMetadata {
+                                content_type: content_type10,
+                                content_length: content_length10,
+                                etag: etag10,
+                                last_modified: last_modified10,
+                                custom: custom10,
+                            } = metadata9;
+                            match content_type10 {
+                                Some(e) => {
+                                    *ptr8.add(8).cast::<u8>() = (1i32) as u8;
+                                    let vec11 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr11 = vec11.as_ptr().cast::<u8>();
+                                    let len11 = vec11.len();
+                                    ::core::mem::forget(vec11);
+                                    *ptr8
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len11;
+                                    *ptr8
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr11.cast_mut();
+                                }
+                                None => {
+                                    *ptr8.add(8).cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match content_length10 {
+                                Some(e) => {
+                                    *ptr8
+                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    *ptr8
+                                        .add(24 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(e);
+                                }
+                                None => {
+                                    *ptr8
+                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match etag10 {
+                                Some(e) => {
+                                    *ptr8
+                                        .add(32 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec12 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr12 = vec12.as_ptr().cast::<u8>();
+                                    let len12 = vec12.len();
+                                    ::core::mem::forget(vec12);
+                                    *ptr8
+                                        .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len12;
+                                    *ptr8
+                                        .add(32 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr12.cast_mut();
+                                }
+                                None => {
+                                    *ptr8
+                                        .add(32 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match last_modified10 {
+                                Some(e) => {
+                                    *ptr8
+                                        .add(40 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    *ptr8
+                                        .add(48 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(e);
+                                }
+                                None => {
+                                    *ptr8
+                                        .add(40 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            let vec16 = custom10;
+                            let len16 = vec16.len();
+                            let layout16 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec16.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result16 = if layout16.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout16).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout16);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec16.into_iter().enumerate() {
+                                let base = result16
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let (t13_0, t13_1) = e;
+                                    let vec14 = (t13_0.into_bytes()).into_boxed_slice();
+                                    let ptr14 = vec14.as_ptr().cast::<u8>();
+                                    let len14 = vec14.len();
+                                    ::core::mem::forget(vec14);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len14;
+                                    *base.add(0).cast::<*mut u8>() = ptr14.cast_mut();
+                                    let vec15 = (t13_1.into_bytes()).into_boxed_slice();
+                                    let ptr15 = vec15.as_ptr().cast::<u8>();
+                                    let len15 = vec15.len();
+                                    ::core::mem::forget(vec15);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len15;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr15.cast_mut();
+                                }
+                            }
+                            *ptr8
+                                .add(56 + 5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len16;
+                            *ptr8
+                                .add(56 + 4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result16;
+                        }
+                        Err(e) => {
+                            *ptr8.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V21;
+                            match e {
+                                V21::AccessDenied => {
+                                    *ptr8.add(8).cast::<u8>() = (0i32) as u8;
+                                }
+                                V21::NoSuchBucket => {
+                                    *ptr8.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                                V21::NoSuchKey => {
+                                    *ptr8.add(8).cast::<u8>() = (2i32) as u8;
+                                }
+                                V21::InvalidBucketName => {
+                                    *ptr8.add(8).cast::<u8>() = (3i32) as u8;
+                                }
+                                V21::InvalidRequest(e) => {
+                                    *ptr8.add(8).cast::<u8>() = (4i32) as u8;
+                                    let vec17 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr17 = vec17.as_ptr().cast::<u8>();
+                                    let len17 = vec17.len();
+                                    ::core::mem::forget(vec17);
+                                    *ptr8
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len17;
+                                    *ptr8
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr17.cast_mut();
+                                }
+                                V21::NetworkError(e) => {
+                                    *ptr8.add(8).cast::<u8>() = (5i32) as u8;
+                                    let vec18 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr18 = vec18.as_ptr().cast::<u8>();
+                                    let len18 = vec18.len();
+                                    ::core::mem::forget(vec18);
+                                    *ptr8
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len18;
+                                    *ptr8
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr18.cast_mut();
+                                }
+                                V21::ParseError(e) => {
+                                    *ptr8.add(8).cast::<u8>() = (6i32) as u8;
+                                    let vec19 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr19 = vec19.as_ptr().cast::<u8>();
+                                    let len19 = vec19.len();
+                                    ::core::mem::forget(vec19);
+                                    *ptr8
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len19;
+                                    *ptr8
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr19.cast_mut();
+                                }
+                                V21::Internal(e) => {
+                                    *ptr8.add(8).cast::<u8>() = (7i32) as u8;
+                                    let vec20 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr20 = vec20.as_ptr().cast::<u8>();
+                                    let len20 = vec20.len();
+                                    ::core::mem::forget(vec20);
+                                    *ptr8
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len20;
+                                    *ptr8
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr20.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr8
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_head_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = i32::from(*arg0.add(8).cast::<u8>());
+                            match l1 {
+                                0 => {}
+                                _ => {
+                                    let l2 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                            }
+                            let l4 = i32::from(
+                                *arg0
+                                    .add(32 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l4 {
+                                0 => {}
+                                _ => {
+                                    let l5 = *arg0
+                                        .add(32 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *arg0
+                                        .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l5, l6, 1);
+                                }
+                            }
+                            let l7 = *arg0
+                                .add(56 + 4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l8 = *arg0
+                                .add(56 + 5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base13 = l7;
+                            let len13 = l8;
+                            for i in 0..len13 {
+                                let base = base13
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l9 = *base.add(0).cast::<*mut u8>();
+                                    let l10 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l9, l10, 1);
+                                    let l11 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l12 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l11, l12, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base13,
+                                len13 * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                        }
+                        _ => {
+                            let l14 = i32::from(*arg0.add(8).cast::<u8>());
+                            match l14 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l15 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l16 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l15, l16, 1);
+                                }
+                                5 => {
+                                    let l17 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l18 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l17, l18, 1);
+                                }
+                                6 => {
+                                    let l19 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l20 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l19, l20, 1);
+                                }
+                                _ => {
+                                    let l21 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l22 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l21, l22, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_list_objects_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l4 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len5 = l4;
+                    let bytes5 = _rt::Vec::from_raw_parts(l3.cast(), len5, len5);
+                    let l6 = i32::from(
+                        *arg0.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l7 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l8 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len9 = l8;
+                    let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
+                    let l10 = *arg0
+                        .add(7 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l11 = *arg0
+                        .add(8 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len12 = l11;
+                    let bytes12 = _rt::Vec::from_raw_parts(l10.cast(), len12, len12);
+                    let l13 = i32::from(
+                        *arg0.add(9 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l17 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l18 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len19 = l18;
+                    let bytes19 = _rt::Vec::from_raw_parts(l17.cast(), len19, len19);
+                    let l20 = i32::from(
+                        *arg0.add(14 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let result35 = T::list_objects(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes2),
+                            region: _rt::string_lift(bytes5),
+                            path_style: _rt::bool_lift(l6 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes9),
+                            secret_access_key: _rt::string_lift(bytes12),
+                            session_token: match l13 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l14 = *arg0
+                                            .add(10 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l15 = *arg0
+                                            .add(11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len16 = l15;
+                                        let bytes16 = _rt::Vec::from_raw_parts(
+                                            l14.cast(),
+                                            len16,
+                                            len16,
+                                        );
+                                        _rt::string_lift(bytes16)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes19),
+                        match l20 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l21 = i32::from(
+                                        *arg0
+                                            .add(15 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l25 = i32::from(
+                                        *arg0
+                                            .add(18 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l29 = i32::from(
+                                        *arg0
+                                            .add(21 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l31 = i32::from(
+                                        *arg0
+                                            .add(8 + 21 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::super::exports::component::s3_wasm::s3_types::ListObjectsOptions {
+                                        prefix: match l21 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l22 = *arg0
+                                                        .add(16 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l23 = *arg0
+                                                        .add(17 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len24 = l23;
+                                                    let bytes24 = _rt::Vec::from_raw_parts(
+                                                        l22.cast(),
+                                                        len24,
+                                                        len24,
+                                                    );
+                                                    _rt::string_lift(bytes24)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        delimiter: match l25 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l26 = *arg0
+                                                        .add(19 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l27 = *arg0
+                                                        .add(20 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len28 = l27;
+                                                    let bytes28 = _rt::Vec::from_raw_parts(
+                                                        l26.cast(),
+                                                        len28,
+                                                        len28,
+                                                    );
+                                                    _rt::string_lift(bytes28)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        max_keys: match l29 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l30 = *arg0
+                                                        .add(4 + 21 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<i32>();
+                                                    l30 as u32
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        continuation_token: match l31 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l32 = *arg0
+                                                        .add(8 + 22 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l33 = *arg0
+                                                        .add(8 + 23 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len34 = l33;
+                                                    let bytes34 = _rt::Vec::from_raw_parts(
+                                                        l32.cast(),
+                                                        len34,
+                                                        len34,
+                                                    );
+                                                    _rt::string_lift(bytes34)
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        8 + 24 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr36 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result35 {
+                        Ok(e) => {
+                            *ptr36.add(0).cast::<u8>() = (0i32) as u8;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::ListObjectsOutput {
+                                objects: objects37,
+                                common_prefixes: common_prefixes37,
+                                next_continuation_token: next_continuation_token37,
+                                is_truncated: is_truncated37,
+                            } = e;
+                            let vec42 = objects37;
+                            let len42 = vec42.len();
+                            let layout42 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec42.len()
+                                    * (40 + 6 * ::core::mem::size_of::<*const u8>()),
+                                8,
+                            );
+                            let result42 = if layout42.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout42).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout42);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec42.into_iter().enumerate() {
+                                let base = result42
+                                    .add(i * (40 + 6 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let super::super::super::super::exports::component::s3_wasm::s3_types::ObjectInfo {
+                                        key: key38,
+                                        size: size38,
+                                        etag: etag38,
+                                        last_modified: last_modified38,
+                                        storage_class: storage_class38,
+                                    } = e;
+                                    let vec39 = (key38.into_bytes()).into_boxed_slice();
+                                    let ptr39 = vec39.as_ptr().cast::<u8>();
+                                    let len39 = vec39.len();
+                                    ::core::mem::forget(vec39);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len39;
+                                    *base.add(0).cast::<*mut u8>() = ptr39.cast_mut();
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(size38);
+                                    match etag38 {
+                                        Some(e) => {
+                                            *base
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let vec40 = (e.into_bytes()).into_boxed_slice();
+                                            let ptr40 = vec40.as_ptr().cast::<u8>();
+                                            let len40 = vec40.len();
+                                            ::core::mem::forget(vec40);
+                                            *base
+                                                .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len40;
+                                            *base
+                                                .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr40.cast_mut();
+                                        }
+                                        None => {
+                                            *base
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                    match last_modified38 {
+                                        Some(e) => {
+                                            *base
+                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            *base
+                                                .add(24 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<i64>() = _rt::as_i64(e);
+                                        }
+                                        None => {
+                                            *base
+                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                    match storage_class38 {
+                                        Some(e) => {
+                                            *base
+                                                .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let vec41 = (e.into_bytes()).into_boxed_slice();
+                                            let ptr41 = vec41.as_ptr().cast::<u8>();
+                                            let len41 = vec41.len();
+                                            ::core::mem::forget(vec41);
+                                            *base
+                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len41;
+                                            *base
+                                                .add(32 + 5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr41.cast_mut();
+                                        }
+                                        None => {
+                                            *base
+                                                .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                }
+                            }
+                            *ptr36
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len42;
+                            *ptr36
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result42;
+                            let vec44 = common_prefixes37;
+                            let len44 = vec44.len();
+                            let layout44 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec44.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result44 = if layout44.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout44).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout44);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec44.into_iter().enumerate() {
+                                let base = result44
+                                    .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let vec43 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr43 = vec43.as_ptr().cast::<u8>();
+                                    let len43 = vec43.len();
+                                    ::core::mem::forget(vec43);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len43;
+                                    *base.add(0).cast::<*mut u8>() = ptr43.cast_mut();
+                                }
+                            }
+                            *ptr36
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len44;
+                            *ptr36
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result44;
+                            match next_continuation_token37 {
+                                Some(e) => {
+                                    *ptr36
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec45 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr45 = vec45.as_ptr().cast::<u8>();
+                                    let len45 = vec45.len();
+                                    ::core::mem::forget(vec45);
+                                    *ptr36
+                                        .add(7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len45;
+                                    *ptr36
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr45.cast_mut();
+                                }
+                                None => {
+                                    *ptr36
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            *ptr36
+                                .add(8 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (match is_truncated37 {
+                                true => 1,
+                                false => 0,
+                            }) as u8;
+                        }
+                        Err(e) => {
+                            *ptr36.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V50;
+                            match e {
+                                V50::AccessDenied => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V50::NoSuchBucket => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V50::NoSuchKey => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V50::InvalidBucketName => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V50::InvalidRequest(e) => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec46 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr46 = vec46.as_ptr().cast::<u8>();
+                                    let len46 = vec46.len();
+                                    ::core::mem::forget(vec46);
+                                    *ptr36
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len46;
+                                    *ptr36
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr46.cast_mut();
+                                }
+                                V50::NetworkError(e) => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec47 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr47 = vec47.as_ptr().cast::<u8>();
+                                    let len47 = vec47.len();
+                                    ::core::mem::forget(vec47);
+                                    *ptr36
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len47;
+                                    *ptr36
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr47.cast_mut();
+                                }
+                                V50::ParseError(e) => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec48 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr48 = vec48.as_ptr().cast::<u8>();
+                                    let len48 = vec48.len();
+                                    ::core::mem::forget(vec48);
+                                    *ptr36
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len48;
+                                    *ptr36
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr48.cast_mut();
+                                }
+                                V50::Internal(e) => {
+                                    *ptr36
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec49 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr49 = vec49.as_ptr().cast::<u8>();
+                                    let len49 = vec49.len();
+                                    ::core::mem::forget(vec49);
+                                    *ptr36
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len49;
+                                    *ptr36
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr49.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr36
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_list_objects<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base11 = l1;
+                            let len11 = l2;
+                            for i in 0..len11 {
+                                let base = base11
+                                    .add(i * (40 + 6 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l3 = *base.add(0).cast::<*mut u8>();
+                                    let l4 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l3, l4, 1);
+                                    let l5 = i32::from(
+                                        *base
+                                            .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l5 {
+                                        0 => {}
+                                        _ => {
+                                            let l6 = *base
+                                                .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *base
+                                                .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l6, l7, 1);
+                                        }
+                                    }
+                                    let l8 = i32::from(
+                                        *base
+                                            .add(32 + 4 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l8 {
+                                        0 => {}
+                                        _ => {
+                                            let l9 = *base
+                                                .add(32 + 5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *base
+                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l9, l10, 1);
+                                        }
+                                    }
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base11,
+                                len11 * (40 + 6 * ::core::mem::size_of::<*const u8>()),
+                                8,
+                            );
+                            let l12 = *arg0
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l13 = *arg0
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base16 = l12;
+                            let len16 = l13;
+                            for i in 0..len16 {
+                                let base = base16
+                                    .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l14 = *base.add(0).cast::<*mut u8>();
+                                    let l15 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l14, l15, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base16,
+                                len16 * (2 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l17 = i32::from(
+                                *arg0
+                                    .add(5 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l17 {
+                                0 => {}
+                                _ => {
+                                    let l18 = *arg0
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l19 = *arg0
+                                        .add(7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l18, l19, 1);
+                                }
+                            }
+                        }
+                        _ => {
+                            let l20 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l20 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l21 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l22 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l21, l22, 1);
+                                }
+                                5 => {
+                                    let l23 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l24 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l23, l24, 1);
+                                }
+                                6 => {
+                                    let l25 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l26 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l25, l26, 1);
+                                }
+                                _ => {
+                                    let l27 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l28 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l27, l28, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_copy_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l4 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len5 = l4;
+                    let bytes5 = _rt::Vec::from_raw_parts(l3.cast(), len5, len5);
+                    let l6 = i32::from(
+                        *arg0.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l7 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l8 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len9 = l8;
+                    let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
+                    let l10 = *arg0
+                        .add(7 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l11 = *arg0
+                        .add(8 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len12 = l11;
+                    let bytes12 = _rt::Vec::from_raw_parts(l10.cast(), len12, len12);
+                    let l13 = i32::from(
+                        *arg0.add(9 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l17 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l18 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len19 = l18;
+                    let bytes19 = _rt::Vec::from_raw_parts(l17.cast(), len19, len19);
+                    let l20 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l21 = *arg0
+                        .add(15 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len22 = l21;
+                    let bytes22 = _rt::Vec::from_raw_parts(l20.cast(), len22, len22);
+                    let l23 = *arg0
+                        .add(16 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l24 = *arg0
+                        .add(17 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len25 = l24;
+                    let bytes25 = _rt::Vec::from_raw_parts(l23.cast(), len25, len25);
+                    let l26 = *arg0
+                        .add(18 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l27 = *arg0
+                        .add(19 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len28 = l27;
+                    let bytes28 = _rt::Vec::from_raw_parts(l26.cast(), len28, len28);
+                    let result29 = T::copy_object(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::EndpointConfig {
+                            url: _rt::string_lift(bytes2),
+                            region: _rt::string_lift(bytes5),
+                            path_style: _rt::bool_lift(l6 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes9),
+                            secret_access_key: _rt::string_lift(bytes12),
+                            session_token: match l13 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l14 = *arg0
+                                            .add(10 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l15 = *arg0
+                                            .add(11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len16 = l15;
+                                        let bytes16 = _rt::Vec::from_raw_parts(
+                                            l14.cast(),
+                                            len16,
+                                            len16,
+                                        );
+                                        _rt::string_lift(bytes16)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes19),
+                        _rt::string_lift(bytes22),
+                        _rt::string_lift(bytes25),
+                        _rt::string_lift(bytes28),
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        20 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr30 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result29 {
+                        Ok(e) => {
+                            *ptr30.add(0).cast::<u8>() = (0i32) as u8;
+                            let super::super::super::super::exports::component::s3_wasm::s3_types::PutObjectOutput {
+                                etag: etag31,
+                            } = e;
+                            let vec32 = (etag31.into_bytes()).into_boxed_slice();
+                            let ptr32 = vec32.as_ptr().cast::<u8>();
+                            let len32 = vec32.len();
+                            ::core::mem::forget(vec32);
+                            *ptr30
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len32;
+                            *ptr30
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr32.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr30.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V37;
+                            match e {
+                                V37::AccessDenied => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V37::NoSuchBucket => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V37::NoSuchKey => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V37::InvalidBucketName => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V37::InvalidRequest(e) => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec33 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr33 = vec33.as_ptr().cast::<u8>();
+                                    let len33 = vec33.len();
+                                    ::core::mem::forget(vec33);
+                                    *ptr30
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len33;
+                                    *ptr30
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr33.cast_mut();
+                                }
+                                V37::NetworkError(e) => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec34 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr34 = vec34.as_ptr().cast::<u8>();
+                                    let len34 = vec34.len();
+                                    ::core::mem::forget(vec34);
+                                    *ptr30
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len34;
+                                    *ptr30
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr34.cast_mut();
+                                }
+                                V37::ParseError(e) => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec35 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr35 = vec35.as_ptr().cast::<u8>();
+                                    let len35 = vec35.len();
+                                    ::core::mem::forget(vec35);
+                                    *ptr30
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len35;
+                                    *ptr30
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr35.cast_mut();
+                                }
+                                V37::Internal(e) => {
+                                    *ptr30
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec36 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr36 = vec36.as_ptr().cast::<u8>();
+                                    let len36 = vec36.len();
+                                    ::core::mem::forget(vec36);
+                                    *ptr30
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len36;
+                                    *ptr30
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr36.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr30
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_copy_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l1, l2, 1);
+                        }
+                        _ => {
+                            let l3 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l3 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                5 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                6 => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                                _ => {
+                                    let l10 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l11 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l10, l11, 1);
+                                }
+                            }
+                        }
+                    }
                 }
                 pub trait Guest {
-                    /// Run the program.
-                    fn run() -> Result<(), ()>;
+                    /// Get an object from a bucket
+                    fn get_object(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        options: Option<GetObjectOptions>,
+                    ) -> Result<GetObjectOutput, Error>;
+                    /// Put an object into a bucket
+                    fn put_object(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        body: _rt::Vec<u8>,
+                        options: Option<PutObjectOptions>,
+                    ) -> Result<PutObjectOutput, Error>;
+                    /// Delete an object from a bucket
+                    fn delete_object(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                    ) -> Result<(), Error>;
+                    /// Get object metadata without downloading the body
+                    fn head_object(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                    ) -> Result<HeadObjectOutput, Error>;
+                    /// List objects in a bucket
+                    fn list_objects(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        options: Option<ListObjectsOptions>,
+                    ) -> Result<ListObjectsOutput, Error>;
+                    /// Copy an object within S3
+                    fn copy_object(
+                        endpoint: EndpointConfig,
+                        credentials: Credentials,
+                        source_bucket: _rt::String,
+                        source_key: _rt::String,
+                        dest_bucket: _rt::String,
+                        dest_key: _rt::String,
+                    ) -> Result<PutObjectOutput, Error>;
                 }
                 #[doc(hidden)]
-                macro_rules! __export_wasi_cli_run_0_2_0_cabi {
+                macro_rules! __export_component_s3_wasm_s3_base_cabi {
                     ($ty:ident with_types_in $($path_to_types:tt)*) => {
                         const _ : () = { #[unsafe (export_name =
-                        "wasi:cli/run@0.2.0#run")] unsafe extern "C" fn export_run() ->
-                        i32 { unsafe { $($path_to_types)*:: _export_run_cabi::<$ty > () }
-                        } };
+                        "component:s3-wasm/s3-base#get-object")] unsafe extern "C" fn
+                        export_get_object(arg0 : * mut u8,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_get_object_cabi::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#get-object")] unsafe extern
+                        "C" fn _post_return_get_object(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_get_object::<$ty > (arg0) } }
+                        #[unsafe (export_name = "component:s3-wasm/s3-base#put-object")]
+                        unsafe extern "C" fn export_put_object(arg0 : * mut u8,) -> * mut
+                        u8 { unsafe { $($path_to_types)*:: _export_put_object_cabi::<$ty
+                        > (arg0) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#put-object")] unsafe extern
+                        "C" fn _post_return_put_object(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_put_object::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "component:s3-wasm/s3-base#delete-object")] unsafe extern "C" fn
+                        export_delete_object(arg0 : * mut u8, arg1 : usize, arg2 : * mut
+                        u8, arg3 : usize, arg4 : i32, arg5 : * mut u8, arg6 : usize, arg7
+                        : * mut u8, arg8 : usize, arg9 : i32, arg10 : * mut u8, arg11 :
+                        usize, arg12 : * mut u8, arg13 : usize, arg14 : * mut u8, arg15 :
+                        usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_delete_object_cabi::<$ty > (arg0, arg1, arg2, arg3, arg4,
+                        arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14,
+                        arg15) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#delete-object")] unsafe
+                        extern "C" fn _post_return_delete_object(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*:: __post_return_delete_object::<$ty >
+                        (arg0) } } #[unsafe (export_name =
+                        "component:s3-wasm/s3-base#head-object")] unsafe extern "C" fn
+                        export_head_object(arg0 : * mut u8, arg1 : usize, arg2 : * mut
+                        u8, arg3 : usize, arg4 : i32, arg5 : * mut u8, arg6 : usize, arg7
+                        : * mut u8, arg8 : usize, arg9 : i32, arg10 : * mut u8, arg11 :
+                        usize, arg12 : * mut u8, arg13 : usize, arg14 : * mut u8, arg15 :
+                        usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_head_object_cabi::<$ty > (arg0, arg1, arg2, arg3, arg4,
+                        arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14,
+                        arg15) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#head-object")] unsafe extern
+                        "C" fn _post_return_head_object(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_head_object::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "component:s3-wasm/s3-base#list-objects")] unsafe extern "C" fn
+                        export_list_objects(arg0 : * mut u8,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_list_objects_cabi::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#list-objects")] unsafe
+                        extern "C" fn _post_return_list_objects(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*:: __post_return_list_objects::<$ty >
+                        (arg0) } } #[unsafe (export_name =
+                        "component:s3-wasm/s3-base#copy-object")] unsafe extern "C" fn
+                        export_copy_object(arg0 : * mut u8,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_copy_object_cabi::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-base#copy-object")] unsafe extern
+                        "C" fn _post_return_copy_object(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_copy_object::<$ty > (arg0) } }
+                        };
                     };
                 }
                 #[doc(hidden)]
-                pub(crate) use __export_wasi_cli_run_0_2_0_cabi;
+                pub(crate) use __export_component_s3_wasm_s3_base_cabi;
+                #[repr(align(8))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 56 + 8 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 56
+                        + 8 * ::core::mem::size_of::<*const u8>()],
+                );
+            }
+            /// AWS S3-specific interface - extends base with AWS-only features
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod s3_aws {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                pub type Error = super::super::super::super::exports::component::s3_wasm::s3_types::Error;
+                pub type Credentials = super::super::super::super::exports::component::s3_wasm::s3_types::Credentials;
+                /// AWS S3 configuration
+                #[derive(Clone)]
+                pub struct AwsConfig {
+                    /// AWS region string (e.g., "us-east-1", "eu-west-1")
+                    pub region: _rt::String,
+                    /// Use accelerate endpoint
+                    pub use_accelerate: bool,
+                    /// Use dualstack endpoint (IPv4/IPv6)
+                    pub use_dualstack: bool,
+                }
+                impl ::core::fmt::Debug for AwsConfig {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("AwsConfig")
+                            .field("region", &self.region)
+                            .field("use-accelerate", &self.use_accelerate)
+                            .field("use-dualstack", &self.use_dualstack)
+                            .finish()
+                    }
+                }
+                /// S3 storage classes
+                #[repr(u8)]
+                #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+                pub enum StorageClass {
+                    Standard,
+                    ReducedRedundancy,
+                    StandardIa,
+                    OnezoneIa,
+                    IntelligentTiering,
+                    Glacier,
+                    GlacierIr,
+                    DeepArchive,
+                }
+                impl ::core::fmt::Debug for StorageClass {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            StorageClass::Standard => {
+                                f.debug_tuple("StorageClass::Standard").finish()
+                            }
+                            StorageClass::ReducedRedundancy => {
+                                f.debug_tuple("StorageClass::ReducedRedundancy").finish()
+                            }
+                            StorageClass::StandardIa => {
+                                f.debug_tuple("StorageClass::StandardIa").finish()
+                            }
+                            StorageClass::OnezoneIa => {
+                                f.debug_tuple("StorageClass::OnezoneIa").finish()
+                            }
+                            StorageClass::IntelligentTiering => {
+                                f.debug_tuple("StorageClass::IntelligentTiering").finish()
+                            }
+                            StorageClass::Glacier => {
+                                f.debug_tuple("StorageClass::Glacier").finish()
+                            }
+                            StorageClass::GlacierIr => {
+                                f.debug_tuple("StorageClass::GlacierIr").finish()
+                            }
+                            StorageClass::DeepArchive => {
+                                f.debug_tuple("StorageClass::DeepArchive").finish()
+                            }
+                        }
+                    }
+                }
+                impl StorageClass {
+                    #[doc(hidden)]
+                    pub unsafe fn _lift(val: u8) -> StorageClass {
+                        if !cfg!(debug_assertions) {
+                            return ::core::mem::transmute(val);
+                        }
+                        match val {
+                            0 => StorageClass::Standard,
+                            1 => StorageClass::ReducedRedundancy,
+                            2 => StorageClass::StandardIa,
+                            3 => StorageClass::OnezoneIa,
+                            4 => StorageClass::IntelligentTiering,
+                            5 => StorageClass::Glacier,
+                            6 => StorageClass::GlacierIr,
+                            7 => StorageClass::DeepArchive,
+                            _ => panic!("invalid enum discriminant"),
+                        }
+                    }
+                }
+                /// Glacier restore tier
+                #[repr(u8)]
+                #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+                pub enum RestoreTier {
+                    /// 1-5 minutes
+                    Expedited,
+                    /// 3-5 hours
+                    Standard,
+                    /// 5-12 hours
+                    Bulk,
+                }
+                impl ::core::fmt::Debug for RestoreTier {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            RestoreTier::Expedited => {
+                                f.debug_tuple("RestoreTier::Expedited").finish()
+                            }
+                            RestoreTier::Standard => {
+                                f.debug_tuple("RestoreTier::Standard").finish()
+                            }
+                            RestoreTier::Bulk => {
+                                f.debug_tuple("RestoreTier::Bulk").finish()
+                            }
+                        }
+                    }
+                }
+                impl RestoreTier {
+                    #[doc(hidden)]
+                    pub unsafe fn _lift(val: u8) -> RestoreTier {
+                        if !cfg!(debug_assertions) {
+                            return ::core::mem::transmute(val);
+                        }
+                        match val {
+                            0 => RestoreTier::Expedited,
+                            1 => RestoreTier::Standard,
+                            2 => RestoreTier::Bulk,
+                            _ => panic!("invalid enum discriminant"),
+                        }
+                    }
+                }
+                /// Object tagging
+                #[derive(Clone)]
+                pub struct Tag {
+                    pub key: _rt::String,
+                    pub value: _rt::String,
+                }
+                impl ::core::fmt::Debug for Tag {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("Tag")
+                            .field("key", &self.key)
+                            .field("value", &self.value)
+                            .finish()
+                    }
+                }
+                #[repr(u8)]
+                #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+                pub enum PresignMethod {
+                    Get,
+                    Put,
+                }
+                impl ::core::fmt::Debug for PresignMethod {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            PresignMethod::Get => {
+                                f.debug_tuple("PresignMethod::Get").finish()
+                            }
+                            PresignMethod::Put => {
+                                f.debug_tuple("PresignMethod::Put").finish()
+                            }
+                        }
+                    }
+                }
+                impl PresignMethod {
+                    #[doc(hidden)]
+                    pub unsafe fn _lift(val: u8) -> PresignMethod {
+                        if !cfg!(debug_assertions) {
+                            return ::core::mem::transmute(val);
+                        }
+                        match val {
+                            0 => PresignMethod::Get,
+                            1 => PresignMethod::Put,
+                            _ => panic!("invalid enum discriminant"),
+                        }
+                    }
+                }
+                /// Presigned URL options
+                #[repr(C)]
+                #[derive(Clone, Copy)]
+                pub struct PresignOptions {
+                    /// Expiration time in seconds
+                    pub expires_in: u64,
+                    /// HTTP method for the presigned URL
+                    pub method: PresignMethod,
+                }
+                impl ::core::fmt::Debug for PresignOptions {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("PresignOptions")
+                            .field("expires-in", &self.expires_in)
+                            .field("method", &self.method)
+                            .finish()
+                    }
+                }
+                /// Result of a presign operation
+                #[derive(Clone)]
+                pub struct PresignedUrl {
+                    pub url: _rt::String,
+                    pub expires_at: u64,
+                }
+                impl ::core::fmt::Debug for PresignedUrl {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("PresignedUrl")
+                            .field("url", &self.url)
+                            .field("expires-at", &self.expires_at)
+                            .finish()
+                    }
+                }
+                #[derive(Clone)]
+                pub struct CsvInput {
+                    pub field_delimiter: Option<_rt::String>,
+                    pub record_delimiter: Option<_rt::String>,
+                    pub file_header_info: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for CsvInput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("CsvInput")
+                            .field("field-delimiter", &self.field_delimiter)
+                            .field("record-delimiter", &self.record_delimiter)
+                            .field("file-header-info", &self.file_header_info)
+                            .finish()
+                    }
+                }
+                #[derive(Clone)]
+                pub struct JsonInput {
+                    pub type_: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for JsonInput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("JsonInput").field("type", &self.type_).finish()
+                    }
+                }
+                /// S3 Select input format
+                #[derive(Clone)]
+                pub enum SelectInputFormat {
+                    Csv(CsvInput),
+                    Json(JsonInput),
+                    Parquet,
+                }
+                impl ::core::fmt::Debug for SelectInputFormat {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            SelectInputFormat::Csv(e) => {
+                                f.debug_tuple("SelectInputFormat::Csv").field(e).finish()
+                            }
+                            SelectInputFormat::Json(e) => {
+                                f.debug_tuple("SelectInputFormat::Json").field(e).finish()
+                            }
+                            SelectInputFormat::Parquet => {
+                                f.debug_tuple("SelectInputFormat::Parquet").finish()
+                            }
+                        }
+                    }
+                }
+                #[derive(Clone)]
+                pub struct CsvOutput {
+                    pub field_delimiter: Option<_rt::String>,
+                    pub record_delimiter: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for CsvOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("CsvOutput")
+                            .field("field-delimiter", &self.field_delimiter)
+                            .field("record-delimiter", &self.record_delimiter)
+                            .finish()
+                    }
+                }
+                #[derive(Clone)]
+                pub struct JsonOutput {
+                    pub record_delimiter: Option<_rt::String>,
+                }
+                impl ::core::fmt::Debug for JsonOutput {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("JsonOutput")
+                            .field("record-delimiter", &self.record_delimiter)
+                            .finish()
+                    }
+                }
+                /// S3 Select output format
+                #[derive(Clone)]
+                pub enum SelectOutputFormat {
+                    Csv(CsvOutput),
+                    Json(JsonOutput),
+                }
+                impl ::core::fmt::Debug for SelectOutputFormat {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            SelectOutputFormat::Csv(e) => {
+                                f.debug_tuple("SelectOutputFormat::Csv").field(e).finish()
+                            }
+                            SelectOutputFormat::Json(e) => {
+                                f.debug_tuple("SelectOutputFormat::Json").field(e).finish()
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_presign_url_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = i32::from(
+                        *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l4 = i32::from(
+                        *arg0
+                            .add(1 + 2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l5 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l6 = *arg0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len7 = l6;
+                    let bytes7 = _rt::Vec::from_raw_parts(l5.cast(), len7, len7);
+                    let l8 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l9 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len10 = l9;
+                    let bytes10 = _rt::Vec::from_raw_parts(l8.cast(), len10, len10);
+                    let l11 = i32::from(
+                        *arg0.add(7 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l15 = *arg0
+                        .add(10 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l16 = *arg0
+                        .add(11 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len17 = l16;
+                    let bytes17 = _rt::Vec::from_raw_parts(l15.cast(), len17, len17);
+                    let l18 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l19 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len20 = l19;
+                    let bytes20 = _rt::Vec::from_raw_parts(l18.cast(), len20, len20);
+                    let l21 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>();
+                    let l22 = i32::from(
+                        *arg0
+                            .add(8 + 14 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let result23 = T::presign_url(
+                        AwsConfig {
+                            region: _rt::string_lift(bytes2),
+                            use_accelerate: _rt::bool_lift(l3 as u8),
+                            use_dualstack: _rt::bool_lift(l4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes7),
+                            secret_access_key: _rt::string_lift(bytes10),
+                            session_token: match l11 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l12 = *arg0
+                                            .add(8 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l13 = *arg0
+                                            .add(9 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len14 = l13;
+                                        let bytes14 = _rt::Vec::from_raw_parts(
+                                            l12.cast(),
+                                            len14,
+                                            len14,
+                                        );
+                                        _rt::string_lift(bytes14)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes17),
+                        _rt::string_lift(bytes20),
+                        PresignOptions {
+                            expires_in: l21 as u64,
+                            method: PresignMethod::_lift(l22 as u8),
+                        },
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        16 + 14 * ::core::mem::size_of::<*const u8>(),
+                        8,
+                    );
+                    let ptr24 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result23 {
+                        Ok(e) => {
+                            *ptr24.add(0).cast::<u8>() = (0i32) as u8;
+                            let PresignedUrl { url: url25, expires_at: expires_at25 } = e;
+                            let vec26 = (url25.into_bytes()).into_boxed_slice();
+                            let ptr26 = vec26.as_ptr().cast::<u8>();
+                            let len26 = vec26.len();
+                            ::core::mem::forget(vec26);
+                            *ptr24
+                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len26;
+                            *ptr24.add(8).cast::<*mut u8>() = ptr26.cast_mut();
+                            *ptr24
+                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<i64>() = _rt::as_i64(expires_at25);
+                        }
+                        Err(e) => {
+                            *ptr24.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V31;
+                            match e {
+                                V31::AccessDenied => {
+                                    *ptr24.add(8).cast::<u8>() = (0i32) as u8;
+                                }
+                                V31::NoSuchBucket => {
+                                    *ptr24.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                                V31::NoSuchKey => {
+                                    *ptr24.add(8).cast::<u8>() = (2i32) as u8;
+                                }
+                                V31::InvalidBucketName => {
+                                    *ptr24.add(8).cast::<u8>() = (3i32) as u8;
+                                }
+                                V31::InvalidRequest(e) => {
+                                    *ptr24.add(8).cast::<u8>() = (4i32) as u8;
+                                    let vec27 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr27 = vec27.as_ptr().cast::<u8>();
+                                    let len27 = vec27.len();
+                                    ::core::mem::forget(vec27);
+                                    *ptr24
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len27;
+                                    *ptr24
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr27.cast_mut();
+                                }
+                                V31::NetworkError(e) => {
+                                    *ptr24.add(8).cast::<u8>() = (5i32) as u8;
+                                    let vec28 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr28 = vec28.as_ptr().cast::<u8>();
+                                    let len28 = vec28.len();
+                                    ::core::mem::forget(vec28);
+                                    *ptr24
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len28;
+                                    *ptr24
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr28.cast_mut();
+                                }
+                                V31::ParseError(e) => {
+                                    *ptr24.add(8).cast::<u8>() = (6i32) as u8;
+                                    let vec29 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr29 = vec29.as_ptr().cast::<u8>();
+                                    let len29 = vec29.len();
+                                    ::core::mem::forget(vec29);
+                                    *ptr24
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len29;
+                                    *ptr24
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr29.cast_mut();
+                                }
+                                V31::Internal(e) => {
+                                    *ptr24.add(8).cast::<u8>() = (7i32) as u8;
+                                    let vec30 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr30 = vec30.as_ptr().cast::<u8>();
+                                    let len30 = vec30.len();
+                                    ::core::mem::forget(vec30);
+                                    *ptr24
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len30;
+                                    *ptr24
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr30.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr24
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_presign_url<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0.add(8).cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l1, l2, 1);
+                        }
+                        _ => {
+                            let l3 = i32::from(*arg0.add(8).cast::<u8>());
+                            match l3 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l4 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                5 => {
+                                    let l6 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                6 => {
+                                    let l8 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                                _ => {
+                                    let l10 = *arg0
+                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l11 = *arg0
+                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l10, l11, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_get_object_tagging_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                    arg2: i32,
+                    arg3: i32,
+                    arg4: *mut u8,
+                    arg5: usize,
+                    arg6: *mut u8,
+                    arg7: usize,
+                    arg8: i32,
+                    arg9: *mut u8,
+                    arg10: usize,
+                    arg11: *mut u8,
+                    arg12: usize,
+                    arg13: *mut u8,
+                    arg14: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg1;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+                    let len1 = arg5;
+                    let bytes1 = _rt::Vec::from_raw_parts(arg4.cast(), len1, len1);
+                    let len2 = arg7;
+                    let bytes2 = _rt::Vec::from_raw_parts(arg6.cast(), len2, len2);
+                    let len4 = arg12;
+                    let bytes4 = _rt::Vec::from_raw_parts(arg11.cast(), len4, len4);
+                    let len5 = arg14;
+                    let bytes5 = _rt::Vec::from_raw_parts(arg13.cast(), len5, len5);
+                    let result6 = T::get_object_tagging(
+                        AwsConfig {
+                            region: _rt::string_lift(bytes0),
+                            use_accelerate: _rt::bool_lift(arg2 as u8),
+                            use_dualstack: _rt::bool_lift(arg3 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes1),
+                            secret_access_key: _rt::string_lift(bytes2),
+                            session_token: match arg8 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let len3 = arg10;
+                                        let bytes3 = _rt::Vec::from_raw_parts(
+                                            arg9.cast(),
+                                            len3,
+                                            len3,
+                                        );
+                                        _rt::string_lift(bytes3)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes4),
+                        _rt::string_lift(bytes5),
+                    );
+                    let ptr7 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result6 {
+                        Ok(e) => {
+                            *ptr7.add(0).cast::<u8>() = (0i32) as u8;
+                            let vec11 = e;
+                            let len11 = vec11.len();
+                            let layout11 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec11.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result11 = if layout11.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout11).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout11);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec11.into_iter().enumerate() {
+                                let base = result11
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let Tag { key: key8, value: value8 } = e;
+                                    let vec9 = (key8.into_bytes()).into_boxed_slice();
+                                    let ptr9 = vec9.as_ptr().cast::<u8>();
+                                    let len9 = vec9.len();
+                                    ::core::mem::forget(vec9);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len9;
+                                    *base.add(0).cast::<*mut u8>() = ptr9.cast_mut();
+                                    let vec10 = (value8.into_bytes()).into_boxed_slice();
+                                    let ptr10 = vec10.as_ptr().cast::<u8>();
+                                    let len10 = vec10.len();
+                                    ::core::mem::forget(vec10);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len10;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr10.cast_mut();
+                                }
+                            }
+                            *ptr7
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len11;
+                            *ptr7
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result11;
+                        }
+                        Err(e) => {
+                            *ptr7.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V16;
+                            match e {
+                                V16::AccessDenied => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V16::NoSuchBucket => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V16::NoSuchKey => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V16::InvalidBucketName => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V16::InvalidRequest(e) => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec12 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr12 = vec12.as_ptr().cast::<u8>();
+                                    let len12 = vec12.len();
+                                    ::core::mem::forget(vec12);
+                                    *ptr7
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len12;
+                                    *ptr7
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr12.cast_mut();
+                                }
+                                V16::NetworkError(e) => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec13 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr13 = vec13.as_ptr().cast::<u8>();
+                                    let len13 = vec13.len();
+                                    ::core::mem::forget(vec13);
+                                    *ptr7
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len13;
+                                    *ptr7
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr13.cast_mut();
+                                }
+                                V16::ParseError(e) => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec14 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr14 = vec14.as_ptr().cast::<u8>();
+                                    let len14 = vec14.len();
+                                    ::core::mem::forget(vec14);
+                                    *ptr7
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len14;
+                                    *ptr7
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr14.cast_mut();
+                                }
+                                V16::Internal(e) => {
+                                    *ptr7
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec15 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr15 = vec15.as_ptr().cast::<u8>();
+                                    let len15 = vec15.len();
+                                    ::core::mem::forget(vec15);
+                                    *ptr7
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len15;
+                                    *ptr7
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr15.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr7
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_get_object_tagging<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base7 = l1;
+                            let len7 = l2;
+                            for i in 0..len7 {
+                                let base = base7
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l3 = *base.add(0).cast::<*mut u8>();
+                                    let l4 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l3, l4, 1);
+                                    let l5 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l5, l6, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base7,
+                                len7 * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                        }
+                        _ => {
+                            let l8 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l8 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l9 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l10 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l9, l10, 1);
+                                }
+                                5 => {
+                                    let l11 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l12 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l11, l12, 1);
+                                }
+                                6 => {
+                                    let l13 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l14 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l13, l14, 1);
+                                }
+                                _ => {
+                                    let l15 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l16 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l15, l16, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_put_object_tagging_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = i32::from(
+                        *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l4 = i32::from(
+                        *arg0
+                            .add(1 + 2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l5 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l6 = *arg0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len7 = l6;
+                    let bytes7 = _rt::Vec::from_raw_parts(l5.cast(), len7, len7);
+                    let l8 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l9 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len10 = l9;
+                    let bytes10 = _rt::Vec::from_raw_parts(l8.cast(), len10, len10);
+                    let l11 = i32::from(
+                        *arg0.add(7 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l15 = *arg0
+                        .add(10 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l16 = *arg0
+                        .add(11 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len17 = l16;
+                    let bytes17 = _rt::Vec::from_raw_parts(l15.cast(), len17, len17);
+                    let l18 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l19 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len20 = l19;
+                    let bytes20 = _rt::Vec::from_raw_parts(l18.cast(), len20, len20);
+                    let l21 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l22 = *arg0
+                        .add(15 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base29 = l21;
+                    let len29 = l22;
+                    let mut result29 = _rt::Vec::with_capacity(len29);
+                    for i in 0..len29 {
+                        let base = base29
+                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                        let e29 = {
+                            let l23 = *base.add(0).cast::<*mut u8>();
+                            let l24 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len25 = l24;
+                            let bytes25 = _rt::Vec::from_raw_parts(
+                                l23.cast(),
+                                len25,
+                                len25,
+                            );
+                            let l26 = *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l27 = *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len28 = l27;
+                            let bytes28 = _rt::Vec::from_raw_parts(
+                                l26.cast(),
+                                len28,
+                                len28,
+                            );
+                            Tag {
+                                key: _rt::string_lift(bytes25),
+                                value: _rt::string_lift(bytes28),
+                            }
+                        };
+                        result29.push(e29);
+                    }
+                    _rt::cabi_dealloc(
+                        base29,
+                        len29 * (4 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result30 = T::put_object_tagging(
+                        AwsConfig {
+                            region: _rt::string_lift(bytes2),
+                            use_accelerate: _rt::bool_lift(l3 as u8),
+                            use_dualstack: _rt::bool_lift(l4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes7),
+                            secret_access_key: _rt::string_lift(bytes10),
+                            session_token: match l11 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l12 = *arg0
+                                            .add(8 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l13 = *arg0
+                                            .add(9 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len14 = l13;
+                                        let bytes14 = _rt::Vec::from_raw_parts(
+                                            l12.cast(),
+                                            len14,
+                                            len14,
+                                        );
+                                        _rt::string_lift(bytes14)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes17),
+                        _rt::string_lift(bytes20),
+                        result29,
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        16 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr31 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result30 {
+                        Ok(_) => {
+                            *ptr31.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr31.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V36;
+                            match e {
+                                V36::AccessDenied => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V36::NoSuchBucket => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V36::NoSuchKey => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V36::InvalidBucketName => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V36::InvalidRequest(e) => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec32 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr32 = vec32.as_ptr().cast::<u8>();
+                                    let len32 = vec32.len();
+                                    ::core::mem::forget(vec32);
+                                    *ptr31
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len32;
+                                    *ptr31
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr32.cast_mut();
+                                }
+                                V36::NetworkError(e) => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec33 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr33 = vec33.as_ptr().cast::<u8>();
+                                    let len33 = vec33.len();
+                                    ::core::mem::forget(vec33);
+                                    *ptr31
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len33;
+                                    *ptr31
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr33.cast_mut();
+                                }
+                                V36::ParseError(e) => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec34 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr34 = vec34.as_ptr().cast::<u8>();
+                                    let len34 = vec34.len();
+                                    ::core::mem::forget(vec34);
+                                    *ptr31
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len34;
+                                    *ptr31
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr34.cast_mut();
+                                }
+                                V36::Internal(e) => {
+                                    *ptr31
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec35 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr35 = vec35.as_ptr().cast::<u8>();
+                                    let len35 = vec35.len();
+                                    ::core::mem::forget(vec35);
+                                    *ptr31
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len35;
+                                    *ptr31
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr35.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr31
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_put_object_tagging<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                5 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                6 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_restore_object_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = i32::from(
+                        *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l4 = i32::from(
+                        *arg0
+                            .add(1 + 2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l5 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l6 = *arg0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len7 = l6;
+                    let bytes7 = _rt::Vec::from_raw_parts(l5.cast(), len7, len7);
+                    let l8 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l9 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len10 = l9;
+                    let bytes10 = _rt::Vec::from_raw_parts(l8.cast(), len10, len10);
+                    let l11 = i32::from(
+                        *arg0.add(7 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l15 = *arg0
+                        .add(10 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l16 = *arg0
+                        .add(11 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len17 = l16;
+                    let bytes17 = _rt::Vec::from_raw_parts(l15.cast(), len17, len17);
+                    let l18 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l19 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len20 = l19;
+                    let bytes20 = _rt::Vec::from_raw_parts(l18.cast(), len20, len20);
+                    let l21 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i32>();
+                    let l22 = i32::from(
+                        *arg0
+                            .add(4 + 14 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let result23 = T::restore_object(
+                        AwsConfig {
+                            region: _rt::string_lift(bytes2),
+                            use_accelerate: _rt::bool_lift(l3 as u8),
+                            use_dualstack: _rt::bool_lift(l4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes7),
+                            secret_access_key: _rt::string_lift(bytes10),
+                            session_token: match l11 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l12 = *arg0
+                                            .add(8 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l13 = *arg0
+                                            .add(9 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len14 = l13;
+                                        let bytes14 = _rt::Vec::from_raw_parts(
+                                            l12.cast(),
+                                            len14,
+                                            len14,
+                                        );
+                                        _rt::string_lift(bytes14)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes17),
+                        _rt::string_lift(bytes20),
+                        l21 as u32,
+                        RestoreTier::_lift(l22 as u8),
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        8 + 14 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr24 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result23 {
+                        Ok(_) => {
+                            *ptr24.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr24.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V29;
+                            match e {
+                                V29::AccessDenied => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V29::NoSuchBucket => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V29::NoSuchKey => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V29::InvalidBucketName => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V29::InvalidRequest(e) => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec25 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr25 = vec25.as_ptr().cast::<u8>();
+                                    let len25 = vec25.len();
+                                    ::core::mem::forget(vec25);
+                                    *ptr24
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len25;
+                                    *ptr24
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr25.cast_mut();
+                                }
+                                V29::NetworkError(e) => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec26 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr26 = vec26.as_ptr().cast::<u8>();
+                                    let len26 = vec26.len();
+                                    ::core::mem::forget(vec26);
+                                    *ptr24
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len26;
+                                    *ptr24
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr26.cast_mut();
+                                }
+                                V29::ParseError(e) => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec27 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr27 = vec27.as_ptr().cast::<u8>();
+                                    let len27 = vec27.len();
+                                    ::core::mem::forget(vec27);
+                                    *ptr24
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len27;
+                                    *ptr24
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr27.cast_mut();
+                                }
+                                V29::Internal(e) => {
+                                    *ptr24
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec28 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr28 = vec28.as_ptr().cast::<u8>();
+                                    let len28 = vec28.len();
+                                    ::core::mem::forget(vec28);
+                                    *ptr24
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len28;
+                                    *ptr24
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr28.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr24
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_restore_object<T: Guest>(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                5 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                6 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_select_object_content_cabi<T: Guest>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len2 = l1;
+                    let bytes2 = _rt::Vec::from_raw_parts(l0.cast(), len2, len2);
+                    let l3 = i32::from(
+                        *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l4 = i32::from(
+                        *arg0
+                            .add(1 + 2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l5 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l6 = *arg0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len7 = l6;
+                    let bytes7 = _rt::Vec::from_raw_parts(l5.cast(), len7, len7);
+                    let l8 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l9 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len10 = l9;
+                    let bytes10 = _rt::Vec::from_raw_parts(l8.cast(), len10, len10);
+                    let l11 = i32::from(
+                        *arg0.add(7 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l15 = *arg0
+                        .add(10 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l16 = *arg0
+                        .add(11 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len17 = l16;
+                    let bytes17 = _rt::Vec::from_raw_parts(l15.cast(), len17, len17);
+                    let l18 = *arg0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l19 = *arg0
+                        .add(13 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len20 = l19;
+                    let bytes20 = _rt::Vec::from_raw_parts(l18.cast(), len20, len20);
+                    let l21 = *arg0
+                        .add(14 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l22 = *arg0
+                        .add(15 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len23 = l22;
+                    let bytes23 = _rt::Vec::from_raw_parts(l21.cast(), len23, len23);
+                    let l24 = i32::from(
+                        *arg0.add(16 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let v41 = match l24 {
+                        0 => {
+                            let e41 = {
+                                let l25 = i32::from(
+                                    *arg0
+                                        .add(17 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                let l29 = i32::from(
+                                    *arg0
+                                        .add(20 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                let l33 = i32::from(
+                                    *arg0
+                                        .add(23 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                CsvInput {
+                                    field_delimiter: match l25 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l26 = *arg0
+                                                    .add(18 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l27 = *arg0
+                                                    .add(19 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len28 = l27;
+                                                let bytes28 = _rt::Vec::from_raw_parts(
+                                                    l26.cast(),
+                                                    len28,
+                                                    len28,
+                                                );
+                                                _rt::string_lift(bytes28)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                    record_delimiter: match l29 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l30 = *arg0
+                                                    .add(21 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l31 = *arg0
+                                                    .add(22 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len32 = l31;
+                                                let bytes32 = _rt::Vec::from_raw_parts(
+                                                    l30.cast(),
+                                                    len32,
+                                                    len32,
+                                                );
+                                                _rt::string_lift(bytes32)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                    file_header_info: match l33 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l34 = *arg0
+                                                    .add(24 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l35 = *arg0
+                                                    .add(25 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len36 = l35;
+                                                let bytes36 = _rt::Vec::from_raw_parts(
+                                                    l34.cast(),
+                                                    len36,
+                                                    len36,
+                                                );
+                                                _rt::string_lift(bytes36)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            SelectInputFormat::Csv(e41)
+                        }
+                        1 => {
+                            let e41 = {
+                                let l37 = i32::from(
+                                    *arg0
+                                        .add(17 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                JsonInput {
+                                    type_: match l37 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l38 = *arg0
+                                                    .add(18 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l39 = *arg0
+                                                    .add(19 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len40 = l39;
+                                                let bytes40 = _rt::Vec::from_raw_parts(
+                                                    l38.cast(),
+                                                    len40,
+                                                    len40,
+                                                );
+                                                _rt::string_lift(bytes40)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            SelectInputFormat::Json(e41)
+                        }
+                        n => {
+                            debug_assert_eq!(n, 2, "invalid enum discriminant");
+                            SelectInputFormat::Parquet
+                        }
+                    };
+                    let l42 = i32::from(
+                        *arg0.add(26 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let v55 = match l42 {
+                        0 => {
+                            let e55 = {
+                                let l43 = i32::from(
+                                    *arg0
+                                        .add(27 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                let l47 = i32::from(
+                                    *arg0
+                                        .add(30 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                CsvOutput {
+                                    field_delimiter: match l43 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l44 = *arg0
+                                                    .add(28 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l45 = *arg0
+                                                    .add(29 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len46 = l45;
+                                                let bytes46 = _rt::Vec::from_raw_parts(
+                                                    l44.cast(),
+                                                    len46,
+                                                    len46,
+                                                );
+                                                _rt::string_lift(bytes46)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                    record_delimiter: match l47 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l48 = *arg0
+                                                    .add(31 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l49 = *arg0
+                                                    .add(32 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len50 = l49;
+                                                let bytes50 = _rt::Vec::from_raw_parts(
+                                                    l48.cast(),
+                                                    len50,
+                                                    len50,
+                                                );
+                                                _rt::string_lift(bytes50)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            SelectOutputFormat::Csv(e55)
+                        }
+                        n => {
+                            debug_assert_eq!(n, 1, "invalid enum discriminant");
+                            let e55 = {
+                                let l51 = i32::from(
+                                    *arg0
+                                        .add(27 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                JsonOutput {
+                                    record_delimiter: match l51 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l52 = *arg0
+                                                    .add(28 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l53 = *arg0
+                                                    .add(29 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len54 = l53;
+                                                let bytes54 = _rt::Vec::from_raw_parts(
+                                                    l52.cast(),
+                                                    len54,
+                                                    len54,
+                                                );
+                                                _rt::string_lift(bytes54)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            SelectOutputFormat::Json(e55)
+                        }
+                    };
+                    let result56 = T::select_object_content(
+                        AwsConfig {
+                            region: _rt::string_lift(bytes2),
+                            use_accelerate: _rt::bool_lift(l3 as u8),
+                            use_dualstack: _rt::bool_lift(l4 as u8),
+                        },
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes7),
+                            secret_access_key: _rt::string_lift(bytes10),
+                            session_token: match l11 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let l12 = *arg0
+                                            .add(8 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>();
+                                        let l13 = *arg0
+                                            .add(9 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len14 = l13;
+                                        let bytes14 = _rt::Vec::from_raw_parts(
+                                            l12.cast(),
+                                            len14,
+                                            len14,
+                                        );
+                                        _rt::string_lift(bytes14)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes17),
+                        _rt::string_lift(bytes20),
+                        _rt::string_lift(bytes23),
+                        v41,
+                        v55,
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        33 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr57 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result56 {
+                        Ok(e) => {
+                            *ptr57.add(0).cast::<u8>() = (0i32) as u8;
+                            let vec58 = (e).into_boxed_slice();
+                            let ptr58 = vec58.as_ptr().cast::<u8>();
+                            let len58 = vec58.len();
+                            ::core::mem::forget(vec58);
+                            *ptr57
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len58;
+                            *ptr57
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr58.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr57.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V63;
+                            match e {
+                                V63::AccessDenied => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V63::NoSuchBucket => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V63::NoSuchKey => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V63::InvalidBucketName => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V63::InvalidRequest(e) => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec59 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr59 = vec59.as_ptr().cast::<u8>();
+                                    let len59 = vec59.len();
+                                    ::core::mem::forget(vec59);
+                                    *ptr57
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len59;
+                                    *ptr57
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr59.cast_mut();
+                                }
+                                V63::NetworkError(e) => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec60 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr60 = vec60.as_ptr().cast::<u8>();
+                                    let len60 = vec60.len();
+                                    ::core::mem::forget(vec60);
+                                    *ptr57
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len60;
+                                    *ptr57
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr60.cast_mut();
+                                }
+                                V63::ParseError(e) => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec61 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr61 = vec61.as_ptr().cast::<u8>();
+                                    let len61 = vec61.len();
+                                    ::core::mem::forget(vec61);
+                                    *ptr57
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len61;
+                                    *ptr57
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr61.cast_mut();
+                                }
+                                V63::Internal(e) => {
+                                    *ptr57
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec62 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr62 = vec62.as_ptr().cast::<u8>();
+                                    let len62 = vec62.len();
+                                    ::core::mem::forget(vec62);
+                                    *ptr57
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len62;
+                                    *ptr57
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr62.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr57
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_select_object_content<T: Guest>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base3 = l1;
+                            let len3 = l2;
+                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                        }
+                        _ => {
+                            let l4 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l4 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l5 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l5, l6, 1);
+                                }
+                                5 => {
+                                    let l7 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l8 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l7, l8, 1);
+                                }
+                                6 => {
+                                    let l9 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l10 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l9, l10, 1);
+                                }
+                                _ => {
+                                    let l11 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l12 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l11, l12, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_get_bucket_location_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                    arg2: *mut u8,
+                    arg3: usize,
+                    arg4: i32,
+                    arg5: *mut u8,
+                    arg6: usize,
+                    arg7: *mut u8,
+                    arg8: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg1;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+                    let len1 = arg3;
+                    let bytes1 = _rt::Vec::from_raw_parts(arg2.cast(), len1, len1);
+                    let len3 = arg8;
+                    let bytes3 = _rt::Vec::from_raw_parts(arg7.cast(), len3, len3);
+                    let result4 = T::get_bucket_location(
+                        super::super::super::super::exports::component::s3_wasm::s3_types::Credentials {
+                            access_key_id: _rt::string_lift(bytes0),
+                            secret_access_key: _rt::string_lift(bytes1),
+                            session_token: match arg4 {
+                                0 => None,
+                                1 => {
+                                    let e = {
+                                        let len2 = arg6;
+                                        let bytes2 = _rt::Vec::from_raw_parts(
+                                            arg5.cast(),
+                                            len2,
+                                            len2,
+                                        );
+                                        _rt::string_lift(bytes2)
+                                    };
+                                    Some(e)
+                                }
+                                _ => _rt::invalid_enum_discriminant(),
+                            },
+                        },
+                        _rt::string_lift(bytes3),
+                    );
+                    let ptr5 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result4 {
+                        Ok(e) => {
+                            *ptr5.add(0).cast::<u8>() = (0i32) as u8;
+                            let vec6 = (e.into_bytes()).into_boxed_slice();
+                            let ptr6 = vec6.as_ptr().cast::<u8>();
+                            let len6 = vec6.len();
+                            ::core::mem::forget(vec6);
+                            *ptr5
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len6;
+                            *ptr5
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr6.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr5.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::super::super::exports::component::s3_wasm::s3_types::Error as V11;
+                            match e {
+                                V11::AccessDenied => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V11::NoSuchBucket => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V11::NoSuchKey => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V11::InvalidBucketName => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                }
+                                V11::InvalidRequest(e) => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr5
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                V11::NetworkError(e) => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr5
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                                V11::ParseError(e) => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (6i32) as u8;
+                                    let vec9 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr9 = vec9.as_ptr().cast::<u8>();
+                                    let len9 = vec9.len();
+                                    ::core::mem::forget(vec9);
+                                    *ptr5
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len9;
+                                    *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr9.cast_mut();
+                                }
+                                V11::Internal(e) => {
+                                    *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (7i32) as u8;
+                                    let vec10 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr10 = vec10.as_ptr().cast::<u8>();
+                                    let len10 = vec10.len();
+                                    ::core::mem::forget(vec10);
+                                    *ptr5
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len10;
+                                    *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr10.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr5
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_get_bucket_location<T: Guest>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l1, l2, 1);
+                        }
+                        _ => {
+                            let l3 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l3 {
+                                0 => {}
+                                1 => {}
+                                2 => {}
+                                3 => {}
+                                4 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                5 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                6 => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                                _ => {
+                                    let l10 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l11 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l10, l11, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                pub trait Guest {
+                    /// AWS-specific operations
+                    /// Generate a presigned URL for an object
+                    fn presign_url(
+                        aws_config: AwsConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        options: PresignOptions,
+                    ) -> Result<PresignedUrl, Error>;
+                    /// Get object tagging
+                    fn get_object_tagging(
+                        aws_config: AwsConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                    ) -> Result<_rt::Vec<Tag>, Error>;
+                    /// Set object tagging
+                    fn put_object_tagging(
+                        aws_config: AwsConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        tags: _rt::Vec<Tag>,
+                    ) -> Result<(), Error>;
+                    /// Restore an object from Glacier
+                    fn restore_object(
+                        aws_config: AwsConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        days: u32,
+                        tier: RestoreTier,
+                    ) -> Result<(), Error>;
+                    /// Query an object using S3 Select (SQL)
+                    fn select_object_content(
+                        aws_config: AwsConfig,
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                        key: _rt::String,
+                        expression: _rt::String,
+                        input_format: SelectInputFormat,
+                        output_format: SelectOutputFormat,
+                    ) -> Result<_rt::Vec<u8>, Error>;
+                    /// Get the region of a bucket
+                    fn get_bucket_location(
+                        credentials: Credentials,
+                        bucket: _rt::String,
+                    ) -> Result<_rt::String, Error>;
+                }
+                #[doc(hidden)]
+                macro_rules! __export_component_s3_wasm_s3_aws_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "component:s3-wasm/s3-aws#presign-url")] unsafe extern "C" fn
+                        export_presign_url(arg0 : * mut u8,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_presign_url_cabi::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#presign-url")] unsafe extern
+                        "C" fn _post_return_presign_url(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_presign_url::<$ty > (arg0) } }
+                        #[unsafe (export_name =
+                        "component:s3-wasm/s3-aws#get-object-tagging")] unsafe extern "C"
+                        fn export_get_object_tagging(arg0 : * mut u8, arg1 : usize, arg2
+                        : i32, arg3 : i32, arg4 : * mut u8, arg5 : usize, arg6 : * mut
+                        u8, arg7 : usize, arg8 : i32, arg9 : * mut u8, arg10 : usize,
+                        arg11 : * mut u8, arg12 : usize, arg13 : * mut u8, arg14 :
+                        usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_get_object_tagging_cabi::<$ty > (arg0, arg1, arg2, arg3,
+                        arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13,
+                        arg14) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#get-object-tagging")] unsafe
+                        extern "C" fn _post_return_get_object_tagging(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_get_object_tagging::<$ty > (arg0) } } #[unsafe
+                        (export_name = "component:s3-wasm/s3-aws#put-object-tagging")]
+                        unsafe extern "C" fn export_put_object_tagging(arg0 : * mut u8,)
+                        -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_put_object_tagging_cabi::<$ty > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#put-object-tagging")] unsafe
+                        extern "C" fn _post_return_put_object_tagging(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_put_object_tagging::<$ty > (arg0) } } #[unsafe
+                        (export_name = "component:s3-wasm/s3-aws#restore-object")] unsafe
+                        extern "C" fn export_restore_object(arg0 : * mut u8,) -> * mut u8
+                        { unsafe { $($path_to_types)*:: _export_restore_object_cabi::<$ty
+                        > (arg0) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#restore-object")] unsafe
+                        extern "C" fn _post_return_restore_object(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*:: __post_return_restore_object::<$ty
+                        > (arg0) } } #[unsafe (export_name =
+                        "component:s3-wasm/s3-aws#select-object-content")] unsafe extern
+                        "C" fn export_select_object_content(arg0 : * mut u8,) -> * mut u8
+                        { unsafe { $($path_to_types)*::
+                        _export_select_object_content_cabi::<$ty > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#select-object-content")]
+                        unsafe extern "C" fn _post_return_select_object_content(arg0 : *
+                        mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_select_object_content::<$ty > (arg0) } } #[unsafe
+                        (export_name = "component:s3-wasm/s3-aws#get-bucket-location")]
+                        unsafe extern "C" fn export_get_bucket_location(arg0 : * mut u8,
+                        arg1 : usize, arg2 : * mut u8, arg3 : usize, arg4 : i32, arg5 : *
+                        mut u8, arg6 : usize, arg7 : * mut u8, arg8 : usize,) -> * mut u8
+                        { unsafe { $($path_to_types)*::
+                        _export_get_bucket_location_cabi::<$ty > (arg0, arg1, arg2, arg3,
+                        arg4, arg5, arg6, arg7, arg8) } } #[unsafe (export_name =
+                        "cabi_post_component:s3-wasm/s3-aws#get-bucket-location")] unsafe
+                        extern "C" fn _post_return_get_bucket_location(arg0 : * mut u8,)
+                        { unsafe { $($path_to_types)*::
+                        __post_return_get_bucket_location::<$ty > (arg0) } } };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_component_s3_wasm_s3_aws_cabi;
+                #[repr(align(8))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 16
+                        + 2 * ::core::mem::size_of::<*const u8>()],
+                );
             }
         }
     }
@@ -17555,358 +14781,247 @@ mod _rt {
 /// ```
 #[allow(unused_macros)]
 #[doc(hidden)]
-macro_rules! __export_s3_cli_impl {
+macro_rules! __export_s3_lib_impl {
     ($ty:ident) => {
         self::export!($ty with_types_in self);
     };
     ($ty:ident with_types_in $($path_to_types_root:tt)*) => {
         $($path_to_types_root)*::
-        exports::wasi::cli::run::__export_wasi_cli_run_0_2_0_cabi!($ty with_types_in
-        $($path_to_types_root)*:: exports::wasi::cli::run);
+        exports::component::s3_wasm::s3_types::__export_component_s3_wasm_s3_types_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::component::s3_wasm::s3_types);
+        $($path_to_types_root)*::
+        exports::component::s3_wasm::s3_base::__export_component_s3_wasm_s3_base_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::component::s3_wasm::s3_base);
+        $($path_to_types_root)*::
+        exports::component::s3_wasm::s3_aws::__export_component_s3_wasm_s3_aws_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::component::s3_wasm::s3_aws);
     };
 }
 #[doc(inline)]
-pub(crate) use __export_s3_cli_impl as export;
+pub(crate) use __export_s3_lib_impl as export;
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.41.0:component:s3-wasm:s3-cli:encoded world"
+    link_section = "component-type:wit-bindgen:0.41.0:component:s3-wasm:s3-lib:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 16647] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x89\x81\x01\x01A\x02\
-\x01A\\\x01B\x0a\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\
-\0\x16[method]pollable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method\
-]pollable.block\x01\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\
-\x06\x03\0\x12wasi:io/poll@0.2.0\x05\0\x02\x03\0\0\x08pollable\x01B\x0f\x02\x03\x02\
-\x01\x01\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\x01w\x04\0\x08\
-duration\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\x04\0\x0aresol\
-ution\x01\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscribe-instant\x01\
-\x09\x01@\x01\x04when\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\x03\0!wasi:c\
-locks/monotonic-clock@0.2.0\x05\x02\x01B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\
-\x04self\x01\0s\x04\0\x1d[method]error.to-debug-string\x01\x02\x03\0\x13wasi:io/\
-error@0.2.0\x05\x03\x02\x03\0\x02\x05error\x01B(\x02\x03\x02\x01\x04\x04\0\x05er\
-ror\x03\0\0\x02\x03\x02\x01\x01\x04\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15\
-last-operation-failed\x01\x04\0\x06closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\
-\0\x0cinput-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\x01h\x07\x01p}\x01j\x01\
-\x0a\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[method]input-stream.re\
-ad\x01\x0c\x04\0\"[method]input-stream.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01\
-@\x02\x04self\x09\x03lenw\0\x0d\x04\0\x19[method]input-stream.skip\x01\x0e\x04\0\
-\"[method]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\
-\x04\0\x1e[method]input-stream.subscribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\
-\x0d\x04\0![method]output-stream.check-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04\
-self\x11\x08contents\x0a\0\x13\x04\0\x1b[method]output-stream.write\x01\x14\x04\0\
-.[method]output-stream.blocking-write-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\
-\x04\0\x1b[method]output-stream.flush\x01\x15\x04\0$[method]output-stream.blocki\
-ng-flush\x01\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]output-stream.subsc\
-ribe\x01\x16\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method]output-stream.wri\
-te-zeroes\x01\x17\x04\05[method]output-stream.blocking-write-zeroes-and-flush\x01\
-\x17\x01@\x03\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[method]output-strea\
-m.splice\x01\x18\x04\0%[method]output-stream.blocking-splice\x01\x18\x03\0\x15wa\
-si:io/streams@0.2.0\x05\x05\x02\x03\0\x01\x08duration\x02\x03\0\x03\x0cinput-str\
-eam\x02\x03\0\x03\x0doutput-stream\x01B\xc0\x01\x02\x03\x02\x01\x06\x04\0\x08dur\
-ation\x03\0\0\x02\x03\x02\x01\x07\x04\0\x0cinput-stream\x03\0\x02\x02\x03\x02\x01\
-\x08\x04\0\x0doutput-stream\x03\0\x04\x02\x03\x02\x01\x04\x04\0\x08io-error\x03\0\
-\x06\x02\x03\x02\x01\x01\x04\0\x08pollable\x03\0\x08\x01q\x0a\x03get\0\0\x04head\
-\0\0\x04post\0\0\x03put\0\0\x06delete\0\0\x07connect\0\0\x07options\0\0\x05trace\
-\0\0\x05patch\0\0\x05other\x01s\0\x04\0\x06method\x03\0\x0a\x01q\x03\x04HTTP\0\0\
-\x05HTTPS\0\0\x05other\x01s\0\x04\0\x06scheme\x03\0\x0c\x01ks\x01k{\x01r\x02\x05\
-rcode\x0e\x09info-code\x0f\x04\0\x11DNS-error-payload\x03\0\x10\x01k}\x01r\x02\x08\
-alert-id\x12\x0dalert-message\x0e\x04\0\x1aTLS-alert-received-payload\x03\0\x13\x01\
-ky\x01r\x02\x0afield-name\x0e\x0afield-size\x15\x04\0\x12field-size-payload\x03\0\
-\x16\x01kw\x01k\x17\x01q'\x0bDNS-timeout\0\0\x09DNS-error\x01\x11\0\x15destinati\
-on-not-found\0\0\x17destination-unavailable\0\0\x19destination-IP-prohibited\0\0\
-\x19destination-IP-unroutable\0\0\x12connection-refused\0\0\x15connection-termin\
-ated\0\0\x12connection-timeout\0\0\x17connection-read-timeout\0\0\x18connection-\
-write-timeout\0\0\x18connection-limit-reached\0\0\x12TLS-protocol-error\0\0\x15T\
-LS-certificate-error\0\0\x12TLS-alert-received\x01\x14\0\x13HTTP-request-denied\0\
-\0\x1cHTTP-request-length-required\0\0\x16HTTP-request-body-size\x01\x18\0\x1bHT\
-TP-request-method-invalid\0\0\x18HTTP-request-URI-invalid\0\0\x19HTTP-request-UR\
-I-too-long\0\0\x20HTTP-request-header-section-size\x01\x15\0\x18HTTP-request-hea\
-der-size\x01\x19\0!HTTP-request-trailer-section-size\x01\x15\0\x19HTTP-request-t\
-railer-size\x01\x17\0\x18HTTP-response-incomplete\0\0!HTTP-response-header-secti\
-on-size\x01\x15\0\x19HTTP-response-header-size\x01\x17\0\x17HTTP-response-body-s\
-ize\x01\x18\0\"HTTP-response-trailer-section-size\x01\x15\0\x1aHTTP-response-tra\
-iler-size\x01\x17\0\x1dHTTP-response-transfer-coding\x01\x0e\0\x1cHTTP-response-\
-content-coding\x01\x0e\0\x15HTTP-response-timeout\0\0\x13HTTP-upgrade-failed\0\0\
-\x13HTTP-protocol-error\0\0\x0dloop-detected\0\0\x13configuration-error\0\0\x0ei\
-nternal-error\x01\x0e\0\x04\0\x0aerror-code\x03\0\x1a\x01q\x03\x0einvalid-syntax\
-\0\0\x09forbidden\0\0\x09immutable\0\0\x04\0\x0cheader-error\x03\0\x1c\x01s\x04\0\
-\x09field-key\x03\0\x1e\x01p}\x04\0\x0bfield-value\x03\0\x20\x04\0\x06fields\x03\
-\x01\x04\0\x07headers\x03\0\"\x04\0\x08trailers\x03\0\"\x04\0\x10incoming-reques\
-t\x03\x01\x04\0\x10outgoing-request\x03\x01\x04\0\x0frequest-options\x03\x01\x04\
-\0\x11response-outparam\x03\x01\x01{\x04\0\x0bstatus-code\x03\0)\x04\0\x11incomi\
-ng-response\x03\x01\x04\0\x0dincoming-body\x03\x01\x04\0\x0ffuture-trailers\x03\x01\
-\x04\0\x11outgoing-response\x03\x01\x04\0\x0doutgoing-body\x03\x01\x04\0\x18futu\
-re-incoming-response\x03\x01\x01i\"\x01@\0\01\x04\0\x13[constructor]fields\x012\x01\
-o\x02\x1f!\x01p3\x01j\x011\x01\x1d\x01@\x01\x07entries4\05\x04\0\x18[static]fiel\
-ds.from-list\x016\x01h\"\x01p!\x01@\x02\x04self7\x04name\x1f\08\x04\0\x12[method\
-]fields.get\x019\x01@\x02\x04self7\x04name\x1f\0\x7f\x04\0\x12[method]fields.has\
-\x01:\x01j\0\x01\x1d\x01@\x03\x04self7\x04name\x1f\x05value8\0;\x04\0\x12[method\
-]fields.set\x01<\x01@\x02\x04self7\x04name\x1f\0;\x04\0\x15[method]fields.delete\
-\x01=\x01@\x03\x04self7\x04name\x1f\x05value!\0;\x04\0\x15[method]fields.append\x01\
->\x01@\x01\x04self7\04\x04\0\x16[method]fields.entries\x01?\x01@\x01\x04self7\01\
-\x04\0\x14[method]fields.clone\x01@\x01h%\x01@\x01\x04self\xc1\0\0\x0b\x04\0\x1f\
-[method]incoming-request.method\x01B\x01@\x01\x04self\xc1\0\0\x0e\x04\0([method]\
-incoming-request.path-with-query\x01C\x01k\x0d\x01@\x01\x04self\xc1\0\0\xc4\0\x04\
-\0\x1f[method]incoming-request.scheme\x01E\x04\0\"[method]incoming-request.autho\
-rity\x01C\x01i#\x01@\x01\x04self\xc1\0\0\xc6\0\x04\0\x20[method]incoming-request\
-.headers\x01G\x01i,\x01j\x01\xc8\0\0\x01@\x01\x04self\xc1\0\0\xc9\0\x04\0\x20[me\
-thod]incoming-request.consume\x01J\x01i&\x01@\x01\x07headers\xc6\0\0\xcb\0\x04\0\
-\x1d[constructor]outgoing-request\x01L\x01h&\x01i/\x01j\x01\xce\0\0\x01@\x01\x04\
-self\xcd\0\0\xcf\0\x04\0\x1d[method]outgoing-request.body\x01P\x01@\x01\x04self\xcd\
-\0\0\x0b\x04\0\x1f[method]outgoing-request.method\x01Q\x01j\0\0\x01@\x02\x04self\
-\xcd\0\x06method\x0b\0\xd2\0\x04\0#[method]outgoing-request.set-method\x01S\x01@\
-\x01\x04self\xcd\0\0\x0e\x04\0([method]outgoing-request.path-with-query\x01T\x01\
-@\x02\x04self\xcd\0\x0fpath-with-query\x0e\0\xd2\0\x04\0,[method]outgoing-reques\
-t.set-path-with-query\x01U\x01@\x01\x04self\xcd\0\0\xc4\0\x04\0\x1f[method]outgo\
-ing-request.scheme\x01V\x01@\x02\x04self\xcd\0\x06scheme\xc4\0\0\xd2\0\x04\0#[me\
-thod]outgoing-request.set-scheme\x01W\x04\0\"[method]outgoing-request.authority\x01\
-T\x01@\x02\x04self\xcd\0\x09authority\x0e\0\xd2\0\x04\0&[method]outgoing-request\
-.set-authority\x01X\x01@\x01\x04self\xcd\0\0\xc6\0\x04\0\x20[method]outgoing-req\
-uest.headers\x01Y\x01i'\x01@\0\0\xda\0\x04\0\x1c[constructor]request-options\x01\
-[\x01h'\x01k\x01\x01@\x01\x04self\xdc\0\0\xdd\0\x04\0'[method]request-options.co\
-nnect-timeout\x01^\x01@\x02\x04self\xdc\0\x08duration\xdd\0\0\xd2\0\x04\0+[metho\
-d]request-options.set-connect-timeout\x01_\x04\0*[method]request-options.first-b\
-yte-timeout\x01^\x04\0.[method]request-options.set-first-byte-timeout\x01_\x04\0\
--[method]request-options.between-bytes-timeout\x01^\x04\01[method]request-option\
-s.set-between-bytes-timeout\x01_\x01i(\x01i.\x01j\x01\xe1\0\x01\x1b\x01@\x02\x05\
-param\xe0\0\x08response\xe2\0\x01\0\x04\0\x1d[static]response-outparam.set\x01c\x01\
-h+\x01@\x01\x04self\xe4\0\0*\x04\0\x20[method]incoming-response.status\x01e\x01@\
-\x01\x04self\xe4\0\0\xc6\0\x04\0![method]incoming-response.headers\x01f\x01@\x01\
-\x04self\xe4\0\0\xc9\0\x04\0![method]incoming-response.consume\x01g\x01h,\x01i\x03\
-\x01j\x01\xe9\0\0\x01@\x01\x04self\xe8\0\0\xea\0\x04\0\x1c[method]incoming-body.\
-stream\x01k\x01i-\x01@\x01\x04this\xc8\0\0\xec\0\x04\0\x1c[static]incoming-body.\
-finish\x01m\x01h-\x01i\x09\x01@\x01\x04self\xee\0\0\xef\0\x04\0![method]future-t\
-railers.subscribe\x01p\x01i$\x01k\xf1\0\x01j\x01\xf2\0\x01\x1b\x01j\x01\xf3\0\0\x01\
-k\xf4\0\x01@\x01\x04self\xee\0\0\xf5\0\x04\0\x1b[method]future-trailers.get\x01v\
-\x01@\x01\x07headers\xc6\0\0\xe1\0\x04\0\x1e[constructor]outgoing-response\x01w\x01\
-h.\x01@\x01\x04self\xf8\0\0*\x04\0%[method]outgoing-response.status-code\x01y\x01\
-@\x02\x04self\xf8\0\x0bstatus-code*\0\xd2\0\x04\0)[method]outgoing-response.set-\
-status-code\x01z\x01@\x01\x04self\xf8\0\0\xc6\0\x04\0![method]outgoing-response.\
-headers\x01{\x01@\x01\x04self\xf8\0\0\xcf\0\x04\0\x1e[method]outgoing-response.b\
-ody\x01|\x01h/\x01i\x05\x01j\x01\xfe\0\0\x01@\x01\x04self\xfd\0\0\xff\0\x04\0\x1b\
-[method]outgoing-body.write\x01\x80\x01\x01j\0\x01\x1b\x01@\x02\x04this\xce\0\x08\
-trailers\xf2\0\0\x81\x01\x04\0\x1c[static]outgoing-body.finish\x01\x82\x01\x01h0\
-\x01@\x01\x04self\x83\x01\0\xef\0\x04\0*[method]future-incoming-response.subscri\
-be\x01\x84\x01\x01i+\x01j\x01\x85\x01\x01\x1b\x01j\x01\x86\x01\0\x01k\x87\x01\x01\
-@\x01\x04self\x83\x01\0\x88\x01\x04\0$[method]future-incoming-response.get\x01\x89\
-\x01\x01h\x07\x01k\x1b\x01@\x01\x03err\x8a\x01\0\x8b\x01\x04\0\x0fhttp-error-cod\
-e\x01\x8c\x01\x03\0\x15wasi:http/types@0.2.0\x05\x09\x02\x03\0\x04\x10outgoing-r\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 10584] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xdbQ\x01A\x02\x01A2\x01\
+B\x0a\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[meth\
+od]pollable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.b\
+lock\x01\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x03\0\
+\x12wasi:io/poll@0.2.3\x05\0\x02\x03\0\0\x08pollable\x01B\x0f\x02\x03\x02\x01\x01\
+\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\x01w\x04\0\x08duratio\
+n\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\x04\0\x0aresolution\x01\
+\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscribe-instant\x01\x09\x01@\
+\x01\x04when\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\x03\0!wasi:clocks/mon\
+otonic-clock@0.2.3\x05\x02\x01B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\x04se\
+lf\x01\0s\x04\0\x1d[method]error.to-debug-string\x01\x02\x03\0\x13wasi:io/error@\
+0.2.3\x05\x03\x02\x03\0\x02\x05error\x01B(\x02\x03\x02\x01\x04\x04\0\x05error\x03\
+\0\0\x02\x03\x02\x01\x01\x04\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15last-o\
+peration-failed\x01\x04\0\x06closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\x0c\
+input-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\x01\
+\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[method]input-stream.read\x01\x0c\
+\x04\0\"[method]input-stream.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\x04\
+self\x09\x03lenw\0\x0d\x04\0\x19[method]input-stream.skip\x01\x0e\x04\0\"[method\
+]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\x1e\
+[method]input-stream.subscribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\0\
+![method]output-stream.check-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\x08\
+contents\x0a\0\x13\x04\0\x1b[method]output-stream.write\x01\x14\x04\0.[method]ou\
+tput-stream.blocking-write-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\x1b\
+[method]output-stream.flush\x01\x15\x04\0$[method]output-stream.blocking-flush\x01\
+\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\x16\
+\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method]output-stream.write-zeroes\x01\
+\x17\x04\05[method]output-stream.blocking-write-zeroes-and-flush\x01\x17\x01@\x03\
+\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\x01\x18\
+\x04\0%[method]output-stream.blocking-splice\x01\x18\x03\0\x15wasi:io/streams@0.\
+2.3\x05\x05\x02\x03\0\x01\x08duration\x02\x03\0\x03\x0cinput-stream\x02\x03\0\x03\
+\x0doutput-stream\x01B\xc1\x01\x02\x03\x02\x01\x06\x04\0\x08duration\x03\0\0\x02\
+\x03\x02\x01\x07\x04\0\x0cinput-stream\x03\0\x02\x02\x03\x02\x01\x08\x04\0\x0dou\
+tput-stream\x03\0\x04\x02\x03\x02\x01\x04\x04\0\x08io-error\x03\0\x06\x02\x03\x02\
+\x01\x01\x04\0\x08pollable\x03\0\x08\x01q\x0a\x03get\0\0\x04head\0\0\x04post\0\0\
+\x03put\0\0\x06delete\0\0\x07connect\0\0\x07options\0\0\x05trace\0\0\x05patch\0\0\
+\x05other\x01s\0\x04\0\x06method\x03\0\x0a\x01q\x03\x04HTTP\0\0\x05HTTPS\0\0\x05\
+other\x01s\0\x04\0\x06scheme\x03\0\x0c\x01ks\x01k{\x01r\x02\x05rcode\x0e\x09info\
+-code\x0f\x04\0\x11DNS-error-payload\x03\0\x10\x01k}\x01r\x02\x08alert-id\x12\x0d\
+alert-message\x0e\x04\0\x1aTLS-alert-received-payload\x03\0\x13\x01ky\x01r\x02\x0a\
+field-name\x0e\x0afield-size\x15\x04\0\x12field-size-payload\x03\0\x16\x01kw\x01\
+k\x17\x01q'\x0bDNS-timeout\0\0\x09DNS-error\x01\x11\0\x15destination-not-found\0\
+\0\x17destination-unavailable\0\0\x19destination-IP-prohibited\0\0\x19destinatio\
+n-IP-unroutable\0\0\x12connection-refused\0\0\x15connection-terminated\0\0\x12co\
+nnection-timeout\0\0\x17connection-read-timeout\0\0\x18connection-write-timeout\0\
+\0\x18connection-limit-reached\0\0\x12TLS-protocol-error\0\0\x15TLS-certificate-\
+error\0\0\x12TLS-alert-received\x01\x14\0\x13HTTP-request-denied\0\0\x1cHTTP-req\
+uest-length-required\0\0\x16HTTP-request-body-size\x01\x18\0\x1bHTTP-request-met\
+hod-invalid\0\0\x18HTTP-request-URI-invalid\0\0\x19HTTP-request-URI-too-long\0\0\
+\x20HTTP-request-header-section-size\x01\x15\0\x18HTTP-request-header-size\x01\x19\
+\0!HTTP-request-trailer-section-size\x01\x15\0\x19HTTP-request-trailer-size\x01\x17\
+\0\x18HTTP-response-incomplete\0\0!HTTP-response-header-section-size\x01\x15\0\x19\
+HTTP-response-header-size\x01\x17\0\x17HTTP-response-body-size\x01\x18\0\"HTTP-r\
+esponse-trailer-section-size\x01\x15\0\x1aHTTP-response-trailer-size\x01\x17\0\x1d\
+HTTP-response-transfer-coding\x01\x0e\0\x1cHTTP-response-content-coding\x01\x0e\0\
+\x15HTTP-response-timeout\0\0\x13HTTP-upgrade-failed\0\0\x13HTTP-protocol-error\0\
+\0\x0dloop-detected\0\0\x13configuration-error\0\0\x0einternal-error\x01\x0e\0\x04\
+\0\x0aerror-code\x03\0\x1a\x01q\x03\x0einvalid-syntax\0\0\x09forbidden\0\0\x09im\
+mutable\0\0\x04\0\x0cheader-error\x03\0\x1c\x01s\x04\0\x09field-key\x03\0\x1e\x04\
+\0\x0afield-name\x03\0\x1f\x01p}\x04\0\x0bfield-value\x03\0!\x04\0\x06fields\x03\
+\x01\x04\0\x07headers\x03\0#\x04\0\x08trailers\x03\0#\x04\0\x10incoming-request\x03\
+\x01\x04\0\x10outgoing-request\x03\x01\x04\0\x0frequest-options\x03\x01\x04\0\x11\
+response-outparam\x03\x01\x01{\x04\0\x0bstatus-code\x03\0*\x04\0\x11incoming-res\
+ponse\x03\x01\x04\0\x0dincoming-body\x03\x01\x04\0\x0ffuture-trailers\x03\x01\x04\
+\0\x11outgoing-response\x03\x01\x04\0\x0doutgoing-body\x03\x01\x04\0\x18future-i\
+ncoming-response\x03\x01\x01i#\x01@\0\02\x04\0\x13[constructor]fields\x013\x01o\x02\
+\x20\"\x01p4\x01j\x012\x01\x1d\x01@\x01\x07entries5\06\x04\0\x18[static]fields.f\
+rom-list\x017\x01h#\x01p\"\x01@\x02\x04self8\x04name\x20\09\x04\0\x12[method]fie\
+lds.get\x01:\x01@\x02\x04self8\x04name\x20\0\x7f\x04\0\x12[method]fields.has\x01\
+;\x01j\0\x01\x1d\x01@\x03\x04self8\x04name\x20\x05value9\0<\x04\0\x12[method]fie\
+lds.set\x01=\x01@\x02\x04self8\x04name\x20\0<\x04\0\x15[method]fields.delete\x01\
+>\x01@\x03\x04self8\x04name\x20\x05value\"\0<\x04\0\x15[method]fields.append\x01\
+?\x01@\x01\x04self8\05\x04\0\x16[method]fields.entries\x01@\x01@\x01\x04self8\02\
+\x04\0\x14[method]fields.clone\x01A\x01h&\x01@\x01\x04self\xc2\0\0\x0b\x04\0\x1f\
+[method]incoming-request.method\x01C\x01@\x01\x04self\xc2\0\0\x0e\x04\0([method]\
+incoming-request.path-with-query\x01D\x01k\x0d\x01@\x01\x04self\xc2\0\0\xc5\0\x04\
+\0\x1f[method]incoming-request.scheme\x01F\x04\0\"[method]incoming-request.autho\
+rity\x01D\x01i$\x01@\x01\x04self\xc2\0\0\xc7\0\x04\0\x20[method]incoming-request\
+.headers\x01H\x01i-\x01j\x01\xc9\0\0\x01@\x01\x04self\xc2\0\0\xca\0\x04\0\x20[me\
+thod]incoming-request.consume\x01K\x01i'\x01@\x01\x07headers\xc7\0\0\xcc\0\x04\0\
+\x1d[constructor]outgoing-request\x01M\x01h'\x01i0\x01j\x01\xcf\0\0\x01@\x01\x04\
+self\xce\0\0\xd0\0\x04\0\x1d[method]outgoing-request.body\x01Q\x01@\x01\x04self\xce\
+\0\0\x0b\x04\0\x1f[method]outgoing-request.method\x01R\x01j\0\0\x01@\x02\x04self\
+\xce\0\x06method\x0b\0\xd3\0\x04\0#[method]outgoing-request.set-method\x01T\x01@\
+\x01\x04self\xce\0\0\x0e\x04\0([method]outgoing-request.path-with-query\x01U\x01\
+@\x02\x04self\xce\0\x0fpath-with-query\x0e\0\xd3\0\x04\0,[method]outgoing-reques\
+t.set-path-with-query\x01V\x01@\x01\x04self\xce\0\0\xc5\0\x04\0\x1f[method]outgo\
+ing-request.scheme\x01W\x01@\x02\x04self\xce\0\x06scheme\xc5\0\0\xd3\0\x04\0#[me\
+thod]outgoing-request.set-scheme\x01X\x04\0\"[method]outgoing-request.authority\x01\
+U\x01@\x02\x04self\xce\0\x09authority\x0e\0\xd3\0\x04\0&[method]outgoing-request\
+.set-authority\x01Y\x01@\x01\x04self\xce\0\0\xc7\0\x04\0\x20[method]outgoing-req\
+uest.headers\x01Z\x01i(\x01@\0\0\xdb\0\x04\0\x1c[constructor]request-options\x01\
+\\\x01h(\x01k\x01\x01@\x01\x04self\xdd\0\0\xde\0\x04\0'[method]request-options.c\
+onnect-timeout\x01_\x01@\x02\x04self\xdd\0\x08duration\xde\0\0\xd3\0\x04\0+[meth\
+od]request-options.set-connect-timeout\x01`\x04\0*[method]request-options.first-\
+byte-timeout\x01_\x04\0.[method]request-options.set-first-byte-timeout\x01`\x04\0\
+-[method]request-options.between-bytes-timeout\x01_\x04\01[method]request-option\
+s.set-between-bytes-timeout\x01`\x01i)\x01i/\x01j\x01\xe2\0\x01\x1b\x01@\x02\x05\
+param\xe1\0\x08response\xe3\0\x01\0\x04\0\x1d[static]response-outparam.set\x01d\x01\
+h,\x01@\x01\x04self\xe5\0\0+\x04\0\x20[method]incoming-response.status\x01f\x01@\
+\x01\x04self\xe5\0\0\xc7\0\x04\0![method]incoming-response.headers\x01g\x01@\x01\
+\x04self\xe5\0\0\xca\0\x04\0![method]incoming-response.consume\x01h\x01h-\x01i\x03\
+\x01j\x01\xea\0\0\x01@\x01\x04self\xe9\0\0\xeb\0\x04\0\x1c[method]incoming-body.\
+stream\x01l\x01i.\x01@\x01\x04this\xc9\0\0\xed\0\x04\0\x1c[static]incoming-body.\
+finish\x01n\x01h.\x01i\x09\x01@\x01\x04self\xef\0\0\xf0\0\x04\0![method]future-t\
+railers.subscribe\x01q\x01i%\x01k\xf2\0\x01j\x01\xf3\0\x01\x1b\x01j\x01\xf4\0\0\x01\
+k\xf5\0\x01@\x01\x04self\xef\0\0\xf6\0\x04\0\x1b[method]future-trailers.get\x01w\
+\x01@\x01\x07headers\xc7\0\0\xe2\0\x04\0\x1e[constructor]outgoing-response\x01x\x01\
+h/\x01@\x01\x04self\xf9\0\0+\x04\0%[method]outgoing-response.status-code\x01z\x01\
+@\x02\x04self\xf9\0\x0bstatus-code+\0\xd3\0\x04\0)[method]outgoing-response.set-\
+status-code\x01{\x01@\x01\x04self\xf9\0\0\xc7\0\x04\0![method]outgoing-response.\
+headers\x01|\x01@\x01\x04self\xf9\0\0\xd0\0\x04\0\x1e[method]outgoing-response.b\
+ody\x01}\x01h0\x01i\x05\x01j\x01\xff\0\0\x01@\x01\x04self\xfe\0\0\x80\x01\x04\0\x1b\
+[method]outgoing-body.write\x01\x81\x01\x01j\0\x01\x1b\x01@\x02\x04this\xcf\0\x08\
+trailers\xf3\0\0\x82\x01\x04\0\x1c[static]outgoing-body.finish\x01\x83\x01\x01h1\
+\x01@\x01\x04self\x84\x01\0\xf0\0\x04\0*[method]future-incoming-response.subscri\
+be\x01\x85\x01\x01i,\x01j\x01\x86\x01\x01\x1b\x01j\x01\x87\x01\0\x01k\x88\x01\x01\
+@\x01\x04self\x84\x01\0\x89\x01\x04\0$[method]future-incoming-response.get\x01\x8a\
+\x01\x01h\x07\x01k\x1b\x01@\x01\x03err\x8b\x01\0\x8c\x01\x04\0\x0fhttp-error-cod\
+e\x01\x8d\x01\x03\0\x15wasi:http/types@0.2.3\x05\x09\x02\x03\0\x04\x10outgoing-r\
 equest\x02\x03\0\x04\x0frequest-options\x02\x03\0\x04\x18future-incoming-respons\
 e\x02\x03\0\x04\x0aerror-code\x01B\x0f\x02\x03\x02\x01\x0a\x04\0\x10outgoing-req\
 uest\x03\0\0\x02\x03\x02\x01\x0b\x04\0\x0frequest-options\x03\0\x02\x02\x03\x02\x01\
 \x0c\x04\0\x18future-incoming-response\x03\0\x04\x02\x03\x02\x01\x0d\x04\0\x0aer\
 ror-code\x03\0\x06\x01i\x01\x01i\x03\x01k\x09\x01i\x05\x01j\x01\x0b\x01\x07\x01@\
 \x02\x07request\x08\x07options\x0a\0\x0c\x04\0\x06handle\x01\x0d\x03\0\x20wasi:h\
-ttp/outgoing-handler@0.2.0\x05\x0e\x01B\x12\x01ks\x01r\x03\x0daccess-key-ids\x11\
-secret-access-keys\x0dsession-token\0\x04\0\x0bcredentials\x03\0\x01\x01r\x02\x06\
-regions\x07services\x04\0\x0esigning-config\x03\0\x03\x01o\x02ss\x01p\x05\x01p}\x01\
-r\x05\x06methods\x03uris\x0cquery-params\x06\x07headers\x06\x07payload\x07\x04\0\
-\x0fsigning-request\x03\0\x08\x01r\x04\x0dauthorizations\x0ax-amz-dates\x14x-amz\
--content-sha256s\x14x-amz-security-token\0\x04\0\x0esigned-headers\x03\0\x0a\x01\
-r\x01\x0aexpires-inw\x04\0\x0fpresign-options\x03\0\x0c\x01r\x02\x03urls\x0aexpi\
-res-atw\x04\0\x0dpresigned-url\x03\0\x0e\x01q\x03\x13invalid-credentials\x01s\0\x0e\
-invalid-config\x01s\0\x0finvalid-request\x01s\0\x04\0\x05error\x03\0\x10\x03\0\x15\
-aws:sigv4/types@0.1.0\x05\x0f\x02\x03\0\x06\x0bcredentials\x02\x03\0\x06\x0esign\
-ing-config\x02\x03\0\x06\x0fsigning-request\x02\x03\0\x06\x0esigned-headers\x02\x03\
-\0\x06\x0fpresign-options\x02\x03\0\x06\x0dpresigned-url\x02\x03\0\x06\x05error\x01\
-B\x19\x02\x03\x02\x01\x10\x04\0\x0bcredentials\x03\0\0\x02\x03\x02\x01\x11\x04\0\
-\x0esigning-config\x03\0\x02\x02\x03\x02\x01\x12\x04\0\x0fsigning-request\x03\0\x04\
-\x02\x03\x02\x01\x13\x04\0\x0esigned-headers\x03\0\x06\x02\x03\x02\x01\x14\x04\0\
-\x0fpresign-options\x03\0\x08\x02\x03\x02\x01\x15\x04\0\x0dpresigned-url\x03\0\x0a\
-\x02\x03\x02\x01\x16\x04\0\x05error\x03\0\x0c\x01j\x01\x07\x01\x0d\x01@\x04\x0bc\
-redentials\x01\x06config\x03\x07request\x05\x09timestampw\0\x0e\x04\0\x0csign-re\
-quest\x01\x0f\x01o\x02ss\x01p\x10\x01j\x01\x0b\x01\x0d\x01@\x08\x0bcredentials\x01\
-\x06config\x03\x06methods\x04hosts\x03uris\x0cquery-params\x11\x07options\x09\x09\
-timestampw\0\x12\x04\0\x0bpresign-url\x01\x13\x01p}\x01@\x01\x07payload\x14\0s\x04\
-\0\x0chash-payload\x01\x15\x03\0\x16aws:sigv4/signer@0.1.0\x05\x17\x01B\x0a\x01o\
-\x02ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-environment\x01\x02\x01ps\x01@\0\0\x03\x04\
-\0\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\x04\0\x0binitial-cwd\x01\x06\x03\0\
-\x1awasi:cli/environment@0.2.0\x05\x18\x01B\x03\x01j\0\0\x01@\x01\x06status\0\x01\
-\0\x04\0\x04exit\x01\x01\x03\0\x13wasi:cli/exit@0.2.0\x05\x19\x01B\x05\x02\x03\x02\
-\x01\x07\x04\0\x0cinput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09get-stdin\x01\
-\x03\x03\0\x14wasi:cli/stdin@0.2.0\x05\x1a\x01B\x05\x02\x03\x02\x01\x08\x04\0\x0d\
-output-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x03\0\x15\
-wasi:cli/stdout@0.2.0\x05\x1b\x01B\x05\x02\x03\x02\x01\x08\x04\0\x0doutput-strea\
-m\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stderr\x01\x03\x03\0\x15wasi:cli/st\
-derr@0.2.0\x05\x1c\x01B\x01\x04\0\x0eterminal-input\x03\x01\x03\0\x1dwasi:cli/te\
-rminal-input@0.2.0\x05\x1d\x01B\x01\x04\0\x0fterminal-output\x03\x01\x03\0\x1ewa\
-si:cli/terminal-output@0.2.0\x05\x1e\x02\x03\0\x0d\x0eterminal-input\x01B\x06\x02\
-\x03\x02\x01\x1f\x04\0\x0eterminal-input\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\
-\0\x12get-terminal-stdin\x01\x04\x03\0\x1dwasi:cli/terminal-stdin@0.2.0\x05\x20\x02\
-\x03\0\x0e\x0fterminal-output\x01B\x06\x02\x03\x02\x01!\x04\0\x0fterminal-output\
-\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x13get-terminal-stdout\x01\x04\x03\
-\0\x1ewasi:cli/terminal-stdout@0.2.0\x05\"\x01B\x06\x02\x03\x02\x01!\x04\0\x0fte\
-rminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x13get-terminal-stder\
-r\x01\x04\x03\0\x1ewasi:cli/terminal-stderr@0.2.0\x05#\x01B\x05\x01r\x02\x07seco\
-ndsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\0\x03now\x01\x02\
-\x04\0\x0aresolution\x01\x02\x03\0\x1cwasi:clocks/wall-clock@0.2.0\x05$\x02\x03\0\
-\x03\x05error\x02\x03\0\x12\x08datetime\x01Br\x02\x03\x02\x01\x07\x04\0\x0cinput\
--stream\x03\0\0\x02\x03\x02\x01\x08\x04\0\x0doutput-stream\x03\0\x02\x02\x03\x02\
-\x01%\x04\0\x05error\x03\0\x04\x02\x03\x02\x01&\x04\0\x08datetime\x03\0\x06\x01w\
-\x04\0\x08filesize\x03\0\x08\x01m\x08\x07unknown\x0cblock-device\x10character-de\
-vice\x09directory\x04fifo\x0dsymbolic-link\x0cregular-file\x06socket\x04\0\x0fde\
-scriptor-type\x03\0\x0a\x01n\x06\x04read\x05write\x13file-integrity-sync\x13data\
--integrity-sync\x14requested-write-sync\x10mutate-directory\x04\0\x10descriptor-\
-flags\x03\0\x0c\x01n\x01\x0esymlink-follow\x04\0\x0apath-flags\x03\0\x0e\x01n\x04\
-\x06create\x09directory\x09exclusive\x08truncate\x04\0\x0aopen-flags\x03\0\x10\x01\
-w\x04\0\x0alink-count\x03\0\x12\x01k\x07\x01r\x06\x04type\x0b\x0alink-count\x13\x04\
-size\x09\x15data-access-timestamp\x14\x1bdata-modification-timestamp\x14\x17stat\
-us-change-timestamp\x14\x04\0\x0fdescriptor-stat\x03\0\x15\x01q\x03\x09no-change\
-\0\0\x03now\0\0\x09timestamp\x01\x07\0\x04\0\x0dnew-timestamp\x03\0\x17\x01r\x02\
-\x04type\x0b\x04names\x04\0\x0fdirectory-entry\x03\0\x19\x01m%\x06access\x0bwoul\
-d-block\x07already\x0ebad-descriptor\x04busy\x08deadlock\x05quota\x05exist\x0efi\
-le-too-large\x15illegal-byte-sequence\x0bin-progress\x0binterrupted\x07invalid\x02\
-io\x0cis-directory\x04loop\x0etoo-many-links\x0cmessage-size\x0dname-too-long\x09\
-no-device\x08no-entry\x07no-lock\x13insufficient-memory\x12insufficient-space\x0d\
-not-directory\x09not-empty\x0fnot-recoverable\x0bunsupported\x06no-tty\x0eno-suc\
-h-device\x08overflow\x0dnot-permitted\x04pipe\x09read-only\x0cinvalid-seek\x0ete\
-xt-file-busy\x0ccross-device\x04\0\x0aerror-code\x03\0\x1b\x01m\x06\x06normal\x0a\
-sequential\x06random\x09will-need\x09dont-need\x08no-reuse\x04\0\x06advice\x03\0\
-\x1d\x01r\x02\x05lowerw\x05upperw\x04\0\x13metadata-hash-value\x03\0\x1f\x04\0\x0a\
-descriptor\x03\x01\x04\0\x16directory-entry-stream\x03\x01\x01h!\x01i\x01\x01j\x01\
-$\x01\x1c\x01@\x02\x04self#\x06offset\x09\0%\x04\0\"[method]descriptor.read-via-\
-stream\x01&\x01i\x03\x01j\x01'\x01\x1c\x01@\x02\x04self#\x06offset\x09\0(\x04\0#\
-[method]descriptor.write-via-stream\x01)\x01@\x01\x04self#\0(\x04\0$[method]desc\
-riptor.append-via-stream\x01*\x01j\0\x01\x1c\x01@\x04\x04self#\x06offset\x09\x06\
-length\x09\x06advice\x1e\0+\x04\0\x19[method]descriptor.advise\x01,\x01@\x01\x04\
-self#\0+\x04\0\x1c[method]descriptor.sync-data\x01-\x01j\x01\x0d\x01\x1c\x01@\x01\
-\x04self#\0.\x04\0\x1c[method]descriptor.get-flags\x01/\x01j\x01\x0b\x01\x1c\x01\
-@\x01\x04self#\00\x04\0\x1b[method]descriptor.get-type\x011\x01@\x02\x04self#\x04\
-size\x09\0+\x04\0\x1b[method]descriptor.set-size\x012\x01@\x03\x04self#\x15data-\
-access-timestamp\x18\x1bdata-modification-timestamp\x18\0+\x04\0\x1c[method]desc\
-riptor.set-times\x013\x01p}\x01o\x024\x7f\x01j\x015\x01\x1c\x01@\x03\x04self#\x06\
-length\x09\x06offset\x09\06\x04\0\x17[method]descriptor.read\x017\x01j\x01\x09\x01\
-\x1c\x01@\x03\x04self#\x06buffer4\x06offset\x09\08\x04\0\x18[method]descriptor.w\
-rite\x019\x01i\"\x01j\x01:\x01\x1c\x01@\x01\x04self#\0;\x04\0![method]descriptor\
-.read-directory\x01<\x04\0\x17[method]descriptor.sync\x01-\x01@\x02\x04self#\x04\
-paths\0+\x04\0&[method]descriptor.create-directory-at\x01=\x01j\x01\x16\x01\x1c\x01\
-@\x01\x04self#\0>\x04\0\x17[method]descriptor.stat\x01?\x01@\x03\x04self#\x0apat\
-h-flags\x0f\x04paths\0>\x04\0\x1a[method]descriptor.stat-at\x01@\x01@\x05\x04sel\
-f#\x0apath-flags\x0f\x04paths\x15data-access-timestamp\x18\x1bdata-modification-\
-timestamp\x18\0+\x04\0\x1f[method]descriptor.set-times-at\x01A\x01@\x05\x04self#\
-\x0eold-path-flags\x0f\x08old-paths\x0enew-descriptor#\x08new-paths\0+\x04\0\x1a\
-[method]descriptor.link-at\x01B\x01i!\x01j\x01\xc3\0\x01\x1c\x01@\x05\x04self#\x0a\
-path-flags\x0f\x04paths\x0aopen-flags\x11\x05flags\x0d\0\xc4\0\x04\0\x1a[method]\
-descriptor.open-at\x01E\x01j\x01s\x01\x1c\x01@\x02\x04self#\x04paths\0\xc6\0\x04\
-\0\x1e[method]descriptor.readlink-at\x01G\x04\0&[method]descriptor.remove-direct\
-ory-at\x01=\x01@\x04\x04self#\x08old-paths\x0enew-descriptor#\x08new-paths\0+\x04\
-\0\x1c[method]descriptor.rename-at\x01H\x01@\x03\x04self#\x08old-paths\x08new-pa\
-ths\0+\x04\0\x1d[method]descriptor.symlink-at\x01I\x04\0![method]descriptor.unli\
-nk-file-at\x01=\x01@\x02\x04self#\x05other#\0\x7f\x04\0![method]descriptor.is-sa\
-me-object\x01J\x01j\x01\x20\x01\x1c\x01@\x01\x04self#\0\xcb\0\x04\0\x20[method]d\
-escriptor.metadata-hash\x01L\x01@\x03\x04self#\x0apath-flags\x0f\x04paths\0\xcb\0\
-\x04\0#[method]descriptor.metadata-hash-at\x01M\x01h\"\x01k\x1a\x01j\x01\xcf\0\x01\
-\x1c\x01@\x01\x04self\xce\0\0\xd0\0\x04\03[method]directory-entry-stream.read-di\
-rectory-entry\x01Q\x01h\x05\x01k\x1c\x01@\x01\x03err\xd2\0\0\xd3\0\x04\0\x15file\
-system-error-code\x01T\x03\0\x1bwasi:filesystem/types@0.2.0\x05'\x02\x03\0\x13\x0a\
-descriptor\x01B\x07\x02\x03\x02\x01(\x04\0\x0adescriptor\x03\0\0\x01i\x01\x01o\x02\
-\x02s\x01p\x03\x01@\0\0\x04\x04\0\x0fget-directories\x01\x05\x03\0\x1ewasi:files\
-ystem/preopens@0.2.0\x05)\x01B\x11\x04\0\x07network\x03\x01\x01m\x15\x07unknown\x0d\
-access-denied\x0dnot-supported\x10invalid-argument\x0dout-of-memory\x07timeout\x14\
-concurrency-conflict\x0fnot-in-progress\x0bwould-block\x0dinvalid-state\x10new-s\
-ocket-limit\x14address-not-bindable\x0eaddress-in-use\x12remote-unreachable\x12c\
-onnection-refused\x10connection-reset\x12connection-aborted\x12datagram-too-larg\
-e\x11name-unresolvable\x1atemporary-resolver-failure\x1apermanent-resolver-failu\
-re\x04\0\x0aerror-code\x03\0\x01\x01m\x02\x04ipv4\x04ipv6\x04\0\x11ip-address-fa\
-mily\x03\0\x03\x01o\x04}}}}\x04\0\x0cipv4-address\x03\0\x05\x01o\x08{{{{{{{{\x04\
-\0\x0cipv6-address\x03\0\x07\x01q\x02\x04ipv4\x01\x06\0\x04ipv6\x01\x08\0\x04\0\x0a\
-ip-address\x03\0\x09\x01r\x02\x04port{\x07address\x06\x04\0\x13ipv4-socket-addre\
-ss\x03\0\x0b\x01r\x04\x04port{\x09flow-infoy\x07address\x08\x08scope-idy\x04\0\x13\
-ipv6-socket-address\x03\0\x0d\x01q\x02\x04ipv4\x01\x0c\0\x04ipv6\x01\x0e\0\x04\0\
-\x11ip-socket-address\x03\0\x0f\x03\0\x1awasi:sockets/network@0.2.0\x05*\x02\x03\
-\0\x15\x07network\x01B\x05\x02\x03\x02\x01+\x04\0\x07network\x03\0\0\x01i\x01\x01\
-@\0\0\x02\x04\0\x10instance-network\x01\x03\x03\0#wasi:sockets/instance-network@\
-0.2.0\x05,\x02\x03\0\x15\x0aerror-code\x02\x03\0\x15\x11ip-socket-address\x02\x03\
-\0\x15\x11ip-address-family\x01BD\x02\x03\x02\x01\x01\x04\0\x08pollable\x03\0\0\x02\
-\x03\x02\x01+\x04\0\x07network\x03\0\x02\x02\x03\x02\x01-\x04\0\x0aerror-code\x03\
-\0\x04\x02\x03\x02\x01.\x04\0\x11ip-socket-address\x03\0\x06\x02\x03\x02\x01/\x04\
-\0\x11ip-address-family\x03\0\x08\x01p}\x01r\x02\x04data\x0a\x0eremote-address\x07\
-\x04\0\x11incoming-datagram\x03\0\x0b\x01k\x07\x01r\x02\x04data\x0a\x0eremote-ad\
-dress\x0d\x04\0\x11outgoing-datagram\x03\0\x0e\x04\0\x0audp-socket\x03\x01\x04\0\
-\x18incoming-datagram-stream\x03\x01\x04\0\x18outgoing-datagram-stream\x03\x01\x01\
-h\x10\x01h\x03\x01j\0\x01\x05\x01@\x03\x04self\x13\x07network\x14\x0dlocal-addre\
-ss\x07\0\x15\x04\0\x1d[method]udp-socket.start-bind\x01\x16\x01@\x01\x04self\x13\
-\0\x15\x04\0\x1e[method]udp-socket.finish-bind\x01\x17\x01i\x11\x01i\x12\x01o\x02\
-\x18\x19\x01j\x01\x1a\x01\x05\x01@\x02\x04self\x13\x0eremote-address\x0d\0\x1b\x04\
-\0\x19[method]udp-socket.stream\x01\x1c\x01j\x01\x07\x01\x05\x01@\x01\x04self\x13\
-\0\x1d\x04\0\x20[method]udp-socket.local-address\x01\x1e\x04\0![method]udp-socke\
-t.remote-address\x01\x1e\x01@\x01\x04self\x13\0\x09\x04\0![method]udp-socket.add\
-ress-family\x01\x1f\x01j\x01}\x01\x05\x01@\x01\x04self\x13\0\x20\x04\0$[method]u\
-dp-socket.unicast-hop-limit\x01!\x01@\x02\x04self\x13\x05value}\0\x15\x04\0([met\
-hod]udp-socket.set-unicast-hop-limit\x01\"\x01j\x01w\x01\x05\x01@\x01\x04self\x13\
-\0#\x04\0&[method]udp-socket.receive-buffer-size\x01$\x01@\x02\x04self\x13\x05va\
-luew\0\x15\x04\0*[method]udp-socket.set-receive-buffer-size\x01%\x04\0#[method]u\
-dp-socket.send-buffer-size\x01$\x04\0'[method]udp-socket.set-send-buffer-size\x01\
-%\x01i\x01\x01@\x01\x04self\x13\0&\x04\0\x1c[method]udp-socket.subscribe\x01'\x01\
-h\x11\x01p\x0c\x01j\x01)\x01\x05\x01@\x02\x04self(\x0bmax-resultsw\0*\x04\0([met\
-hod]incoming-datagram-stream.receive\x01+\x01@\x01\x04self(\0&\x04\0*[method]inc\
-oming-datagram-stream.subscribe\x01,\x01h\x12\x01@\x01\x04self-\0#\x04\0+[method\
-]outgoing-datagram-stream.check-send\x01.\x01p\x0f\x01@\x02\x04self-\x09datagram\
-s/\0#\x04\0%[method]outgoing-datagram-stream.send\x010\x01@\x01\x04self-\0&\x04\0\
-*[method]outgoing-datagram-stream.subscribe\x011\x03\0\x16wasi:sockets/udp@0.2.0\
-\x050\x02\x03\0\x17\x0audp-socket\x01B\x0c\x02\x03\x02\x01+\x04\0\x07network\x03\
-\0\0\x02\x03\x02\x01-\x04\0\x0aerror-code\x03\0\x02\x02\x03\x02\x01/\x04\0\x11ip\
--address-family\x03\0\x04\x02\x03\x02\x011\x04\0\x0audp-socket\x03\0\x06\x01i\x07\
-\x01j\x01\x08\x01\x03\x01@\x01\x0eaddress-family\x05\0\x09\x04\0\x11create-udp-s\
-ocket\x01\x0a\x03\0$wasi:sockets/udp-create-socket@0.2.0\x052\x01BT\x02\x03\x02\x01\
-\x07\x04\0\x0cinput-stream\x03\0\0\x02\x03\x02\x01\x08\x04\0\x0doutput-stream\x03\
-\0\x02\x02\x03\x02\x01\x01\x04\0\x08pollable\x03\0\x04\x02\x03\x02\x01\x06\x04\0\
-\x08duration\x03\0\x06\x02\x03\x02\x01+\x04\0\x07network\x03\0\x08\x02\x03\x02\x01\
--\x04\0\x0aerror-code\x03\0\x0a\x02\x03\x02\x01.\x04\0\x11ip-socket-address\x03\0\
-\x0c\x02\x03\x02\x01/\x04\0\x11ip-address-family\x03\0\x0e\x01m\x03\x07receive\x04\
-send\x04both\x04\0\x0dshutdown-type\x03\0\x10\x04\0\x0atcp-socket\x03\x01\x01h\x12\
-\x01h\x09\x01j\0\x01\x0b\x01@\x03\x04self\x13\x07network\x14\x0dlocal-address\x0d\
-\0\x15\x04\0\x1d[method]tcp-socket.start-bind\x01\x16\x01@\x01\x04self\x13\0\x15\
-\x04\0\x1e[method]tcp-socket.finish-bind\x01\x17\x01@\x03\x04self\x13\x07network\
-\x14\x0eremote-address\x0d\0\x15\x04\0\x20[method]tcp-socket.start-connect\x01\x18\
-\x01i\x01\x01i\x03\x01o\x02\x19\x1a\x01j\x01\x1b\x01\x0b\x01@\x01\x04self\x13\0\x1c\
-\x04\0![method]tcp-socket.finish-connect\x01\x1d\x04\0\x1f[method]tcp-socket.sta\
-rt-listen\x01\x17\x04\0\x20[method]tcp-socket.finish-listen\x01\x17\x01i\x12\x01\
-o\x03\x1e\x19\x1a\x01j\x01\x1f\x01\x0b\x01@\x01\x04self\x13\0\x20\x04\0\x19[meth\
-od]tcp-socket.accept\x01!\x01j\x01\x0d\x01\x0b\x01@\x01\x04self\x13\0\"\x04\0\x20\
-[method]tcp-socket.local-address\x01#\x04\0![method]tcp-socket.remote-address\x01\
-#\x01@\x01\x04self\x13\0\x7f\x04\0\x1f[method]tcp-socket.is-listening\x01$\x01@\x01\
-\x04self\x13\0\x0f\x04\0![method]tcp-socket.address-family\x01%\x01@\x02\x04self\
-\x13\x05valuew\0\x15\x04\0*[method]tcp-socket.set-listen-backlog-size\x01&\x01j\x01\
-\x7f\x01\x0b\x01@\x01\x04self\x13\0'\x04\0%[method]tcp-socket.keep-alive-enabled\
-\x01(\x01@\x02\x04self\x13\x05value\x7f\0\x15\x04\0)[method]tcp-socket.set-keep-\
-alive-enabled\x01)\x01j\x01\x07\x01\x0b\x01@\x01\x04self\x13\0*\x04\0'[method]tc\
-p-socket.keep-alive-idle-time\x01+\x01@\x02\x04self\x13\x05value\x07\0\x15\x04\0\
-+[method]tcp-socket.set-keep-alive-idle-time\x01,\x04\0&[method]tcp-socket.keep-\
-alive-interval\x01+\x04\0*[method]tcp-socket.set-keep-alive-interval\x01,\x01j\x01\
-y\x01\x0b\x01@\x01\x04self\x13\0-\x04\0#[method]tcp-socket.keep-alive-count\x01.\
-\x01@\x02\x04self\x13\x05valuey\0\x15\x04\0'[method]tcp-socket.set-keep-alive-co\
-unt\x01/\x01j\x01}\x01\x0b\x01@\x01\x04self\x13\00\x04\0\x1c[method]tcp-socket.h\
-op-limit\x011\x01@\x02\x04self\x13\x05value}\0\x15\x04\0\x20[method]tcp-socket.s\
-et-hop-limit\x012\x01j\x01w\x01\x0b\x01@\x01\x04self\x13\03\x04\0&[method]tcp-so\
-cket.receive-buffer-size\x014\x04\0*[method]tcp-socket.set-receive-buffer-size\x01\
-&\x04\0#[method]tcp-socket.send-buffer-size\x014\x04\0'[method]tcp-socket.set-se\
-nd-buffer-size\x01&\x01i\x05\x01@\x01\x04self\x13\05\x04\0\x1c[method]tcp-socket\
-.subscribe\x016\x01@\x02\x04self\x13\x0dshutdown-type\x11\0\x15\x04\0\x1b[method\
-]tcp-socket.shutdown\x017\x03\0\x16wasi:sockets/tcp@0.2.0\x053\x02\x03\0\x19\x0a\
-tcp-socket\x01B\x0c\x02\x03\x02\x01+\x04\0\x07network\x03\0\0\x02\x03\x02\x01-\x04\
-\0\x0aerror-code\x03\0\x02\x02\x03\x02\x01/\x04\0\x11ip-address-family\x03\0\x04\
-\x02\x03\x02\x014\x04\0\x0atcp-socket\x03\0\x06\x01i\x07\x01j\x01\x08\x01\x03\x01\
-@\x01\x0eaddress-family\x05\0\x09\x04\0\x11create-tcp-socket\x01\x0a\x03\0$wasi:\
-sockets/tcp-create-socket@0.2.0\x055\x02\x03\0\x15\x0aip-address\x01B\x16\x02\x03\
-\x02\x01\x01\x04\0\x08pollable\x03\0\0\x02\x03\x02\x01+\x04\0\x07network\x03\0\x02\
-\x02\x03\x02\x01-\x04\0\x0aerror-code\x03\0\x04\x02\x03\x02\x016\x04\0\x0aip-add\
-ress\x03\0\x06\x04\0\x16resolve-address-stream\x03\x01\x01h\x08\x01k\x07\x01j\x01\
-\x0a\x01\x05\x01@\x01\x04self\x09\0\x0b\x04\03[method]resolve-address-stream.res\
-olve-next-address\x01\x0c\x01i\x01\x01@\x01\x04self\x09\0\x0d\x04\0([method]reso\
-lve-address-stream.subscribe\x01\x0e\x01h\x03\x01i\x08\x01j\x01\x10\x01\x05\x01@\
-\x02\x07network\x0f\x04names\0\x11\x04\0\x11resolve-addresses\x01\x12\x03\0!wasi\
-:sockets/ip-name-lookup@0.2.0\x057\x01B\x05\x01p}\x01@\x01\x03lenw\0\0\x04\0\x10\
-get-random-bytes\x01\x01\x01@\0\0w\x04\0\x0eget-random-u64\x01\x02\x03\0\x18wasi\
-:random/random@0.2.0\x058\x01B\x05\x01p}\x01@\x01\x03lenw\0\0\x04\0\x19get-insec\
-ure-random-bytes\x01\x01\x01@\0\0w\x04\0\x17get-insecure-random-u64\x01\x02\x03\0\
-\x1awasi:random/insecure@0.2.0\x059\x01B\x03\x01o\x02ww\x01@\0\0\0\x04\0\x0dinse\
-cure-seed\x01\x01\x03\0\x1fwasi:random/insecure-seed@0.2.0\x05:\x01B\x03\x01j\0\0\
-\x01@\0\0\0\x04\0\x03run\x01\x01\x04\0\x12wasi:cli/run@0.2.0\x05;\x04\0\x18compo\
-nent:s3-wasm/s3-cli\x04\0\x0b\x0c\x01\0\x06s3-cli\x03\0\0\0G\x09producers\x01\x0c\
-processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+ttp/outgoing-handler@0.2.3\x05\x0e\x01B\x05\x01r\x02\x07secondsw\x0bnanosecondsy\
+\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\0\x03now\x01\x02\x04\0\x0aresolution\
+\x01\x02\x03\0\x1cwasi:clocks/wall-clock@0.2.3\x05\x0f\x01B\x12\x01ks\x01r\x03\x0d\
+access-key-ids\x11secret-access-keys\x0dsession-token\0\x04\0\x0bcredentials\x03\
+\0\x01\x01r\x02\x06regions\x07services\x04\0\x0esigning-config\x03\0\x03\x01o\x02\
+ss\x01p\x05\x01p}\x01r\x05\x06methods\x03uris\x0cquery-params\x06\x07headers\x06\
+\x07payload\x07\x04\0\x0fsigning-request\x03\0\x08\x01r\x04\x0dauthorizations\x0a\
+x-amz-dates\x14x-amz-content-sha256s\x14x-amz-security-token\0\x04\0\x0esigned-h\
+eaders\x03\0\x0a\x01r\x01\x0aexpires-inw\x04\0\x0fpresign-options\x03\0\x0c\x01r\
+\x02\x03urls\x0aexpires-atw\x04\0\x0dpresigned-url\x03\0\x0e\x01q\x03\x13invalid\
+-credentials\x01s\0\x0einvalid-config\x01s\0\x0finvalid-request\x01s\0\x04\0\x05\
+error\x03\0\x10\x03\0\x15aws:sigv4/types@0.1.0\x05\x10\x02\x03\0\x07\x0bcredenti\
+als\x02\x03\0\x07\x0esigning-config\x02\x03\0\x07\x0fsigning-request\x02\x03\0\x07\
+\x0esigned-headers\x02\x03\0\x07\x0fpresign-options\x02\x03\0\x07\x0dpresigned-u\
+rl\x02\x03\0\x07\x05error\x01B\x19\x02\x03\x02\x01\x11\x04\0\x0bcredentials\x03\0\
+\0\x02\x03\x02\x01\x12\x04\0\x0esigning-config\x03\0\x02\x02\x03\x02\x01\x13\x04\
+\0\x0fsigning-request\x03\0\x04\x02\x03\x02\x01\x14\x04\0\x0esigned-headers\x03\0\
+\x06\x02\x03\x02\x01\x15\x04\0\x0fpresign-options\x03\0\x08\x02\x03\x02\x01\x16\x04\
+\0\x0dpresigned-url\x03\0\x0a\x02\x03\x02\x01\x17\x04\0\x05error\x03\0\x0c\x01j\x01\
+\x07\x01\x0d\x01@\x04\x0bcredentials\x01\x06config\x03\x07request\x05\x09timesta\
+mpw\0\x0e\x04\0\x0csign-request\x01\x0f\x01o\x02ss\x01p\x10\x01j\x01\x0b\x01\x0d\
+\x01@\x08\x0bcredentials\x01\x06config\x03\x06methods\x04hosts\x03uris\x0cquery-\
+params\x11\x07options\x09\x09timestampw\0\x12\x04\0\x0bpresign-url\x01\x13\x01p}\
+\x01@\x01\x07payload\x14\0s\x04\0\x0chash-payload\x01\x15\x03\0\x16aws:sigv4/sig\
+ner@0.1.0\x05\x18\x01B\"\x01q\x08\x0daccess-denied\0\0\x0eno-such-bucket\0\0\x0b\
+no-such-key\0\0\x13invalid-bucket-name\0\0\x0finvalid-request\x01s\0\x0dnetwork-\
+error\x01s\0\x0bparse-error\x01s\0\x08internal\x01s\0\x04\0\x05error\x03\0\0\x01\
+ks\x01r\x03\x0daccess-key-ids\x11secret-access-keys\x0dsession-token\x02\x04\0\x0b\
+credentials\x03\0\x03\x01r\x03\x03urls\x06regions\x0apath-style\x7f\x04\0\x0fend\
+point-config\x03\0\x05\x01kw\x01o\x02ss\x01p\x08\x01r\x05\x0ccontent-type\x02\x0e\
+content-length\x07\x04etag\x02\x0dlast-modified\x07\x06custom\x09\x04\0\x0fobjec\
+t-metadata\x03\0\x0a\x01r\x05\x03keys\x04sizew\x04etag\x02\x0dlast-modified\x07\x0d\
+storage-class\x02\x04\0\x0bobject-info\x03\0\x0c\x01p\x0d\x01ps\x01r\x04\x07obje\
+cts\x0e\x0fcommon-prefixes\x0f\x17next-continuation-token\x02\x0cis-truncated\x7f\
+\x04\0\x13list-objects-output\x03\0\x10\x01o\x02ww\x01k\x12\x01r\x03\x05range\x13\
+\x08if-match\x02\x0dif-none-match\x02\x04\0\x12get-object-options\x03\0\x14\x01r\
+\x03\x0ccontent-type\x02\x08metadata\x09\x0dcache-control\x02\x04\0\x12put-objec\
+t-options\x03\0\x16\x01ky\x01r\x04\x06prefix\x02\x09delimiter\x02\x08max-keys\x18\
+\x12continuation-token\x02\x04\0\x14list-objects-options\x03\0\x19\x01p}\x01r\x02\
+\x04body\x1b\x08metadata\x0b\x04\0\x11get-object-output\x03\0\x1c\x01r\x01\x04et\
+ags\x04\0\x11put-object-output\x03\0\x1e\x01r\x01\x08metadata\x0b\x04\0\x12head-\
+object-output\x03\0\x20\x04\0\x1acomponent:s3-wasm/s3-types\x05\x19\x02\x03\0\x09\
+\x05error\x02\x03\0\x09\x0bcredentials\x02\x03\0\x09\x0fendpoint-config\x02\x03\0\
+\x09\x12get-object-options\x02\x03\0\x09\x11get-object-output\x02\x03\0\x09\x12p\
+ut-object-options\x02\x03\0\x09\x11put-object-output\x02\x03\0\x09\x12head-objec\
+t-output\x02\x03\0\x09\x14list-objects-options\x02\x03\0\x09\x13list-objects-out\
+put\x01B)\x02\x03\x02\x01\x1a\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x1b\x04\0\x0b\
+credentials\x03\0\x02\x02\x03\x02\x01\x1c\x04\0\x0fendpoint-config\x03\0\x04\x02\
+\x03\x02\x01\x1d\x04\0\x12get-object-options\x03\0\x06\x02\x03\x02\x01\x1e\x04\0\
+\x11get-object-output\x03\0\x08\x02\x03\x02\x01\x1f\x04\0\x12put-object-options\x03\
+\0\x0a\x02\x03\x02\x01\x20\x04\0\x11put-object-output\x03\0\x0c\x02\x03\x02\x01!\
+\x04\0\x12head-object-output\x03\0\x0e\x02\x03\x02\x01\"\x04\0\x14list-objects-o\
+ptions\x03\0\x10\x02\x03\x02\x01#\x04\0\x13list-objects-output\x03\0\x12\x01k\x07\
+\x01j\x01\x09\x01\x01\x01@\x05\x08endpoint\x05\x0bcredentials\x03\x06buckets\x03\
+keys\x07options\x14\0\x15\x04\0\x0aget-object\x01\x16\x01p}\x01k\x0b\x01j\x01\x0d\
+\x01\x01\x01@\x06\x08endpoint\x05\x0bcredentials\x03\x06buckets\x03keys\x04body\x17\
+\x07options\x18\0\x19\x04\0\x0aput-object\x01\x1a\x01j\0\x01\x01\x01@\x04\x08end\
+point\x05\x0bcredentials\x03\x06buckets\x03keys\0\x1b\x04\0\x0ddelete-object\x01\
+\x1c\x01j\x01\x0f\x01\x01\x01@\x04\x08endpoint\x05\x0bcredentials\x03\x06buckets\
+\x03keys\0\x1d\x04\0\x0bhead-object\x01\x1e\x01k\x11\x01j\x01\x13\x01\x01\x01@\x04\
+\x08endpoint\x05\x0bcredentials\x03\x06buckets\x07options\x1f\0\x20\x04\0\x0clis\
+t-objects\x01!\x01@\x06\x08endpoint\x05\x0bcredentials\x03\x0dsource-buckets\x0a\
+source-keys\x0bdest-buckets\x08dest-keys\0\x19\x04\0\x0bcopy-object\x01\"\x04\0\x19\
+component:s3-wasm/s3-base\x05$\x01B2\x02\x03\x02\x01\x1a\x04\0\x05error\x03\0\0\x02\
+\x03\x02\x01\x1b\x04\0\x0bcredentials\x03\0\x02\x01r\x03\x06regions\x0euse-accel\
+erate\x7f\x0duse-dualstack\x7f\x04\0\x0aaws-config\x03\0\x04\x01m\x08\x08standar\
+d\x12reduced-redundancy\x0bstandard-ia\x0aonezone-ia\x13intelligent-tiering\x07g\
+lacier\x0aglacier-ir\x0cdeep-archive\x04\0\x0dstorage-class\x03\0\x06\x01m\x03\x09\
+expedited\x08standard\x04bulk\x04\0\x0crestore-tier\x03\0\x08\x01r\x02\x03keys\x05\
+values\x04\0\x03tag\x03\0\x0a\x01m\x02\x03get\x03put\x04\0\x0epresign-method\x03\
+\0\x0c\x01r\x02\x0aexpires-inw\x06method\x0d\x04\0\x0fpresign-options\x03\0\x0e\x01\
+r\x02\x03urls\x0aexpires-atw\x04\0\x0dpresigned-url\x03\0\x10\x01ks\x01r\x03\x0f\
+field-delimiter\x12\x10record-delimiter\x12\x10file-header-info\x12\x04\0\x09csv\
+-input\x03\0\x13\x01r\x01\x04type\x12\x04\0\x0ajson-input\x03\0\x15\x01q\x03\x03\
+csv\x01\x14\0\x04json\x01\x16\0\x07parquet\0\0\x04\0\x13select-input-format\x03\0\
+\x17\x01r\x02\x0ffield-delimiter\x12\x10record-delimiter\x12\x04\0\x0acsv-output\
+\x03\0\x19\x01r\x01\x10record-delimiter\x12\x04\0\x0bjson-output\x03\0\x1b\x01q\x02\
+\x03csv\x01\x1a\0\x04json\x01\x1c\0\x04\0\x14select-output-format\x03\0\x1d\x01j\
+\x01\x11\x01\x01\x01@\x05\x0aaws-config\x05\x0bcredentials\x03\x06buckets\x03key\
+s\x07options\x0f\0\x1f\x04\0\x0bpresign-url\x01\x20\x01p\x0b\x01j\x01!\x01\x01\x01\
+@\x04\x0aaws-config\x05\x0bcredentials\x03\x06buckets\x03keys\0\"\x04\0\x12get-o\
+bject-tagging\x01#\x01j\0\x01\x01\x01@\x05\x0aaws-config\x05\x0bcredentials\x03\x06\
+buckets\x03keys\x04tags!\0$\x04\0\x12put-object-tagging\x01%\x01@\x06\x0aaws-con\
+fig\x05\x0bcredentials\x03\x06buckets\x03keys\x04daysy\x04tier\x09\0$\x04\0\x0er\
+estore-object\x01&\x01p}\x01j\x01'\x01\x01\x01@\x07\x0aaws-config\x05\x0bcredent\
+ials\x03\x06buckets\x03keys\x0aexpressions\x0cinput-format\x18\x0doutput-format\x1e\
+\0(\x04\0\x15select-object-content\x01)\x01j\x01s\x01\x01\x01@\x02\x0bcredential\
+s\x03\x06buckets\0*\x04\0\x13get-bucket-location\x01+\x04\0\x18component:s3-wasm\
+/s3-aws\x05%\x04\0\x18component:s3-wasm/s3-lib\x04\0\x0b\x0c\x01\0\x06s3-lib\x03\
+\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
+bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
