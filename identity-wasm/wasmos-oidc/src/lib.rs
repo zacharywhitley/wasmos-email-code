@@ -58,6 +58,12 @@ pub use dpop::{normalize_htu, DpopEnvelope, DpopError, DpopKey};
 pub mod mtls;
 pub use mtls::{compute_x5t_s256, verify_x5t_s256, MtlsBinding};
 
+pub mod authorization_url;
+pub use authorization_url::{
+    parse_redirect_callback, AuthorizationRequestBuilder, RedirectCallback, RedirectError,
+    RedirectResponseError,
+};
+
 use std::hash::{Hash, Hasher};
 
 use async_trait::async_trait;
