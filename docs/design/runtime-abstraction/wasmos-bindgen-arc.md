@@ -85,7 +85,19 @@ end-to-end verification fixed, all 7 hosts pass.
   `Resource<T>` position through `ctx.new_host_resource`.
   Covers Static, Method + freestanding Resource returns,
   and Resource inside Result/Option/List/Tuple. 3 new
-  inline tests; 22 lib tests total.
+  inline tests.
+- Slice 3l (`d37e4e27a`) — mirror of 3k on the args side.
+  Dispatcher's args-decoding walks each param type and
+  routes every `Resource<T>` position through
+  `ctx.resource_rep` (recovers the constructor's rep,
+  not the wasmtime-minted per-lift handle_id). Fixes
+  latent bugs in imports-side methods that take a
+  non-self `Resource<T>` arg
+  (`descriptor_link_at(handle, .., other: Resource<Descriptor>, ..)`,
+  `descriptor_is_same_object`, `descriptor_rename_at`).
+  Covers same shapes 3k covers (direct + Result/Option/
+  List/Tuple/Type-alias). 2 new inline tests; 24 lib
+  tests total.
 - s3ro end-to-end (`e522c4814`) — integration test in
   `zerofs-host/tests/s3ro_end_to_end.rs` populates an
   `InMemory` object-store with a `hello.txt` file and
