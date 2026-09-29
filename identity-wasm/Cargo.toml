@@ -40,6 +40,7 @@ members = [
     "wasmos-identity",
     "wasmos-credentials",
     "wasmos-credentials-pkcs11",
+    "wasmos-credentials-tpm",
     "wasmos-oidc",
     "wasmos-tokens",
     "wasmos-authorization",
@@ -60,6 +61,7 @@ iam-types = { path = "iam-types", version = "0.1.0" }
 wasmos-identity = { path = "wasmos-identity", version = "0.1.0" }
 wasmos-credentials = { path = "wasmos-credentials", version = "0.1.0" }
 wasmos-credentials-pkcs11 = { path = "wasmos-credentials-pkcs11", version = "0.1.0" }
+wasmos-credentials-tpm = { path = "wasmos-credentials-tpm", version = "0.1.0" }
 wasmos-oidc = { path = "wasmos-oidc", version = "0.1.0" }
 wasmos-tokens = { path = "wasmos-tokens", version = "0.1.0" }
 wasmos-authorization = { path = "wasmos-authorization", version = "0.1.0" }

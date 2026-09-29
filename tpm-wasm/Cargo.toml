@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "vtpm-wasm",
     "hwtpm-host",
+    "tpm2-commands",
 ]
 exclude = [
     # cdylib guest component targeting wasm32-wasip2. Build with

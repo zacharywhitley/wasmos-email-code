@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-credentials-tpm"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "TPM 2.0 hardware-backed CredentialProvider for wasmos-credentials. Drives TPM commands via the tpm2-commands codec crate + vtpm-wasm's VtpmEngine::process transmit surface. ECDSA-P256 in Slice C.b; EdDSA + RSA as future extensions."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+wasmos-credentials = { workspace = true }
+vtpm-wasm = { path = "../../tpm-wasm/vtpm-wasm" }
+tpm2-commands = { path = "../../tpm-wasm/tpm2-commands" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+p256 = { workspace = true }

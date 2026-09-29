@@ -1,0 +1,14 @@
+[package]
+name = "tpm2-commands"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasmos"
+authors = ["Tegmentum"]
+description = "Minimal TPM 2.0 command marshalling for TPM2_Startup, TPM2_CreatePrimary, and TPM2_Sign — enough surface to bootstrap a signing key and produce signatures. Transport-agnostic; consumers pass command bytes to any TPM transmit function (vtpm-wasm's VtpmEngine::process, /dev/tpm0, tabrmd, etc.)."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = "2"
