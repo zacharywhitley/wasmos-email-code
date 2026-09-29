@@ -111,6 +111,27 @@ pub(crate) struct AdapterHostState {
     /// the wasm backtrace for allocator symbols.
     pub(crate) memory_limit_tripped: bool,
 
+    /// Slice 3j runtime follow-on (2026-09-29) — per-host-call
+    /// stack of borrow handle_ids that need to be dropped when the
+    /// enclosing host call returns. Populated by
+    /// [`wasmtime_to_value`] on `Val::Resource(ra)` where
+    /// `ra.owned() == false`; drained + resource_drop'd by the
+    /// host-import linker closures in [`crate::host_imports`]
+    /// after the host handler completes and its return values
+    /// have been lowered.
+    ///
+    /// Wasmtime's canonical ABI increments a borrow_count on every
+    /// `resource_lower_borrow` and validates the count is zero at
+    /// scope exit; without an explicit resource_drop on each
+    /// borrow the guest lent us, the closure fires wasmtime's
+    /// "borrow handles still remain at the end of the call" error.
+    ///
+    /// Nested host calls (host callback → wasm → host) are
+    /// supported via a save-length / truncate protocol: each
+    /// closure captures `len` on entry, appends during arg
+    /// lifting, then drains `[len..]` on exit.
+    pub(crate) current_call_borrow_handles: Vec<u64>,
+
     /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — consumer-
     /// supplied per-instance state, plumbed from
     /// [`ExecutionContext::consumer_state`] at instantiate time.
@@ -205,6 +226,7 @@ impl AdapterHostState {
             host_resource_types: HashMap::new(),
             preemption_slot: None,
             memory_limit_tripped: false,
+            current_call_borrow_handles: Vec::new(),
             consumer_state,
             http_hooks: crate::http_hooks::AllowlistHooks::new(http_allowlist.clone()),
             http_allowlist,
@@ -220,7 +242,19 @@ impl AdapterHostState {
     pub(crate) fn register_resource(&mut self, ra: ResourceAny) -> (u64, u64) {
         let id = self.next_handle_id;
         self.next_handle_id += 1;
+        let is_borrow = !ra.owned();
         self.resources.insert(id, ra);
+        // Slice 3j runtime follow-on — a borrow resource lifted
+        // from a Val::Resource arg needs to be resource_drop'd
+        // before the enclosing host call returns to satisfy
+        // wasmtime's `validate_scope_exit` borrow-count check.
+        // Owned resources returned by the host go through
+        // `take_resource` at return-lowering time; borrows the
+        // host received but doesn't return need explicit
+        // resource_drop.
+        if is_borrow {
+            self.current_call_borrow_handles.push(id);
+        }
         (self.store_id, id)
     }
 

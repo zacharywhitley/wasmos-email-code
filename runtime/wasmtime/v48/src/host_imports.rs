@@ -279,6 +279,59 @@ static NEXT_RESOURCE_DISCRIMINANT: AtomicU32 = AtomicU32::new(0);
 /// the store's `async_required` flag to stay `false` post-
 /// instantiate.
 ///
+/// Slice 3j runtime follow-on (2026-09-29) — release borrow
+/// handles the just-completed host call lifted from
+/// `Val::Resource` args. Called from both the sync and async
+/// linker closures after the host handler returns and its return
+/// values have been lowered.
+///
+/// Protocol: each closure snapshots
+/// `current_call_borrow_handles.len()` as `borrow_scope_start` on
+/// entry. This helper drains `[borrow_scope_start..]`, removes
+/// each entry from `state.resources`, and calls
+/// `ResourceAny::resource_drop` — which decrements wasmtime's
+/// per-scope `borrow_count`, satisfying `validate_scope_exit`.
+///
+/// A `resource_drop` failure indicates the host handler returned
+/// a borrow-typed value to the guest (or the state was mutated in
+/// some way that invalidated the tracked handle). Both are
+/// consumer bugs, but we swallow the error here rather than
+/// masking the host-call's own success/failure — the borrow
+/// counter check will still catch it at scope exit.
+fn release_scoped_borrows_sync(
+    store: &mut wasmtime::StoreContextMut<'_, AdapterHostState>,
+    borrow_scope_start: usize,
+) -> wasmtime::Result<()> {
+    let handles: Vec<u64> = store
+        .data_mut()
+        .current_call_borrow_handles
+        .drain(borrow_scope_start..)
+        .collect();
+    for hid in handles {
+        if let Some(ra) = store.data_mut().resources.remove(&hid) {
+            let _ = ra.resource_drop(&mut *store);
+        }
+    }
+    Ok(())
+}
+
+async fn release_scoped_borrows_async(
+    store: &mut wasmtime::StoreContextMut<'_, AdapterHostState>,
+    borrow_scope_start: usize,
+) -> wasmtime::Result<()> {
+    let handles: Vec<u64> = store
+        .data_mut()
+        .current_call_borrow_handles
+        .drain(borrow_scope_start..)
+        .collect();
+    for hid in handles {
+        if let Some(ra) = store.data_mut().resources.remove(&hid) {
+            let _ = ra.resource_drop_async(&mut *store).await;
+        }
+    }
+    Ok(())
+}
+
 /// The scan is one-shot at instantiate time — the linker is
 /// per-instance, so registrations only affect that specific instance.
 pub(crate) fn wire_host_imports(
@@ -554,6 +607,13 @@ pub(crate) fn wire_host_imports(
                         move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
                             let method = method.clone();
 
+                            // Slice 3j runtime follow-on: snapshot
+                            // the borrow-handles stack length before
+                            // arg lifting so we can drain the entries
+                            // this call adds (and only those) on exit.
+                            let borrow_scope_start =
+                                store.data().current_call_borrow_handles.len();
+
                             let args: Vec<Value> = wt_args
                                 .iter()
                                 .map(|v| wasmtime_to_value(v, store.data_mut()))
@@ -597,6 +657,7 @@ pub(crate) fn wire_host_imports(
                                     })?;
                                 wt_results[i] = wt;
                             }
+                            release_scoped_borrows_sync(&mut store, borrow_scope_start)?;
                             Ok(())
                         },
                     )
@@ -608,6 +669,12 @@ pub(crate) fn wire_host_imports(
                         move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
                             let handler = Arc::clone(&handler);
                             let method = method.clone();
+
+                            // Slice 3j runtime follow-on: snapshot
+                            // the borrow-handles stack length before
+                            // arg lifting (see the sync branch above).
+                            let borrow_scope_start =
+                                store.data().current_call_borrow_handles.len();
 
                             // Lift args synchronously so a marshalling
                             // failure surfaces without needing to await.
@@ -668,6 +735,7 @@ pub(crate) fn wire_host_imports(
                                         })?;
                                     wt_results[i] = wt;
                                 }
+                                release_scoped_borrows_async(&mut store, borrow_scope_start).await?;
                                 Ok(())
                             })
                         },

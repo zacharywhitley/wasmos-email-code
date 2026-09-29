@@ -1099,9 +1099,29 @@ impl<'a> Bindgen<'a> {
             let mut arg_names: Vec<String> = Vec::new();
             if shape.is_method {
                 let rpascal = shape.resource_pascal.as_deref().unwrap_or("_");
+                // Slice 3j runtime follow-on (2026-09-29) — the
+                // Value::Resource the guest sent carries an
+                // adapter-minted handle_id, NOT the `rep` the
+                // constructor recorded (they diverge because
+                // register_resource assigns a fresh handle_id
+                // per lift). Consumer state keyed by
+                // Resource::handle() would look up the wrong id.
+                // Recover the original `rep` via
+                // `ctx.resource_rep(&value)` and hand THAT to the
+                // host trait wrapped as Resource<T>.
                 writeln!(
                     out,
-                    "                            let handle = <::wasmos_runtime_api::Resource<{rpascal}>>::try_from(args_iter.next().unwrap())?;"
+                    "                            let handle_val = args_iter.next().unwrap();"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "                            let handle_rep = _ctx.resource_rep(&handle_val)?;"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "                            let handle = ::wasmos_runtime_api::Resource::<{rpascal}>::from_raw(handle_rep, false);"
                 )
                 .unwrap();
                 arg_names.push("handle".to_string());
@@ -2381,10 +2401,16 @@ mod tests {
             "Slice 3d: dispatcher arm for [static]conn.open missing"
         );
 
-        // Dispatcher decodes the resource handle from the first arg.
+        // Dispatcher decodes the resource handle from the first arg
+        // via `ctx.resource_rep` (Slice 3j — recovers the original
+        // `rep` the constructor set, not the adapter-minted handle_id).
         assert!(
-            out.contains("let handle = <::wasmos_runtime_api::Resource<Conn>>::try_from"),
-            "Slice 3d: dispatcher handle decode missing"
+            out.contains("let handle_rep = _ctx.resource_rep(&handle_val)?"),
+            "Slice 3j: dispatcher rep decode missing"
+        );
+        assert!(
+            out.contains("Resource::<Conn>::from_raw(handle_rep, false)"),
+            "Slice 3j: Resource wrap from rep missing"
         );
 
         // Emitted code parses as valid Rust.
