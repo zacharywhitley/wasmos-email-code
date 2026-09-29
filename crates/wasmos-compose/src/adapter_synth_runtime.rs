@@ -284,4 +284,90 @@ mod tests {
         let c = short_pair_slug("wasi:cli/stdout@0.2.3", "wasi:io/streams@0.2.3");
         assert_ne!(a, c, "different pairs should produce different slugs");
     }
+
+    /// F1 fix arc Slice 5 — Path B runtime synth must handle
+    /// arbitrary WASI-style versioned pairs, not just the 0.2.3 the
+    /// bundled roster covers. The `version: None` on the emitted
+    /// adapter package + version-from-source pass-through together
+    /// give version-independence; this test locks that behaviour by
+    /// exercising a synthesized pair at a version deliberately
+    /// distant from anything bundled.
+    ///
+    /// Approach: build a minimal consumer with two imports where one
+    /// interface uses the other's resource type, at an unusual
+    /// (`test:*@0.9.9`) version pair, then run
+    /// `synthesize_adapter_blob_for_pair` and confirm the resulting
+    /// bytes wasmparser-validate cleanly.
+    #[test]
+    fn runtime_synth_produces_valid_adapter_for_arbitrary_version() {
+        use wit_component::{ComponentEncoder, StringEncoding};
+        use wit_parser::{LiftLowerAbi, ManglingAndAbi, Resolve};
+
+        let streams_wit = r#"
+package test:io-slice5@0.9.9;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+"#;
+        let stdin_wit = r#"
+package test:cli-slice5@0.9.9;
+interface stdin {
+    use test:io-slice5/streams@0.9.9.{input-stream};
+    get-stdin: func() -> input-stream;
+}
+"#;
+        let consumer_wit = r#"
+package test:consumer-slice5@0.1.0;
+world c {
+    import test:io-slice5/streams@0.9.9;
+    import test:cli-slice5/stdin@0.9.9;
+}
+"#;
+        let mut resolve = Resolve::default();
+        resolve.push_str("io.wit", streams_wit).expect("push io");
+        resolve.push_str("cli.wit", stdin_wit).expect("push cli");
+        let consumer_pkg = resolve
+            .push_str("consumer.wit", consumer_wit)
+            .expect("push consumer");
+        let world_id = resolve.packages[consumer_pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer package has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        let consumer_bytes = ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode");
+
+        let blob_bytes = synthesize_adapter_blob_for_pair(
+            &consumer_bytes,
+            "test:cli-slice5/stdin@0.9.9",
+            "test:io-slice5/streams@0.9.9",
+        )
+        .expect("Path B synth should succeed at arbitrary versions");
+
+        // The synthesized blob must be a valid component. wasmparser
+        // validation catches any encoder-level shape bugs the version-
+        // parametrization could introduce.
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&blob_bytes)
+            .expect("synthesized adapter blob should wasmparser-validate at test:*@0.9.9");
+    }
 }
