@@ -1,6 +1,57 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** proposal, awaiting first-slice landing.
+**Status:** infrastructure COMPLETE. Slices 0-4 + 6 +
+proc-macro façade landed 2026-09-28. Slice 5 (async
+refinements) and Slice 7 (host crate migration) remain —
+workload-triggered per the arc's own scope discipline.
+
+## Landing state
+
+| Slice | Commit | What |
+|---|---|---|
+| 0 — spike | `9eecac2f3` | Hand-written target-shape Rust for a small WIT world. Compile proof-of-concept. |
+| 1 — value marshaling emitter | `67f63cdde` | Records / variants / enums / flags / composed types with `From<T>`/`TryFrom<Value>`. |
+| 2 — host-import interfaces | `29a3350a3` | Per WIT interface: `Host` trait + `Dispatcher<T>` + `add_to_host_imports`. |
+| 3 — guest-export accessors | `e8bd6b28e` | `World<'a>` struct wrapping `&mut Instance`; typed `call_<name>` per export. |
+| 6 — fixture golden | `eed09b785` | Fixture WIT + 5 golden tests + no-arg export bug fix. |
+| 4 — resource handles | `ac1a9d610` | `resource X` markers + `Resource<T>` refs in signatures. |
+| Proc-macro + grouping fix + Value primitives | `7c6bc082f` | `wasmos_runtime_bindgen_macro::bindgen!({ path, world })` — end-to-end pipeline verified. |
+
+**Test coverage:** 28 tests across the two crates
+(24 emitter + 2 macro + 2 existing runtime-api impacted).
+
+**Consumer surface today:**
+
+```rust
+wasmos_runtime_bindgen_macro::bindgen!({
+    path: "wit",
+    world: "my-world",
+});
+```
+
+Produces the typed trait / dispatcher / world accessor tree
+the arc promised. Records + variants + enums + flags +
+resources + host imports + guest exports all covered.
+
+## Remaining
+
+- **Slice 5** — async refinements (HostCallContext deadline
+  / cancelled / task_id propagation into generated code).
+  Workload-triggered per the arc's scope discipline; the
+  `#[async_trait]` shape already handles the common case.
+- **Slice 7** — migrate the 8 consolidated host crates
+  (zerofs-host + 5 zenoh m5p* hosts + zerofs-cli + fs-mux)
+  from `wasmtime::component::bindgen!` to
+  `wasmos_runtime_bindgen_macro::bindgen!`. Substantial
+  per-crate work (~4-6h × 8 crates); sequenced in a
+  follow-on arc.
+- **Cross-adapter runtime verification** against real
+  `.wasm` guests. Needs a fixture guest satisfying the
+  fixture WIT world; workload-triggered.
+
+---
+
+## Original proposal (for arc-history reference)
 
 **Related arcs:**
 `engine-independence-arc.md` (COMPLETE 2026-09-26) — supplied
