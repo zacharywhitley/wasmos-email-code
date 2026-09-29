@@ -96,8 +96,17 @@ end-to-end verification fixed, all 7 hosts pass.
   (`descriptor_link_at(handle, .., other: Resource<Descriptor>, ..)`,
   `descriptor_is_same_object`, `descriptor_rename_at`).
   Covers same shapes 3k covers (direct + Result/Option/
-  List/Tuple/Type-alias). 2 new inline tests; 24 lib
-  tests total.
+  List/Tuple/Type-alias). 2 new inline tests.
+- Slice 3m (`9f9d6a5b0`) — records + variants with
+  resource fields. Both walkers now destructure records
+  into per-field lift/lower, matching WIT field names
+  to Rust ident, and dispatch variants by discriminant
+  with per-case lift/lower. `_ctx.new_host_resource` +
+  `_ctx.resource_rep` fire at each Resource<T> field/
+  case payload. Two new inline tests exercise
+  record-with-resource-field and variant-with-resource-
+  case-payload in both arg and return positions.
+  26 lib tests total.
 - s3ro end-to-end (`e522c4814`) — integration test in
   `zerofs-host/tests/s3ro_end_to_end.rs` populates an
   `InMemory` object-store with a `hello.txt` file and
