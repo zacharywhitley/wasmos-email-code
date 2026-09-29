@@ -531,37 +531,49 @@ impl_value_tuple! {
     (A 0, B 1, C 2, D 3),
 }
 
-// ---- Vec<u8> <-> list<u8> canonicalisation (2026-09-28) ----
+// ---- Vec<T> <-> Value::List / Value::Bytes (2026-09-28) ----
 //
-// Bindgen arc Slice 7 pilot — WIT `list<u8>` lowers to
-// `Vec<u8>` in Rust. The adapter canonicalises to
-// [`Value::Bytes`] on the wire; some tests still emit
-// `Value::List(Vec<Value::U8>)`. Accept both on lift.
-// On lower we produce `Value::Bytes` so the adapter's
-// zero-copy path stays hot.
+// Bindgen arc Slice 3g — WIT `list<T>` lowers to `Vec<T>` in
+// Rust for every element type. On lower we produce
+// `Value::List`; the adapter re-canonicalises `list<u8>` to
+// `Value::Bytes` internally to keep the zero-copy path hot.
+// On lift we accept either variant — `Value::Bytes` is
+// unpacked byte-by-byte through `T::try_from(Value::U8(_))`,
+// which succeeds for T = u8 and fails cleanly for any
+// other T (WIT would never hand `list<T>` back as Bytes
+// unless T = u8, so a mismatched-type error there IS the
+// right diagnostic).
+//
+// A previous specialisation lowered `Vec<u8>` directly to
+// `Value::Bytes` — dropped in favour of this uniform path
+// because a specific `From<Vec<u8>>` alongside a generic
+// `From<Vec<T>>` overlaps (Rust rejects without
+// specialisation). Semantic equivalence holds since
+// adapters lift Bytes ↔ List transparently.
 
-impl ::core::convert::From<::std::vec::Vec<u8>> for Value {
-    fn from(v: ::std::vec::Vec<u8>) -> Self {
-        Value::Bytes(::bytes::Bytes::from(v))
+impl<T> ::core::convert::From<::std::vec::Vec<T>> for Value
+where
+    T: Into<Value>,
+{
+    fn from(v: ::std::vec::Vec<T>) -> Self {
+        Value::List(v.into_iter().map(Into::into).collect())
     }
 }
 
-impl ::core::convert::TryFrom<Value> for ::std::vec::Vec<u8> {
+impl<T> ::core::convert::TryFrom<Value> for ::std::vec::Vec<T>
+where
+    T: ::core::convert::TryFrom<Value, Error = crate::RuntimeError>,
+{
     type Error = crate::RuntimeError;
     fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
         match v {
-            Value::Bytes(b) => Ok(b.to_vec()),
-            Value::List(items) => items
-                .into_iter()
-                .map(|elem| match elem {
-                    Value::U8(x) => Ok(x),
-                    other => Err(crate::RuntimeError::msg(format!(
-                        "expected Value::U8 element in list<u8>, got {other:?}"
-                    ))),
-                })
+            Value::List(items) => items.into_iter().map(T::try_from).collect(),
+            Value::Bytes(bytes) => bytes
+                .iter()
+                .map(|b| T::try_from(Value::U8(*b)))
                 .collect(),
             other => Err(crate::RuntimeError::msg(format!(
-                "expected Value::Bytes or Value::List for Vec<u8>, got {other:?}"
+                "expected Value::List or Value::Bytes for Vec<T>, got {other:?}"
             ))),
         }
     }
