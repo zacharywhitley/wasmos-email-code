@@ -1,43 +1,59 @@
 # wasmos-bindgen arc (2026-09-28)
 
 **Status:** ARC CLOSED 2026-09-29 with runtime verification
-of 4/7 zenoh hosts against real wasm-component guests
-(`553f189eb`). All emitter gaps closed, all Slice 7 host
-migrations built and (for the four listed below)
+of 6/7 host migrations against real wasm-component guests
+(`b2647c77c`). All emitter gaps closed, all Slice 7 host
+migrations built and (for the six listed below)
 runtime-verified end-to-end. Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i/3j
 + proc-macro façade + 7 host migrations + 1 WASI-provider
-hosting seam.
+hosting seam + adapter-level borrow-lifecycle + rep-recovery.
 
 **Runtime-verified end-to-end 2026-09-29:**
 - `zenoh-wasm-m5p2a-random-host` — random roundtrip OK.
-- `zenoh-wasm-m5p2a-clock-host` — clock roundtrip OK
-  (monotonicity + sleep + sleep(0) edge case).
-- `zenoh-wasm-m5p1-host` — link roundtrip OK. **Full
-  Slice 3c exports-side resource-method dispatch
-  verified**: create-pair → two `Resource<Link>` handles,
-  address symmetry, byte-level bidirectional round-trip,
-  close semantics on the actual `resource link` methods.
+- `zenoh-wasm-m5p2a-clock-host` — clock roundtrip OK.
+- `zenoh-wasm-m5p1-host` — link roundtrip OK. Full
+  Slice 3c exports-side resource-method dispatch verified
+  (create-pair → two `Resource<Link>` handles + methods
+  + close semantics on the actual `resource link`).
 - `zenoh-wasm-m5p2a-wasi-tcp-host` — wasi-tcp link
   roundtrip OK: real TCP dial + WASI network grants +
   exported-resource-method dispatch through wasmos.
+- **`zerofs-cli demo`** — end-to-end object-store host +
+  compression host + wasi:filesystem/types descriptor
+  probe (open-at, write, read, sync, set-size) all
+  working. `[demo] OK: ZeroFS works over the ASYNC
+  object-store import`.
+- **`zerofs-cli bench`** — WRITE/SYNC/READ/RE-READ N
+  files, RMW-BATCH probe (2 sub-ops in 1 batch call),
+  LIST-MANY probe (256 sub-ops in 1 batch call). Full
+  batch-op fan-out through wasmos verified.
 
-**Runtime discoveries:**
-- Slice 3j (`553f189eb`) fixed a real `Value::from(Resource<T>)`
-  stub bug in Constructor dispatchers — surfaced only at
-  runtime by the zerofs demo. Emitter now uses
-  `ctx.new_host_resource` for direct-Resource returns.
-- `zerofs demo` now progresses past `compressor_new` but
-  hits a separate wasmtime-side "borrow handles still
-  remain at the end of the call" error on the
-  `compressor.compress` path — an imports-side
-  resource-method borrow-lifecycle issue between wasmos's
-  Value::Resource marshal and wasmtime's borrow-counting.
-  Distinct from Slice 3j; requires adapter-level
-  investigation (dispatcher cleanup of peeked/registered
-  resources on host-call return).
-- `m5p4-session-host` end-to-end verification requires an
-  external `zenohd` process (`scripts/m5p4-session-e2e.sh`)
-  — separate infrastructure work. Scope correction: `fs-mux` was
+**Runtime-discovered fixes (all landed):**
+- Slice 3j Constructor (`553f189eb`) — dispatcher return-
+  encoding for Constructor-kind uses `ctx.new_host_resource`
+  instead of the store_id-0 `Value::from(Resource<T>)` stub.
+- Adapter borrow-lifecycle (`b2647c77c`) — the wasmtime-v48
+  adapter now tracks borrow handle_ids lifted from
+  `Val::Resource(ra)` args (where `ra.owned() == false`) in
+  `current_call_borrow_handles`, then resource_drop's them
+  on host-call return so wasmtime's `borrow_count`
+  balances at `validate_scope_exit`. Both sync and async
+  linker closures fixed with a save-length/truncate
+  protocol supporting nested host→wasm→host chains.
+- Emitter rep-recovery (`b2647c77c`) — imports-side
+  dispatcher's method-handle decode now goes through
+  `_ctx.resource_rep(&val)?` to recover the original `rep`
+  the constructor set. Previously the dispatcher decoded
+  via `Resource::try_from(value)` which extracts wasmtime's
+  minted `handle_id` — that diverges from `rep` per lift,
+  so consumer state (HashMap<u32, State>) keyed by rep
+  never found the handle. Consumer trait methods now get
+  `Resource<T>::handle()` returning the correct rep.
+
+**Remaining:**
+- `m5p4-session-host` end-to-end needs an external zenohd
+  process (`scripts/m5p4-session-e2e.sh` orchestrates the
+  full flow). Not runtime-blocked; separate infra work. Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
 consumer. Out of scope.
