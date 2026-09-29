@@ -1,8 +1,9 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** ARC CLOSED 2026-09-29 with runtime verification
-of 6/7 host migrations against real wasm-component guests
-(`b2647c77c`). All emitter gaps closed, all Slice 7 host
+**Status:** ARC FULLY CLOSED 2026-09-29. **7/7 host
+migrations runtime-verified end-to-end** against real
+wasm-component guests, including m5p4-session-host
+against a live patched zenohd instance. All emitter gaps closed, all Slice 7 host
 migrations built and (for the six listed below)
 runtime-verified end-to-end. Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i/3j
 + proc-macro façade + 7 host migrations + 1 WASI-provider
@@ -27,6 +28,18 @@ hosting seam + adapter-level borrow-lifecycle + rep-recovery.
   files, RMW-BATCH probe (2 sub-ops in 1 batch call),
   LIST-MANY probe (256 sub-ops in 1 batch call). Full
   batch-op fan-out through wasmos verified.
+- **`zenoh-wasm-m5p4-session-host`** — largest host in
+  the arc, composed component with `import link + import
+  link-network + export session` (5 exported resources).
+  Full pub/sub roundtrip (subscribe + put + receive
+  echo), Milestone 7 get/queryable (declare queryable +
+  issue get + reply + verify), close-async teardown.
+  All three `OK` markers printed against a live patched
+  zenohd on tcp/127.0.0.1:7447. Composition note: use
+  the `wasm32-wasip2` outputs when running `wac plug`
+  (cargo-component writes both `wasip1/` and `wasip2/`
+  variants; only the wasip2 build carries `wasi:sockets/*`
+  imports that zenoh needs to dial).
 
 **Runtime-discovered fixes (all landed):**
 - Slice 3j Constructor (`553f189eb`) — dispatcher return-
@@ -50,10 +63,13 @@ hosting seam + adapter-level borrow-lifecycle + rep-recovery.
   never found the handle. Consumer trait methods now get
   `Resource<T>::handle()` returning the correct rep.
 
-**Remaining:**
-- `m5p4-session-host` end-to-end needs an external zenohd
-  process (`scripts/m5p4-session-e2e.sh` orchestrates the
-  full flow). Not runtime-blocked; separate infra work. Scope correction: `fs-mux` was
+**No remaining work.** All emitter gaps closed, all Slice 7
+host migrations landed, all runtime bugs discovered via
+end-to-end verification fixed, all 7 hosts pass. m5p4 was
+verified via the standard orchestration flow (submodule
+init + 49-patch apply + cargo build --package zenohd +
+cargo component build session + wasi-tcp + wac plug +
+zenohd + host driver). Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
 consumer. Out of scope.
