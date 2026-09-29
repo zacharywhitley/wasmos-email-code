@@ -465,7 +465,11 @@ impl<'a> Bindgen<'a> {
             if kind == ResourceMethodKind::Constructor {
                 String::new()
             } else {
-                format!(".{}", func.name)
+                // `local_name` was derived above by stripping the
+                // WIT-canonical prefix off `func.name` — using it
+                // here avoids the double `[method]link.[method]link.mtu`
+                // shape.
+                format!(".{local_name}")
             }
         )
         .unwrap();
@@ -491,7 +495,13 @@ impl<'a> Bindgen<'a> {
             )
             .unwrap();
         }
-        for p in &func.params {
+        // Args-encoding uses the SAME filtered param list as the
+        // Rust signature — iterating raw `func.params` here would
+        // include the wit-parser synthesized `self` entry (already
+        // covered by the `handle` line above for methods) and
+        // produce `Value::from(self_)` referring to a name that
+        // doesn't exist in scope.
+        for p in &params_to_emit {
             let pname = rust_ident(&p.name);
             writeln!(
                 out,
@@ -1070,6 +1080,24 @@ impl<'a> Bindgen<'a> {
             Some(n) => rust_type_name(n),
             None => return Ok(()), // inline anonymous types don't get standalone decls
         };
+
+        // WIT `use iface.{X}` re-exports a type — wit-parser
+        // creates a separate TypeDef with `kind = Type(inner)`
+        // pointing at the original. When the re-exported name
+        // resolves back to the same Pascal-cased name (`Link`
+        // re-imported as `Link`), a `pub type Link = Link;`
+        // emission is both nonsense and a Rust E0428 conflict
+        // with the original declaration. Skip silently — the
+        // original `pub struct Link` (or record/enum/…) is
+        // already in scope.
+        if let TypeDefKind::Type(Type::Id(target_id)) = &def.kind {
+            let target = &self.resolve.types[*target_id];
+            if let Some(target_name) = &target.name {
+                if rust_type_name(target_name) == name {
+                    return Ok(());
+                }
+            }
+        }
 
         // Doc-comment from WIT docs.
         for line in def.docs.contents.iter().flat_map(|s| s.lines()) {
@@ -1939,6 +1967,58 @@ mod tests {
         assert!(
             out.contains(r#"call_export("demo:link/link-iface@0.1.0#[static]link.make""#),
             "Slice 3c: [static]link.make wire name missing"
+        );
+
+        // Regression: args-encoding must NOT reference the
+        // wit-parser synthesized `self_` name; it's filtered
+        // from the Rust signature and its role is played by
+        // the explicit `handle:` arg.
+        assert!(
+            !out.contains("Value>::from(self_)"),
+            "Slice 3c: args-encoding leaked wit-parser synthesized `self_`:\n{out}"
+        );
+
+        // Regression: doc comment must show the LOCAL method
+        // name, not the wit-parser qualified `[method]link.write`
+        // form (which would render as `[method]link.[method]link.write`).
+        assert!(
+            !out.contains("[method]link.[method]link"),
+            "Slice 3c: doc comment double-prefixed the method name:\n{out}"
+        );
+    }
+
+    // ---- Slice 3c regression: self-referencing type alias skip ----
+
+    #[test]
+    fn skip_self_referencing_type_alias() {
+        // WIT `use iface.{X}` re-exports a resource across
+        // interfaces. wit-parser creates a Type(inner) alias
+        // whose Pascal-cased name matches the original.
+        // Emitting `pub type Link = Link;` would collide with
+        // the original `pub struct Link` (E0428) and self-
+        // reference (E0391). The emitter must skip.
+        let src = r#"
+            package demo:re-export@0.1.0;
+            interface base { resource link; }
+            interface user {
+                use base.{link};
+                take: func(l: link);
+            }
+            world w {
+                export base;
+                export user;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(
+            !out.contains("pub type Link = Link"),
+            "Slice 3c regression: self-referencing type alias emitted:\n{out}"
+        );
+        // The original resource decl is still present.
+        assert!(
+            out.contains("pub struct Link {"),
+            "Slice 3c regression: original resource decl missing:\n{out}"
         );
     }
 

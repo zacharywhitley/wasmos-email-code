@@ -401,6 +401,136 @@ impl<T> ::core::convert::TryFrom<Value> for crate::Resource<T> {
     }
 }
 
+// ---- Result<T, E> <-> Value::Result (2026-09-28) ----
+//
+// Bindgen arc Slice 7 pilot — WIT `result<T, E>` (and its
+// no-payload variants `result<_, E>` / `result<T, _>` /
+// `result<_, _>`) lowers to `Result<T, E>` in Rust. The
+// underlying `Value::Result(Result<Option<Box<Value>>, Option<Box<Value>>>)`
+// carries `None` payload for the no-payload legs. `()`'s
+// `From`/`TryFrom` impls above handle the unit-typed leg
+// on the Rust side.
+
+impl<T, E> ::core::convert::From<::core::result::Result<T, E>> for Value
+where
+    T: Into<Value>,
+    E: Into<Value>,
+{
+    fn from(r: ::core::result::Result<T, E>) -> Self {
+        match r {
+            Ok(v) => Value::Result(Ok(Some(Box::new(v.into())))),
+            Err(e) => Value::Result(Err(Some(Box::new(e.into())))),
+        }
+    }
+}
+
+impl<T, E> ::core::convert::TryFrom<Value> for ::core::result::Result<T, E>
+where
+    T: ::core::convert::TryFrom<Value, Error = crate::RuntimeError>,
+    E: ::core::convert::TryFrom<Value, Error = crate::RuntimeError>,
+{
+    type Error = crate::RuntimeError;
+    fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+        match v {
+            Value::Result(Ok(payload)) => {
+                let inner = payload
+                    .map(|b| *b)
+                    .unwrap_or(Value::Unit);
+                let t = T::try_from(inner)?;
+                Ok(Ok(t))
+            }
+            Value::Result(Err(payload)) => {
+                let inner = payload
+                    .map(|b| *b)
+                    .unwrap_or(Value::Unit);
+                let e = E::try_from(inner)?;
+                Ok(Err(e))
+            }
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected Value::Result, got {other:?}"
+            ))),
+        }
+    }
+}
+
+// ---- Option<T> <-> Value::Option (2026-09-28) ----
+
+impl<T> ::core::convert::From<::core::option::Option<T>> for Value
+where
+    T: Into<Value>,
+{
+    fn from(o: ::core::option::Option<T>) -> Self {
+        Value::Option(o.map(|v| Box::new(v.into())))
+    }
+}
+
+impl<T> ::core::convert::TryFrom<Value> for ::core::option::Option<T>
+where
+    T: ::core::convert::TryFrom<Value, Error = crate::RuntimeError>,
+{
+    type Error = crate::RuntimeError;
+    fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+        match v {
+            Value::Option(None) => Ok(None),
+            Value::Option(Some(inner)) => Ok(Some(T::try_from(*inner)?)),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected Value::Option, got {other:?}"
+            ))),
+        }
+    }
+}
+
+// ---- Tuple <-> Value::Tuple (2026-09-28) ----
+//
+// Cover arities up to 4 — matches the bindgen emitter's
+// `emit_type_def_body` tuple shape.
+
+macro_rules! impl_value_tuple {
+    ( $( ($($T:ident $idx:tt),+) ),+ $(,)? ) => {
+        $(
+            impl<$($T),+> ::core::convert::From<($($T,)+)> for Value
+            where
+                $($T: Into<Value>,)+
+            {
+                fn from(t: ($($T,)+)) -> Self {
+                    Value::Tuple(vec![ $( t.$idx.into() ),+ ])
+                }
+            }
+
+            impl<$($T),+> ::core::convert::TryFrom<Value> for ($($T,)+)
+            where
+                $($T: ::core::convert::TryFrom<Value, Error = crate::RuntimeError>,)+
+            {
+                type Error = crate::RuntimeError;
+                fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
+                    match v {
+                        Value::Tuple(items) => {
+                            let arity = 0 $( + { let _ = stringify!($idx); 1 } )+;
+                            if items.len() != arity {
+                                return Err(crate::RuntimeError::msg(format!(
+                                    "expected Value::Tuple of arity {}, got {}",
+                                    arity, items.len()
+                                )));
+                            }
+                            let mut it = items.into_iter();
+                            Ok(( $( { let _ = stringify!($idx); $T::try_from(it.next().unwrap())? }, )+ ))
+                        }
+                        other => Err(crate::RuntimeError::msg(format!(
+                            "expected Value::Tuple, got {other:?}"
+                        ))),
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_value_tuple! {
+    (A 0, B 1),
+    (A 0, B 1, C 2),
+    (A 0, B 1, C 2, D 3),
+}
+
 // ---- Vec<u8> <-> list<u8> canonicalisation (2026-09-28) ----
 //
 // Bindgen arc Slice 7 pilot — WIT `list<u8>` lowers to
