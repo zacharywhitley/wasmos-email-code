@@ -364,10 +364,22 @@ impl<'a> Bindgen<'a> {
                 None => "()".to_string(),
             };
             writeln!(out, "                /// WIT `{}`", func.name).unwrap();
+            // Slice 5 (2026-09-28) — HostCallContext is the
+            // first arg of every host method so consumers can
+            // read deadline / cancelled / task_id. Matches
+            // wasmtime bindgen's `StoreContextMut` first-arg
+            // pattern.
+            let sig_params = if params.is_empty() {
+                "&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>".to_string()
+            } else {
+                format!(
+                    "&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, {}",
+                    params.join(", ")
+                )
+            };
             writeln!(
                 out,
-                "                async fn {m_name}(&self, {}) -> ::wasmos_runtime_api::RuntimeResult<{ret}>;",
-                params.join(", ")
+                "                async fn {m_name}({sig_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}>;"
             )
             .unwrap();
         }
@@ -451,10 +463,15 @@ impl<'a> Bindgen<'a> {
                 .unwrap();
                 arg_names.push(pname);
             }
+            // Slice 5 — ctx threads through as the first arg.
+            let call_args = if arg_names.is_empty() {
+                "_ctx".to_string()
+            } else {
+                format!("_ctx, {}", arg_names.join(", "))
+            };
             writeln!(
                 out,
-                "                            let ret = self.impl_.{m_name}({}).await?;",
-                arg_names.join(", ")
+                "                            let ret = self.impl_.{m_name}({call_args}).await?;"
             )
             .unwrap();
             match &func.result {
@@ -1371,7 +1388,7 @@ mod tests {
         // trait
         assert!(out.contains("pub trait Host:"), "Host trait missing");
         assert!(
-            out.contains("async fn hello(&self, name: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>;"),
+            out.contains("async fn hello(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, name: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>;"),
             "hello method signature missing:\n{out}"
         );
         // dispatcher
@@ -1428,12 +1445,12 @@ mod tests {
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
         // Owning return
         assert!(
-            out.contains("async fn open(&self, path: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<File>>"),
+            out.contains("async fn open(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, path: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Resource<File>>"),
             "Slice 4: open (owned return) missing:\n{out}"
         );
         // Borrow arg
         assert!(
-            out.contains("async fn read(&self, f: ::wasmos_runtime_api::Resource<File>) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
+            out.contains("async fn read(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, f: ::wasmos_runtime_api::Resource<File>) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
             "Slice 4: read (borrow arg) missing"
         );
     }
@@ -1492,14 +1509,14 @@ mod tests {
         "#;
         let (resolve, world) = parse_wit(src);
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
-        // No-result method returns `()`.
+        // No-result method returns `()`, ctx first.
         assert!(
-            out.contains("async fn info(&self, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<()>;"),
+            out.contains("async fn info(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<()>;"),
             "info signature missing:\n{out}"
         );
         // Method with bool return.
         assert!(
-            out.contains("async fn warn(&self, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<bool>;"),
+            out.contains("async fn warn(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<bool>;"),
             "warn signature missing"
         );
     }

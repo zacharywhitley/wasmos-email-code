@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use wasmos_runtime_api::{
-    HostImports, RuntimeResult,
+    HostCallContext, HostImports, RuntimeResult,
 };
 
 // The actual macro invocation. Reads WIT from
@@ -36,7 +36,11 @@ struct MyGreet;
 
 #[async_trait]
 impl demo::expand::greet::Host for MyGreet {
-    async fn hello(&self, name: String) -> RuntimeResult<String> {
+    async fn hello(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        name: String,
+    ) -> RuntimeResult<String> {
         Ok(format!("hello, {name}"))
     }
 }

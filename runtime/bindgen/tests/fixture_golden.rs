@@ -106,12 +106,12 @@ fn fixture_contains_slice_2_host_imports() {
     assert!(out.contains("pub trait Host:"), "Slice 2: Host trait missing");
     // Host trait methods
     assert!(
-        out.contains("async fn hello(&self, name: ::std::string::String)"),
-        "Slice 2: hello method missing"
+        out.contains("async fn hello(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, name: ::std::string::String)"),
+        "Slice 2/5: hello method missing"
     );
     assert!(
-        out.contains("async fn log(&self, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<()>;"),
-        "Slice 2: log method (no-return) missing"
+        out.contains("async fn log(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<()>;"),
+        "Slice 2/5: log method (no-return) missing"
     );
     // Dispatcher
     assert!(
