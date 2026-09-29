@@ -17,9 +17,14 @@
 //! 7-11. Get/queryable round-trip (Milestone 7).
 //! 12.   Session teardown via close-async (Milestone 8).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use wasmos_compose::{
+    ComponentSpec, DeterminismMode, ImportBinding, LinkageMode, PlanV1, Policy, ResourceLimits,
+    compose,
+};
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime, WasiEnvironment};
 use wasmos_runtime_select::{RuntimeConfig, SelectedRuntime};
 
@@ -45,31 +50,27 @@ const M7_REPLY_ENCODING: &str = "text/plain";
 #[tokio::main]
 async fn main() -> Result<()> {
     let addr = std::env::var("ZENOH_M5P4_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string());
-    let composed_path = std::env::var("ZENOH_M5P4_COMPOSED").unwrap_or_else(|_| {
-        format!(
-            "{}/../../target/m5p4/session-composed.wasm",
-            env!("CARGO_MANIFEST_DIR")
-        )
-    });
-    eprintln!("[m5p4] composed .wasm: {composed_path}");
     eprintln!("[m5p4] zenohd address: {addr}");
 
-    // Pre-flight — check that the composed component imports
-    // `wasi:sockets/tcp` before we bother instantiating. Under
-    // `cargo component build --release --target wasm32-wasip2`
-    // (2026-09-29, cargo-component 0.21) the build emits TWO
-    // outputs — `target/wasm32-wasip1/release/*.wasm` (a wasip1-
-    // adapted variant with std::net stubbed out) and
-    // `target/wasm32-wasip2/release/*.wasm` (the native wasip2
-    // build with real wasi:sockets/*). The final "Creating
-    // component ..." log line points at the wasip1 path, which
-    // is misleading. If someone points `--plug` / `wac plug` at
-    // the wasip1 outputs by mistake, the composed component
-    // silently loses `wasi:sockets/tcp` and the guest's later
-    // dial fails deep inside with `LinkError::Io("operation not
-    // supported on this platform")` — surface that here as a
-    // build-flow diagnostic instead.
-    validate_wasi_sockets_present(&composed_path).await?;
+    // Compose in-process via `wasmos-compose` — the wasmos-native
+    // replacement for `wac plug` (ADR-0030). Loads the session +
+    // wasi-tcp component bytes from their respective wasm32-wasip2
+    // build outputs and wires session's `zenoh:runtime/link` +
+    // `zenoh:runtime/link-network` imports onto the wasi-tcp
+    // component's matching exports.
+    //
+    // Explicitly targeting the `wasm32-wasip2/release/` paths side-
+    // steps the cargo-component 0.21 gotcha where the same
+    // `--target wasm32-wasip2` invocation ALSO writes a stripped-
+    // down wasip1 variant to `target/wasm32-wasip1/release/`. The
+    // "Creating component …/wasm32-wasip1/release/…" line printed
+    // on cargo-component's console is misleading — the wasip2
+    // build is the one that carries `wasi:sockets/*`.
+    let composed_bytes = compose_session_component().await?;
+    eprintln!(
+        "[m5p4] composed session + wasi-tcp in-process ({} bytes)",
+        composed_bytes.len()
+    );
 
     // -------------------------------------------------------------
     // wasmos setup — WASI network access grants wasi:sockets + DNS
@@ -81,14 +82,14 @@ async fn main() -> Result<()> {
 
     let component = runtime
         .compile_component(
-            ComponentSource::Path {
-                path: composed_path.clone().into(),
+            ComponentSource::Bytes {
+                bytes: composed_bytes.into(),
                 name: Some("session-composed".to_string()),
             },
             Default::default(),
         )
         .await
-        .with_context(|| format!("compile_component({composed_path})"))?;
+        .context("compile_component(session-composed)")?;
 
     let wasi = WasiEnvironment::sandboxed()
         .inherit_stdout()
@@ -359,42 +360,118 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Static pre-flight: scan the composed component's import section
-/// and error out if `wasi:sockets/tcp` isn't there.
+/// Compose the session + wasi-tcp components in-process via
+/// `wasmos-compose` (ADR-0030). Returns the composed bytes.
 ///
-/// The check is a substring search on the raw wasm bytes for
-/// `"wasi:sockets/tcp"`. That's technically over-broad (the string
-/// could appear in a random data section) but the false-positive
-/// rate for that on a component built from Rust source is
-/// vanishingly small, and the diagnostic message the check protects
-/// is the one that a fresh caller is most likely to hit —
-/// worth trading a tiny risk of an over-optimistic pass for a very
-/// clear over-pessimistic fail.
-async fn validate_wasi_sockets_present(path: &str) -> Result<()> {
-    let bytes = tokio::fs::read(path)
+/// This replaces the pre-migration `wac plug` shell-out — no
+/// external binary needed. Sources are always the
+/// `wasm32-wasip2/release/` outputs (see the module doc for why
+/// wasip1 outputs get skipped).
+async fn compose_session_component() -> Result<Vec<u8>> {
+    let session_path = std::env::var("ZENOH_M5P4_SESSION_WASM").unwrap_or_else(|_| {
+        format!(
+            "{}/../zenoh-wasm-session-component/target/wasm32-wasip2/release/zenoh_wasm_session_component.wasm",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    let wasi_tcp_path = std::env::var("ZENOH_M5P4_WASI_TCP_WASM").unwrap_or_else(|_| {
+        format!(
+            "{}/../zenoh-wasm-link-wasi-tcp-component/target/wasm32-wasip2/release/zenoh_wasm_link_wasi_tcp_component.wasm",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    eprintln!("[m5p4] session wasm:  {session_path}");
+    eprintln!("[m5p4] wasi-tcp wasm: {wasi_tcp_path}");
+
+    let session_bytes = tokio::fs::read(&session_path)
         .await
-        .with_context(|| format!("reading composed .wasm at {path}"))?;
-    // wasm-component import names are stored as plain UTF-8 in the
-    // import section — a byte-level search is enough.
-    if bytes
+        .with_context(|| format!("reading session .wasm at {session_path}"))?;
+    let wasi_tcp_bytes = tokio::fs::read(&wasi_tcp_path)
+        .await
+        .with_context(|| format!("reading wasi-tcp .wasm at {wasi_tcp_path}"))?;
+
+    // Pre-flight: cargo-component 0.21 with `--target wasm32-wasip2`
+    // ALSO writes a stripped wasip1 variant to
+    // `target/wasm32-wasip1/release/` whose std::net calls are
+    // stubbed. If someone points `ZENOH_M5P4_WASI_TCP_WASM` at
+    // that variant, the composed guest can't dial zenohd — surface
+    // that here as a concrete diagnostic instead of failing deep
+    // in `session::open` with `LinkError::Io("operation not
+    // supported on this platform")`.
+    let has_sockets = wasi_tcp_bytes
         .windows(b"wasi:sockets/tcp".len())
-        .any(|w| w == b"wasi:sockets/tcp")
-    {
-        return Ok(());
+        .any(|w| w == b"wasi:sockets/tcp");
+    if !has_sockets {
+        bail!(
+            "wasi-tcp component at {wasi_tcp_path} does NOT import \
+             wasi:sockets/tcp — the guest has no way to dial zenohd.\n\n\
+             cargo-component's `--target wasm32-wasip2` build writes TWO \
+             outputs: a wasip1-adapted variant (std::net stubbed) and the \
+             real wasip2 variant. Point ZENOH_M5P4_WASI_TCP_WASM at the \
+             wasm32-wasip2 path specifically."
+        )
     }
-    bail!(
-        "composed .wasm at {path} does NOT import wasi:sockets/tcp — the guest \
-         has no way to dial zenohd. If the components were built with \
-         `cargo component build --release --target wasm32-wasip2`, that command \
-         also writes a wasip1-adapted variant to `target/wasm32-wasip1/release/` \
-         whose std::net calls are stubbed. Point `wac plug` at the wasip2 \
-         outputs specifically:\n\n  \
-         wac plug \\\n    \
-           .../session-component/target/wasm32-wasip2/release/zenoh_wasm_session_component.wasm \\\n    \
-         --plug \\\n    \
-           .../link-wasi-tcp-component/target/wasm32-wasip2/release/zenoh_wasm_link_wasi_tcp_component.wasm \\\n    \
-         -o {path}\n\n(The `Creating component ... target/wasm32-wasip1/release/…` \
-         line cargo-component prints on the console is misleading — the wasip2 \
-         file is written silently at the wasip2 path.)"
-    )
+
+    let session_digest = sha256(&session_bytes);
+    let wasi_tcp_digest = sha256(&wasi_tcp_bytes);
+
+    // Plan: root = session, plug = wasi-tcp. Bind session's
+    // `zenoh:runtime/link@0.1.0` + `zenoh:runtime/link-network@0.1.0`
+    // imports onto wasi-tcp's matching exports.
+    let plan = PlanV1 {
+        version: "1".into(),
+        root: "session".into(),
+        components: vec![
+            ComponentSpec {
+                id: "session".into(),
+                digest: session_digest.clone(),
+                source: None,
+            },
+            ComponentSpec {
+                id: "wasi-tcp".into(),
+                digest: wasi_tcp_digest.clone(),
+                source: None,
+            },
+        ],
+        bindings: vec![
+            ImportBinding {
+                consumer_id: None, // root = session
+                import_name: "zenoh:runtime/link@0.1.0".into(),
+                provider_id: "wasi-tcp".into(),
+                export_name: "zenoh:runtime/link@0.1.0".into(),
+                rename: None,
+            },
+            ImportBinding {
+                consumer_id: None,
+                import_name: "zenoh:runtime/link-network@0.1.0".into(),
+                provider_id: "wasi-tcp".into(),
+                export_name: "zenoh:runtime/link-network@0.1.0".into(),
+                rename: None,
+            },
+        ],
+        secrets: vec![],
+        policy: Policy {
+            determinism: DeterminismMode::Strict,
+            capabilities: vec![],
+            tenant: None,
+            limits: ResourceLimits::default(),
+        },
+        linkage: LinkageMode::Static,
+        explicit_exports: vec![],
+    };
+
+    let mut blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+    blobs.insert(session_digest, session_bytes);
+    blobs.insert(wasi_tcp_digest, wasi_tcp_bytes);
+
+    let result = compose(&plan, &blobs)
+        .map_err(|e| anyhow::anyhow!("wasmos-compose: {e:?}"))?;
+    Ok(result.bytes)
+}
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(bytes);
+    h.finalize().to_vec()
 }
