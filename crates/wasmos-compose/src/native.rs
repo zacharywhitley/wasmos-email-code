@@ -3080,6 +3080,16 @@ fn emit_outer_import_wrapper_component(
         // Alias the adapter's exports so the consumer's args below
         // reference them as the canonical source for the pair's
         // shared interfaces.
+        //
+        // F1 fix arc Slice 4 — for cross-consumer insertions we emit
+        // ONE alias per export and record it under EVERY consumer in
+        // `wired_consumers()`. Each consumer's own instantiation arg
+        // loop looks up (consumer_id, export_name) and finds the
+        // single shared alias, so all wired consumers route through
+        // the same adapter-export index. That's exactly the shared-
+        // scope canonicalization the pass-4 wrapper was missing —
+        // wasmparser sees one canonical resource identity per pair-
+        // covered interface instead of one per consumer.
         let mut aliases = ComponentAliasSection::new();
         for exp_name in &ins.exports {
             aliases.alias(Alias::InstanceExport {
@@ -3088,10 +3098,12 @@ fn emit_outer_import_wrapper_component(
                 name: exp_name,
             });
             let alias_idx = kind_counters.bump(ComponentExportKind::Instance);
-            adapter_export_alias.insert(
-                (ins.consumer_id.as_str().to_string(), exp_name.clone()),
-                (ComponentExportKind::Instance, alias_idx),
-            );
+            for wired_consumer in ins.wired_consumers() {
+                adapter_export_alias.insert(
+                    (wired_consumer.as_str().to_string(), exp_name.clone()),
+                    (ComponentExportKind::Instance, alias_idx),
+                );
+            }
         }
         out.section(&aliases);
     }

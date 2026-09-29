@@ -104,7 +104,19 @@ pub struct AdapterInsertion {
     /// The consumer whose instantiation args get rerouted through
     /// this adapter's exports. Non-root consumers are supported for
     /// pass-4 but treated as follow-up.
+    ///
+    /// **F1 fix arc Slice 4:** for cross-consumer insertions this is
+    /// the sentinel `ComponentId::default()` (empty string). Use
+    /// [`AdapterInsertion::wired_consumers`] rather than reading this
+    /// field directly when a caller wants the effective list.
     pub consumer_id: ComponentId,
+    /// **F1 fix arc Slice 4 (cross-consumer wire target).** When
+    /// non-empty, the adapter's exports get wired into EACH consumer
+    /// listed here — pass-4's arg-rewrite loop iterates this list
+    /// instead of using `consumer_id`. Empty for single-consumer
+    /// insertions (the pre-Slice-4 behaviour); pass-4 then routes
+    /// through `consumer_id` only.
+    pub consumers: Vec<ComponentId>,
     /// A synthetic component name used to key the adapter's index
     /// during pass-4 embed + instantiate steps.
     pub adapter_id: String,
@@ -125,6 +137,20 @@ pub struct AdapterInsertion {
     /// preserved for the pass-5 conflict-tracing pass.
     #[allow(dead_code)]
     pub pairs_served: Vec<CrossImportConflict>,
+}
+
+impl AdapterInsertion {
+    /// Effective list of consumers this insertion's exports get wired
+    /// into. Cross-consumer insertions (Slice 4 of the F1 fix arc)
+    /// populate `consumers`; single-consumer insertions leave it
+    /// empty and pass-4 falls back to `consumer_id`.
+    pub fn wired_consumers(&self) -> Vec<ComponentId> {
+        if self.consumers.is_empty() {
+            vec![self.consumer_id.clone()]
+        } else {
+            self.consumers.clone()
+        }
+    }
 }
 
 /// Output of the pre-pass. Empty when detection finds no conflicts —
@@ -215,6 +241,7 @@ pub fn synthesize_adapters(
                 })?;
             plan_out.insertions.push(AdapterInsertion {
                 consumer_id: spec.id.clone(),
+                consumers: Vec::new(),
                 adapter_id: format!("adapter:{}:{}", spec.id.as_str(), blob.name),
                 blob_bytes: blob.bytes.to_vec(),
                 imports: blob.imports.iter().map(|s| s.to_string()).collect(),
@@ -242,6 +269,7 @@ pub fn synthesize_adapters(
                     }
                     plan_out.insertions.push(AdapterInsertion {
                         consumer_id: spec.id.clone(),
+                        consumers: Vec::new(),
                         adapter_id: format!("adapter:{}:runtime:{}", spec.id.as_str(), key),
                         blob_bytes: blob_bytes_out,
                         imports: vec![using.clone(), used.clone()],
@@ -261,6 +289,106 @@ pub fn synthesize_adapters(
                     plan_out.unserved.extend(pairs);
                 }
             }
+        }
+    }
+
+    // F1 fix arc Slice 4 — cross-consumer detection + adapter wire-in.
+    // Detection returns tuples with sentinel consumer_id; we look each
+    // pair up in the bundled roster (path A only for now — path B for
+    // cross-consumer would need to pick a source consumer for the
+    // runtime synth's WIT decode, and that's a Slice 5-scope question).
+    // For each covered pair, produce an AdapterInsertion whose
+    // `consumers` list names every consumer that co-imports the pair.
+    let cross = detect_cross_consumer_conflicts(plan, blob_bytes)?;
+    if !cross.is_empty() {
+        let bundled_by_name: HashMap<&'static str, &'static AdapterBlob> =
+            bundled_blobs().iter().map(|b| (b.name, b)).collect();
+        // Group cross-consumer conflicts by covering blob.
+        let mut by_blob: BTreeMap<&'static str, Vec<CrossImportConflict>> = BTreeMap::new();
+        for c in cross {
+            match find_blob_for_pair(&c.using_import, &c.used_import) {
+                Some(blob) => by_blob.entry(blob.name).or_default().push(c),
+                None => {
+                    if trace {
+                        eprintln!(
+                            "wasmos-compose adapter-synth: cross-consumer pair \
+                             `{} × {}` unserved (no bundled blob covers it)",
+                            c.using_import, c.used_import,
+                        );
+                    }
+                    plan_out.unserved.push(c);
+                }
+            }
+        }
+        for (blob_name, pairs) in by_blob {
+            let blob = bundled_by_name.get(blob_name).copied().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "adapter-synth: cross-consumer bundled blob `{blob_name}` \
+                         missing from BUNDLED table"
+                    ),
+                )
+            })?;
+            // Which consumers co-import the covered pair? Walk each
+            // plan component's decoded world.imports and pick the
+            // ones that carry the using-import name (any of the
+            // pair's using-import names is enough; blob-level
+            // wire-in reaches every export the blob emits).
+            let using_names: std::collections::HashSet<String> =
+                pairs.iter().map(|p| p.using_import.clone()).collect();
+            let mut consumers: Vec<ComponentId> = Vec::new();
+            for spec in &plan.components {
+                let Some(bytes) = blob_bytes.get(spec.id.as_str()) else {
+                    continue;
+                };
+                let decoded = match wit_parser::decoding::decode(bytes) {
+                    Ok(wit_parser::decoding::DecodedWasm::Component(r, w)) => (r, w),
+                    _ => continue,
+                };
+                let (resolve, world_id) = decoded;
+                let world = &resolve.worlds[world_id];
+                let has_using = world.imports.iter().any(|(key, item)| {
+                    matches!(item, WorldItem::Interface { .. })
+                        && using_names.contains(&resolve.name_world_key(key))
+                });
+                if has_using {
+                    consumers.push(spec.id.clone());
+                }
+            }
+            if consumers.len() < 2 {
+                // Detection said cross-consumer but only ≤1 consumer
+                // matches the wired-in name-set — that's an
+                // inconsistency; skip rather than emit a broken
+                // insertion.
+                if trace {
+                    eprintln!(
+                        "wasmos-compose adapter-synth: cross-consumer blob `{}` \
+                         resolved fewer than 2 consumers ({}) — skipping insertion",
+                        blob.name,
+                        consumers.len(),
+                    );
+                }
+                continue;
+            }
+            if trace {
+                eprintln!(
+                    "wasmos-compose adapter-synth: cross-consumer bundled `{}` \
+                     covers {} consumer(s): {:?}",
+                    blob.name,
+                    consumers.len(),
+                    consumers,
+                );
+            }
+            plan_out.insertions.push(AdapterInsertion {
+                consumer_id: ComponentId::default(),
+                consumers,
+                adapter_id: format!("adapter:cross:{}", blob.name),
+                blob_bytes: blob.bytes.to_vec(),
+                imports: blob.imports.iter().map(|s| s.to_string()).collect(),
+                exports: blob.exports.iter().map(|s| s.to_string()).collect(),
+                pairs_served: pairs,
+            });
         }
     }
 
