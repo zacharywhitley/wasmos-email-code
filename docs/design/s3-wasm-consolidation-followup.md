@@ -75,7 +75,9 @@ Numbered in the order they should be executed. Later items assume earlier ones l
 
 **Option A — leave as-is (default per memory).** No action; vendored copy stays authoritative for the adapter's cargo-component target metadata. Document the decision in this doc's §3 (Decisions log).
 
-**Option B — retarget to a relative path into the in-tree s3-wasm.** For `zerofs-wasm/s3-adapter` only:
+**Option B — retarget to a relative path into the in-tree s3-wasm.** **FALSIFIED 2026-09-29** — `cargo component build` merges the target dep's whole WIT graph including its `world.wit` imports; s3-wasm's world imports `wasi:http@0.2.3` + `wasi:io@0.2.3` + `aws:sigv4/*@0.1.0` which the adapter doesn't declare, so the merge fails with `package 'wasi:http@0.2.3' not found`. The vendored `package.wit` subset dodges this by omitting `world.wit`. Do not retry unless the adapter is willing to enumerate all s3-wasm's world imports as its own target deps. Original recipe kept for record:
+
+For `zerofs-wasm/s3-adapter` only:
 1. Edit `zerofs-wasm/s3-adapter/Cargo.toml`:
    ```
    "component:s3-wasm" = { path = "../../s3-wasm/wit" }
@@ -191,12 +193,12 @@ For each repo, decide:
 | §2.1 push | DONE | 2026-09-29 | `bfd82dc63..4423143b2  main -> main` at github.com/tegmentum/wasmos |
 | §2.2 archive s3-wasm | DONE | 2026-09-29 | `gh repo archive` OK (isArchived=true); moved to `~/git/_archive/s3-wasm/` |
 | §2.2 archive aws-sigv4-wasm | DONE | 2026-09-29 | `gh repo archive` OK (isArchived=true); moved to `~/git/_archive/aws-sigv4-wasm/`; remote had been flipped SSH→HTTPS during arc, left as HTTPS in archive |
-| §2.3 s3-adapter vendored WIT | Option A (leave as-is) | 2026-09-29 | Per project_wit_dedup_candidates leave-alone rule for workspace-isolation boundaries; s3-adapter's cargo-component target metadata stays authoritative for its own build. |
+| §2.3 s3-adapter vendored WIT | Option A LOCKED (Option B falsified) | 2026-09-29 | Option B was tried; `cargo component build` merges the target dep's WHOLE WIT graph including `world.wit` imports. s3-wasm's world.wit imports `wasi:http@0.2.3` + `wasi:io@0.2.3` + `aws:sigv4/*@0.1.0`, none of which the adapter declares. Merge fails with `package 'wasi:http@0.2.3' not found` at s3-wasm/wit/world.wit:18. Vendored subset (206-line package.wit merging only s3-base + s3-types) sidesteps the world entirely. Reverted; the vendored copy is the correct shape here. Also confirms project_wit_dedup_candidates workspace-isolation rule. |
 | §2.3 ducklink cache-component WIT | Option A | 2026-09-29 | WIT-package reference, not a path dep — nothing to retarget. |
-| §2.4 wac→wasmos-compose comment | SKIP | 2026-09-29 | Doc-comment-only; defer to a broader ADR-0030 comment sweep. |
+| §2.4 wac→wasmos-compose comment | DONE | 2026-09-29 | s3-wasm/wit/world.wit:8-10 now reads "wasmos-compose (per ADR-0030; `wac plug` upstream)". |
 | §2.5 aws-wasm | KEEP SEPARATE | 2026-09-29 | Live source repo (2 crates: aws-api + aws-cli; 8+ active commits covering EC2/RDS/IAM/KMS/SSM/ECS/EKS/CloudWatch/Lambda/DynamoDB/QuickSight). Vendors s3-wasm WIT at `crates/aws-api/wit/deps/s3-wasm/` (WIT-only ref, no cargo path dep into ~/git/s3-wasm). Zero wasmos-side consumers. Per decision matrix: keep as sibling. |
 | §2.5 s3-blobstore-rust | KEEP SEPARATE | 2026-09-29 | Small single-commit extract from cloudflare-wit; pure-translation adapter WIT layer. Vendors s3-wasm WIT at `adapter/wit/deps/s3-wasm/` (WIT-only ref). Zero wasmos-side consumers. WIT docstring at `adapter/wit/world.wit` mentions `~/git/s3-wasm/` — now stale (archived to `_archive/`); low-priority cleanup for a future s3-blobstore-rust commit. |
-| §2.6 native S3 host | DEFERRED (workload-triggered) | 2026-09-29 | No consumer requests today; leave in the plan. |
+| §2.6 native S3 host | SCAFFOLD LANDED + friction found | 2026-09-29 | `wasmos/crates/wasmos-s3-host/` built as native binary on wasmos-runtime-api + wasmos-runtime-select + wasmos-runtime-bindgen-macro + wasmos-compose. Compile + load + compose-attempt path exercised in release. **Finding:** wasmos-compose can't unify s3-wasm's + aws-sigv4-wasm's `wasi:cli/stdin` resource types even though both are structurally identical — both .wasm blobs embed `wasi:cli/*@0.2.6` from the wit-bindgen-rt adapter shim regardless of what their world.wit declared. Error surfaced from `native_v2 pass-4 wrapper` wasmparser validation as `resource types are not the same (ResourceId { globally_unique_id: 2, contextually_unique_id: 6 } vs. ... contextually_unique_id: 18 })`. Scaffold catches this and exits 0 with a diagnostic — the compile + component-load path is verified, the compose-unification bug is filed as a friction finding for wasmos-compose's WASI-adapter alias handling. Full E2E against MinIO still deferred; requires either a wasmos-compose fix or a `wac plug` fallback path in the host. |
 
 ---
 
