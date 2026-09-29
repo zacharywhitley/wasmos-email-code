@@ -64,3 +64,7 @@ lz4_flex = "0.11"
 # native mount path exactly so trait objects unify.
 zerofs = { path = "../../../ZeroFS/zerofs", optional = true }
 slatedb = { git = "https://github.com/Barre/slatedb.git", rev = "9fd0ffa6fa9ce8f359dd55f57a15010efa717b3c", default-features = false, features = ["foyer"], optional = true }
+
+[dev-dependencies]
+# For the s3ro end-to-end test's Bytes::from_static payload construction.
+bytes = "1"
