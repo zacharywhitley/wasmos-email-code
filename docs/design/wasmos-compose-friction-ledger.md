@@ -314,35 +314,73 @@ Error: wasmos-compose: Error { code: EmitCompositionFailed, message:
 **Failure shape**
 
 `wasi:io/error@0.2.6` declares a `resource error` with one method:
-`to-debug-string: func() -> string`. Both consumers expect this
-method on the imported resource. The pass-4 wrapper's outer-import
-declaration for `wasi:io/error@0.2.6` omits it — wasmparser flags the
-subtype-check with "missing expected export".
+`to-debug-string: func() -> string`. Post-F1 investigation
+(2026-09-29) refined the root cause via `wasm-tools print --skeleton`
+inspection of the emitted wrapper AND the bundled adapter blobs:
 
-Likely cause: the outer-import reencoder for interfaces the F1 fix
-arc's Slice-3 `cli-stdio-0-2-6` adapter transitively imports doesn't
-lift resource methods. The adapter blob was built via
-`wit_component::dummy_module` + `ComponentEncoder`, which produces a
-stub component. Its exports type-check identically to a pass-through
-BUT its outer-world *imports* are declared with just the resource's
-type shell (no methods) if the dummy generator elides the method set.
-Pass-4 then reencodes that stripped shape onto the outer world.
+1. **Adapter blob** (`cli-stdio-0-2-6.wasm`): outer-world import for
+   `wasi:io/error@0.2.6` correctly declares
+   `[method]error.to-debug-string`. `build.rs::compile_adapter` +
+   `forwarding_module` + `wit_component::ComponentEncoder` produce
+   the CANONICAL WIT shape.
+2. **Consumer components** (`s3-wasm.wasm`, `aws_sigv4_wasm.wasm`):
+   outer-world import for `wasi:io/error@0.2.6` is STRIPPED — just
+   `(export "error" (type (sub resource)))`, no method exports.
+   That's because `wit-bindgen-rt` 0.44 only declares methods the
+   consumer's code actually calls. Neither s3-wasm nor aws-sigv4-wasm
+   calls `to-debug-string`, so it's not in their emitted outer
+   imports.
+3. **Wrapper reencoder**
+   (`native.rs::reencode_top_level_types_and_imports_with_options`):
+   first-declared-wins via `known_canonicals`. Consumers get
+   reencoded FIRST, so their stripped `wasi:io/error@0.2.6`
+   declaration ends up as the wrapper's outer-import type. Adapters
+   are embedded but their outer-import declarations don't
+   participate in the reencoder — they're opaque subcomponents.
+4. **wasmparser subtype check**: for the wrapper's instantiation of
+   the adapter subcomponent, the wrapper's outer-import (stripped)
+   must be a supertype of the adapter's expected type (full). It
+   isn't — stripped shape is missing `[method]error.to-debug-string`.
+   Rejected.
 
-**What a fix touches** (candidates, not verified)
+**What a fix touches** (updated after 2026-09-29 investigation)
 
-1. `crates/wasmos-compose/build.rs::compile_adapter` — after building
-   an adapter's core module with `forwarding_module` (or
-   `dummy_module` fallback), verify via wasmparser that the emitted
-   component's outer-world imports include resource-method
-   declarations that match the source WIT. Fix the emit path if
-   they're missing.
-2. `crates/wasmos-compose/src/native.rs::reencode_top_level_types_and_imports_with_options`
-   — walk each reencoded import's instance-type body; if a resource
-   type appears with methods in the source WIT but the adapter's
-   emitted import declaration is missing them, patch them back in
-   before writing.
-3. Upstream in `wit-component::dummy_module` — file a bug if the
-   dummy generator elides methods from imports.
+Preferred approach — extract the adapter's own outer-import type
+declarations and pre-populate `known_canonicals`:
+
+1. `crates/wasmos-compose/src/native.rs::emit_outer_import_wrapper_component`
+   — BEFORE the source-consumer reencoding loop that populates
+   `known_canonicals`, walk each cross-consumer `AdapterInsertion`
+   (and each intra-consumer one, for symmetry). For each adapter,
+   `wit_parser::decoding::decode(adapter.blob_bytes)` returns
+   `(Resolve, WorldId)`; walk `world.imports` and emit each
+   interface's full type declaration onto the wrapper's type section,
+   then populate `outer_import_by_name` / `known_canonicals` with the
+   emitted index. Consumer reencoding then dedups against the FULL
+   shape rather than declaring its stripped variant.
+
+2. Alternative: rework `reencode_top_level_types_and_imports_with_options`
+   to compute a UNION method set across all reencoding-participating
+   sources (consumers + optionally adapters). Requires the reencoder
+   to see adapters as sources, which it currently doesn't. Larger
+   surface change.
+
+3. Not viable: modifying the adapter WIT to strip methods. WIT
+   requires resources to declare full methods on the interface;
+   there's no "types-only" import mode. Would require a synthetic
+   shim interface, which introduces naming collisions.
+
+4. Not viable: upstream fix in `wit-component::dummy_module`. The
+   adapter's emitted shape is CORRECT (full methods per canonical
+   WIT); the mismatch is on the consumer side, not the adapter.
+
+**Estimated fix effort**: 1-2 days for approach 1 (extract adapter
+outer-import declarations, emit them into the wrapper's type space
+before consumer reencoding, adjust `known_canonicals` bookkeeping).
+Test coverage: extend `s3_wasm_f1_repro` to also opt-in
+cross-consumer via `WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH=1`;
+must still succeed. Kanidm slice-2b + all Slice-7 hosts must remain
+green (regression guard).
 
 **Why F3 doesn't reopen F1**
 
