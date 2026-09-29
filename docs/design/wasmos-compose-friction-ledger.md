@@ -11,19 +11,25 @@ Format mirrors `docs/design/database-api/friction-ledger.md` and
 
 ## F1 — Pass-4 cross-consumer WASI resource-identity mismatch
 
-**Status:** PARTIAL 2026-09-29. Infrastructure landed via
+**Status:** CLOSED 2026-09-29. Fix arc landed via
 [wasmos-compose-f1-fix-plan.md](wasmos-compose-f1-fix-plan.md) Slices
-2–5 (Slice 1 falsified; commits `88649c1e2..e1ebaac56`):
-cross-consumer detection, `AdapterInsertion.consumers` field wired
-through `emit_outer_import_wrapper_component`, bundled
-`cli-stdio-0-2-6` + `cli-terminal-0-2-6` adapter blobs, Path B
-version-independence verified. **F1 still fires on the s3-wasm live
-workload** — root cause upgraded to a compound problem: F1's
-compose-blocker pair is `wasi:cli/stdin@0.2.6 × wasi:io/streams`
-where the two consumers pull *different* wasi:io/streams versions
-(s3-wasm=0.2.6, aws-sigv4-wasm=0.2.8). That version-skew is now filed
-as F2 below; F1 cannot flip green without F2's resolution. A
-diagnostic caller can still catch F1 via error-message inspection.
+2–5 (Slice 1 falsified; commits `88649c1e2..e1ebaac56`) plus the
+workload-side alignment of aws-sigv4-wasm's declared WASI version to
+match s3-wasm (both now declare 0.2.3, so wit-bindgen-rt's shim
+produces coherent 0.2.6 output across both consumers). The original F1
+error signature — `resource types are not the same` on
+`wasi:cli/stdin.input-stream` — is no longer produced on the live
+workload, verified by `tests/s3_wasm_f1_repro.rs` (opt-in via
+`WASMOS_S3_WASM_F1=1`) which now asserts F1's absence rather than its
+presence. Wire-in infrastructure verified end-to-end via the wrapper's
+`globally_unique_id: 2 → 6` shift during Slice 4 verification.
+
+**A different wrapper-emission bug now surfaces on the same
+workload** — see F3 below (`wasi:io/error` missing
+`[method]error.to-debug-string` in the wrapper's outer import
+declaration). F3 is a distinct pass-4 shape unrelated to F1's
+resource-identity issue; it fires only after F1's alignment lets
+compose reach the next layer of validation.
 
 **Reproducer**
 
@@ -236,9 +242,92 @@ same target WASI version so their adapter shim pins line up. Verify
 with the reproducer above: both consumers must show matching versions
 for all interfaces that transitively `use` each other's types.
 
+**Status update 2026-09-29:** worked around at the workload level by
+aligning aws-sigv4-wasm's declared WASI version to 0.2.3 (matching
+s3-wasm's declaration). Both consumers' wit-bindgen-rt shim then
+produces coherent 0.2.6 output. The version-family unification /
+cross-version adapter approaches in wasmos-compose remain follow-on
+work; the workaround unblocks F1's live workload without touching
+wit-bindgen-rt.
+
 **References**
 
-- F1 friction entry above — F2 is the reason F1 didn't flip green in
-  the fix arc's Slice 4.
+- F1 friction entry above — F1 is now CLOSED after this workaround
+  landed.
 - `docs/design/wasmos-compose-f1-fix-plan.md` §7.4 open question — the
   minimum WIT shape that reproduces F1 hits this every time.
+
+---
+
+## F3 — Pass-4 wrapper drops resource methods from imported wasi:io interfaces
+
+**Status:** OPEN 2026-09-29. Surfaced during the F1 fix arc's
+Slice-6-close verification after F1's version-skew workaround
+(aws-sigv4-wasm→0.2.3) removed the resource-identity mismatch on
+`wasi:cli/stdin`. Compose then advances past F1's failure point and
+fails on the next wasmparser check.
+
+**Reproducer**
+
+Same setup as F1 (s3-wasm + aws-sigv4-wasm, coherent 0.2.3
+declarations post-2026-09-29 fix). Run
+`cargo run -p wasmos-s3-host --release`:
+
+```
+Error: wasmos-compose: Error { code: EmitCompositionFailed, message:
+  "native_v2 pass-4 wrapper failed wasmparser validation (slice 2b):
+   type mismatch for import `wasi:io/error@0.2.6`
+   missing expected export `[method]error.to-debug-string`
+   (at offset 0x43fc4)" }
+```
+
+**Failure shape**
+
+`wasi:io/error@0.2.6` declares a `resource error` with one method:
+`to-debug-string: func() -> string`. Both consumers expect this
+method on the imported resource. The pass-4 wrapper's outer-import
+declaration for `wasi:io/error@0.2.6` omits it — wasmparser flags the
+subtype-check with "missing expected export".
+
+Likely cause: the outer-import reencoder for interfaces the F1 fix
+arc's Slice-3 `cli-stdio-0-2-6` adapter transitively imports doesn't
+lift resource methods. The adapter blob was built via
+`wit_component::dummy_module` + `ComponentEncoder`, which produces a
+stub component. Its exports type-check identically to a pass-through
+BUT its outer-world *imports* are declared with just the resource's
+type shell (no methods) if the dummy generator elides the method set.
+Pass-4 then reencodes that stripped shape onto the outer world.
+
+**What a fix touches** (candidates, not verified)
+
+1. `crates/wasmos-compose/build.rs::compile_adapter` — after building
+   an adapter's core module with `forwarding_module` (or
+   `dummy_module` fallback), verify via wasmparser that the emitted
+   component's outer-world imports include resource-method
+   declarations that match the source WIT. Fix the emit path if
+   they're missing.
+2. `crates/wasmos-compose/src/native.rs::reencode_top_level_types_and_imports_with_options`
+   — walk each reencoded import's instance-type body; if a resource
+   type appears with methods in the source WIT but the adapter's
+   emitted import declaration is missing them, patch them back in
+   before writing.
+3. Upstream in `wit-component::dummy_module` — file a bug if the
+   dummy generator elides methods from imports.
+
+**Why F3 doesn't reopen F1**
+
+F1's mechanism (resource-identity mismatch across cross-consumer
+imports) is fully closed by the wire-in infrastructure + workload
+alignment. F3 is a different failure signature in pass-4's outer
+import emission that only becomes reachable AFTER F1 passes — a
+strict layering: F1 was blocking wasmparser from ever seeing this
+next issue. The F1 reproducer test explicitly asserts F1's OLD
+signature is absent; F3 fires a distinct marker.
+
+**References**
+
+- F1 friction entry above — F3 is what surfaced after F1's close.
+- `crates/wasmos-compose/build.rs` — where the adapter blob is
+  synthesized.
+- `crates/wasmos-compose/wit/adapters/cli-stdio-0-2-6.wit` — the
+  adapter whose emitted import bytes are the likely source.

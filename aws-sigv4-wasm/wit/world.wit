@@ -116,12 +116,14 @@ interface signer {
 
 /// AWS SigV4 world - exports the signing interface
 world sigv4 {
-    /// Import WASI interfaces at 0.2.8 for compatibility
-    import wasi:io/error@0.2.8;
-    import wasi:io/poll@0.2.8;
-    import wasi:io/streams@0.2.8;
-    import wasi:clocks/wall-clock@0.2.8;
-    import wasi:cli/environment@0.2.8;
+    /// Import WASI interfaces at 0.2.3 so wit-bindgen-rt's adapter
+    /// shim produces coherent output matching s3-wasm's shape. See
+    /// docs/design/wasmos-compose-friction-ledger.md §F2 for context.
+    import wasi:io/error@0.2.3;
+    import wasi:io/poll@0.2.3;
+    import wasi:io/streams@0.2.3;
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:cli/environment@0.2.3;
 
     export types;
     export signer;

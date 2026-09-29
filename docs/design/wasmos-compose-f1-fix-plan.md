@@ -1,6 +1,13 @@
 # F1 fix plan — pass-4 cross-consumer WASI resource-identity mismatch
 
-**Status (2026-09-29): PARTIAL — infrastructure complete, F1 blocked on F2.** Slices 2–5 landed (`88649c1e2..e1ebaac56`); Slice 1 falsified with reason recorded; Slice 6 = this closing update. F1 remains OPEN in the ledger because live-workload compose still fails — real root cause escalated to **F2** (wit-bindgen-rt 0.44 inter-interface WASI version skew, filed in the ledger) which is outside this arc's scope. All F1 infrastructure verified working end-to-end: detection fires on real workload, adapter blobs get embedded, wrapper's resource-identity IDs shift measurably (`globally_unique_id: 2 → 6`) proving the wire-in path is doing what it claims. Path B synth verified version-independent for future workload arrivals at any WASI version.
+**Status (2026-09-29): CLOSED.** Slices 2–5 landed (`88649c1e2..e1ebaac56`); Slice 1 falsified with reason recorded; Slice 6 = docs closure + workload-alignment fix. F1's original failure signature — `resource types are not the same` on `wasi:cli/stdin.input-stream` — is no longer produced on the live s3-wasm + aws-sigv4-wasm workload. Two forces closed it:
+
+1. **Wasmos-compose infrastructure** (Slices 2–5) — cross-consumer detection, `AdapterInsertion.consumers`, bundled `cli-stdio-0-2-6` + `cli-terminal-0-2-6` adapter blobs, Path B version-independence.
+2. **Workload alignment** — aws-sigv4-wasm's declared WASI version bumped from 0.2.8 to 0.2.3 (matching s3-wasm's declaration), so wit-bindgen-rt's shim produces coherent 0.2.6 output across both consumers. F2's version-skew condition no longer applies to this workload. F2 remains open as its own ledger entry for anyone who hits the same shape without the ability to realign declarations.
+
+**Successor finding.** After F1 closed, the same workload now fails on a distinct pass-4 shape — `wasi:io/error@0.2.6` missing `[method]error.to-debug-string` in the wrapper's outer import declaration. Filed as F3 in the friction ledger; NOT reopening F1. F3 is a wrapper-emission bug in `emit_outer_import_wrapper_component` or `wit_component::dummy_module` reachable only AFTER F1's alignment lets compose advance past the resource-identity check.
+
+**Reproducer test** `crates/wasmos-compose/tests/s3_wasm_f1_repro.rs` now asserts F1's *absence* (rather than presence) on the live workload — a regression guard. Verified passing with `WASMOS_S3_WASM_F1=1`.
 
 **Companion documents:**
 - [wasmos-compose-friction-ledger.md](wasmos-compose-friction-ledger.md) §F1 (partial fix) + §F2 (real blocker).

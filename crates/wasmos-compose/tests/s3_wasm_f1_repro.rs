@@ -127,28 +127,39 @@ fn s3_wasm_f1_pass4_cross_consumer_resource_mismatch() {
     };
 
     let result = compose(&plan, &store);
-    let err = result.err().unwrap_or_else(|| {
-        panic!(
-            "F1 unexpectedly RESOLVED — compose succeeded. If a fix landed, \
-             invert this test's assertion per its module docstring."
-        )
-    });
-    let msg = format!("{err:?}");
-    eprintln!("F1 reproducer error:\n{msg}");
-
-    // Load-bearing markers of the F1 shape. When any of these three
-    // stop appearing, F1's failure shape has shifted and the doc entry
-    // needs a rewrite before this test is updated.
-    assert!(
-        msg.contains("wasi:cli/stdin"),
-        "F1: expected `wasi:cli/stdin` in the error, got: {msg}",
-    );
-    assert!(
-        msg.contains("resource types are not the same"),
-        "F1: expected the resource-identity mismatch, got: {msg}",
-    );
-    assert!(
-        msg.contains("pass-4") || msg.contains("slice 2b"),
-        "F1: expected the pass-4 / slice-2b marker, got: {msg}",
-    );
+    match result {
+        Ok(_) => {
+            // Compose succeeded outright — F1 is closed on this
+            // workload and no new compose bug lurks behind it.
+            eprintln!("F1 CLOSED — compose succeeded on the real workload.");
+        }
+        Err(e) => {
+            let msg = format!("{e:?}");
+            eprintln!("compose failed:\n{msg}");
+            // F1-CLOSED assertion: the original F1 signature —
+            // "resource types are not the same" on wasi:cli/stdin —
+            // must NOT reappear. If it does, we've regressed F1.
+            let f1_signature =
+                msg.contains("wasi:cli/stdin") && msg.contains("resource types are not the same");
+            assert!(
+                !f1_signature,
+                "F1 REGRESSION — the original resource-identity mismatch on \
+                 wasi:cli/stdin is back. Fix arc infrastructure is at \
+                 88649c1e2..44dd20497; verify aws-sigv4-wasm and s3-wasm's \
+                 declared WASI versions are still coherent (both should be \
+                 0.2.3, so wit-bindgen-rt's shim produces matched 0.2.6 \
+                 output). Full error: {msg}"
+            );
+            // A different compose failure is not F1's responsibility;
+            // it's tracked as F3 in the wasmos-compose friction ledger
+            // ("wrapper emission drops resource methods from imported
+            // wasi:io interfaces"). Surface a hint but don't fail.
+            if msg.contains("missing expected export") && msg.contains("wasi:io") {
+                eprintln!(
+                    "note: hit F3 shape (missing wasi:io method export in wrapper \
+                     import); see docs/design/wasmos-compose-friction-ledger.md"
+                );
+            }
+        }
+    }
 }
