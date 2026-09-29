@@ -106,7 +106,16 @@ end-to-end verification fixed, all 7 hosts pass.
   case payload. Two new inline tests exercise
   record-with-resource-field and variant-with-resource-
   case-payload in both arg and return positions.
-  26 lib tests total.
+- Slice 3n (`5a150163e`) — deep-nested falsification. Five
+  additional tests prove the recursive walker at combined
+  depths: `Result<Record<Resource>, E>`, `List<Record<Resource>>`,
+  `Variant{Case(Record<Resource>)}`, alias chains ending
+  in a resource, and maximally nested
+  `option<list<result<record<resource>, err>>>`. All emit
+  Rust that parses under `syn::parse_file` end-to-end.
+  WIT self-referential types are rejected at parse time,
+  so no infinite-recursion protection needed. 31 lib
+  tests total.
 - s3ro end-to-end (`e522c4814`) — integration test in
   `zerofs-host/tests/s3ro_end_to_end.rs` populates an
   `InMemory` object-store with a `hello.txt` file and
