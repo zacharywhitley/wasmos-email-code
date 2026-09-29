@@ -1,18 +1,18 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** ARC COMPLETE 2026-09-28. Infrastructure done,
-all emitter gaps closed, all Slice 7 host migrations
-landed. Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i + proc-macro
-façade + 7 host migrations. Scope correction: `fs-mux` was
+**Status:** ARC COMPLETE 2026-09-28 (finalization 2026-09-29).
+Infrastructure done, all emitter gaps closed, all Slice 7
+host migrations landed with the wasi:filesystem/types
+descriptor probes restored (demo + bench, `57ee18bf8`).
+Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i + proc-macro façade +
+7 host migrations. Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
 consumer of `wasmtime::component::bindgen!`. Out of scope.
-The two zerofs migrations deferred one probe each
-(exported wasi:filesystem/types direct-access — demo's
-descriptor test + bench's RMW-BATCH probe) plus s3ro
-preopen materialization (needs wasi:filesystem
-provider host); the core roundtrip (mount / write-file /
-read-file / list-dir / sync / list-many) is fully wired.
+The only genuinely-deferred sub-scope is s3ro preopen
+materialization (needs a wasmos-native wasi:filesystem
+provider hosting seam that doesn't exist yet — a real
+follow-on arc, not a bindgen issue).
 
 ## Landing state
 
@@ -39,6 +39,7 @@ read-file / list-dir / sync / list-many) is fully wired.
 | Slice 7 — m5p4-session-host | `8af1b4bcf` | Largest zenoh host — exercises Slice 3d + 3c end-to-end (composed session component with `import link + import link-network` and `export session` containing 5 exported resources). Slice 7 now 5/5 for zenoh. |
 | 3i — two-level namespace grouping | `c6d9e96ba` | `emit_host_imports` now groups by (namespace → package → interfaces) so a single `pub mod tegmentum { pub mod aead_algorithm {...}, pub mod compression_algorithm {...} }` wraps every package under the shared namespace. Previously two packages under one namespace produced two duplicate `pub mod tegmentum` E0428s. |
 | Slice 7 — zerofs-host + zerofs-cli | `c6d9e96ba` | Off `wasmtime::component::bindgen!`. Public surface no longer exposes wasmtime types. Host impls (aead, compression, object-store) implement the wasmos `Host` traits; `HostState<O>` moved to `ExecutionContext.consumer_state`; `stdfs` swapped `Command::instantiate_async` for `Instance::call_wasi_command`. 767-line `wasi_fs_ro.rs` deleted (s3ro preopens now error at register). 37 zerofs tests green. |
+| Slice 7 finalization — descriptor probes | `57ee18bf8` | Restore demo's wasi.txt descriptor round-trip + wasi-counter durability probe + bench's RMW-BATCH probe against 512 KiB with partial [16 KiB, 496 KiB) overwrite. Proves the Slice 3c exported-resource-method pattern applies at scale against wasip2 wasi:filesystem/types (open-at / write / read / set-size / sync on `Resource<Descriptor>` handles). |
 
 **Test coverage:** 35 tests across the bindgen crates
 (19 emitter inline + 5 fixture golden + 5 roundtrip + 4
@@ -116,17 +117,15 @@ resources + host imports + guest exports all covered.
     points.
   - `native-zerofs` feature intact (`zfs_worker.rs` is
     consumer-side).
-  - Deferred: exported wasi:filesystem/types
-    direct-access probes (demo's descriptor test +
-    bench's RMW-BATCH probe) — these use the guest's
-    exported wasi:filesystem/types resource directly,
-    which is emitted cleanly by wasmos-bindgen but
-    threading exported-resource state across the host
-    boundary is a Slice 3f-style follow-on. s3ro
-    preopen materialization also deferred — the 767-line
+  - Descriptor probes restored 2026-09-29
+    (`57ee18bf8`) — the Slice 3c pattern m5p1 proved
+    ported mechanically to wasi:filesystem/types.
+  - s3ro preopen materialization remains deferred as
+    a real follow-on arc — the 767-line
     `wasi_fs_ro.rs` wasi:filesystem provider host was
     deleted; `--preopen s3ro:` specs now error at
-    `Backend::register`.
+    `Backend::register` pending a wasmos-native
+    wasi:filesystem provider hosting seam.
 
 - **fs-mux — SCOPE CORRECTION.** The original arc doc
   listed `fs-mux` as a native-host consumer of
