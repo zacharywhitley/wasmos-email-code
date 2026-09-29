@@ -35,14 +35,23 @@ hosting seam + adapter-level borrow-lifecycle + rep-recovery.
   echo), Milestone 7 get/queryable (declare queryable +
   issue get + reply + verify), close-async teardown.
   All three `OK` markers printed against a live patched
-  zenohd on tcp/127.0.0.1:7447. The host now pre-flights
-  the composed .wasm on entry (`0973e3987`) — if
-  `wasi:sockets/tcp` is missing from the imports (the
-  classic wasip1-composed-instead-of-wasip2 mistake), it
-  prints a concrete `wac plug` invocation pointing at
-  the wasip2 outputs rather than failing deep in the
-  guest with a cryptic `LinkError::Io("operation not
-  supported on this platform")`.
+  zenohd on tcp/127.0.0.1:7447. The host composes in-
+  process via `wasmos_compose::compose` (`3669f7262`,
+  ADR-0030) — reads the session + wasi-tcp `.wasm`
+  bytes from their `wasm32-wasip2/release/` outputs,
+  builds a `PlanV1` binding session's
+  `zenoh:runtime/link@0.1.0` +
+  `zenoh:runtime/link-network@0.1.0` imports onto
+  wasi-tcp's exports, and hands the composed bytes to
+  `compile_component(ComponentSource::Bytes { .. })`.
+  No `wac` binary, no `target/m5p4/` side-file, no
+  `ZENOH_M5P4_COMPOSED` env var. The host also pre-
+  flights the wasi-tcp component for `wasi:sockets/tcp`
+  imports — if missing (the classic
+  wasip1-instead-of-wasip2 mistake), prints a concrete
+  diagnostic rather than failing deep in the guest with
+  `LinkError::Io("operation not supported on this
+  platform")`.
 
 **Runtime-discovered fixes (all landed):**
 - Slice 3j Constructor (`553f189eb`) — dispatcher return-
