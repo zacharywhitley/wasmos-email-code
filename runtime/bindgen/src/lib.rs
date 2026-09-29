@@ -3053,6 +3053,294 @@ mod tests {
             .unwrap_or_else(|e| panic!("Slice 3m variant output invalid Rust:\n{e}\n{out}"));
     }
 
+    // ---- Slice 3n: deep-nested resource shapes ----
+
+    #[test]
+    fn deep_nested_result_of_record_of_resource_walks_correctly() {
+        // Result<Record { field: Resource<T> }, E> — the
+        // recursive walker must handle each level independently.
+        // Return position gets the lower walker to descend
+        // through Result → Record → Resource; args position
+        // gets the lift walker.
+        let src = r#"
+            package demo:nested-res@0.1.0;
+            interface fs {
+                enum error-code { access, not-found }
+                resource token;
+                record capsule {
+                    label: string,
+                    inner: token,
+                }
+                open: func(name: string) -> result<capsule, error-code>;
+                consume: func(r: result<capsule, error-code>);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+
+        // The return-side lower walker for `open` — must
+        // descend: Result → Ok arm → Record destructure →
+        // resource field via new_host_resource.
+        let open_arm = out
+            .find(r#""open" =>"#)
+            .expect("open dispatcher arm missing");
+        let end = (open_arm + 4000).min(out.len());
+        let open_scope = &out[open_arm..end];
+        assert!(
+            open_scope.contains("Value::Record(vec!["),
+            "Slice 3n: nested Record lower missing:\n{open_scope}"
+        );
+        assert!(
+            open_scope.contains("new_host_resource("),
+            "Slice 3n: nested Resource lower missing:\n{open_scope}"
+        );
+        assert!(
+            open_scope.contains("Value::Result(Ok(Some(Box::new("),
+            "Slice 3n: outer Result lower missing:\n{open_scope}"
+        );
+
+        // The arg-side lift walker for `consume` — must
+        // descend: Value::Result → Ok payload → Value::Record
+        // destructure → resource field via resource_rep.
+        let consume_arm = out
+            .find(r#""consume" =>"#)
+            .expect("consume dispatcher arm missing");
+        let end = (consume_arm + 4000).min(out.len());
+        let consume_scope = &out[consume_arm..end];
+        assert!(
+            consume_scope.contains("Value::Result(Ok(Some("),
+            "Slice 3n: outer Result lift missing:\n{consume_scope}"
+        );
+        assert!(
+            consume_scope.contains("Value::Record(f)"),
+            "Slice 3n: nested Record lift missing:\n{consume_scope}"
+        );
+        assert!(
+            consume_scope.contains("_ctx.resource_rep(&"),
+            "Slice 3n: nested resource_rep lift missing:\n{consume_scope}"
+        );
+
+        // Emitted code parses as valid Rust — verifies the
+        // inline expressions don't blow up their surrounding
+        // syntax at scale.
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3n nested output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn deep_nested_list_of_record_of_resource_walks_correctly() {
+        // list<record { r: resource-t }> — the walker must
+        // descend into the list, per-element into the record,
+        // per-field into the resource.
+        let src = r#"
+            package demo:list-of-res@0.1.0;
+            interface fs {
+                resource item;
+                record entry {
+                    name: string,
+                    handle: item,
+                }
+                list-all: func() -> list<entry>;
+                take-all: func(entries: list<entry>);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+
+        let list_all = out
+            .find(r#""list-all" =>"#)
+            .expect("list-all dispatcher arm missing");
+        let end = (list_all + 4000).min(out.len());
+        let scope = &out[list_all..end];
+        assert!(
+            scope.contains("Value::List(") && scope.contains("Value::Record(vec![")
+                && scope.contains("new_host_resource("),
+            "Slice 3n: list<record<resource>> lower missing pieces:\n{scope}"
+        );
+
+        let take_all = out
+            .find(r#""take-all" =>"#)
+            .expect("take-all dispatcher arm missing");
+        let end = (take_all + 4000).min(out.len());
+        let scope = &out[take_all..end];
+        assert!(
+            scope.contains("Value::List(__items)") && scope.contains("Value::Record(f)")
+                && scope.contains("_ctx.resource_rep(&"),
+            "Slice 3n: list<record<resource>> lift missing pieces:\n{scope}"
+        );
+
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3n list output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn deep_nested_variant_of_record_of_resource_walks_correctly() {
+        // variant with a case whose payload is a record
+        // containing a resource. Another combined shape the
+        // walker must not lose track of.
+        let src = r#"
+            package demo:variant-of-rec@0.1.0;
+            interface fs {
+                resource ticket;
+                record inner {
+                    id: u32,
+                    t: ticket,
+                }
+                variant outcome {
+                    granted(inner),
+                    denied(string),
+                }
+                make: func() -> outcome;
+                consume: func(o: outcome);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+
+        // Lower path: variant → Some(Box::new(record → new_host_resource))
+        let make = out
+            .find(r#""make" =>"#)
+            .expect("make arm missing");
+        let end = (make + 5000).min(out.len());
+        let scope = &out[make..end];
+        assert!(
+            scope.contains(r#"discriminant: "granted".to_string()"#),
+            "Slice 3n: variant lower missing granted case:\n{scope}"
+        );
+        assert!(
+            scope.contains("Value::Record(vec![") && scope.contains("new_host_resource("),
+            "Slice 3n: variant→record→resource lower chain missing:\n{scope}"
+        );
+
+        // Lift path: Value::Variant → payload unwrap → Value::Record → resource_rep
+        let consume = out
+            .find(r#""consume" =>"#)
+            .expect("consume arm missing");
+        let end = (consume + 5000).min(out.len());
+        let scope = &out[consume..end];
+        assert!(
+            scope.contains("Value::Variant") && scope.contains("Value::Record(f)")
+                && scope.contains("_ctx.resource_rep(&"),
+            "Slice 3n: variant→record→resource lift chain missing:\n{scope}"
+        );
+
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3n variant-of-record output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn type_alias_chain_to_resource_walks_correctly() {
+        // A named type alias chain that ends in a resource
+        // handle. The walker must follow Type(Type::Id(...))
+        // through each hop.
+        let src = r#"
+            package demo:alias-chain@0.1.0;
+            interface fs {
+                resource conn;
+                type alias-a = conn;
+                type alias-b = alias-a;
+                make: func() -> alias-b;
+                consume: func(x: alias-b);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // Return side (lower): new_host_resource fires for
+        // the underlying conn regardless of alias depth.
+        let make = out
+            .find(r#""make" =>"#)
+            .expect("make arm missing");
+        let end = (make + 3000).min(out.len());
+        let scope = &out[make..end];
+        assert!(
+            scope.contains("new_host_resource("),
+            "Slice 3n: alias-chain lower missing new_host_resource:\n{scope}"
+        );
+        // Arg side (lift): resource_rep fires for the
+        // aliased resource.
+        let consume = out
+            .find(r#""consume" =>"#)
+            .expect("consume arm missing");
+        let end = (consume + 3000).min(out.len());
+        let scope = &out[consume..end];
+        assert!(
+            scope.contains("_ctx.resource_rep(&"),
+            "Slice 3n: alias-chain lift missing resource_rep:\n{scope}"
+        );
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3n alias-chain output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn maximally_nested_resource_shape_walks_correctly() {
+        // 4-level nesting: option<list<result<record<resource>, error>>>.
+        // Proves the recursive walker doesn't lose its footing at
+        // depth. Both lift and lower emitted code must parse as
+        // valid Rust — the real robustness check.
+        let src = r#"
+            package demo:maxnest@0.1.0;
+            interface fs {
+                resource item;
+                enum err { boom }
+                record wrap {
+                    payload: item,
+                }
+                fetch: func() -> option<list<result<wrap, err>>>;
+                store: func(v: option<list<result<wrap, err>>>);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+
+        // Verify every level of the lower chain emerges in the
+        // fetch dispatcher arm.
+        let fetch = out
+            .find(r#""fetch" =>"#)
+            .expect("fetch arm missing");
+        let end = (fetch + 6000).min(out.len());
+        let scope = &out[fetch..end];
+        for needle in &[
+            "Value::Option(",
+            "Value::List(",
+            "Value::Result(",
+            "Value::Record(vec![",
+            "new_host_resource(",
+        ] {
+            assert!(
+                scope.contains(needle),
+                "Slice 3n maxnest lower missing {needle}:\n{scope}"
+            );
+        }
+
+        // And every level of the lift chain in store.
+        let store = out
+            .find(r#""store" =>"#)
+            .expect("store arm missing");
+        let end = (store + 6000).min(out.len());
+        let scope = &out[store..end];
+        for needle in &[
+            "Value::Option(Some(",
+            "Value::List(__items)",
+            "Value::Result(Ok(Some(",
+            "Value::Record(f)",
+            "_ctx.resource_rep(&",
+        ] {
+            assert!(
+                scope.contains(needle),
+                "Slice 3n maxnest lift missing {needle}:\n{scope}"
+            );
+        }
+
+        syn::parse_file(&out).unwrap_or_else(|e| {
+            panic!("Slice 3n maxnest output invalid Rust:\n{e}\n{out}")
+        });
+    }
+
     // ---- Slice 3d: imports-side resource-method dispatch ----
 
     #[test]
