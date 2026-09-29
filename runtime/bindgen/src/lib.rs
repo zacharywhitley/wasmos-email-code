@@ -158,8 +158,209 @@ impl<'a> Bindgen<'a> {
             }
         }
 
+        // Slice 3b (2026-09-28) — per exported INTERFACE,
+        // emit an accessor method on the world struct that
+        // returns a struct wrapping the instance with typed
+        // methods for each function in the interface.
+        //
+        // Motivating shape (matches wasmtime bindgen):
+        //     let iface = bindings.zenoh_runtime_link();
+        //     let addr = iface.call_local_address(&mut store, resource)?;
+        //
+        // The wasmos version:
+        //     let iface = bindings.zenoh_runtime_link();
+        //     let addr = iface.call_local_address(resource).await?;
+        //
+        // Resource-method dispatch (`[method]link.foo`) is
+        // still deferred — pilot findings 2026-09-28 note
+        // that as a separate arc.
+        for item in world.exports.values() {
+            if let wit_parser::WorldItem::Interface { id, .. } = item {
+                self.emit_export_interface_accessor(*id, out)?;
+            }
+        }
+
         writeln!(out, "}}").unwrap();
 
+        // Emit each exported interface's accessor struct
+        // implementation after the world impl block closes,
+        // because they live at top level.
+        for item in world.exports.values() {
+            if let wit_parser::WorldItem::Interface { id, .. } = item {
+                self.emit_export_interface_struct(*id, out)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn emit_export_interface_accessor(
+        &self,
+        id: wit_parser::InterfaceId,
+        out: &mut String,
+    ) -> Result<()> {
+        let iface = &self.resolve.interfaces[id];
+        let iface_name = iface
+            .name
+            .as_deref()
+            .ok_or_else(|| anyhow!("export interface has no name"))?;
+        let (pkg_ns, pkg_name, _) = self.package_for(iface.package)?;
+        let method_name = format!(
+            "{}_{}_{}",
+            rust_ident(pkg_ns),
+            rust_ident(pkg_name),
+            rust_ident(iface_name)
+        );
+        let struct_name = format!(
+            "{}{}{}",
+            rust_type_name(pkg_ns),
+            rust_type_name(pkg_name),
+            rust_type_name(iface_name)
+        );
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "    /// Access exported interface `{}:{}/{}`.",
+            pkg_ns, pkg_name, iface_name
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    pub fn {method_name}(&mut self) -> {struct_name}<'_> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        {struct_name} {{ instance: &mut *self.instance }}"
+        )
+        .unwrap();
+        writeln!(out, "    }}").unwrap();
+        Ok(())
+    }
+
+    fn emit_export_interface_struct(
+        &self,
+        id: wit_parser::InterfaceId,
+        out: &mut String,
+    ) -> Result<()> {
+        let iface = &self.resolve.interfaces[id];
+        let iface_name = iface
+            .name
+            .as_deref()
+            .ok_or_else(|| anyhow!("export interface has no name"))?;
+        let (pkg_ns, pkg_name, pkg_version) = self.package_for(iface.package)?;
+        let struct_name = format!(
+            "{}{}{}",
+            rust_type_name(pkg_ns),
+            rust_type_name(pkg_name),
+            rust_type_name(iface_name)
+        );
+        let canonical = match pkg_version {
+            Some(v) => format!("{pkg_ns}:{pkg_name}/{iface_name}@{v}"),
+            None => format!("{pkg_ns}:{pkg_name}/{iface_name}"),
+        };
+
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "/// Exported interface `{canonical}` — typed accessors."
+        )
+        .unwrap();
+        writeln!(out, "pub struct {struct_name}<'a> {{").unwrap();
+        writeln!(
+            out,
+            "    instance: &'a mut ::wasmos_runtime_api::Instance,"
+        )
+        .unwrap();
+        writeln!(out, "}}").unwrap();
+        writeln!(out).unwrap();
+
+        writeln!(out, "impl<'a> {struct_name}<'a> {{").unwrap();
+        for (_, func) in &iface.functions {
+            // Skip resource methods for now (pilot finding —
+            // resource-method dispatch is its own follow-on).
+            if !matches!(func.kind, wit_parser::FunctionKind::Freestanding) {
+                continue;
+            }
+            self.emit_qualified_export_function(&canonical, func, out)?;
+        }
+        writeln!(out, "}}").unwrap();
+        Ok(())
+    }
+
+    fn emit_qualified_export_function(
+        &self,
+        iface_canonical: &str,
+        func: &wit_parser::Function,
+        out: &mut String,
+    ) -> Result<()> {
+        let m_name = format!("call_{}", rust_ident(&func.name));
+        let params: Vec<String> = func
+            .params
+            .iter()
+            .map(|p| -> Result<String> {
+                let pname = rust_ident(&p.name);
+                let pty = self.emit_type_ref(&p.ty)?;
+                Ok(format!("{pname}: {pty}"))
+            })
+            .collect::<Result<_>>()?;
+        let ret = match &func.result {
+            Some(ty) => self.emit_type_ref(ty)?,
+            None => "()".to_string(),
+        };
+
+        // Qualified export name — `pkg:ns/iface@ver#method`.
+        let qualified = format!("{iface_canonical}#{}", func.name);
+
+        writeln!(out).unwrap();
+        writeln!(out, "    /// WIT export `{}.{}`.", iface_canonical, func.name).unwrap();
+        let self_and_params = if params.is_empty() {
+            "&mut self".to_string()
+        } else {
+            format!("&mut self, {}", params.join(", "))
+        };
+        writeln!(
+            out,
+            "    pub async fn {m_name}({self_and_params}) -> ::wasmos_runtime_api::RuntimeResult<{ret}> {{"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        let args: ::std::vec::Vec<::wasmos_runtime_api::Value> = vec!["
+        )
+        .unwrap();
+        for p in &func.params {
+            let pname = rust_ident(&p.name);
+            writeln!(
+                out,
+                "            <::wasmos_runtime_api::Value>::from({pname}),"
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ];").unwrap();
+        writeln!(
+            out,
+            "        let out = self.instance.call_export(\"{qualified}\", &args).await?;"
+        )
+        .unwrap();
+        match &func.result {
+            Some(_) => {
+                writeln!(out, "        let mut out_iter = out.into_iter();").unwrap();
+                writeln!(
+                    out,
+                    "        let ret = out_iter.next().ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{qualified}: expected 1 return value\"))?;"
+                )
+                .unwrap();
+                writeln!(out, "        let ret = <{ret}>::try_from(ret)?;").unwrap();
+                writeln!(out, "        Ok(ret)").unwrap();
+            }
+            None => {
+                writeln!(out, "        let _ = out;").unwrap();
+                writeln!(out, "        Ok(())").unwrap();
+            }
+        }
+        writeln!(out, "    }}").unwrap();
         Ok(())
     }
 
@@ -1404,6 +1605,48 @@ mod tests {
         assert!(
             out.contains("pub fn add_to_host_imports<T: Host>"),
             "add_to_host_imports missing"
+        );
+    }
+
+    // ---- Slice 3b: exported interfaces ----
+
+    #[test]
+    fn emit_exported_interface_accessor() {
+        let src = r#"
+            package demo:xrpc@0.1.0;
+            interface rpc {
+                greet: func(name: string) -> string;
+                tick: func();
+            }
+            world w {
+                export rpc;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // Accessor method on the world struct.
+        assert!(
+            out.contains("pub fn demo_xrpc_rpc(&mut self) -> DemoXrpcRpc<'_>"),
+            "Slice 3b: exported-interface accessor missing:\n{out}"
+        );
+        // Struct for the interface accessor.
+        assert!(
+            out.contains("pub struct DemoXrpcRpc<'a>"),
+            "Slice 3b: DemoXrpcRpc struct missing"
+        );
+        // Typed methods on the interface accessor
+        assert!(
+            out.contains("pub async fn call_greet(&mut self, name: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
+            "Slice 3b: call_greet method missing"
+        );
+        assert!(
+            out.contains("pub async fn call_tick(&mut self) -> ::wasmos_runtime_api::RuntimeResult<()>"),
+            "Slice 3b: call_tick method missing"
+        );
+        // Qualified export name (interface#method).
+        assert!(
+            out.contains(r#"self.instance.call_export("demo:xrpc/rpc@0.1.0#greet""#),
+            "Slice 3b: qualified export name missing"
         );
     }
 
