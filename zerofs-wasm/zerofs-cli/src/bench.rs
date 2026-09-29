@@ -1,11 +1,10 @@
 //! `zerofs bench` — write/sync/read/re-read N files, printing per-phase
 //! wall time plus object-store call counts and the max-in-flight
-//! high-water mark.
+//! high-water mark. Also exercises the RMW-BATCH extent path via the
+//! exported wasi:filesystem/types resource.
 //!
-//! Migrated 2026-09-28 to wasmos-runtime-api. The pre-migration RMW-BATCH
-//! and LIST-MANY probes used the guest's exported wasi:filesystem/types
-//! resource directly; that path is deferred pending Slice 3f-style
-//! consumer-side plumbing for exported WASI resources.
+//! Migrated 2026-09-28 (path API) + 2026-09-29 (RMW-BATCH + LIST-MANY
+//! probes) to wasmos-runtime-api.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,6 +12,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime};
+use zerofs_host::bindings::{DescriptorFlags, OpenFlags, PathFlags};
 use zerofs_host::{
     build_host_imports, build_runtime, wasi_environment_from_intent, AtomicStatsObserver,
     StateBuilder, ZerofsComponent,
@@ -166,6 +166,70 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         total.calls(),
         total.busy_ns as f64 / 1e6,
         total.max_in_flight,
+    );
+
+    // ---- RMW-BATCH probe ------------------------------------------------
+    //
+    // Exercises `ExtentStore::write` -> `read_many`. Write 512 KiB (16
+    // 32-KiB extents), sync, then partial-overwrite [16 KiB, 496 KiB) —
+    // extents 0 and 15 are partially covered so RMW pre-reads them via a
+    // single batched get-range-many. Under a backend with real yield
+    // points (S3 / ZEROFS_SIM_LATENCY_MS) max-in-flight = 2; in-memory
+    // completes synchronously and stays at 1.
+    let dirs = bindings.wasi_filesystem_preopens().call_get_directories().await?;
+    let (rootfd, _) = dirs.into_iter().next().context("no preopen")?;
+    let mut types = bindings.wasi_filesystem_types();
+    let fd = types
+        .call_descriptor_open_at(
+            rootfd,
+            PathFlags::default(),
+            "rmw-probe.bin".to_string(),
+            OpenFlags { create: true, ..Default::default() },
+            DescriptorFlags { read: true, write: true, ..Default::default() },
+        )
+        .await?
+        .map_err(|e| anyhow::anyhow!("open rmw-probe: {e:?}"))?;
+    let initial = vec![0x33u8; 512 * 1024];
+    types
+        .call_descriptor_write(fd.clone(), initial, 0)
+        .await?
+        .map_err(|e| anyhow::anyhow!("initial write: {e:?}"))?;
+    types
+        .call_descriptor_sync(fd.clone())
+        .await?
+        .map_err(|e| anyhow::anyhow!("sync rmw-probe: {e:?}"))?;
+    stats.reset_peak();
+    let before_rmw = stats.snapshot();
+    let t_rmw = Instant::now();
+    let patch = vec![0xffu8; 480 * 1024];
+    types
+        .call_descriptor_write(fd, patch, 16 * 1024)
+        .await?
+        .map_err(|e| anyhow::anyhow!("partial overwrite: {e:?}"))?;
+    let rmw_wall = t_rmw.elapsed().as_secs_f64() * 1000.0;
+    let rmw_stats = stats.snapshot() - before_rmw;
+    println!("\n== RMW-BATCH probe ==");
+    println!("Partial-overwrite touching 2 boundary extents:");
+    rmw_stats.print("rmw", rmw_wall);
+    println!(
+        "  batch WIT calls={} sub-ops in batches={} (mean {:.1})",
+        rmw_stats.batch_calls,
+        rmw_stats.batch_sub_total,
+        if rmw_stats.batch_calls > 0 {
+            rmw_stats.batch_sub_total as f64 / rmw_stats.batch_calls as f64
+        } else {
+            0.0
+        },
+    );
+    if rmw_stats.batch_calls > 0 {
+        println!(
+            "  -> {} sub-ops packed into {} guest fiber suspension(s)",
+            rmw_stats.batch_sub_total, rmw_stats.batch_calls,
+        );
+    }
+    println!(
+        "  MAX in-flight during RMW window = {} (>=2 needs a backend with real yield points)",
+        rmw_stats.max_in_flight
     );
 
     // ---- LIST-MANY probe (via guest path API) ---------------------------

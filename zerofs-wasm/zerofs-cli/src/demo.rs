@@ -1,16 +1,15 @@
-//! `zerofs demo` — mount the guest, exercise the path API, and prove
-//! durability via a run-counter that climbs across process restarts.
+//! `zerofs demo` — mount the guest, exercise the path API + the exported
+//! wasi:filesystem, and prove durability via a run-counter that climbs
+//! across process restarts.
 //!
-//! Migrated 2026-09-28 to wasmos-runtime-api. The pre-migration
-//! wasi:filesystem/types direct-access probe (open-at/write/read via the
-//! guest's exported wasi:filesystem interface) is deferred — accessing
-//! exported resources across the wasmos-bindgen host boundary is a Slice
-//! 3f-style follow-on. The guest path API (mount / write-file / read-file
-//! / list-dir / sync) fully exercises the object-store hop.
+//! Migrated 2026-09-29 to wasmos-runtime-api. The wasi:filesystem/types
+//! probe rides on the Slice 3c exported-resource-method dispatch that
+//! m5p1-host proved.
 
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime};
+use zerofs_host::bindings::{DescriptorFlags, OpenFlags, PathFlags};
 use zerofs_host::{
     build_host_imports, build_runtime, wasi_environment_from_intent, NoopObserver, StateBuilder,
     ZerofsComponent,
@@ -92,7 +91,73 @@ pub async fn run(args: Args, mounts: &[MountedBackend], preopen_name: Option<&st
         println!("[demo] durability: a PREVIOUS process left run-counter={prev}; now {run}");
     }
     let root = guest(bindings.call_list_dir("/".to_string()).await?, "list-dir /")?;
+
+    // Exercise the exported wasi:filesystem/types too — proves the
+    // Slice 3c exported-resource-method pattern works end-to-end at
+    // scale against a wasip2 std-shaped filesystem surface.
+    let dirs = bindings.wasi_filesystem_preopens().call_get_directories().await?;
+    let (rootfd, _) = dirs.into_iter().next().context("no preopen")?;
+    let mut types = bindings.wasi_filesystem_types();
+    let fd = types
+        .call_descriptor_open_at(
+            rootfd.clone(),
+            PathFlags::default(),
+            "wasi.txt".to_string(),
+            OpenFlags { create: true, ..Default::default() },
+            DescriptorFlags { read: true, write: true, ..Default::default() },
+        )
+        .await?
+        .map_err(|e| anyhow::anyhow!("open-at: {e:?}"))?;
+    let m = b"via wasi:filesystem over the async import".to_vec();
+    types
+        .call_descriptor_write(fd.clone(), m.clone(), 0)
+        .await?
+        .map_err(|e| anyhow::anyhow!("write: {e:?}"))?;
+    let (back, _eof) = types
+        .call_descriptor_read(fd.clone(), 4096, 0)
+        .await?
+        .map_err(|e| anyhow::anyhow!("read: {e:?}"))?;
+    anyhow::ensure!(back == m, "wasi read-back mismatch");
+
+    // Durability via the POSIX path: open + write + descriptor sync.
+    let wcfd = types
+        .call_descriptor_open_at(
+            rootfd,
+            PathFlags::default(),
+            "wasi-counter.txt".to_string(),
+            OpenFlags { create: true, ..Default::default() },
+            DescriptorFlags { read: true, write: true, ..Default::default() },
+        )
+        .await?
+        .map_err(|e| anyhow::anyhow!("open wasi-counter: {e:?}"))?;
+    let wprev: u64 = match types.call_descriptor_read(wcfd.clone(), 4096, 0).await? {
+        Ok((bytes, _)) => String::from_utf8_lossy(&bytes).trim().parse().unwrap_or(0),
+        Err(_) => 0,
+    };
+    let wrun = wprev + 1;
+    types
+        .call_descriptor_set_size(wcfd.clone(), 0)
+        .await?
+        .map_err(|e| anyhow::anyhow!("truncate wasi-counter: {e:?}"))?;
+    let t_w = std::time::Instant::now();
+    types
+        .call_descriptor_write(wcfd.clone(), wrun.to_string().into_bytes(), 0)
+        .await?
+        .map_err(|e| anyhow::anyhow!("write wasi-counter: {e:?}"))?;
+    let write_ms = t_w.elapsed().as_secs_f64() * 1e3;
+    let t_s = std::time::Instant::now();
+    types
+        .call_descriptor_sync(wcfd)
+        .await?
+        .map_err(|e| anyhow::anyhow!("wasi sync: {e:?}"))?;
+    let sync_ms = t_s.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "[demo] durability (wasi sync): wasi-counter {wprev} -> {wrun} \
+         (buffered write {write_ms:.1}ms, fsync {sync_ms:.1}ms)"
+    );
+
     println!("[demo] list / -> {root:?}");
+    println!("[demo] wasi:filesystem read back {:?}", String::from_utf8_lossy(&back));
     println!("[demo] OK: ZeroFS works over the ASYNC object-store import");
     Ok(())
 }
