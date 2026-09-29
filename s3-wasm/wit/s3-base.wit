@@ -1,0 +1,69 @@
+/// Base S3 interface - works with any S3-compatible service
+/// (MinIO, Cloudflare R2, DigitalOcean Spaces, etc.)
+interface s3-base {
+    use s3-types.{
+        error,
+        credentials,
+        endpoint-config,
+        get-object-options,
+        get-object-output,
+        put-object-options,
+        put-object-output,
+        head-object-output,
+        list-objects-options,
+        list-objects-output,
+    };
+
+    /// Get an object from a bucket
+    get-object: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        options: option<get-object-options>,
+    ) -> result<get-object-output, error>;
+
+    /// Put an object into a bucket
+    put-object: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        body: list<u8>,
+        options: option<put-object-options>,
+    ) -> result<put-object-output, error>;
+
+    /// Delete an object from a bucket
+    delete-object: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+    ) -> result<_, error>;
+
+    /// Get object metadata without downloading the body
+    head-object: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+    ) -> result<head-object-output, error>;
+
+    /// List objects in a bucket
+    list-objects: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        bucket: string,
+        options: option<list-objects-options>,
+    ) -> result<list-objects-output, error>;
+
+    /// Copy an object within S3
+    copy-object: func(
+        endpoint: endpoint-config,
+        credentials: credentials,
+        source-bucket: string,
+        source-key: string,
+        dest-bucket: string,
+        dest-key: string,
+    ) -> result<put-object-output, error>;
+}
