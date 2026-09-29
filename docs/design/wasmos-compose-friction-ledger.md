@@ -242,13 +242,29 @@ same target WASI version so their adapter shim pins line up. Verify
 with the reproducer above: both consumers must show matching versions
 for all interfaces that transitively `use` each other's types.
 
-**Status update 2026-09-29:** worked around at the workload level by
-aligning aws-sigv4-wasm's declared WASI version to 0.2.3 (matching
-s3-wasm's declaration). Both consumers' wit-bindgen-rt shim then
-produces coherent 0.2.6 output. The version-family unification /
-cross-version adapter approaches in wasmos-compose remain follow-on
-work; the workaround unblocks F1's live workload without touching
-wit-bindgen-rt.
+**Status update 2026-09-29:** two-layer treatment landed.
+- **Workload workaround** for F1: aligned aws-sigv4-wasm's declared
+  WASI version to 0.2.3 (matching s3-wasm's declaration). Both
+  consumers' wit-bindgen-rt shim then produces coherent 0.2.6 output.
+  Unblocks F1's live workload without touching wit-bindgen-rt.
+- **Detection improvement** in wasmos-compose: `detect_cross_consumer_conflicts`
+  now also does version-family unification — two consumers importing
+  the same package + interface at different patch versions (e.g.
+  `wasi:io/streams@0.2.6` vs `@0.2.8`) surface as a version_skew=true
+  cross-consumer tuple. Detection-only for now; `WASMOS_COMPOSE_TRACE_ADAPTER_SYNTH=1`
+  traces each version-skew finding so operators can align WASI
+  declarations proactively. Skew tuples ALSO route to
+  `AdapterSynthPlan.unserved` even when wire-in is enabled — Path A
+  bundled blobs can't bridge two versions, and cross-version
+  synthesis (Path B extension) isn't built yet.
+
+**Remaining work**
+- Cross-version adapter synthesis (Path B extension) — build an
+  adapter at compose time that imports both interface versions and
+  re-exports either. Needs a compatibility policy (which versions may
+  bridge and which must diverge).
+- Detection-time diagnostic that always fires (not just under trace)
+  for workloads that hit version_skew — would make F2 self-diagnosing.
 
 **References**
 
@@ -256,6 +272,10 @@ wit-bindgen-rt.
   landed.
 - `docs/design/wasmos-compose-f1-fix-plan.md` §7.4 open question — the
   minimum WIT shape that reproduces F1 hits this every time.
+- `crates/wasmos-compose/src/adapter_synth.rs::strip_version_suffix`
+  + `CrossImportConflict::version_skew` — the F2 detection surface.
+- Tests: `f2_version_skew_flagged_across_consumers` + `strip_version_suffix_basics`
+  (both in the `adapter_synth::tests` module).
 
 ---
 

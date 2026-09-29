@@ -80,6 +80,30 @@ fn effective_owner(resolve: &Resolve, type_id: TypeId) -> Option<wit_parser::Int
     None
 }
 
+/// F2 workaround (2026-09-29) — strip a WIT interface name's version
+/// suffix so cross-consumer detection can spot version-skewed shapes.
+///
+/// `wasi:io/streams@0.2.6` → `wasi:io/streams`
+/// `test:cli/stdin`        → `test:cli/stdin` (unchanged)
+///
+/// Enables version-family-aware detection: two consumers importing
+/// the SAME package + interface at DIFFERENT versions (e.g.
+/// `wasi:io/streams@0.2.6` vs `@0.2.8`) will now surface as a
+/// cross-consumer conflict tuple, tagged as `version_skew: true` on
+/// the returned `CrossImportConflict`.
+///
+/// Currently a detection-only signal — Slice 4's wire-in still routes
+/// only pairs whose owner names match at the FULL string level, so
+/// version-skew tuples end up on `AdapterSynthPlan::unserved` with a
+/// clear diagnostic pointing at the F2 friction ledger entry (a
+/// workload-side fix is often the shortest path).
+fn strip_version_suffix(name: &str) -> &str {
+    match name.rfind('@') {
+        Some(pos) => &name[..pos],
+        None => name,
+    }
+}
+
 /// A single cross-import `use` conflict tuple. Names each participant
 /// by the same identifier shape the plan and outer-import map use, so
 /// downstream wiring can look up the tuple without re-parsing.
@@ -87,6 +111,16 @@ fn effective_owner(resolve: &Resolve, type_id: TypeId) -> Option<wit_parser::Int
 pub struct CrossImportConflict {
     /// The consumer component whose world carries both interfaces.
     pub consumer_id: ComponentId,
+    /// **F2 tag (2026-09-29).** True when this tuple was detected via
+    /// version-family unification — two consumers importing the same
+    /// package + interface at DIFFERENT versions. Slice 4's wire-in
+    /// currently doesn't act on these (needs cross-version adapter
+    /// synthesis, not yet built); Slice 5's tracing surfaces them.
+    /// Callers hitting a `version_skew: true` tuple usually fix the
+    /// workload by aligning WASI version declarations. Absent on
+    /// intra-consumer conflicts (default `false`).
+    #[allow(dead_code)]
+    pub version_skew: bool,
     /// The world-import name of the interface that `use`s a type from
     /// the other — e.g. `wasi:http/types@0.2.3`.
     pub using_import: String,
@@ -315,8 +349,39 @@ pub fn synthesize_adapters(
     // failure until it's fixed.
     let enable_cross_consumer =
         std::env::var_os("WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH").is_some();
-    let cross: Vec<CrossImportConflict> = if enable_cross_consumer {
-        detect_cross_consumer_conflicts(plan, blob_bytes)?
+    // F2 (2026-09-29): always run detection when tracing so operators
+    // see version-skew findings even with wire-in default off. Only
+    // populate `cross` when wire-in is enabled (so we don't do more
+    // work in the hot path).
+    let cross: Vec<CrossImportConflict> = if enable_cross_consumer || trace {
+        let all = detect_cross_consumer_conflicts(plan, blob_bytes)?;
+        // Trace version-skew tuples separately since they can't be
+        // routed through Path A (bundled blobs cover fixed versions,
+        // and cross-version adapter synthesis isn't built yet — see
+        // F2 in docs/design/wasmos-compose-friction-ledger.md).
+        if trace {
+            for c in &all {
+                if c.version_skew {
+                    eprintln!(
+                        "wasmos-compose adapter-synth: version-skew cross-consumer \
+                         conflict — `{} × {}` (kind `{}`). Consider aligning WASI \
+                         declarations across consumers, or wait for F2/F3 fixes.",
+                        c.using_import, c.used_import, c.used_type_local_name,
+                    );
+                }
+            }
+        }
+        if enable_cross_consumer {
+            // Version-skew tuples go straight to unserved — Path A
+            // can't help them (no bundled blob bridges two versions
+            // of the same interface).
+            let (skew, matched): (Vec<_>, Vec<_>) =
+                all.into_iter().partition(|c| c.version_skew);
+            plan_out.unserved.extend(skew);
+            matched
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -478,6 +543,7 @@ pub(crate) fn detect_conflicts(
             };
             out.push(CrossImportConflict {
                 consumer_id: ComponentId::from(consumer_id.to_string()),
+                version_skew: false,
                 using_import: using_import.clone(),
                 used_import: used_import.clone(),
                 used_type_local_name: local_name.clone(),
@@ -588,8 +654,32 @@ pub(crate) fn detect_cross_consumer_conflicts(
             let a = &decoded_all[i];
             let b = &decoded_all[j];
             for (using_name, a_iface_id) in a.imports_by_name.iter() {
-                let Some(&b_iface_id) = b.imports_by_name.get(using_name) else {
-                    continue;
+                // F2 (2026-09-29): also match using-name via
+                // version-family unification. Two consumers importing
+                // the same package + interface at different versions
+                // (e.g. wasi:cli/stdin@0.2.6 vs @0.2.8) should still
+                // surface as a cross-consumer conflict, tagged
+                // version_skew=true.
+                let stripped_a = strip_version_suffix(using_name);
+                let (b_iface_id, using_name_skew) = match b.imports_by_name.get(using_name) {
+                    Some(&id) => (id, false),
+                    None => {
+                        // Search b's imports for one with the same
+                        // stripped name but a different version.
+                        let mut hit: Option<(wit_parser::InterfaceId, bool)> = None;
+                        for (b_name, b_id) in b.imports_by_name.iter() {
+                            if b_name != using_name
+                                && strip_version_suffix(b_name) == stripped_a
+                            {
+                                hit = Some((*b_id, true));
+                                break;
+                            }
+                        }
+                        match hit {
+                            Some(v) => v,
+                            None => continue,
+                        }
+                    }
                 };
                 // Walk `a`'s copy of the using interface — the type
                 // owner set is the same regardless of which side we
@@ -619,9 +709,20 @@ pub(crate) fn detect_cross_consumer_conflicts(
                     let Some(owner_name) = owner_name_a else {
                         continue;
                     };
-                    // b must also import that owner.
-                    if !b.imports_by_name.contains_key(&owner_name) {
-                        continue;
+                    // b must also import that owner — either exactly
+                    // (name-equal) or via F2 version-family unification.
+                    let owner_name_skew;
+                    if b.imports_by_name.contains_key(&owner_name) {
+                        owner_name_skew = false;
+                    } else {
+                        let stripped_owner = strip_version_suffix(&owner_name);
+                        if b.imports_by_name.keys().any(|n| {
+                            n != &owner_name && strip_version_suffix(n) == stripped_owner
+                        }) {
+                            owner_name_skew = true;
+                        } else {
+                            continue;
+                        }
                     }
                     // Also verify b's copy of the using interface
                     // agrees the type owner is the same-named
@@ -645,14 +746,23 @@ pub(crate) fn detect_cross_consumer_conflicts(
                             break;
                         }
                     }
-                    if b_owner_name.as_deref() != Some(owner_name.as_str()) {
+                    let Some(b_owner_name_v) = b_owner_name else {
+                        continue;
+                    };
+                    // Base-name match (either exact or version-stripped).
+                    if strip_version_suffix(&b_owner_name_v)
+                        != strip_version_suffix(&owner_name)
+                    {
                         continue;
                     }
+                    let version_skew = using_name_skew || owner_name_skew
+                        || b_owner_name_v != owner_name;
                     out.push(CrossImportConflict {
                         // Sentinel: cross-consumer scope, wiring is
                         // plan-wide not per-consumer. Slice 4 wiring
                         // checks for the empty-string sentinel.
                         consumer_id: ComponentId::default(),
+                        version_skew,
                         using_import: using_name.clone(),
                         used_import: owner_name,
                         used_type_local_name: local_name.clone(),
@@ -1027,5 +1137,145 @@ world b {
             conflicts.is_empty(),
             "disjoint imports should never produce cross-consumer conflicts: {conflicts:?}",
         );
+    }
+
+    #[test]
+    fn strip_version_suffix_basics() {
+        assert_eq!(strip_version_suffix("wasi:io/streams@0.2.6"), "wasi:io/streams");
+        assert_eq!(strip_version_suffix("wasi:io/streams"), "wasi:io/streams");
+        assert_eq!(strip_version_suffix("pkg:iface@1.2.3-beta"), "pkg:iface");
+    }
+
+    // F2 (2026-09-29) — version-skew detection.
+    //
+    // Builds consumers at different WASI patch versions (@0.2.6 vs
+    // @0.2.8) and asserts the cross-consumer detector flags the pair
+    // with `version_skew: true` — the workload-side signal an operator
+    // needs to know "align your declarations OR wait for cross-version
+    // adapter synthesis to land".
+    const WIT_TEST_STREAMS_028: &str = r#"
+package test:io@0.2.8;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+world dummy { export streams; }
+"#;
+
+    const WIT_TEST_STDIN_028: &str = r#"
+package test:cli@0.2.8;
+interface stdin {
+    use test:io/streams@0.2.8.{input-stream};
+    get-stdin: func() -> input-stream;
+}
+world dummy { export stdin; }
+"#;
+
+    fn build_test_component_028(consumer_wit: &str) -> Vec<u8> {
+        let mut resolve = Resolve::default();
+        resolve
+            .push_str("test-io-028.wit", WIT_TEST_STREAMS_028)
+            .expect("push streams 028");
+        resolve
+            .push_str("test-cli-028.wit", WIT_TEST_STDIN_028)
+            .expect("push stdin 028");
+        let pkg = resolve
+            .push_str("consumer.wit", consumer_wit)
+            .expect("push consumer");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer package has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode")
+    }
+
+    #[test]
+    fn f2_version_skew_flagged_across_consumers() {
+        // Consumer a at 0.2.6, consumer b at 0.2.8 — same shape,
+        // different WASI patch version. F2 detection should surface
+        // a version_skew=true tuple.
+        let a_wit = r#"
+package test:consumer-a@0.1.0;
+world a {
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}
+"#;
+        let b_wit = r#"
+package test:consumer-b@0.1.0;
+world b {
+    import test:io/streams@0.2.8;
+    import test:cli/stdin@0.2.8;
+}
+"#;
+        let a_bytes = build_test_component(a_wit);
+        let b_bytes = build_test_component_028(b_wit);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("a"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("a"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("b"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("a".to_string(), a_bytes);
+        blobs.insert("b".to_string(), b_bytes);
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        assert_eq!(
+            conflicts.len(),
+            1,
+            "expected exactly 1 version-skewed cross-consumer tuple, got {}: {conflicts:?}",
+            conflicts.len(),
+        );
+        let c = &conflicts[0];
+        assert!(
+            c.version_skew,
+            "expected version_skew=true on version-mismatched pair; got: {c:?}",
+        );
+        // The tuple's using/used imports name one specific consumer's
+        // version (whichever a's imports_by_name enumerates first);
+        // either concrete version is valid.
+        assert!(c.using_import.contains("test:cli/stdin@"));
+        assert!(c.used_import.contains("test:io/streams@"));
+        assert_eq!(c.used_type_local_name, "input-stream");
     }
 }
