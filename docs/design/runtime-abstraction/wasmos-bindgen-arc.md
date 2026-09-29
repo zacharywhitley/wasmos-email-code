@@ -1,11 +1,15 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** infrastructure COMPLETE, Gap 1 CLOSED, Slice 7
-IN PROGRESS (4 of 8 hosts landed). Slices 0-5 + 6 + 3b + 3c
-+ 3d + proc-macro façade + 4 host migrations landed
-2026-09-28. Remaining 4 hosts (m5p4-session, zerofs-host,
-fs-mux) blocked on 4 additional emitter fixes documented
-below.
+**Status:** infrastructure COMPLETE, ALL EMITTER GAPS
+CLOSED, Slice 7 zenoh hosts DONE (5/5). Slices 0-6 + 3b +
+3c + 3d + 3e + 3f + 3g + 3h + proc-macro façade + 5 host
+migrations landed 2026-09-28. Only `zerofs-host` +
+`zerofs-cli` remain — legitimate per-crate refactoring arc
+(consumer-state architecture, not emitter-blocked). Scope
+correction: `fs-mux` was mis-classified in the original
+arc doc — it's a wasm guest component using
+`wit-bindgen`, NOT a native host consumer of
+`wasmtime::component::bindgen!`. Out of scope.
 
 ## Landing state
 
@@ -25,9 +29,14 @@ below.
 | Slice 7 pilot — random-host | `12c7a8c7a` | First host migrated + `Vec<u8>` / `list<u8>` marshal added. |
 | Slice 7 — clock-host + m5p1-host + emitter fixes | `6968284c0` | + `Result<T,E>` / `Option<T>` / `Tuple(A..D)` marshal; args-encoding `self_` leak fix; doc double-prefix fix; self-referencing type alias skip. |
 | Slice 7 — wasi-tcp-host | `e3332f19a` | `.with_network()` demo — WASI network grants pattern. |
+| 3e — cross-interface type-name collision | `7acebc6d0` | `Bindgen::build_type_names` disambiguates `Reliability` (defined in both `interface link` and `interface session`) into `LinkReliability` / `SessionReliability`. Aliases inherit the target's final name. |
+| 3f — cross-module type references | `7acebc6d0` | `use super::super::super::*;` at the top of each import mod pulls outer-scope types (`Link`, `LinkError`, …) into the nested trait body. |
+| 3g — generic `Vec<T>` marshal | `7acebc6d0` | Replaces the `Vec<u8>` specialisation with generic `impl<T: Into<Value>> From<Vec<T>>` + `impl<T: TryFrom<Value, …>> TryFrom<Value> for Vec<T>`. Lift accepts both `Value::List` and `Value::Bytes`. |
+| 3h — `async_trait` re-export | `8af1b4bcf` | `wasmos_runtime_api::async_trait` re-export; emitter uses `#[::wasmos_runtime_api::async_trait]` so consumers of `bindgen!` don't need an `async-trait` dep. |
+| Slice 7 — m5p4-session-host | `8af1b4bcf` | Largest zenoh host — exercises Slice 3d + 3c end-to-end (composed session component with `import link + import link-network` and `export session` containing 5 exported resources). Slice 7 now 5/5 for zenoh. |
 
-**Test coverage:** 32 tests across the two crates
-(16 emitter inline + 5 fixture golden + 5 roundtrip + 4
+**Test coverage:** 35 tests across the two crates
+(19 emitter inline + 5 fixture golden + 5 roundtrip + 4
 syntactic smoke + 2 macro consumer).
 
 **Consumer surface today:**
@@ -63,58 +72,78 @@ resources + host imports + guest exports all covered.
   — **CLOSED 2026-09-28 (`c0887da9c`)**. Slice 3d — the
   emitter now handles resource methods on IMPORTED
   interfaces too (host-trait side + dispatcher match).
-  Surfaced by the m5p4-session-host world
-  (`import link; import link-network;` both contain
-  `resource link` with methods).
+  Surfaced by the m5p4-session-host world.
 
-- **Slice 7 (in progress)** — migrate the 8 consolidated
-  host crates from `wasmtime::component::bindgen!` to
-  `wasmos_runtime_bindgen_macro::bindgen!`. **4 of 8
-  landed 2026-09-28**: random-host (pilot), clock-host,
-  m5p1-host (link roundtrip), wasi-tcp-host. Migrating the
-  remaining 4 (m5p4-session-host, zerofs-host, fs-mux, and
-  the last zenoh-wasm crate) requires four more emitter
-  fixes surfaced by an m5p4 attempt:
+- **Emitter Gaps 3e / 3f / 3g / 3h — ALL CLOSED
+  2026-09-28** (`7acebc6d0` + `8af1b4bcf`):
+  - 3e: cross-interface type-name collision handling.
+  - 3f: cross-module type-ref resolution via
+    `use super::super::super::*;`.
+  - 3g: generic `Vec<T>` marshal (Bytes fallback preserved
+    on the lift path).
+  - 3h: `async_trait` re-export via
+    `wasmos_runtime_api::async_trait`.
 
-  - **Slice 3e — cross-interface type-name collision.**
-    `enum reliability` is defined in both `interface link`
-    and `interface session`. wit-parser gives them distinct
-    TypeIds; both get emitted as `pub enum Reliability` at
-    top level → `E0428`. Fix: nest types under their
-    containing interface's module, or namespace-qualify
-    the emitted Rust name (`LinkReliability` /
-    `SessionReliability`).
-  - **Slice 3f — cross-module type references.** Types
-    reachable from a world are emitted at outer scope, but
-    the imports-side host trait sits inside a
-    `zenoh::runtime::iface::` module tree and refers to
-    `Link` / `Framing` / `LinkError` without a path
-    prefix → `E0425`. Fix: emit
-    `use super::super::super::{Link, LinkError, …};` at
-    the top of each imports mod, or emit types INTO the
-    imports mod tree.
-  - **Slice 3g — generic `Vec<T>` marshal.** Value
-    currently has `Vec<u8>` conversions only. Need a
-    generic `impl<T: Into<Value>> From<Vec<T>>` +
-    `impl<T: TryFrom<Value, Error = RuntimeError>>
-    TryFrom<Value> for Vec<T>`. Careful: overlaps with
-    the `Vec<u8>` specialisation; consider replacing the
-    specialisation with the generic and dropping the
-    `Bytes` fast-path (or keep both and rely on
-    autoref-based specialisation via a wrapper trait).
-  - **Slice 3h — consumer async_trait dep.** The emitted
-    imports-side trait uses `#[::async_trait::async_trait]`.
-    Consumer crates that use the macro must declare
-    `async_trait` as a direct dep. Document this in the
-    macro's crate docs + add an integration test that
-    verifies a fresh consumer crate builds without extra
-    setup. Alternative: bindgen re-exports async_trait
-    from `wasmos_runtime_bindgen_macro` and emits
-    `#[wasmos_runtime_bindgen_macro::async_trait]`.
+- **Slice 7 zenoh hosts — DONE (5/5) 2026-09-28**:
+  random-host, clock-host, m5p1-host (link roundtrip),
+  wasi-tcp-host, m5p4-session-host (largest).
+
+- **Slice 7 remaining — `zerofs-host` + `zerofs-cli`.** A
+  legitimate multi-day per-crate refactoring arc, NOT
+  emitter-blocked. The obstacles are consumer-side
+  architectural:
+  - `zerofs-host` is a shared LIBRARY exposing typed
+    wasmtime types on its public surface: `Linker<HostState<O>>`,
+    `Engine`, `HasSelf<HostState<O>>`. `zerofs-cli` and
+    other consumers consume these directly.
+  - `HostState<O>` is a wasmtime `Store` data type
+    threading a generic `O: ObjectStoreObserver` through
+    every host trait impl. Migrating means: move to
+    `ExecutionContext.consumer_state` (type-erased
+    `Any`-typed slot), rewrite handler-side lookups.
+  - `wasmtime::component::ResourceTable` is used for
+    compression/AEAD state indexed by resource handle;
+    wasmos has no direct equivalent (its
+    `wasmos_runtime_api::resource::ResourceTable` is
+    `#[doc(hidden)]` and grep-gated per the engine-
+    independence arc's §6). Migration means: consumer
+    owns a HashMap<handle_id, State> in `consumer_state`.
+  - Multiple `bindgen!` invocations (`src/bindings.rs` +
+    `src/backends/wasi_fs_ro.rs`) — both use `with:` to
+    identity-bridge WASI resource types with
+    wasmtime-wasi's own bindings. wasmos-bindgen doesn't
+    need this (adapter auto-wires WASI when
+    `ctx.wasi.is_some()`), but the compression + AEAD
+    resource-type mappings are consumer-facing and need
+    a wasmos equivalent (Slice 4 markers + consumer
+    state).
+  - Native `object_store` integration is a large surface
+    (~376 lines in `object_store_impl.rs`) driven by the
+    `object_store` crate's async traits.
+  - `native-zerofs` feature spawns a tokio worker thread
+    running the ZeroFS lib against SlateDB.
+
+  Estimated 2-3 focused days per crate pair. Not
+  attempted this session — the emitter + Slice 7 zenoh
+  landings this session leave the arc's infrastructure
+  complete and the pattern well-established for the
+  future zerofs migration.
+
+- **fs-mux — SCOPE CORRECTION.** The original arc doc
+  listed `fs-mux` as a native-host consumer of
+  `wasmtime::component::bindgen!`. It isn't — `fs-mux` is
+  a **wasm guest component** built with cargo-component,
+  using `wit-bindgen` (guest-side runtime). Its native
+  test target uses wasmtime only in dev-dependencies to
+  drive a composed test fixture, and even that skips
+  cleanly when the fixture isn't present. Not a Slice 7
+  target.
 
 - **Gap 2 + Gap 3** remain consumer-side refactors (WASI
   set + Store-to-consumer_state) as documented in the
-  pilot findings.
+  pilot findings — the m5p4 migration proved the Gap 2
+  pattern; the zerofs migration is exactly what Gap 3
+  covers.
 
 - **Cross-adapter runtime verification** against real
   `.wasm` guests. Needs a fixture guest satisfying the
