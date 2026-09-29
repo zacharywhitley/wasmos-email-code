@@ -259,13 +259,23 @@ wit-bindgen-rt.
 
 ---
 
-## F3 — Pass-4 wrapper drops resource methods from imported wasi:io interfaces
+## F3 — Cross-consumer adapter wire-in drops resource methods from wasi:io imports
 
-**Status:** OPEN 2026-09-29. Surfaced during the F1 fix arc's
-Slice-6-close verification after F1's version-skew workaround
+**Status:** OPEN 2026-09-29, worked around by defaulting cross-consumer
+wire-in OFF. Surfaced during the F1 fix arc's Slice-6-close
+verification after F1's version-skew workaround
 (aws-sigv4-wasm→0.2.3) removed the resource-identity mismatch on
 `wasi:cli/stdin`. Compose then advances past F1's failure point and
 fails on the next wasmparser check.
+
+**Isolated to the cross-consumer path** — verified by running the F1
+workload with `WASMOS_COMPOSE_ADAPTER_SYNTH_DISABLE=1`: compose
+succeeds fully (`s3 host smoke OK`). The intra-consumer Slice-11
+adapter path composes cleanly; the emergent-conflict cross-consumer
+wire-in (Slice 4 of the F1 arc) is what surfaces F3. Consequence:
+cross-consumer wire-in defaults OFF as of 2026-09-29, opt-in via
+`WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH=1` for callers who want
+to exercise it and eat the F3 failure.
 
 **Reproducer**
 

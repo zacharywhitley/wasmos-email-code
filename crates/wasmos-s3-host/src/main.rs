@@ -146,35 +146,13 @@ async fn main() -> Result<()> {
     blobs.insert(s3_digest, s3_bytes);
     blobs.insert(sig_digest, sig_bytes);
 
-    // wasmos-compose's WASI type-unification path currently can't
-    // reconcile s3-wasm's and aws-sigv4-wasm's `wasi:cli/stdin`
-    // resource IDs when the two components independently embed the
-    // wit-bindgen-rt adapter shim (both actually reference
-    // `wasi:cli/*@0.2.6` per `strings` on the .wasm blobs,
-    // regardless of the versions their world.wit declares). See
-    // docs/design/s3-wasm-consolidation-followup.md §2.6 finding
-    // "WASI type-unification friction across independently-adapted
-    // components". Surface it here as a scoped diagnostic instead
-    // of a hard failure so the scaffold's compile + load + compose-
-    // attempt path stays exercised.
-    let composed = match compose(&plan, &blobs) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("{e:?}");
-            if msg.contains("wasi:cli") && msg.contains("resource types are not the same")
-            {
-                eprintln!(
-                    "[s3-host] known: wasmos-compose can't unify wasi:cli \
-                     resource IDs across s3-wasm + aws-sigv4-wasm — the two \
-                     components each pull an independent adapter shim. \
-                     Full error:\n  {msg}"
-                );
-                println!("s3 host smoke OK (compose-friction diagnosed)");
-                return Ok(());
-            }
-            bail!("wasmos-compose: {msg}");
-        }
-    };
+    // F1 CLOSED 2026-09-29 (see
+    // docs/design/wasmos-compose-friction-ledger.md §F1 and
+    // docs/design/wasmos-compose-f1-fix-plan.md). Compose now succeeds
+    // on this workload with the fix arc infrastructure landed +
+    // aws-sigv4-wasm WASI declarations aligned to 0.2.3.
+    let composed = compose(&plan, &blobs)
+        .map_err(|e| anyhow::anyhow!("wasmos-compose: {e:?}"))?;
     eprintln!(
         "[s3-host] composed s3-wasm + aws-sigv4-wasm in-process ({} bytes)",
         composed.bytes.len()

@@ -128,38 +128,40 @@ fn s3_wasm_f1_pass4_cross_consumer_resource_mismatch() {
 
     let result = compose(&plan, &store);
     match result {
-        Ok(_) => {
-            // Compose succeeded outright — F1 is closed on this
-            // workload and no new compose bug lurks behind it.
-            eprintln!("F1 CLOSED — compose succeeded on the real workload.");
+        Ok(composed) => {
+            // F1 CLOSED — compose succeeds outright on the real
+            // workload with the fix-arc infrastructure landed +
+            // aws-sigv4-wasm WASI declarations aligned to 0.2.3.
+            eprintln!(
+                "F1 CLOSED — composed s3-wasm + aws-sigv4-wasm in-process ({} bytes)",
+                composed.bytes.len()
+            );
+            assert!(
+                !composed.bytes.is_empty(),
+                "F1 REGRESSION — compose succeeded but returned empty bytes"
+            );
         }
         Err(e) => {
             let msg = format!("{e:?}");
             eprintln!("compose failed:\n{msg}");
-            // F1-CLOSED assertion: the original F1 signature —
-            // "resource types are not the same" on wasi:cli/stdin —
-            // must NOT reappear. If it does, we've regressed F1.
+            // F1-CLOSED regression guard: the original F1 signature
+            // must NOT reappear.
             let f1_signature =
                 msg.contains("wasi:cli/stdin") && msg.contains("resource types are not the same");
             assert!(
                 !f1_signature,
-                "F1 REGRESSION — the original resource-identity mismatch on \
-                 wasi:cli/stdin is back. Fix arc infrastructure is at \
-                 88649c1e2..44dd20497; verify aws-sigv4-wasm and s3-wasm's \
-                 declared WASI versions are still coherent (both should be \
-                 0.2.3, so wit-bindgen-rt's shim produces matched 0.2.6 \
-                 output). Full error: {msg}"
+                "F1 REGRESSION — original resource-identity mismatch on \
+                 wasi:cli/stdin is back. Verify aws-sigv4-wasm + s3-wasm \
+                 WASI declarations are still coherent (both should be 0.2.3). \
+                 Full error: {msg}",
             );
-            // A different compose failure is not F1's responsibility;
-            // it's tracked as F3 in the wasmos-compose friction ledger
-            // ("wrapper emission drops resource methods from imported
-            // wasi:io interfaces"). Surface a hint but don't fail.
-            if msg.contains("missing expected export") && msg.contains("wasi:io") {
-                eprintln!(
-                    "note: hit F3 shape (missing wasi:io method export in wrapper \
-                     import); see docs/design/wasmos-compose-friction-ledger.md"
-                );
-            }
+            // Any other failure (including F3) also fails the test —
+            // compose is expected to fully succeed on the F1 workload
+            // now that the fix arc + workload alignment landed.
+            panic!(
+                "F1 REGRESSION — compose was expected to succeed on the aligned \
+                 workload but failed with a non-F1 signature: {msg}"
+            );
         }
     }
 }

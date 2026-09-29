@@ -299,7 +299,27 @@ pub fn synthesize_adapters(
     // runtime synth's WIT decode, and that's a Slice 5-scope question).
     // For each covered pair, produce an AdapterInsertion whose
     // `consumers` list names every consumer that co-imports the pair.
-    let cross = detect_cross_consumer_conflicts(plan, blob_bytes)?;
+    //
+    // **F3 workaround (2026-09-29):** the wire-in surfaces a distinct
+    // wrapper-emission bug — the outer-import type for wasi:io/error
+    // gets emitted with just the resource shell (`(sub resource)`) and
+    // no method exports, so wasmparser fails with `missing expected
+    // export [method]error.to-debug-string`. Root cause is in the
+    // reencoder's outer-import lift for interfaces that adapter blobs
+    // transitively depend on. Until F3 is closed, cross-consumer
+    // wire-in is opt-IN via `WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH`
+    // rather than always-on — F1's specific workload composes cleanly
+    // without it (Slice-11 intra-consumer path suffices once the
+    // workload's WASI declarations are coherent). Callers hitting a
+    // true cross-consumer conflict shape can enable and eat the F3
+    // failure until it's fixed.
+    let enable_cross_consumer =
+        std::env::var_os("WASMOS_COMPOSE_ENABLE_CROSS_CONSUMER_SYNTH").is_some();
+    let cross: Vec<CrossImportConflict> = if enable_cross_consumer {
+        detect_cross_consumer_conflicts(plan, blob_bytes)?
+    } else {
+        Vec::new()
+    };
     if !cross.is_empty() {
         let bundled_by_name: HashMap<&'static str, &'static AdapterBlob> =
             bundled_blobs().iter().map(|b| (b.name, b)).collect();
