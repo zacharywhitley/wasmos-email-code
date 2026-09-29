@@ -71,21 +71,24 @@ Touch surface:
 
 Six slices total. Each is designed to land as a single reviewable commit and leave the tree in a green state.
 
-### Slice 1 — Reproducer coverage widened (0.5 day)
+### Slice 1 — Reproducer coverage widened (0.5 day) — FALSIFIED, RESHAPED
 
-**Goal:** protect the F1 shape with a WIT-only reproducer that doesn't depend on external `.wasm` blobs.
+**Original goal:** protect the F1 shape with a WIT-only reproducer that doesn't depend on external `.wasm` blobs.
 
-**Work:**
-- Add `crates/wasmos-compose/tests/fixtures/f1-cross-consumer/` with two minimal WIT worlds:
-  - `consumer-a.wit` — imports `wasi:cli/stdin@0.2.6` (or a synthetic `test:cli/stdin@0.1.0`) and `wasi:io/streams@0.2.6`.
-  - `consumer-b.wit` — same imports at same versions.
-- Build both to `.wasm` via `wit-component::ComponentEncoder` + `dummy_module` at test-time, no cargo-component dance.
-- New test file `crates/wasmos-compose/tests/f1_cross_consumer_repro.rs` — always-on (no opt-in env var), asserts the same three markers as the s3-wasm reproducer.
-- Once this exists, the s3-wasm reproducer can stay as belt-and-suspenders live-workload coverage.
+**Attempted 2026-09-29 and falsified.** Two shapes were tried:
+1. Two bare consumers importing `test:cli/stdin@0.2.6` + `test:io/streams@0.2.6` (where `stdin.input-stream` uses `streams.input-stream`), no bindings. Compose SUCCEEDED — no F1.
+2. Mirror-of-s3-wasm plan: root imports the shim-flavoured pair + `test:sigv4/signer`; provider exports the signer and independently imports the same shim pair; single binding wires signer through. Compose SUCCEEDED — no F1.
 
-**Verification:** `cargo test -p wasmos-compose --test f1_cross_consumer_repro` — must pass (asserting current failure), preserving the F1-signal marker even after adapter-blob work.
+In both cases pass-4's outer-wrapper reencoder handled the shape cleanly. The real s3-wasm + aws-sigv4-wasm binaries produce F1 because they go through cargo-component + wit-bindgen-rt 0.44's adapter shim, whose emitted import alias-chain shape isn't reproduced by `wit_component::dummy_module`. Test attempted at `crates/wasmos-compose/tests/f1_cross_consumer_repro.rs`, removed after both shapes failed to reproduce.
 
-**Risk:** low. Adds coverage, changes no production code.
+**Revised approach:**
+- Keep `crates/wasmos-compose/tests/s3_wasm_f1_repro.rs` as the sole F1 signal for now (opt-in via `WASMOS_S3_WASM_F1=1`; requires the two `.wasm` blobs to exist at wasmos/{s3-wasm,aws-sigv4-wasm}/target/wasm32-wasip2/release/).
+- **Open question moved to §7.4:** what's the minimum WIT shape that reproduces F1 without cargo-component? Answering this unblocks CI-safe coverage. Candidates worth trying before Slice 4: (a) hand-craft the wit-bindgen-rt shim's shared-alias-chain output at the wasm-encoder level; (b) check in the two real `.wasm` blobs as fixtures (~237 KB). Neither is a Slice 1 blocker.
+- Slice 4's success criterion becomes: BOTH the s3-wasm reproducer flips green AND the composition produces valid wasmparser bytes; the synthetic-shape reproducer stays deferred until §7.4 is answered.
+
+**Verification:** none this slice — falsification captured here + in commit history.
+
+**Risk:** low. Removed a test file that never worked; no code impact.
 
 ### Slice 2 — Cross-consumer detection pass (1-2 days)
 
@@ -218,5 +221,6 @@ If Slice 4 lands and a regression surfaces in kanidm-wasm slice-2b or zenoh comp
 1. **Does the wit-bindgen-rt 0.44 adapter shim's `@0.2.6` pin drift when wit-bindgen updates?** If a `wit-bindgen-rt` 0.45 lands with a 0.2.7 adapter, Slice 3's bundled blobs need a matching version. Answer this before Slice 3 to decide: hardcode 0.2.6 or template-parameterize.
 2. **Is the failure shape identical when both consumers are at the SAME declared WASI version?** F1 was surfaced with s3-wasm declaring 0.2.3 and aws-sigv4-wasm declaring 0.2.8. If two consumers both declare 0.2.6 (aligned with the shim), does the failure still happen? A Slice 1 sub-case that varies the declared version but holds the actual import fixed answers this — informs whether the fix must be shim-aware or purely reencoder-aware.
 3. **Bundled-blob explosion.** If the ecosystem adopts a new WASI minor every quarter, the bundled table grows without bound. Slice 5's Path B (runtime synth) is meant to absorb the tail; verify empirically that it handles arbitrary versions before Slice 3 lands, or the maintenance burden becomes real.
+4. **Minimum synthetic-shape that reproduces F1 (new 2026-09-29).** Slice 1's two attempted shapes (bare-import pair; s3-wasm-mirror plan with a binding) did NOT reproduce F1 — both composed successfully under pass-4. The real s3-wasm binaries go through wit-bindgen-rt 0.44's adapter shim, whose emitted alias chains aren't matched by `wit_component::dummy_module`. Answering "what's the smallest WIT shape that hits F1 without cargo-component?" unblocks CI-safe coverage. Two candidate paths: (a) hand-craft at the `wasm-encoder` level using the real component-model alias-chain shape; (b) check in the two real `.wasm` blobs as ~237 KB fixtures. Not a Slice-N blocker.
 
 Answers to these belong in the ledger entry's follow-up section as the arc progresses.
