@@ -1,9 +1,11 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** infrastructure COMPLETE, Gap 1 CLOSED. Slices
-0-5 + 6 + 3b + 3c + proc-macro façade landed 2026-09-28.
-Slice 7 (host crate migration) remains — workload-triggered
-per the arc's own scope discipline.
+**Status:** infrastructure COMPLETE, Gap 1 CLOSED, Slice 7
+IN PROGRESS (4 of 8 hosts landed). Slices 0-5 + 6 + 3b + 3c
++ 3d + proc-macro façade + 4 host migrations landed
+2026-09-28. Remaining 4 hosts (m5p4-session, zerofs-host,
+fs-mux) blocked on 4 additional emitter fixes documented
+below.
 
 ## Landing state
 
@@ -18,10 +20,14 @@ per the arc's own scope discipline.
 | Proc-macro + grouping fix + Value primitives | `7c6bc082f` | `wasmos_runtime_bindgen_macro::bindgen!({ path, world })` — end-to-end pipeline verified. |
 | 5 — HostCallContext threading | `507152b70` | `_ctx: &mut HostCallContext<'_>` prepended to every generated `Host` trait method. |
 | 3b — exported-interface accessors | `8162f2bc2` | Per-interface accessor struct on the world; qualified `pkg:ns/iface@ver#method` wire names for exported functions. |
-| 3c — resource-method dispatch | `334c4e92a` | `call_<res>_<method>` on the world for exported resource methods/statics/constructors + `Resource<T>` <-> `Value::Resource` on runtime-api. |
+| 3c — resource-method dispatch (exports) | `334c4e92a` | `call_<res>_<method>` on the world for exported resource methods/statics/constructors + `Resource<T>` <-> `Value::Resource` on runtime-api. |
+| 3d — resource-method dispatch (imports) | `c0887da9c` | `resolve_import_func_shape` helper; trait methods `<res>_<method>` + `<res>_new` for imports-side; wire names `[method]<res>.<m>` etc. Unblocks WIT worlds with `import iface` containing resources. |
+| Slice 7 pilot — random-host | `12c7a8c7a` | First host migrated + `Vec<u8>` / `list<u8>` marshal added. |
+| Slice 7 — clock-host + m5p1-host + emitter fixes | `6968284c0` | + `Result<T,E>` / `Option<T>` / `Tuple(A..D)` marshal; args-encoding `self_` leak fix; doc double-prefix fix; self-referencing type alias skip. |
+| Slice 7 — wasi-tcp-host | `e3332f19a` | `.with_network()` demo — WASI network grants pattern. |
 
-**Test coverage:** 30 tests across the two crates
-(14 emitter inline + 5 fixture golden + 5 roundtrip + 4
+**Test coverage:** 32 tests across the two crates
+(16 emitter inline + 5 fixture golden + 5 roundtrip + 4
 syntactic smoke + 2 macro consumer).
 
 **Consumer surface today:**
@@ -53,12 +59,62 @@ resources + host imports + guest exports all covered.
   plus `From<Resource<T>>` / `TryFrom<Value>` on
   `Value::Resource` so dispatchers can lower/lift handles.
 
-- **Slice 7** — migrate the 8 consolidated host crates from
-  `wasmtime::component::bindgen!` to
-  `wasmos_runtime_bindgen_macro::bindgen!`. Pilot attempted
-  on `zenoh-wasm-m5p1-host` (2026-09-28) — findings below.
-  Gap 1 closure unblocks the pilot; Gap 2 + Gap 3 remain
-  consumer-side refactors.
+- **Gap 1b (imports-side resource-method dispatch)**
+  — **CLOSED 2026-09-28 (`c0887da9c`)**. Slice 3d — the
+  emitter now handles resource methods on IMPORTED
+  interfaces too (host-trait side + dispatcher match).
+  Surfaced by the m5p4-session-host world
+  (`import link; import link-network;` both contain
+  `resource link` with methods).
+
+- **Slice 7 (in progress)** — migrate the 8 consolidated
+  host crates from `wasmtime::component::bindgen!` to
+  `wasmos_runtime_bindgen_macro::bindgen!`. **4 of 8
+  landed 2026-09-28**: random-host (pilot), clock-host,
+  m5p1-host (link roundtrip), wasi-tcp-host. Migrating the
+  remaining 4 (m5p4-session-host, zerofs-host, fs-mux, and
+  the last zenoh-wasm crate) requires four more emitter
+  fixes surfaced by an m5p4 attempt:
+
+  - **Slice 3e — cross-interface type-name collision.**
+    `enum reliability` is defined in both `interface link`
+    and `interface session`. wit-parser gives them distinct
+    TypeIds; both get emitted as `pub enum Reliability` at
+    top level → `E0428`. Fix: nest types under their
+    containing interface's module, or namespace-qualify
+    the emitted Rust name (`LinkReliability` /
+    `SessionReliability`).
+  - **Slice 3f — cross-module type references.** Types
+    reachable from a world are emitted at outer scope, but
+    the imports-side host trait sits inside a
+    `zenoh::runtime::iface::` module tree and refers to
+    `Link` / `Framing` / `LinkError` without a path
+    prefix → `E0425`. Fix: emit
+    `use super::super::super::{Link, LinkError, …};` at
+    the top of each imports mod, or emit types INTO the
+    imports mod tree.
+  - **Slice 3g — generic `Vec<T>` marshal.** Value
+    currently has `Vec<u8>` conversions only. Need a
+    generic `impl<T: Into<Value>> From<Vec<T>>` +
+    `impl<T: TryFrom<Value, Error = RuntimeError>>
+    TryFrom<Value> for Vec<T>`. Careful: overlaps with
+    the `Vec<u8>` specialisation; consider replacing the
+    specialisation with the generic and dropping the
+    `Bytes` fast-path (or keep both and rely on
+    autoref-based specialisation via a wrapper trait).
+  - **Slice 3h — consumer async_trait dep.** The emitted
+    imports-side trait uses `#[::async_trait::async_trait]`.
+    Consumer crates that use the macro must declare
+    `async_trait` as a direct dep. Document this in the
+    macro's crate docs + add an integration test that
+    verifies a fresh consumer crate builds without extra
+    setup. Alternative: bindgen re-exports async_trait
+    from `wasmos_runtime_bindgen_macro` and emits
+    `#[wasmos_runtime_bindgen_macro::async_trait]`.
+
+- **Gap 2 + Gap 3** remain consumer-side refactors (WASI
+  set + Store-to-consumer_state) as documented in the
+  pilot findings.
 
 - **Cross-adapter runtime verification** against real
   `.wasm` guests. Needs a fixture guest satisfying the
