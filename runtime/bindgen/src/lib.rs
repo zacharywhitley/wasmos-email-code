@@ -1132,12 +1132,31 @@ impl<'a> Bindgen<'a> {
             }
             for p in &shape.params_to_emit {
                 let pname = rust_ident(&p.name);
-                let pty = self.emit_type_ref(&p.ty)?;
-                writeln!(
-                    out,
-                    "                            let {pname} = <{pty}>::try_from(args_iter.next().unwrap())?;"
-                )
-                .unwrap();
+                // Slice 3l (2026-09-29) — args-side recursive
+                // resource-aware lifting. For Resource<T> args
+                // (directly, or inside Result/Option/List/Tuple)
+                // we go through `_ctx.resource_rep(&val)` to
+                // recover the constructor's original `rep`
+                // rather than the wasmtime-minted per-lift
+                // handle_id — mirrors the return-side Slice 3k
+                // walker. Non-resource types keep the fast
+                // `TryFrom<Value>` path.
+                if self.ty_contains_resource(&p.ty)? {
+                    let lift_expr = self
+                        .emit_value_lift_expr("args_iter.next().unwrap()", &p.ty)?;
+                    writeln!(
+                        out,
+                        "                            let {pname} = {lift_expr};"
+                    )
+                    .unwrap();
+                } else {
+                    let pty = self.emit_type_ref(&p.ty)?;
+                    writeln!(
+                        out,
+                        "                            let {pname} = <{pty}>::try_from(args_iter.next().unwrap())?;"
+                    )
+                    .unwrap();
+                }
                 arg_names.push(pname);
             }
             // Slice 5 — ctx threads through as the first arg.
@@ -2116,6 +2135,129 @@ impl<'a> Bindgen<'a> {
         }
     }
 
+    /// Slice 3l (2026-09-29) — the args-side mirror of
+    /// [`Self::emit_value_lower_expr`]. Emit a Rust expression
+    /// that consumes `expr: Value` and produces the caller's
+    /// Rust type, using `_ctx.resource_rep(&val)` at every
+    /// `Resource<T>` position so consumer state keyed by the
+    /// constructor's `rep` (not wasmtime's per-lift handle_id)
+    /// resolves correctly.
+    ///
+    /// The `expr` is the Rust source of an expression producing
+    /// a `Value` by value — the walker consumes it. `iface_canonical`
+    /// is only informational here (rep-recovery doesn't need
+    /// the interface name; kept for symmetry with the lower
+    /// walker).
+    fn emit_value_lift_expr(
+        &self,
+        expr: &str,
+        ty: &Type,
+    ) -> Result<String> {
+        // Non-Id (primitive) types have no resources — fast path.
+        let id = match ty {
+            Type::Id(id) => *id,
+            _ => {
+                let rust_ty = self.emit_type_ref(ty)?;
+                return Ok(format!("<{rust_ty}>::try_from({expr})?"));
+            }
+        };
+        let def = &self.resolve.types[id];
+        match &def.kind {
+            TypeDefKind::Handle(handle) => {
+                let target = match handle {
+                    wit_parser::Handle::Own(t) => t,
+                    wit_parser::Handle::Borrow(t) => t,
+                };
+                let target_pascal = self.rust_name_for(*target)?;
+                // Own vs Borrow: consumer's Resource<T> carries
+                // an `owned` bit; we route both through
+                // resource_rep because rep lookup is the same,
+                // and hand back a borrow-shaped Resource
+                // (owned=false). Consumers that need to know
+                // ownership on the wire would extend this seam
+                // in a follow-on.
+                Ok(format!(
+                    "{{ let __v_val = {expr}; ::wasmos_runtime_api::Resource::<{target_pascal}>::from_raw(_ctx.resource_rep(&__v_val)?, false) }}"
+                ))
+            }
+            TypeDefKind::Type(Type::Id(inner)) => {
+                let inner_ty = Type::Id(*inner);
+                self.emit_value_lift_expr(expr, &inner_ty)
+            }
+            TypeDefKind::Result(r) => {
+                let ok_lift = match &r.ok {
+                    Some(t) => self.emit_value_lift_expr("*__v", t)?,
+                    None => "()".to_string(),
+                };
+                let err_lift = match &r.err {
+                    Some(t) => self.emit_value_lift_expr("*__v", t)?,
+                    None => "()".to_string(),
+                };
+                let ok_arm = match &r.ok {
+                    Some(_) => format!("::wasmos_runtime_api::Value::Result(Ok(Some(__v))) => Ok({ok_lift})"),
+                    None => "::wasmos_runtime_api::Value::Result(Ok(None)) => Ok(())".to_string(),
+                };
+                let err_arm = match &r.err {
+                    Some(_) => format!("::wasmos_runtime_api::Value::Result(Err(Some(__v))) => Err({err_lift})"),
+                    None => "::wasmos_runtime_api::Value::Result(Err(None)) => Err(())".to_string(),
+                };
+                Ok(format!(
+                    "(match ({expr}) {{ {ok_arm}, {err_arm}, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Result, got {{__other:?}}\"))) }})"
+                ))
+            }
+            TypeDefKind::Option(inner) => {
+                let inner_lift = self.emit_value_lift_expr("*__v", inner)?;
+                Ok(format!(
+                    "(match ({expr}) {{ ::wasmos_runtime_api::Value::Option(Some(__v)) => Some({inner_lift}), ::wasmos_runtime_api::Value::Option(None) => None, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Option, got {{__other:?}}\"))) }})"
+                ))
+            }
+            TypeDefKind::List(inner) => {
+                let inner_lift = self.emit_value_lift_expr("__v", inner)?;
+                Ok(format!(
+                    "(match ({expr}) {{ ::wasmos_runtime_api::Value::List(__items) => __items.into_iter().map(|__v| ::core::result::Result::<_, ::wasmos_runtime_api::RuntimeError>::Ok({inner_lift})).collect::<::core::result::Result<::std::vec::Vec<_>, _>>()?, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::List, got {{__other:?}}\"))) }})"
+                ))
+            }
+            TypeDefKind::Tuple(t) => {
+                let mut lifts = Vec::new();
+                for (i, ty) in t.types.iter().enumerate() {
+                    let iter_name = format!("__it{i}");
+                    let iter_pop = format!("{iter_name}.next().unwrap()");
+                    let lift = self.emit_value_lift_expr(&iter_pop, ty)?;
+                    lifts.push(lift);
+                }
+                // Bind the iterator once, then pop items in order.
+                let iter_binds: Vec<String> = (0..t.types.len())
+                    .map(|i| format!("let mut __it{i} = __items.iter_mut().skip({i}); let _ = __it{i}.next();"))
+                    .collect();
+                let _ = iter_binds; // unused - simplify
+                let idx_lifts: Vec<String> = t.types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| -> Result<String> {
+                        let expr_i = format!("__items.remove(0)");
+                        let _ = i;
+                        self.emit_value_lift_expr(&expr_i, ty)
+                    })
+                    .collect::<Result<_>>()?;
+                Ok(format!(
+                    "(match ({expr}) {{ ::wasmos_runtime_api::Value::Tuple(mut __items) => {{ if __items.len() != {} {{ return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Tuple of arity {}, got {{}}\", __items.len()))); }} ({}) }}, __other => return Err(::wasmos_runtime_api::RuntimeError::msg(format!(\"expected Value::Tuple, got {{__other:?}}\"))) }})",
+                    t.types.len(),
+                    t.types.len(),
+                    idx_lifts.join(", "),
+                ))
+            }
+            // Named non-composite types (records/variants/enums/flags
+            // without resources) fall through to the fast
+            // TryFrom<Value> path. Records/variants with resource
+            // fields would need per-type helper emission; extend
+            // here when a real workload asks.
+            _ => {
+                let rust_ty = self.emit_type_ref(&Type::Id(id))?;
+                Ok(format!("<{rust_ty}>::try_from({expr})?"))
+            }
+        }
+    }
+
     /// Emit a Rust type reference for a `Type`. Named types
     /// use their generated Rust name; anonymous types are
     /// composed inline.
@@ -2644,6 +2786,87 @@ mod tests {
         );
         syn::parse_file(&out)
             .unwrap_or_else(|e| panic!("Slice 3k option output invalid Rust:\n{e}\n{out}"));
+    }
+
+    // ---- Slice 3l: args-side resource-aware lifting ----
+
+    #[test]
+    fn imports_side_non_self_resource_arg_uses_resource_rep() {
+        // Regression for `descriptor_link_at`-shaped methods
+        // that take a second (non-self) Resource<T> arg. The
+        // args-decoding loop used to emit
+        // `<Resource<Descriptor>>::try_from(val)?` which
+        // extracts the wasmtime-minted handle_id via
+        // TryFrom<Value> for Resource<T>. Consumer state keyed
+        // by the constructor's `rep` would look up the wrong
+        // id.  Slice 3l routes non-self Resource<T> args through
+        // `ctx.resource_rep(&val)` to recover the rep.
+        let src = r#"
+            package demo:non-self-res@0.1.0;
+            interface fs {
+                resource descriptor {
+                    link-at: func(old-path: string, other: descriptor, new-path: string);
+                }
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // Two Resource<Descriptor> arg positions in the
+        // dispatcher for link-at:
+        //   - the implicit self handle (Slice 3j's handle_rep)
+        //   - the explicit `other` param (Slice 3l's rep lift)
+        // Both must go through resource_rep, not try_from.
+        assert!(
+            out.contains("_ctx.resource_rep(&handle_val)?"),
+            "Slice 3j: self-handle rep-recovery missing:\n{out}"
+        );
+        // `other` should NOT be decoded via <Resource<Descriptor>>::try_from —
+        // that's the bug we're regressing against.
+        let arm_start = out
+            .find(r#""[method]descriptor.link-at" =>"#)
+            .expect("expected link-at dispatcher arm");
+        let arm_scope = &out[arm_start..arm_start.saturating_add(2000)];
+        assert!(
+            !arm_scope.contains("<::wasmos_runtime_api::Resource<Descriptor>>::try_from"),
+            "Slice 3l: `other` arg still decodes via Resource::try_from (would miss rep):\n{arm_scope}"
+        );
+        // And it SHOULD contain a resource_rep call for the
+        // `other` arg.
+        assert!(
+            arm_scope.matches("_ctx.resource_rep(").count() >= 2,
+            "Slice 3l: link-at arm should have TWO resource_rep calls (self + other):\n{arm_scope}"
+        );
+        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3l output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn imports_side_result_of_resource_arg_uses_resource_rep() {
+        // Freestanding function that takes `result<T, E>` where
+        // the Ok side is a Resource<T>. The lift walker must
+        // route through resource_rep for the Ok arm.
+        let src = r#"
+            package demo:res-arg-in-result@0.1.0;
+            interface fs {
+                resource token;
+                consume-if-ok: func(r: result<token, string>);
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // The decode for the `r` arg must contain resource_rep
+        // (the Result's Ok arm holds a Resource<Token>).
+        let arm_start = out
+            .find(r#""consume-if-ok" =>"#)
+            .expect("dispatcher arm for consume-if-ok missing");
+        let end = (arm_start + 2000).min(out.len());
+        let arm_scope = &out[arm_start..end];
+        assert!(
+            arm_scope.contains("_ctx.resource_rep(&"),
+            "Slice 3l: Result<Resource<T>, E> arg lift missing resource_rep:\n{arm_scope}"
+        );
+        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3l Result arg invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3d: imports-side resource-method dispatch ----
