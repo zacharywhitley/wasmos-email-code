@@ -1,0 +1,128 @@
+package aws:sigv4@0.1.0;
+
+/// AWS Signature Version 4 types
+interface types {
+    /// AWS credentials
+    record credentials {
+        /// Access key ID
+        access-key-id: string,
+        /// Secret access key
+        secret-access-key: string,
+        /// Optional session token for temporary credentials
+        session-token: option<string>,
+    }
+
+    /// Signing configuration
+    record signing-config {
+        /// AWS region (e.g., "us-east-1")
+        region: string,
+        /// AWS service name (e.g., "s3", "execute-api")
+        service: string,
+    }
+
+    /// HTTP request to be signed
+    record signing-request {
+        /// HTTP method (GET, PUT, POST, etc.)
+        method: string,
+        /// Request URI path (e.g., "/bucket/key")
+        uri: string,
+        /// Query string parameters
+        query-params: list<tuple<string, string>>,
+        /// Request headers (must include "host")
+        headers: list<tuple<string, string>>,
+        /// Request body (empty for GET/HEAD)
+        payload: list<u8>,
+    }
+
+    /// Result of signing a request
+    record signed-headers {
+        /// Authorization header value
+        authorization: string,
+        /// X-Amz-Date header value
+        x-amz-date: string,
+        /// X-Amz-Content-Sha256 header value
+        x-amz-content-sha256: string,
+        /// X-Amz-Security-Token header (if session token provided)
+        x-amz-security-token: option<string>,
+    }
+
+    /// Options for generating a presigned URL
+    record presign-options {
+        /// URL expiration time in seconds (max 604800 = 7 days)
+        expires-in: u64,
+    }
+
+    /// Result of presigning
+    record presigned-url {
+        /// The complete presigned URL
+        url: string,
+        /// Expiration timestamp (Unix epoch seconds)
+        expires-at: u64,
+    }
+
+    /// Signing error
+    variant error {
+        /// Invalid credentials
+        invalid-credentials(string),
+        /// Invalid configuration
+        invalid-config(string),
+        /// Invalid request
+        invalid-request(string),
+    }
+}
+
+/// AWS Signature Version 4 signer
+interface signer {
+    use types.{
+        credentials,
+        signing-config,
+        signing-request,
+        signed-headers,
+        presign-options,
+        presigned-url,
+        error,
+    };
+
+    /// Sign an HTTP request using AWS Signature Version 4
+    ///
+    /// This function computes the signature and returns the headers that
+    /// should be added to the request (Authorization, X-Amz-Date, etc.)
+    sign-request: func(
+        credentials: credentials,
+        config: signing-config,
+        request: signing-request,
+        timestamp: u64,  // Unix epoch seconds
+    ) -> result<signed-headers, error>;
+
+    /// Generate a presigned URL for a request
+    ///
+    /// The returned URL includes all authentication information in the
+    /// query string, allowing unauthenticated access for the duration
+    /// specified in the options.
+    presign-url: func(
+        credentials: credentials,
+        config: signing-config,
+        method: string,
+        host: string,
+        uri: string,
+        query-params: list<tuple<string, string>>,
+        options: presign-options,
+        timestamp: u64,  // Unix epoch seconds
+    ) -> result<presigned-url, error>;
+
+    /// Compute SHA256 hash of data and return as hex string
+    hash-payload: func(payload: list<u8>) -> string;
+}
+
+/// AWS SigV4 world - exports the signing interface
+world sigv4 {
+    /// Import WASI interfaces at 0.2.8 for compatibility
+    import wasi:io/error@0.2.8;
+    import wasi:io/poll@0.2.8;
+    import wasi:io/streams@0.2.8;
+    import wasi:clocks/wall-clock@0.2.8;
+    import wasi:cli/environment@0.2.8;
+
+    export types;
+    export signer;
+}
