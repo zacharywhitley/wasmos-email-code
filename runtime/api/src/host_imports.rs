@@ -214,6 +214,38 @@ pub trait HostCallCtxImpl {
         None
     }
 
+    /// IAM arc — identity of the caller that initiated this host
+    /// call, if the runtime authenticated one. Type-erased via
+    /// `dyn Any + Send + Sync` so `wasmos-runtime-api` stays free
+    /// of identity-domain types (design §6.1 lean-crate invariant).
+    ///
+    /// Consumers downcast to the concrete `AuthenticatedPrincipal`
+    /// they expect (typically `iam_types::AuthenticatedPrincipal`)
+    /// via [`HostCallContext::identity`].
+    ///
+    /// Same shape as [`Self::consumer_state`] — this is the read-
+    /// only sibling: adapters populate the slot at
+    /// [`HostCallContext::new`] time with the principal derived
+    /// from token verification / mTLS handshake / other
+    /// authentication step; host imports read it downcast to
+    /// their expected type.
+    ///
+    /// # Default
+    ///
+    /// Returns `None`. Adapters that don't participate in the
+    /// identity plane (test rigs, headless embedders) leave the
+    /// default in place; unauthenticated calls also see `None`.
+    ///
+    /// # Cardinality
+    ///
+    /// One identity per host call. Multi-party (delegation /
+    /// on-behalf-of) is a claim of the authenticated principal —
+    /// carried inside the concrete `AuthenticatedPrincipal` shape,
+    /// not by threading multiple identities through the context.
+    fn identity(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        None
+    }
+
     /// Construct a host-produced value stream — a
     /// `stream<T>` handle the guest reads from. Values arrive via
     /// the supplied `producer` iterator; each yielded `Value` is
@@ -588,6 +620,45 @@ impl<'a> HostCallContext<'a> {
     /// Stable u64 that can be joined across log lines.
     pub fn task_id(&self) -> Option<u64> {
         self.inner.task_id()
+    }
+
+    /// IAM arc — identity of the caller that initiated this host
+    /// call, downcast to the concrete type the consumer expects
+    /// (typically `iam_types::AuthenticatedPrincipal`).
+    ///
+    /// Returns `None` when:
+    /// - the adapter doesn't populate identity (the
+    ///   [`HostCallCtxImpl::identity`] default is `None`), or
+    /// - the call was unauthenticated (adapter chose not to attach
+    ///   a principal), or
+    /// - the stored identity has a different concrete type than
+    ///   `T` — the downcast fails and this returns `None`.
+    ///
+    /// The `T: 'static` bound matches
+    /// [`std::any::Any`]'s requirement. The `dyn Any` slot is
+    /// read-only through this accessor — see [`Self::consumer_state`]
+    /// for the mutable sibling that carries adapter-bridged store
+    /// state.
+    ///
+    /// # Design boundary
+    ///
+    /// `wasmos-runtime-api` deliberately does NOT depend on
+    /// `iam-types`; the type-erased shape keeps runtime/api at
+    /// the design §6.1 lean-crate posture. The concrete type lives
+    /// in `iam-types`; adapters that authenticate callers box the
+    /// principal into `dyn Any + Send + Sync` at construction and
+    /// consumers downcast here.
+    ///
+    /// # Ambient accessor bridge
+    ///
+    /// `wasmos_identity::identity()` remains the tokio-`task_local`
+    /// ambient accessor for callers that don't have a
+    /// `HostCallContext` in scope (application code, async request
+    /// pipelines outside a host handler). This method is the
+    /// host-handler-side path — call it directly from a host import
+    /// receiving a `&mut HostCallContext<'_>`.
+    pub fn identity<T: 'static>(&self) -> Option<&T> {
+        self.inner.identity()?.downcast_ref::<T>()
     }
 
     /// ADR-0029 Phase 6.22 — obtain a [`ReentryCapability`] bound to
@@ -2950,5 +3021,102 @@ mod is_sync_tests {
         let round: Vec<u32> =
             <Vec<u32> as TypedHostArgs>::from_values(vals).unwrap();
         assert_eq!(round, v);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    //! IAM arc — HostCallContext.identity() type-erased accessor.
+    //! Verifies:
+    //!   1. Default trait impl returns None → accessor returns None.
+    //!   2. Adapter that populates the identity slot with any
+    //!      concrete type is downcast-recovered by consumers that
+    //!      ask for the matching T.
+    //!   3. Wrong-type downcast returns None (not a panic).
+    //!
+    //! The concrete AuthenticatedPrincipal lives in `iam-types`;
+    //! runtime/api stays free of identity-domain types. This test
+    //! uses a stand-in concrete struct to prove the shape works.
+    use super::*;
+
+    /// Stand-in for `iam_types::AuthenticatedPrincipal`. Any
+    /// `T: Any + Send + Sync + 'static` works here — the point is
+    /// that runtime/api doesn't hard-code the identity type.
+    #[derive(Debug, PartialEq, Eq)]
+    struct FakePrincipal {
+        subject: String,
+    }
+
+    /// A different type — used to verify wrong-type downcast returns
+    /// None instead of Some(bogus).
+    #[derive(Debug)]
+    struct OtherType;
+
+    struct NoIdentityCtx;
+    impl HostCallCtxImpl for NoIdentityCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!()
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!()
+        }
+    }
+
+    struct AuthenticatedCtx {
+        principal: FakePrincipal,
+    }
+    impl HostCallCtxImpl for AuthenticatedCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!()
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!()
+        }
+        fn identity(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+            Some(&self.principal)
+        }
+    }
+
+    #[test]
+    fn identity_defaults_to_none() {
+        let mut inner = NoIdentityCtx;
+        let ctx = HostCallContext::new(&mut inner);
+        assert!(ctx.identity::<FakePrincipal>().is_none());
+    }
+
+    #[test]
+    fn identity_downcasts_to_correct_type() {
+        let mut inner = AuthenticatedCtx {
+            principal: FakePrincipal {
+                subject: "wasmos://component/cobalt/api".into(),
+            },
+        };
+        let ctx = HostCallContext::new(&mut inner);
+        let observed = ctx
+            .identity::<FakePrincipal>()
+            .expect("adapter populated identity slot");
+        assert_eq!(observed.subject, "wasmos://component/cobalt/api");
+    }
+
+    #[test]
+    fn identity_wrong_type_returns_none_not_panic() {
+        let mut inner = AuthenticatedCtx {
+            principal: FakePrincipal {
+                subject: "test".into(),
+            },
+        };
+        let ctx = HostCallContext::new(&mut inner);
+        // Ask for the wrong concrete type; downcast fails cleanly.
+        assert!(ctx.identity::<OtherType>().is_none());
     }
 }
