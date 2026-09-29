@@ -77,11 +77,36 @@ hosting seam + adapter-level borrow-lifecycle + rep-recovery.
 
 **No remaining work.** All emitter gaps closed, all Slice 7
 host migrations landed, all runtime bugs discovered via
-end-to-end verification fixed, all 7 hosts pass. m5p4 was
-verified via the standard orchestration flow (submodule
-init + 49-patch apply + cargo build --package zenohd +
-cargo component build session + wasi-tcp + wac plug +
-zenohd + host driver). Scope correction: `fs-mux` was
+end-to-end verification fixed, all 7 hosts pass.
+
+**Post-closure follow-ups (all 2026-09-29):**
+- Slice 3k (`9591d4b66`) — dispatcher's return-encoding now
+  walks the return type recursively and routes every
+  `Resource<T>` position through `ctx.new_host_resource`.
+  Covers Static, Method + freestanding Resource returns,
+  and Resource inside Result/Option/List/Tuple. 3 new
+  inline tests; 22 lib tests total.
+- s3ro end-to-end (`e522c4814`) — integration test in
+  `zerofs-host/tests/s3ro_end_to_end.rs` populates an
+  `InMemory` object-store with a `hello.txt` file and
+  drives the `WasiFsRoProvider` through
+  `get_directories → open_at → get_type → read →
+  write-rejected`. Uses a test-only `HostCallCtxImpl` that
+  mirrors the wasmtime-v48 adapter's rep bookkeeping, so
+  Slice 3k's rep-recovery plumbing gets exercised end to
+  end alongside the s3ro provider's own logic.
+- Cross-adapter (`4793ff11d`) — `zenoh-wasm-m5p2a-random-host`
+  now has a `wamr-cm` cargo feature. The same
+  wasmos-bindgen-generated consumer source builds cleanly
+  against both `WamrCmRuntime` and `WasmtimeV48Runtime`
+  (one cfg-gated constructor divergence: v48 takes
+  `RuntimeConfig`, wamr-cm is nullary). At runtime the
+  guest instantiates and dispatch reaches the guest's own
+  `wasi:random/random.get-random-bytes` — that then traps
+  on a known wamr-cm WASI wiring gap (second-adapter arc
+  friction ledger). The wasmos-bindgen half of §25 Test E
+  is closed: Slice 7-migrated consumers target a second
+  adapter with no source-level rewrites. Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
 consumer. Out of scope.
