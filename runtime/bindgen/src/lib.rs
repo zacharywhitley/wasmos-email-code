@@ -105,6 +105,9 @@ struct ImportFuncShape<'f> {
     /// to skip synthesized `self`. Same list used to decode args
     /// in the dispatcher.
     params_to_emit: Vec<&'f wit_parser::Param>,
+    /// The wit_parser return type, if any — Slice 3k dispatcher
+    /// needs to walk this for resource-aware lowering.
+    return_ty: Option<Type>,
 }
 
 /// Entry point: given a resolved WIT world, emit Rust type
@@ -918,6 +921,7 @@ impl<'a> Bindgen<'a> {
             has_return: func.result.is_some() || matches!(func.kind, wit_parser::FunctionKind::Constructor(_)),
             sig_params,
             params_to_emit,
+            return_ty: func.result,
         })
     }
 
@@ -1149,12 +1153,13 @@ impl<'a> Bindgen<'a> {
             )
             .unwrap();
             if shape.has_return {
-                // Slice 3j (2026-09-29) — Constructor returns are a
-                // `Resource<T>` the host just minted. `Value::from`
-                // stubs `store_id: 0`, which the adapter rejects
-                // ("not registered in this store"). Go through
-                // `ctx.new_host_resource` to properly register the
-                // handle with the adapter's per-instance store.
+                // Slice 3j/3k (2026-09-29) — Constructor returns
+                // AND any other position that produces a
+                // `Resource<T>` need to route through
+                // `ctx.new_host_resource` so the adapter registers
+                // the fresh handle in its per-instance store.
+                // `Value::from(Resource<T>)` stubs `store_id: 0`
+                // which the adapter rightly rejects.
                 if shape.is_constructor {
                     if let Some(res_name) = &shape.resource_wit_name {
                         writeln!(
@@ -1162,6 +1167,28 @@ impl<'a> Bindgen<'a> {
                             "                            let val = _ctx.new_host_resource(IFACE_NAME, \"{res_name}\", ret.handle())?;"
                         )
                         .unwrap();
+                        writeln!(
+                            out,
+                            "                            Ok(vec![val])"
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            "                            Ok(vec![<::wasmos_runtime_api::Value>::from(ret)])"
+                        )
+                        .unwrap();
+                    }
+                } else if let Some(func_ret) = &shape.return_ty {
+                    // Slice 3k — recursive resource-aware
+                    // lowering for Static + Method + freestanding
+                    // returns that put a Resource<T> anywhere in
+                    // the return shape. `ty_contains_resource`
+                    // gates it so non-resource returns keep the
+                    // fast `Value::from(ret)` path.
+                    if self.ty_contains_resource(func_ret)? {
+                        let expr = self.emit_value_lower_expr("ret", func_ret, &canonical)?;
+                        writeln!(out, "                            let val = {expr};").unwrap();
                         writeln!(
                             out,
                             "                            Ok(vec![val])"
@@ -1898,6 +1925,197 @@ impl<'a> Bindgen<'a> {
         Ok(())
     }
 
+    /// Slice 3k (2026-09-29) — does `ty` reference a
+    /// `resource X` anywhere in its shape (directly, wrapped
+    /// in Result/Option/List/Tuple, or inside a record/
+    /// variant field)?  Used by the imports-side dispatcher
+    /// to decide whether the return-value lowering needs
+    /// the recursive resource-aware walk
+    /// (`emit_value_lower_expr`) or the fast
+    /// `Value::from(ret)` path.
+    fn ty_contains_resource(&self, ty: &Type) -> Result<bool> {
+        let id = match ty {
+            Type::Id(id) => *id,
+            _ => return Ok(false),
+        };
+        self.type_id_contains_resource(id, &mut BTreeSet::new())
+    }
+
+    fn type_id_contains_resource(
+        &self,
+        id: TypeId,
+        seen: &mut BTreeSet<TypeId>,
+    ) -> Result<bool> {
+        if !seen.insert(id) {
+            return Ok(false);
+        }
+        let def = &self.resolve.types[id];
+        match &def.kind {
+            TypeDefKind::Handle(_) => Ok(true),
+            TypeDefKind::Resource => Ok(true),
+            TypeDefKind::Type(inner) => match inner {
+                Type::Id(child) => self.type_id_contains_resource(*child, seen),
+                _ => Ok(false),
+            },
+            TypeDefKind::List(inner) | TypeDefKind::Option(inner) => match inner {
+                Type::Id(child) => self.type_id_contains_resource(*child, seen),
+                _ => Ok(false),
+            },
+            TypeDefKind::Result(r) => {
+                if let Some(Type::Id(ok)) = &r.ok {
+                    if self.type_id_contains_resource(*ok, seen)? {
+                        return Ok(true);
+                    }
+                }
+                if let Some(Type::Id(err)) = &r.err {
+                    if self.type_id_contains_resource(*err, seen)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            TypeDefKind::Tuple(t) => {
+                for ty in &t.types {
+                    if let Type::Id(child) = ty {
+                        if self.type_id_contains_resource(*child, seen)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            TypeDefKind::Record(r) => {
+                for f in &r.fields {
+                    if let Type::Id(child) = f.ty {
+                        if self.type_id_contains_resource(child, seen)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            TypeDefKind::Variant(v) => {
+                for c in &v.cases {
+                    if let Some(Type::Id(child)) = &c.ty {
+                        if self.type_id_contains_resource(*child, seen)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Slice 3k (2026-09-29) — emit a Rust expression that
+    /// lowers `expr: <rust type of ty>` to a `Value`, using
+    /// `_ctx.new_host_resource(...)` for any `Resource<T>`
+    /// so host-minted handles register properly with the
+    /// adapter's per-instance store. `iface_canonical` is
+    /// the WIT-canonical interface name inserted into the
+    /// resource-registration call.
+    ///
+    /// For return types that DON'T contain a resource,
+    /// callers should use the fast `<Value>::from(expr)`
+    /// path — check via `ty_contains_resource` first.
+    fn emit_value_lower_expr(
+        &self,
+        expr: &str,
+        ty: &Type,
+        iface_canonical: &str,
+    ) -> Result<String> {
+        // Non-Id (primitive) types have no resources — safe
+        // fast-path.
+        let id = match ty {
+            Type::Id(id) => *id,
+            _ => {
+                return Ok(format!(
+                    "<::wasmos_runtime_api::Value>::from({expr})"
+                ));
+            }
+        };
+        let def = &self.resolve.types[id];
+        match &def.kind {
+            TypeDefKind::Handle(handle) => {
+                let target = match handle {
+                    wit_parser::Handle::Own(t) => t,
+                    wit_parser::Handle::Borrow(t) => t,
+                };
+                let target_def = &self.resolve.types[*target];
+                let target_wit_name = target_def
+                    .name
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("resource handle target has no name"))?;
+                Ok(format!(
+                    "_ctx.new_host_resource(\"{iface_canonical}\", \"{target_wit_name}\", ({expr}).handle())?"
+                ))
+            }
+            TypeDefKind::Type(Type::Id(inner)) => {
+                let inner_ty = Type::Id(*inner);
+                self.emit_value_lower_expr(expr, &inner_ty, iface_canonical)
+            }
+            TypeDefKind::Result(r) => {
+                let ok_lowering = match &r.ok {
+                    Some(t) => self.emit_value_lower_expr("__v", t, iface_canonical)?,
+                    None => "::wasmos_runtime_api::Value::Unit".to_string(),
+                };
+                let err_lowering = match &r.err {
+                    Some(t) => self.emit_value_lower_expr("__v", t, iface_canonical)?,
+                    None => "::wasmos_runtime_api::Value::Unit".to_string(),
+                };
+                let ok_arm = match &r.ok {
+                    Some(_) => format!(
+                        "Ok(__v) => ::wasmos_runtime_api::Value::Result(Ok(Some(Box::new({ok_lowering}))))"
+                    ),
+                    None => "Ok(()) => ::wasmos_runtime_api::Value::Result(Ok(None))".to_string(),
+                };
+                let err_arm = match &r.err {
+                    Some(_) => format!(
+                        "Err(__v) => ::wasmos_runtime_api::Value::Result(Err(Some(Box::new({err_lowering}))))"
+                    ),
+                    None => "Err(()) => ::wasmos_runtime_api::Value::Result(Err(None))".to_string(),
+                };
+                Ok(format!("(match ({expr}) {{ {ok_arm}, {err_arm} }})"))
+            }
+            TypeDefKind::Option(inner) => {
+                let inner_lowering =
+                    self.emit_value_lower_expr("__v", inner, iface_canonical)?;
+                Ok(format!(
+                    "(match ({expr}) {{ Some(__v) => ::wasmos_runtime_api::Value::Option(Some(Box::new({inner_lowering}))), None => ::wasmos_runtime_api::Value::Option(None) }})"
+                ))
+            }
+            TypeDefKind::List(inner) => {
+                let inner_lowering =
+                    self.emit_value_lower_expr("__v", inner, iface_canonical)?;
+                Ok(format!(
+                    "::wasmos_runtime_api::Value::List(({expr}).into_iter().map(|__v| ::core::result::Result::<_, ::wasmos_runtime_api::RuntimeError>::Ok({inner_lowering})).collect::<::core::result::Result<::std::vec::Vec<_>, _>>()?)"
+                ))
+            }
+            TypeDefKind::Tuple(t) => {
+                let mut arms = Vec::new();
+                for (i, ty) in t.types.iter().enumerate() {
+                    let name = format!("__v{i}");
+                    let lower = self.emit_value_lower_expr(&name, ty, iface_canonical)?;
+                    arms.push((name, lower));
+                }
+                let names: Vec<&str> = arms.iter().map(|(n, _)| n.as_str()).collect();
+                let lowers: Vec<&str> = arms.iter().map(|(_, l)| l.as_str()).collect();
+                Ok(format!(
+                    "{{ let ({}) = ({expr}); ::wasmos_runtime_api::Value::Tuple(vec![{}]) }}",
+                    names.join(", "),
+                    lowers.join(", ")
+                ))
+            }
+            // Named non-composite types (records/variants/enums/
+            // flags without resources) fall through to the fast
+            // Value::from path — records with resource fields are
+            // rare in practice; if this becomes a real workload,
+            // extend here.
+            _ => Ok(format!("<::wasmos_runtime_api::Value>::from({expr})")),
+        }
+    }
+
     /// Emit a Rust type reference for a `Type`. Named types
     /// use their generated Rust name; anonymous types are
     /// composed inline.
@@ -2335,6 +2553,97 @@ mod tests {
             !out.contains("[method]link.[method]link"),
             "Slice 3c: doc comment double-prefixed the method name:\n{out}"
         );
+    }
+
+    // ---- Slice 3k: imports-side Resource returns in Result/Option/Static ----
+
+    #[test]
+    fn imports_side_result_of_resource_uses_new_host_resource() {
+        // Regression for the "descriptor_open_at returns
+        // Result<Resource<Descriptor>, ErrorCode>" case:
+        // the direct Value::from(ret) path stubs store_id: 0
+        // via impl<T> From<Resource<T>> for Value, which the
+        // adapter then rejects. Dispatcher must recognise the
+        // Resource<T> in the Ok arm and route through
+        // ctx.new_host_resource so the fresh handle registers
+        // with the adapter's per-instance store.
+        let src = r#"
+            package demo:res-in-result@0.1.0;
+            interface fs {
+                enum error-code { access, not-found }
+                resource descriptor {
+                    open-at: func(path: string) -> result<descriptor, error-code>;
+                }
+                make: func(kind: string) -> result<descriptor, error-code>;
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // The Method's dispatcher arm must call new_host_resource
+        // inside the Ok branch, not fall back to Value::from(ret).
+        assert!(
+            out.contains(r#"new_host_resource("demo:res-in-result/fs@0.1.0", "descriptor""#),
+            "Slice 3k: dispatcher did not call new_host_resource for Result<Resource<T>, E>:\n{out}"
+        );
+        // Non-Constructor path shouldn't fall back to Value::from(ret)
+        // for either the method or the static.
+        let dispatcher_arm_open_at =
+            "\"[method]descriptor.open-at\" => {";
+        if let Some(open_at_start) = out.find(dispatcher_arm_open_at) {
+            let scope = &out[open_at_start..open_at_start + 2000];
+            assert!(
+                !scope.contains("<::wasmos_runtime_api::Value>::from(ret)"),
+                "Slice 3k: [method]descriptor.open-at arm still uses Value::from(ret):\n{scope}"
+            );
+        }
+        // Emitted code parses as valid Rust.
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3k output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn imports_side_static_returning_resource_uses_new_host_resource() {
+        // Static func returning bare Resource<T> — the m5p1
+        // link.make shape. Must also route through
+        // new_host_resource.
+        let src = r#"
+            package demo:static-res@0.1.0;
+            interface fs {
+                resource link {
+                    make: static func() -> link;
+                }
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(
+            out.contains(r#"new_host_resource("demo:static-res/fs@0.1.0", "link""#),
+            "Slice 3k: static returning Resource<T> did not use new_host_resource:\n{out}"
+        );
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3k static output invalid Rust:\n{e}\n{out}"));
+    }
+
+    #[test]
+    fn imports_side_option_of_resource_uses_new_host_resource() {
+        let src = r#"
+            package demo:opt-res@0.1.0;
+            interface fs {
+                resource token;
+                lookup: func(name: string) -> option<token>;
+            }
+            world w { import fs; }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(
+            out.contains(r#"new_host_resource("demo:opt-res/fs@0.1.0", "token""#),
+            "Slice 3k: Option<Resource<T>> did not use new_host_resource:\n{out}"
+        );
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3k option output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3d: imports-side resource-method dispatch ----
