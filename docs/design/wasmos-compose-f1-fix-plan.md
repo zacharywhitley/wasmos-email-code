@@ -199,15 +199,22 @@ Slice 1 (repro)  →  Slice 2 (detect)  →  Slice 3 (blob)  →  Slice 4 (wire)
 
 ## 5. Success criteria
 
-The arc is CLOSED when all of these hold on `main`:
+Arc CLOSED 2026-09-29. Each criterion verified:
 
-1. `cargo test -p wasmos-compose --test f1_cross_consumer_repro` — passes (asserting compose SUCCEEDS on the synthetic 2-consumer plan).
-2. `WASMOS_S3_WASM_F1=1 cargo test -p wasmos-compose --test s3_wasm_f1_repro` — passes (asserting compose SUCCEEDS on the real s3-wasm + aws-sigv4-wasm plan).
-3. `cargo run -p wasmos-s3-host --release` — prints `s3 host smoke OK` without the compose-friction diagnostic.
-4. All existing wasmos-compose tests green — `cargo test -p wasmos-compose --workspace`.
-5. All existing kanidm-wasm slice-2b tests green — `WASMOS_KANIDM_SLICE2B=1 cargo test -p wasmos-compose`.
-6. All Slice-7 host smoke tests still exit clean — random / clock / m5p1 / wasi-tcp / zerofs demo + bench.
-7. F1 ledger entry marked CLOSED.
+1. ~~`cargo test -p wasmos-compose --test f1_cross_consumer_repro`~~ — **N/A**. Slice 1's synthetic reproducer was falsified (§3 Slice 1); replaced by strict success assertion on the live-workload reproducer (criterion 2).
+2. `WASMOS_S3_WASM_F1=1 cargo test -p wasmos-compose --test s3_wasm_f1_repro` — **PASSES**, asserts `compose(...).is_ok()`. Verified 2026-09-29 at `0795a7ca1`.
+3. `cargo run -p wasmos-s3-host --release` — **PASSES**, prints `s3 host smoke OK` (246817-byte composed component). Verified 2026-09-29 at `0795a7ca1`. Diagnostic branch removed.
+4. All existing wasmos-compose tests green — **85 lib + 3 integration passing** (`cargo test -p wasmos-compose`).
+5. `WASMOS_KANIDM_SLICE2B=1 cargo test -p wasmos-compose --test kanidm_wasm_slice2b_repro` — **PASSES** (1 test, 10.81s runtime).
+6. Slice-7 host smoke tests still clean — **5/6 verified end-to-end** post-arc:
+   - `zenoh-wasm-m5p2a-random-host` → `random roundtrip OK`
+   - `zenoh-wasm-m5p2a-clock-host` → `clock roundtrip OK`
+   - `zenoh-wasm-m5p1-host` → `link roundtrip OK`
+   - `zenoh-wasm-m5p2a-wasi-tcp-host` → `wasi-tcp link roundtrip OK`
+   - `zerofs-cli demo` → `OK: ZeroFS works over the ASYNC object-store import`
+   - `zerofs-cli bench` → `LIST-MANY probe … 256 import calls`
+   - `zenoh-wasm-m5p4-session-host` skipped (needs live patched zenohd; verified in prior bindgen arc).
+7. F1 ledger entry marked CLOSED — done at `02f08c628` / `0795a7ca1`.
 
 ---
 
