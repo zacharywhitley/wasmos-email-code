@@ -159,6 +159,15 @@ pub use wit_enum::{WitBridge, WitBridgeCtx, WitEnum, WitFlags, WitRecord, WitVar
 // name reachable without a second dep-line.
 pub use bytes::Bytes;
 
+/// `async_trait` re-export — surfaces the attribute macro at
+/// `wasmos_runtime_api::async_trait` so consumers of
+/// `wasmos_runtime_bindgen_macro::bindgen!` don't have to add
+/// `async-trait` as a direct dep. The emitted trait bodies use
+/// `#[::wasmos_runtime_api::async_trait]`; wasmos-runtime-api is
+/// already every bindgen consumer's transitive dep, so this closes
+/// a rough edge without introducing another crate boundary.
+pub use async_trait::async_trait;
+
 // ADR-0029 §Phase 6.6 — proc-macro re-export. `#[host_iface]` on
 // an inherent-impl block generates an `impl HostCall for Type`
 // dispatching by kebab-cased method name. Consumers `use

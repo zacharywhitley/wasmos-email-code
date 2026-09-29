@@ -969,7 +969,7 @@ impl<'a> Bindgen<'a> {
             .collect::<Result<_>>()?;
 
         // Trait.
-        writeln!(out, "            #[::async_trait::async_trait]").unwrap();
+        writeln!(out, "            #[::wasmos_runtime_api::async_trait]").unwrap();
         writeln!(
             out,
             "            pub trait Host: ::core::marker::Send + ::core::marker::Sync + 'static {{"
@@ -1041,7 +1041,7 @@ impl<'a> Bindgen<'a> {
         writeln!(out, "            }}").unwrap();
         writeln!(out).unwrap();
 
-        writeln!(out, "            #[::async_trait::async_trait]").unwrap();
+        writeln!(out, "            #[::wasmos_runtime_api::async_trait]").unwrap();
         writeln!(
             out,
             "            impl<T: Host> ::wasmos_runtime_api::HostCall for Dispatcher<T> {{"
