@@ -54,6 +54,23 @@ async fn main() -> Result<()> {
     eprintln!("[m5p4] composed .wasm: {composed_path}");
     eprintln!("[m5p4] zenohd address: {addr}");
 
+    // Pre-flight — check that the composed component imports
+    // `wasi:sockets/tcp` before we bother instantiating. Under
+    // `cargo component build --release --target wasm32-wasip2`
+    // (2026-09-29, cargo-component 0.21) the build emits TWO
+    // outputs — `target/wasm32-wasip1/release/*.wasm` (a wasip1-
+    // adapted variant with std::net stubbed out) and
+    // `target/wasm32-wasip2/release/*.wasm` (the native wasip2
+    // build with real wasi:sockets/*). The final "Creating
+    // component ..." log line points at the wasip1 path, which
+    // is misleading. If someone points `--plug` / `wac plug` at
+    // the wasip1 outputs by mistake, the composed component
+    // silently loses `wasi:sockets/tcp` and the guest's later
+    // dial fails deep inside with `LinkError::Io("operation not
+    // supported on this platform")` — surface that here as a
+    // build-flow diagnostic instead.
+    validate_wasi_sockets_present(&composed_path).await?;
+
     // -------------------------------------------------------------
     // wasmos setup — WASI network access grants wasi:sockets + DNS
     // so the composed component's `link-network::connect(addr)` can
@@ -340,4 +357,44 @@ async fn main() -> Result<()> {
         println!("close-async roundtrip OK");
     }
     Ok(())
+}
+
+/// Static pre-flight: scan the composed component's import section
+/// and error out if `wasi:sockets/tcp` isn't there.
+///
+/// The check is a substring search on the raw wasm bytes for
+/// `"wasi:sockets/tcp"`. That's technically over-broad (the string
+/// could appear in a random data section) but the false-positive
+/// rate for that on a component built from Rust source is
+/// vanishingly small, and the diagnostic message the check protects
+/// is the one that a fresh caller is most likely to hit —
+/// worth trading a tiny risk of an over-optimistic pass for a very
+/// clear over-pessimistic fail.
+async fn validate_wasi_sockets_present(path: &str) -> Result<()> {
+    let bytes = tokio::fs::read(path)
+        .await
+        .with_context(|| format!("reading composed .wasm at {path}"))?;
+    // wasm-component import names are stored as plain UTF-8 in the
+    // import section — a byte-level search is enough.
+    if bytes
+        .windows(b"wasi:sockets/tcp".len())
+        .any(|w| w == b"wasi:sockets/tcp")
+    {
+        return Ok(());
+    }
+    bail!(
+        "composed .wasm at {path} does NOT import wasi:sockets/tcp — the guest \
+         has no way to dial zenohd. If the components were built with \
+         `cargo component build --release --target wasm32-wasip2`, that command \
+         also writes a wasip1-adapted variant to `target/wasm32-wasip1/release/` \
+         whose std::net calls are stubbed. Point `wac plug` at the wasip2 \
+         outputs specifically:\n\n  \
+         wac plug \\\n    \
+           .../session-component/target/wasm32-wasip2/release/zenoh_wasm_session_component.wasm \\\n    \
+         --plug \\\n    \
+           .../link-wasi-tcp-component/target/wasm32-wasip2/release/zenoh_wasm_link_wasi_tcp_component.wasm \\\n    \
+         -o {path}\n\n(The `Creating component ... target/wasm32-wasip1/release/…` \
+         line cargo-component prints on the console is misleading — the wasip2 \
+         file is written silently at the wasip2 path.)"
+    )
 }
