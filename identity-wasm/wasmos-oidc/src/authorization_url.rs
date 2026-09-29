@@ -47,7 +47,7 @@ use crate::OidcError;
 /// ```no_run
 /// # use url::Url;
 /// # use wasmos_oidc::{AuthorizationRequestBuilder, PkceChallenge, PkceVerifier};
-/// let verifier = PkceVerifier::random().unwrap();
+/// let verifier = PkceVerifier::random();
 /// let challenge = verifier.challenge_s256();
 /// let auth_url = AuthorizationRequestBuilder::new(
 ///     Url::parse("https://idp.example.test/authorize").unwrap(),
