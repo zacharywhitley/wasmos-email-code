@@ -1,13 +1,43 @@
 # wasmos-bindgen arc (2026-09-28)
 
-**Status:** ARC FULLY CLOSED 2026-09-29 (`378b547b2`).
-Infrastructure done, all emitter gaps closed, all Slice 7
-host migrations landed with the wasi:filesystem/types
-descriptor probes restored (`57ee18bf8`) and the s3ro
-wasi:filesystem provider path re-implemented on wasmos
-(`378b547b2`). Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i +
-proc-macro façade + 7 host migrations + 1 WASI-provider
-hosting seam. Scope correction: `fs-mux` was
+**Status:** ARC CLOSED 2026-09-29 with runtime verification
+of 4/7 zenoh hosts against real wasm-component guests
+(`553f189eb`). All emitter gaps closed, all Slice 7 host
+migrations built and (for the four listed below)
+runtime-verified end-to-end. Slices 0-6 + 3b/3c/3d/3e/3f/3g/3h/3i/3j
++ proc-macro façade + 7 host migrations + 1 WASI-provider
+hosting seam.
+
+**Runtime-verified end-to-end 2026-09-29:**
+- `zenoh-wasm-m5p2a-random-host` — random roundtrip OK.
+- `zenoh-wasm-m5p2a-clock-host` — clock roundtrip OK
+  (monotonicity + sleep + sleep(0) edge case).
+- `zenoh-wasm-m5p1-host` — link roundtrip OK. **Full
+  Slice 3c exports-side resource-method dispatch
+  verified**: create-pair → two `Resource<Link>` handles,
+  address symmetry, byte-level bidirectional round-trip,
+  close semantics on the actual `resource link` methods.
+- `zenoh-wasm-m5p2a-wasi-tcp-host` — wasi-tcp link
+  roundtrip OK: real TCP dial + WASI network grants +
+  exported-resource-method dispatch through wasmos.
+
+**Runtime discoveries:**
+- Slice 3j (`553f189eb`) fixed a real `Value::from(Resource<T>)`
+  stub bug in Constructor dispatchers — surfaced only at
+  runtime by the zerofs demo. Emitter now uses
+  `ctx.new_host_resource` for direct-Resource returns.
+- `zerofs demo` now progresses past `compressor_new` but
+  hits a separate wasmtime-side "borrow handles still
+  remain at the end of the call" error on the
+  `compressor.compress` path — an imports-side
+  resource-method borrow-lifecycle issue between wasmos's
+  Value::Resource marshal and wasmtime's borrow-counting.
+  Distinct from Slice 3j; requires adapter-level
+  investigation (dispatcher cleanup of peeked/registered
+  resources on host-call return).
+- `m5p4-session-host` end-to-end verification requires an
+  external `zenohd` process (`scripts/m5p4-session-e2e.sh`)
+  — separate infrastructure work. Scope correction: `fs-mux` was
 mis-classified in the original arc doc — it's a wasm
 guest component using `wit-bindgen`, NOT a native host
 consumer. Out of scope.
