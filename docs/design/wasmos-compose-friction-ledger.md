@@ -12,7 +12,9 @@ Format mirrors `docs/design/database-api/friction-ledger.md` and
 ## F1 — Pass-4 cross-consumer WASI resource-identity mismatch
 
 **Status:** OPEN 2026-09-29. Root-caused during the s3-wasm consolidation
-follow-on §2.6 scaffold work. No fix yet; a diagnostic caller can catch
+follow-on §2.6 scaffold work. Fix plan drafted at
+[wasmos-compose-f1-fix-plan.md](wasmos-compose-f1-fix-plan.md) — 6-slice
+arc, 4-6 working days; not yet started. A diagnostic caller can catch
 it via error-message inspection (see workaround below).
 
 **Reproducer**
