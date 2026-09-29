@@ -6,8 +6,9 @@ package component:s3-wasm;
 /// uses (HTTP, streams, wall-clock, SigV4 signer).
 ///
 /// Version choice: WASI 0.2.3 matches the dicomweb-wasm ecosystem. If a
-/// consumer stack is on a different WASI version, `wac plug` handles
-/// the interface shim as long as the interface bytes match.
+/// consumer stack is on a different WASI version, wasmos-compose (per
+/// ADR-0030; `wac plug` upstream) handles the interface shim as long
+/// as the interface bytes match.
 world s3-lib {
     export s3-types;
     export s3-base;
