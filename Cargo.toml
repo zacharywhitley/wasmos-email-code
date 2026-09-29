@@ -381,6 +381,31 @@ exclude = [
     # ~/git/ZeroFS/ + ~/git/slatedb/ (still-sibling refs, +1 `../`
     # per Cargo.toml comment inside).
     "zerofs-wasm",
+    # Isolated workspace root — s3-wasm/ is the S3 client
+    # wasm-component that exports the S3-shaped interfaces
+    # (s3-base, s3-types, s3-aws) that object-store adapters plug
+    # against. Whole-repo consolidation 2026-09-29 via
+    # `git subtree add` from tegmentum/s3-wasm master. Single-crate
+    # cdylib (root Cargo.toml with `[lib] crate-type = ["cdylib"]`
+    # + `[[bin]]` s3-cli). Depends at compose-time on aws-sigv4-wasm
+    # (below) for `aws:sigv4/{types,signer}`. The pre-existing
+    # zerofs-wasm/s3-adapter vendors s3-wasm's WIT surface under
+    # `wit/deps/s3-wasm/` so this exclude does NOT retarget the
+    # adapter's path dep — the vendored copy stays authoritative
+    # for the adapter's cargo-component target metadata. Excluded
+    # from the top-level walk because it has no `[workspace]` block
+    # and is not a member glob; cargo would otherwise try to build
+    # the cdylib on native.
+    "s3-wasm",
+    # Isolated workspace root — aws-sigv4-wasm/ is the AWS
+    # Signature V4 signer wasm-component that exports
+    # `aws:sigv4/{types,signer}@0.1.0`, the compose-time partner
+    # for s3-wasm. Whole-repo consolidation same-day 2026-09-29
+    # via `git subtree add` from tegmentum/aws-sigv4-wasm master.
+    # Single-crate cdylib. WIT world imports WASI 0.2.8 (io,
+    # clocks, cli/environment); vendored dep trees under
+    # wit/deps/. Same exclude rationale as s3-wasm.
+    "aws-sigv4-wasm",
     # Nested workspace — identity-wasm/ opens Slice B (2026-09-28) of
     # the IAM consolidation arc, the closing slice of the wasmos
     # consolidation campaign. Umbrella-of-many following the tpm-wasm
