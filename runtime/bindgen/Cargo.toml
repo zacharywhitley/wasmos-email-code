@@ -22,6 +22,10 @@ anyhow = { workspace = true }
 # real adapter yet.
 wasmos-runtime-api = { workspace = true }
 async-trait = { workspace = true }
+# syn::parse_file for the Slice 3 syntactic smoke test — checks
+# emitter output is well-formed Rust before Slice 6 runs the
+# generated code through a real adapter.
+syn = { version = "2", features = ["full", "parsing"] }
 
 [lints]
 workspace = true

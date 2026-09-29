@@ -98,7 +98,146 @@ impl<'a> Bindgen<'a> {
         // trait + dispatcher + add_to_host_imports.
         self.emit_host_imports(&mut out)?;
 
+        // Slice 3: emit the world-level guest-export accessors.
+        self.emit_guest_exports(&mut out)?;
+
         Ok(out)
+    }
+
+    /// Slice 3 (2026-09-28) — emit guest-export accessors.
+    ///
+    /// For the world itself, emit a struct wrapping
+    /// `&mut Instance` with:
+    /// - Per top-level exported function: `async fn call_<name>`.
+    /// - Per exported interface: nested accessor method
+    ///   (deferred to a later slice — most workloads today
+    ///   export top-level functions, and the pattern's the
+    ///   same modulo an extra module layer).
+    fn emit_guest_exports(&self, out: &mut String) -> Result<()> {
+        let world = self
+            .resolve
+            .worlds
+            .get(self.world)
+            .ok_or_else(|| anyhow!("world id not present in resolve"))?;
+
+        let world_name = rust_type_name(&world.name);
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "/// World `{}` — typed accessors over an instantiated component's exports.",
+            world.name
+        )
+        .unwrap();
+        writeln!(out, "pub struct {world_name}<'a> {{").unwrap();
+        writeln!(
+            out,
+            "    instance: &'a mut ::wasmos_runtime_api::Instance,"
+        )
+        .unwrap();
+        writeln!(out, "}}").unwrap();
+        writeln!(out).unwrap();
+
+        writeln!(out, "impl<'a> {world_name}<'a> {{").unwrap();
+        writeln!(
+            out,
+            "    /// Wrap an instantiated `Instance` in the typed world accessor."
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    pub fn new(instance: &'a mut ::wasmos_runtime_api::Instance) -> Self {{"
+        )
+        .unwrap();
+        writeln!(out, "        Self {{ instance }}").unwrap();
+        writeln!(out, "    }}").unwrap();
+
+        // Per top-level exported function
+        for item in world.exports.values() {
+            if let wit_parser::WorldItem::Function(f) = item {
+                self.emit_export_function(f, out)?;
+            }
+        }
+
+        writeln!(out, "}}").unwrap();
+
+        Ok(())
+    }
+
+    fn emit_export_function(
+        &self,
+        func: &wit_parser::Function,
+        out: &mut String,
+    ) -> Result<()> {
+        let m_name = format!("call_{}", rust_ident(&func.name));
+        let params: Vec<String> = func
+            .params
+            .iter()
+            .map(|p| -> Result<String> {
+                let pname = rust_ident(&p.name);
+                let pty = self.emit_type_ref(&p.ty)?;
+                Ok(format!("{pname}: {pty}"))
+            })
+            .collect::<Result<_>>()?;
+        let ret = match &func.result {
+            Some(ty) => self.emit_type_ref(ty)?,
+            None => "()".to_string(),
+        };
+
+        writeln!(out).unwrap();
+        writeln!(out, "    /// WIT export `{}`.", func.name).unwrap();
+        writeln!(
+            out,
+            "    pub async fn {m_name}(&mut self, {}) -> ::wasmos_runtime_api::RuntimeResult<{ret}> {{",
+            params.join(", ")
+        )
+        .unwrap();
+
+        // Encode arguments.
+        writeln!(
+            out,
+            "        let args: ::std::vec::Vec<::wasmos_runtime_api::Value> = vec!["
+        )
+        .unwrap();
+        for p in &func.params {
+            let pname = rust_ident(&p.name);
+            writeln!(
+                out,
+                "            <::wasmos_runtime_api::Value>::from({pname}),"
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ];").unwrap();
+
+        // Call.
+        writeln!(
+            out,
+            "        let out = self.instance.call_export(\"{}\", &args).await?;",
+            func.name
+        )
+        .unwrap();
+
+        // Decode return.
+        match &func.result {
+            Some(_) => {
+                writeln!(out, "        let mut out_iter = out.into_iter();").unwrap();
+                writeln!(
+                    out,
+                    "        let ret = out_iter.next().ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{}: expected 1 return value, got 0\"))?;",
+                    func.name
+                )
+                .unwrap();
+                writeln!(out, "        let ret = <{ret}>::try_from(ret)?;").unwrap();
+                writeln!(out, "        Ok(ret)").unwrap();
+            }
+            None => {
+                writeln!(out, "        let _ = out;").unwrap();
+                writeln!(out, "        Ok(())").unwrap();
+            }
+        }
+
+        writeln!(out, "    }}").unwrap();
+
+        Ok(())
     }
 
     /// Slice 2 (2026-09-28) — emit host-import interfaces.
@@ -1184,6 +1323,48 @@ mod tests {
         assert!(
             out.contains("pub fn add_to_host_imports<T: Host>"),
             "add_to_host_imports missing"
+        );
+    }
+
+    // ---- Slice 3: guest-export accessors ----
+
+    #[test]
+    fn emit_world_export_accessor() {
+        let src = r#"
+            package demo:echo@0.1.0;
+            world w {
+                export ping-pong: func(msg: string) -> string;
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        // World struct
+        assert!(out.contains("pub struct W<'a>"), "W struct missing:\n{out}");
+        assert!(out.contains("instance: &'a mut ::wasmos_runtime_api::Instance"));
+        // Constructor
+        assert!(out.contains("pub fn new(instance: &'a mut"));
+        // Typed method for the export
+        assert!(
+            out.contains("pub async fn call_ping_pong(&mut self, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<::std::string::String>"),
+            "call_ping_pong signature missing:\n{out}"
+        );
+        // Underlying call_export invocation
+        assert!(out.contains(r#"self.instance.call_export("ping-pong", &args).await"#));
+    }
+
+    #[test]
+    fn emit_world_export_with_no_result() {
+        let src = r#"
+            package demo:sink@0.1.0;
+            world w {
+                export log: func(msg: string);
+            }
+        "#;
+        let (resolve, world) = parse_wit(src);
+        let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
+        assert!(
+            out.contains("pub async fn call_log(&mut self, msg: ::std::string::String) -> ::wasmos_runtime_api::RuntimeResult<()>"),
+            "call_log signature missing:\n{out}"
         );
     }
 
