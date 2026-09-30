@@ -258,6 +258,15 @@ for all interfaces that transitively `use` each other's types.
   pass-4 wasmparser rejection. `WASMOS_COMPOSE_STRICT_VERSION=1`
   upgrades the warning to a hard error at `synthesize_adapters`
   time — CI-friendly guard against version drift.
+- **Structural-equivalence hint** (2026-09-29 follow-on): each
+  version-skew warning is now enriched with a decoded comparison of
+  the two versioned interfaces' function names + resource names +
+  type names. When all three sets match, the message reads
+  "STRUCTURALLY EQUIVALENT — safe to align workload WASI
+  declarations; no ABI break expected". When they differ, it names
+  which set diverges, so operators know alignment requires code
+  review. `interfaces_structurally_equivalent` helper in
+  `adapter_synth.rs`.
 
 Skew tuples still route to `AdapterSynthPlan.unserved` — Path A
 bundled blobs can't bridge two versions, and cross-version

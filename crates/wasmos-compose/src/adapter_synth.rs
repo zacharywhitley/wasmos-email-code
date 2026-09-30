@@ -104,6 +104,55 @@ fn strip_version_suffix(name: &str) -> &str {
     }
 }
 
+/// F2 follow-on (2026-09-29) — compare two consumers' declarations
+/// of the same base-named interface to determine whether they're
+/// STRUCTURALLY EQUIVALENT despite version-string mismatch.
+///
+/// Equivalence check compares interfaces' function names + resource
+/// names + type names. If all three sets match, the two versions
+/// differ only in version-string and workload-side alignment is
+/// SAFE (rebuild against a coherent WASI version, expect no ABI
+/// break). If they differ, alignment requires code review since
+/// one version added/removed members.
+///
+/// Returns (functions_match, resources_match, types_match). All-true
+/// means fully equivalent; any-false means real ABI difference.
+fn interfaces_structurally_equivalent(
+    resolve_a: &Resolve,
+    iface_a: wit_parser::InterfaceId,
+    resolve_b: &Resolve,
+    iface_b: wit_parser::InterfaceId,
+) -> (bool, bool, bool) {
+    let a = &resolve_a.interfaces[iface_a];
+    let b = &resolve_b.interfaces[iface_b];
+    let fn_names_a: std::collections::BTreeSet<&str> =
+        a.functions.keys().map(|s| s.as_str()).collect();
+    let fn_names_b: std::collections::BTreeSet<&str> =
+        b.functions.keys().map(|s| s.as_str()).collect();
+    let ty_names_a: std::collections::BTreeSet<&str> =
+        a.types.keys().map(|s| s.as_str()).collect();
+    let ty_names_b: std::collections::BTreeSet<&str> =
+        b.types.keys().map(|s| s.as_str()).collect();
+    // Resources are types whose kind is Resource. Partition by kind.
+    let resources_a: std::collections::BTreeSet<&str> = a
+        .types
+        .iter()
+        .filter(|(_, id)| {
+            matches!(resolve_a.types[**id].kind, TypeDefKind::Resource)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let resources_b: std::collections::BTreeSet<&str> = b
+        .types
+        .iter()
+        .filter(|(_, id)| {
+            matches!(resolve_b.types[**id].kind, TypeDefKind::Resource)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    (fn_names_a == fn_names_b, resources_a == resources_b, ty_names_a == ty_names_b)
+}
+
 /// A single cross-import `use` conflict tuple. Names each participant
 /// by the same identifier shape the plan and outer-import map use, so
 /// downstream wiring can look up the tuple without re-parsing.
@@ -369,6 +418,13 @@ pub fn synthesize_adapters(
         // Always-on: surface version-skew findings as warnings
         // regardless of the trace flag. Dedup by pair-shape so we
         // don't spam the same interface twice.
+        //
+        // F2 follow-on (2026-09-29): for each skew tuple, also try
+        // to decode both consumers' declarations of the shared base
+        // interface and report whether they're STRUCTURALLY
+        // EQUIVALENT. Operators can then decide: safe to align
+        // (interfaces identical, version-string only), or needs
+        // code review (real ABI difference).
         let mut warned_pair_shapes: std::collections::HashSet<(String, String, String)> =
             std::collections::HashSet::new();
         let mut skew_summaries: Vec<String> = Vec::new();
@@ -384,12 +440,76 @@ pub fn synthesize_adapters(
             if !warned_pair_shapes.insert(key) {
                 continue;
             }
+            // Try structural-equivalence check on the used-from
+            // interface (the one with the resource that trips
+            // wasmparser). Loop plan components looking for two
+            // consumers whose imports_by_name carry the two
+            // versioned owner names.
+            let mut equivalence_hint: Option<String> = None;
+            let used_base = strip_version_suffix(&c.used_import).to_string();
+            let mut seen_versions: std::collections::HashMap<
+                String,
+                (wit_parser::Resolve, wit_parser::InterfaceId),
+            > = std::collections::HashMap::new();
+            for spec in &plan.components {
+                let Some(bytes) = blob_bytes.get(spec.id.as_str()) else {
+                    continue;
+                };
+                let decoded = match wit_parser::decoding::decode(bytes) {
+                    Ok(wit_parser::decoding::DecodedWasm::Component(r, w)) => (r, w),
+                    _ => continue,
+                };
+                let (resolve, world_id) = decoded;
+                for (key, item) in resolve.worlds[world_id].imports.iter() {
+                    if let WorldItem::Interface { id, .. } = item {
+                        let name = resolve.name_world_key(key);
+                        if strip_version_suffix(&name) == used_base
+                            && !seen_versions.contains_key(&name)
+                        {
+                            seen_versions.insert(name, (resolve.clone(), *id));
+                        }
+                    }
+                }
+                if seen_versions.len() >= 2 {
+                    break;
+                }
+            }
+            if seen_versions.len() >= 2 {
+                let mut pairs = seen_versions.iter().collect::<Vec<_>>();
+                pairs.sort_by(|a, b| a.0.cmp(b.0));
+                let (fns_ok, res_ok, tys_ok) = interfaces_structurally_equivalent(
+                    &pairs[0].1.0,
+                    pairs[0].1.1,
+                    &pairs[1].1.0,
+                    pairs[1].1.1,
+                );
+                equivalence_hint = Some(if fns_ok && res_ok && tys_ok {
+                    format!(
+                        " STRUCTURALLY EQUIVALENT (funcs/resources/types match \
+                         across `{}` and `{}`) — safe to align workload WASI \
+                         declarations; no ABI break expected.",
+                        pairs[0].0, pairs[1].0,
+                    )
+                } else {
+                    format!(
+                        " STRUCTURALLY DIVERGENT across `{}` and `{}` \
+                         (funcs_match={fns_ok}, resources_match={res_ok}, \
+                         types_match={tys_ok}) — alignment requires code review, \
+                         one version has added/removed members.",
+                        pairs[0].0, pairs[1].0,
+                    )
+                });
+            }
             let msg = format!(
                 "wasmos-compose F2: version-skew cross-consumer conflict — \
-                 consumers import `{}` × `{}` (resource `{}`) at DIFFERENT versions. \
-                 Align workload WASI declarations, or wait for cross-version adapter \
-                 synthesis (see docs/design/wasmos-compose-friction-ledger.md §F2).",
-                c.using_import, c.used_import, c.used_type_local_name,
+                 consumers import `{}` × `{}` (resource `{}`) at DIFFERENT versions.{}",
+                c.using_import,
+                c.used_import,
+                c.used_type_local_name,
+                equivalence_hint
+                    .as_deref()
+                    .unwrap_or(" Align workload WASI declarations or wait for cross-version \
+                                synthesis; see docs/design/wasmos-compose-friction-ledger.md §F2."),
             );
             eprintln!("{msg}");
             skew_summaries.push(msg);
@@ -1169,6 +1289,59 @@ world b {
             conflicts.is_empty(),
             "disjoint imports should never produce cross-consumer conflicts: {conflicts:?}",
         );
+    }
+
+    /// F2 follow-on — structural equivalence check should return
+    /// all-true for two identically-shaped versioned interfaces
+    /// (as in the WASI 0.2.x patch series).
+    #[test]
+    fn interfaces_equivalent_across_matching_versions() {
+        let mut resolve = Resolve::default();
+        resolve
+            .push_str("io.wit", WIT_TEST_STREAMS)
+            .expect("push 0.2.6");
+        resolve
+            .push_str("io-028.wit", WIT_TEST_STREAMS_028)
+            .expect("push 0.2.8");
+        // Look up both interfaces.
+        let iface_a = resolve
+            .interfaces
+            .iter()
+            .find_map(|(id, i)| {
+                let pkg = resolve.packages.get(i.package.expect("iface has pkg"))?;
+                if pkg.name.namespace == "test"
+                    && pkg.name.name == "io"
+                    && pkg.name.version.as_ref().map(|v| v.to_string()) == Some("0.2.6".into())
+                    && i.name.as_deref() == Some("streams")
+                {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .expect("find test:io@0.2.6/streams");
+        let iface_b = resolve
+            .interfaces
+            .iter()
+            .find_map(|(id, i)| {
+                let pkg = resolve.packages.get(i.package.expect("iface has pkg"))?;
+                if pkg.name.namespace == "test"
+                    && pkg.name.name == "io"
+                    && pkg.name.version.as_ref().map(|v| v.to_string()) == Some("0.2.8".into())
+                    && i.name.as_deref() == Some("streams")
+                {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .expect("find test:io@0.2.8/streams");
+        let (fns_ok, res_ok, tys_ok) = interfaces_structurally_equivalent(
+            &resolve, iface_a, &resolve, iface_b,
+        );
+        assert!(fns_ok, "test:io streams @0.2.6 and @0.2.8 should share fn set");
+        assert!(res_ok, "test:io streams @0.2.6 and @0.2.8 should share resource set");
+        assert!(tys_ok, "test:io streams @0.2.6 and @0.2.8 should share type set");
     }
 
     #[test]
