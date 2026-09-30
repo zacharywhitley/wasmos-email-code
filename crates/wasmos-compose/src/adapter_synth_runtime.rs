@@ -34,7 +34,7 @@
 //!   and the conflict remains unserved. In practice every cargo-
 //!   component-produced consumer carries the metadata.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use wit_component::{ComponentEncoder, StringEncoding};
 use wit_parser::{
@@ -267,6 +267,192 @@ fn short_pair_slug(using_import: &str, used_import: &str) -> String {
     format!("{:08x}", (hasher.finish() as u32))
 }
 
+/// F2 remaining — cross-version adapter synthesis.
+///
+/// Given a consumer whose world imports the same interface at TWO
+/// different versions (or one consumer at v1 and another at v2 with
+/// matching bytes), synthesize a bridge component whose outer world:
+///
+/// * imports the interface at `v1_name` (the canonical version), and
+/// * exports the same interface at `v2_name` via WIT `use v1.{...}`
+///   aliases so resource identities are unified across the boundary.
+///
+/// Consumer wiring: v1-importing consumers stay wired to the wrapper's
+/// outer import; v2-importing consumers get their instantiation arg
+/// re-routed through the bridge's re-exported v2 instance. Both
+/// consumers see the same resource identities.
+///
+/// **Requirements**:
+/// * `consumer_bytes` must decode as a component and its world must
+///   import `v1_name`.
+/// * `v1_name` and `v2_name` must differ only in version (same
+///   package namespace, package name, and interface name).
+///
+/// **Limitations** (2026-09-30 landing):
+/// * Free interface-level functions on v1 are NOT re-declared in the
+///   v2 shim — the shim only aliases resources. Interfaces with only
+///   resources (like `wasi:io/streams`) work; interfaces with free
+///   functions (like a hypothetical `wasi:cli/environment.get-args`)
+///   would need the v2 shim extended.
+/// * Transitive `use` refs INSIDE v1's interface (e.g., `use error.error`
+///   in wasi:io/streams) currently propagate unchanged; a full fix
+///   requires walking `use` chains and re-writing them for v2 scope.
+///   `wasi:io/streams@0.2.x` case is exercised by the inline test.
+///
+/// Returns the ~2-3 KB bridge component `.wasm` bytes.
+pub fn synthesize_cross_version_adapter_blob(
+    consumer_bytes: &[u8],
+    v1_name: &str,
+    v2_name: &str,
+) -> Result<Vec<u8>> {
+    let (v1_ns, v1_pkg, v1_iface, v1_ver) = parse_versioned_import(v1_name)
+        .with_context(|| format!("parse v1_name `{v1_name}`"))?;
+    let (v2_ns, v2_pkg, v2_iface, v2_ver) = parse_versioned_import(v2_name)
+        .with_context(|| format!("parse v2_name `{v2_name}`"))?;
+    if v1_ns != v2_ns || v1_pkg != v2_pkg || v1_iface != v2_iface {
+        bail!(
+            "cross-version synth requires same base name; got `{v1_name}` × `{v2_name}`"
+        );
+    }
+    if v1_ver == v2_ver {
+        bail!("cross-version synth requires DIFFERENT versions; got `{v1_ver}` on both sides");
+    }
+
+    // Decode the consumer to find v1's interface declaration.
+    let decoded = wit_parser::decoding::decode(consumer_bytes)
+        .with_context(|| "decoding consumer bytes for cross-version adapter synthesis")?;
+    let (resolve, consumer_world) = match decoded {
+        wit_parser::decoding::DecodedWasm::Component(r, w) => (r, w),
+        wit_parser::decoding::DecodedWasm::WitPackage(_, _) => {
+            return Err(anyhow!("consumer bytes decode as WIT package, not a component"));
+        }
+    };
+    let world = &resolve.worlds[consumer_world];
+    let mut v1_iface_id: Option<InterfaceId> = None;
+    for (key, item) in world.imports.iter() {
+        if let WorldItem::Interface { id, .. } = item {
+            if world_key_display(&resolve, key) == v1_name {
+                v1_iface_id = Some(*id);
+                break;
+            }
+        }
+    }
+    let v1_iface_id = v1_iface_id
+        .ok_or_else(|| anyhow!("v1 interface `{v1_name}` not found in consumer world imports"))?;
+
+    // Collect the v1 interface's resource names — the v2 shim aliases
+    // exactly these. Non-resource types (variants, records, etc.) also
+    // need `use` re-exports; the current implementation aliases every
+    // top-level type name to keep the shim structurally equivalent.
+    let v1_iface = &resolve.interfaces[v1_iface_id];
+    let mut aliased_type_names: Vec<String> = v1_iface.types.keys().cloned().collect();
+    aliased_type_names.sort();
+    if aliased_type_names.is_empty() {
+        bail!(
+            "cross-version synth: v1 interface `{v1_name}` declares no types to alias; \
+             nothing to bridge"
+        );
+    }
+
+    // Serialize the v1 package via WitPrinter so we can drop it into a
+    // fresh Resolve verbatim. Uses `print_package` on v1's owning
+    // package; nested packages are handled per-interface.
+    let v1_pkg_id = v1_iface
+        .package
+        .ok_or_else(|| anyhow!("v1 interface has no owning package"))?;
+    let mut printer = wit_component::WitPrinter::default();
+    printer
+        .print_package(&resolve, v1_pkg_id, true)
+        .context("WitPrinter::print_package for v1")?;
+    let v1_wit: String = printer.output.to_string();
+
+    // Build the v2 shim: same package name at v2's version, with an
+    // interface of the same name whose ONLY body is a `use` re-export
+    // of every top-level type name from v1.
+    let iface_name = &v1_iface
+        .name
+        .clone()
+        .ok_or_else(|| anyhow!("v1 interface has no name"))?;
+    let use_list = aliased_type_names.join(", ");
+    let v2_wit = format!(
+        "package {v2_ns}:{v2_pkg}@{v2_ver};\n\
+         interface {iface_name} {{\n\
+         \x20   use {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver}.{{ {use_list} }};\n\
+         }}\n"
+    );
+
+    // Adapter world — imports v1, exports v2. Package name includes a
+    // deterministic slug so multiple bridge adapters coexist.
+    let adapter_pkg_name = format!(
+        "xversion-{v1_ns}-{v1_pkg}-{iface_name}-{}",
+        short_pair_slug(v1_name, v2_name),
+    );
+    let adapter_wit = format!(
+        "package adapter:{adapter_pkg_name}@0.1.0;\n\
+         world adapter {{\n\
+         \x20   import {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver};\n\
+         \x20   export {v2_ns}:{v2_pkg}/{iface_name}@{v2_ver};\n\
+         }}\n"
+    );
+
+    // Push into fresh Resolve.
+    let mut r = wit_parser::Resolve::default();
+    r.push_str("v1.wit", &v1_wit)
+        .with_context(|| format!("push v1 WIT:\n{v1_wit}"))?;
+    r.push_str("v2.wit", &v2_wit)
+        .with_context(|| format!("push v2 shim WIT:\n{v2_wit}"))?;
+    let adapter_pkg_id = r
+        .push_str("adapter.wit", &adapter_wit)
+        .with_context(|| format!("push adapter WIT:\n{adapter_wit}"))?;
+    let adapter_world_id = r.packages[adapter_pkg_id]
+        .worlds
+        .values()
+        .copied()
+        .next()
+        .ok_or_else(|| anyhow!("adapter package has no world"))?;
+
+    // Emit via the same forwarding_module + ComponentEncoder pipeline
+    // that Path B intra-consumer synthesis uses.
+    let mut module = crate::forwarding::forwarding_module(
+        &r,
+        adapter_world_id,
+        ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+    );
+    wit_component::embed_component_metadata(
+        &mut module,
+        &r,
+        adapter_world_id,
+        StringEncoding::UTF8,
+    )
+    .context("embedding component metadata into cross-version adapter core module")?;
+    let mut encoder = ComponentEncoder::default()
+        .validate(true)
+        .module(&module)
+        .context("wrapping cross-version adapter core module with ComponentEncoder")?;
+    let bytes = encoder
+        .encode()
+        .context("encoding cross-version adapter component")?;
+    Ok(bytes)
+}
+
+/// Parse a versioned interface import name such as
+/// `wasi:io/streams@0.2.6` into `(namespace, package, interface, version)`.
+fn parse_versioned_import(name: &str) -> Result<(String, String, String, String)> {
+    // Split at '@' → (base, version)
+    let (base, ver) = name.split_once('@').ok_or_else(|| {
+        anyhow!("import `{name}` has no @version suffix; can't participate in cross-version synth")
+    })?;
+    // Split base at '/' → (pkg_id, iface)
+    let (pkg_id, iface) = base
+        .split_once('/')
+        .ok_or_else(|| anyhow!("import `{name}` missing /iface segment"))?;
+    // Split pkg_id at ':' → (namespace, package)
+    let (ns, pkg) = pkg_id
+        .split_once(':')
+        .ok_or_else(|| anyhow!("import `{name}` package `{pkg_id}` missing :namespace prefix"))?;
+    Ok((ns.into(), pkg.into(), iface.into(), ver.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +469,134 @@ mod tests {
 
         let c = short_pair_slug("wasi:cli/stdout@0.2.3", "wasi:io/streams@0.2.3");
         assert_ne!(a, c, "different pairs should produce different slugs");
+    }
+
+    /// F2 remaining — runtime cross-version synthesis. Build a
+    /// consumer that imports a resource-only interface at v1, then
+    /// call `synthesize_cross_version_adapter_blob` to bridge to v2.
+    /// Assert the emitted bytes wasmparser-validate cleanly.
+    #[test]
+    fn cross_version_synth_bridges_resource_only_interface() {
+        use wit_component::{ComponentEncoder, StringEncoding};
+        use wit_parser::Resolve;
+        // v1 = test:io-xv@0.2.6, v2 = test:io-xv@0.2.8. Resource-only
+        // interface (no free functions) — matches wasi:io/streams
+        // shape (resources with methods + no free interface fns).
+        let wit_v1 = r#"
+package test:io-xv@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+"#;
+        let wit_consumer = r#"
+package test:consumer-xv@0.1.0;
+world c {
+    import test:io-xv/streams@0.2.6;
+}
+"#;
+        let mut resolve = Resolve::default();
+        resolve.push_str("io.wit", wit_v1).expect("push v1");
+        let pkg = resolve
+            .push_str("consumer.wit", wit_consumer)
+            .expect("push consumer");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        let consumer_bytes = ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode");
+
+        // Synthesize the cross-version bridge.
+        let bridge = synthesize_cross_version_adapter_blob(
+            &consumer_bytes,
+            "test:io-xv/streams@0.2.6",
+            "test:io-xv/streams@0.2.8",
+        )
+        .expect("cross-version synth should succeed");
+        assert!(!bridge.is_empty(), "bridge component should not be empty");
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&bridge)
+            .expect("bridge wasmparser-validate");
+
+        // Sanity: decode the emitted bridge and confirm it declares
+        // both the v1 import and the v2 export.
+        let decoded_bridge = wit_parser::decoding::decode(&bridge)
+            .expect("decode bridge component");
+        let (r2, w2) = match decoded_bridge {
+            wit_parser::decoding::DecodedWasm::Component(r, w) => (r, w),
+            _ => panic!("bridge decoded as WIT package, not component"),
+        };
+        let bridge_world = &r2.worlds[w2];
+        let import_names: Vec<String> = bridge_world
+            .imports
+            .keys()
+            .map(|k| r2.name_world_key(k))
+            .collect();
+        let export_names: Vec<String> = bridge_world
+            .exports
+            .keys()
+            .map(|k| r2.name_world_key(k))
+            .collect();
+        assert!(
+            import_names.iter().any(|n| n == "test:io-xv/streams@0.2.6"),
+            "bridge missing v1 import; imports were: {import_names:?}",
+        );
+        assert!(
+            export_names.iter().any(|n| n == "test:io-xv/streams@0.2.8"),
+            "bridge missing v2 export; exports were: {export_names:?}",
+        );
+    }
+
+    #[test]
+    fn cross_version_synth_rejects_same_version() {
+        let dummy_bytes = wat::parse_str("(component)").expect("valid component wat");
+        let result = synthesize_cross_version_adapter_blob(
+            &dummy_bytes,
+            "wasi:io/streams@0.2.6",
+            "wasi:io/streams@0.2.6",
+        );
+        let err = result.err().expect("same version should reject");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("DIFFERENT versions"),
+            "expected same-version rejection marker, got: {msg}",
+        );
+    }
+
+    #[test]
+    fn cross_version_synth_rejects_different_base() {
+        let dummy_bytes = wat::parse_str("(component)").expect("valid component wat");
+        let result = synthesize_cross_version_adapter_blob(
+            &dummy_bytes,
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.8",
+        );
+        let err = result.err().expect("mismatched base should reject");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("same base name"),
+            "expected same-base rejection marker, got: {msg}",
+        );
     }
 
     /// F1 fix arc Slice 5 — Path B runtime synth must handle

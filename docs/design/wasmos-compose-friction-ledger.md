@@ -280,26 +280,60 @@ synthesis (Path B extension) isn't built yet.
   today; the always-on warning + `STRICT_VERSION` guard let operators
   align workload-side without needing this layer yet.
 
-**Feasibility proof (2026-09-30):** synthesized a working
-cross-version bridge component end-to-end via the standard
-wit-parser + wit-component pipeline. Confirmed:
-1. `Resolve::push_str` accepts two packages at the same base name
-   with different version tags in one Resolve.
-2. A v2 interface may reference v1 resources via
-   `use v1-pkg/iface@v1.{resource}` — WIT type-aliasing spans
-   version-namespace boundaries.
-3. An adapter world declaring `import v1; export v2;` compiles
-   cleanly through `forwarding_module` + `ComponentEncoder::encode`,
-   producing a valid ~2485-byte component that wasmparser accepts.
+**Runtime synthesis LANDED (2026-09-30):**
+`synthesize_cross_version_adapter_blob(consumer_bytes, v1_name, v2_name)`
+in `crates/wasmos-compose/src/adapter_synth_runtime.rs`. Given a
+consumer whose world imports `v1_name` at some resource-carrying
+interface, and a target version `v2_name` on the same base name,
+returns a ~2-3 KB bridge component whose outer world imports v1 and
+exports v2 with resource identity aliased via WIT `use` refs.
 
-Landed as inline test `cross_version_bridge_encodes_to_component`
-in `crates/wasmos-compose/src/adapter_synth.rs::tests`. Provides
-concrete regression coverage AND documents the working WIT template
-that a future runtime-synth arc can use as its emit target. Remaining
-work: generalize (1)–(3) into `synthesize_cross_version_adapter_blob`
-that dynamically constructs the bridge WIT for arbitrary
-version-skew pairs — requires walking the v1 interface via
-wit-component's `WitPrinter` and re-emitting as a v2 shim.
+Implementation:
+1. Parse `v1_name`/`v2_name` into `(namespace, package, iface, version)`
+   quads via `parse_versioned_import`; reject same-version pairs and
+   different-base pairs upfront.
+2. Decode consumer, locate v1's interface id via world-import walk.
+3. Serialize the v1 package via `wit_component::WitPrinter::print_package`
+   — dumps the full package + interface body (all types + resource
+   methods + variants) to WIT text.
+4. Build the v2 shim WIT: same package name at v2's version, an
+   interface of the same name whose body is a single `use v1.{types}`
+   re-export of every top-level type name from v1.
+5. Build the adapter WIT: `import v1_name; export v2_name;` scoped to
+   a package named `adapter:xversion-{ns}-{pkg}-{iface}-{slug}@0.1.0`
+   where slug is derived from `short_pair_slug(v1_name, v2_name)`.
+6. Push all three WIT strings into a fresh `wit_parser::Resolve`;
+   emit via `forwarding_module` + `ComponentEncoder::encode`.
+
+Test coverage (3 new tests in `adapter_synth_runtime::tests`):
+- `cross_version_synth_bridges_resource_only_interface` — full happy
+  path with a synthetic `test:io-xv/streams@0.2.6` ↔ `@0.2.8` pair;
+  asserts the emitted bridge wasmparser-validates, decodes as a
+  component, and correctly declares both the v1 import and v2 export
+  in its outer world.
+- `cross_version_synth_rejects_same_version` — precondition check.
+- `cross_version_synth_rejects_different_base` — precondition check.
+
+**Limitations** (recorded in the fn's rustdoc):
+- Free interface-level functions on v1 are NOT re-declared in the v2
+  shim; only top-level types (resources, variants, records, aliases)
+  are `use`-exported. Interfaces with only resources (matching
+  `wasi:io/streams` shape) work; interfaces with free functions
+  need the v2 shim template extended.
+- Transitive `use` refs INSIDE v1 (e.g., `use error.error` in
+  wasi:io/streams) currently propagate unchanged; a full fix would
+  walk `use` chains and rewrite them for v2 scope.
+
+**Not yet wired** into `synthesize_adapters` — the F1 workload uses
+workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the
+runtime bridge. Wire-in would fire on any workload that hits a
+version_skew tuple detection AND the F2 strict-mode guard isn't
+enabled. Landing the wire-in without a concrete failing workload
+risks emitting bridges for pairs the shim's resource-only limitation
+can't handle. Follow-on arc when a real workload demands it.
+
+**Landing commit:** synthesis function + tests land in the same
+commit as this ledger update.
 
 **References**
 
