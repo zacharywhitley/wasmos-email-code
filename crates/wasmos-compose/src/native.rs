@@ -320,10 +320,22 @@ pub fn compose_native_v2(
     // by an explicit_export whose source is neither: they need a
     // subcomponent embed + instantiation before their interface can
     // be aliased into the outer export section.
+    //
+    // F2 shim redesign follow-on (2026-09-30): also accept binding-
+    // CONSUMERS (non-root components whose imports are covered by a
+    // binding). They participate in the plan by consuming a
+    // provider's export; pass-4 needs to instantiate them and route
+    // their args through the aliased-provider-export. This unblocks
+    // the version-skew workload where the plan has consumer + bridge
+    // + root with a binding wiring consumer → bridge.
     let all_needed_are_root_or_provider_or_export_source = needed.iter().all(|id| {
         id == root_id
             || plan.bindings.iter().any(|b| &b.provider_id == id)
             || plan.explicit_exports.iter().any(|e| &e.source_instance == id)
+            || plan
+                .bindings
+                .iter()
+                .any(|b| b.consumer_id.as_deref() == Some(id.as_str()))
     });
     // Slice 10 REMOVED the slice-9-partial `cross_source_dedup_risky`
     // guard: cross-source alias dedup is now correct via
@@ -2873,6 +2885,23 @@ fn emit_outer_import_wrapper_component(
             .iter()
             .any(|e| e.source_instance == c.id);
         if is_export_source && seen_providers.insert(c.id.clone()) {
+            provider_order.push(c.id.clone());
+        }
+    }
+    // F2 shim redesign follow-on (2026-09-30) — non-root binding
+    // consumers also need a subcomponent embed + instantiation
+    // (their imports are wired to a bound provider's exports via
+    // the arg-rewire loop below). Added in plan.components order
+    // for deterministic emit.
+    for c in &plan.components {
+        if c.id == root_id {
+            continue;
+        }
+        let is_binding_consumer = plan
+            .bindings
+            .iter()
+            .any(|b| b.consumer_id.as_deref() == Some(c.id.as_str()));
+        if is_binding_consumer && seen_providers.insert(c.id.clone()) {
             provider_order.push(c.id.clone());
         }
     }

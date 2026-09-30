@@ -161,6 +161,10 @@ let composed = match compose(&plan, &blobs) {
 
 ## F2 — wit-bindgen-rt 0.44 adapter shim: inconsistent per-interface WASI version pinning
 
+**Status: CLOSED 2026-09-30** — see the three-layer treatment below;
+version-skew workloads compose end-to-end via redeclare-mode shim +
+pass-4 non-root-consumer extension.
+
 **Status:** OPEN 2026-09-29. Discovered during the F1 fix arc's Slice 4
 verification — the s3-wasm real workload does NOT trip F1's pattern
 cleanly because two consumers pull DIFFERENT WASI package versions
@@ -360,22 +364,27 @@ Test coverage (3 new tests in `adapter_synth_runtime::tests`):
   so consumer_v2's own dummy_module + encoder step fails before
   compose even runs. Requires a different shim design.
 
-**Design note for the redesign** (2026-09-30):
+**Design note for the redesign + full close** (2026-09-30):
 [wasmos-compose-f2-shim-redesign.md](wasmos-compose-f2-shim-redesign.md)
 originally scoped three options (re-declare + wasm-encoder alias link;
 compose-time name canonicalization; upstream wit-component
-enhancement). **Option A LANDED 2026-09-30** via
-`WASMOS_COMPOSE_XVERSION_SHIM_MODE=redeclare` opt-in — turns out
-wit-component's encoder handles resource identity through its own
-type-graph management when v2 is a full re-declaration, so no
-wasm-encoder alias hand-crafting was needed. The v2 export now
-carries full method declarations at v2's scope; downstream
-v2-importing consumers build cleanly. Verified end-to-end in
-`crates/wasmos-compose/tests/f2_redeclare_e2e.rs`. The remaining
-gap after Option A is a **pass-4 outer-import-lift** limitation
-(slice-2b eligibility doesn't yet cover a bridge with an
-unsatisfied v1 outer import); tracked as a separate wrapper-
-emission arc in the design note's §Remaining section.
+enhancement). **Option A LANDED + FULLY CLOSED 2026-09-30**.
+Two-part fix:
+
+1. **Redeclare shim** via `WASMOS_COMPOSE_XVERSION_SHIM_MODE=redeclare`
+   opt-in — v2 shim emits as a full byte-mirror of v1's interface
+   body at v2's package version. wit-component's encoder handles
+   resource identity through its own type-graph management (no
+   hand-crafted wasm-encoder alias needed).
+2. **Pass-4 outer-import-lift extended** for non-root binding-
+   consumers in `native.rs::compose_native_v2` — eligibility check
+   accepts them alongside root/providers/export-sources, and the
+   wrapper's `provider_order` iteration adds them so they get
+   embedded + instantiated. Version-skewed workload now composes
+   end-to-end: `f2_redeclare_mode_composes_version_skewed_consumers`
+   emits a 6793-byte composed component that wasmparser-validates.
+
+No remaining known gap for the version-skew workload class.
 
 **Not yet wired** into `synthesize_adapters` — the F1 workload uses
 workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the

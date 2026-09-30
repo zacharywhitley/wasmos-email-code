@@ -156,32 +156,28 @@ option lands in wasmos-compose.
    confirming the shim design is sound and the remaining scope
    is a pass-4 wrapper extension — see §Remaining below.
 
-## Remaining after Option A
+## Remaining after Option A — CLOSED 2026-09-30
 
-The redeclare shim closes the shim-design gap: the bridge's v2 export
-now has full resource-method declarations at v2's scope, so
-downstream v2-importing consumers can build their own dummy_module +
-encoder cleanly. But composing two version-skewed consumers through
-a bridge in one plan still hits pass-4's outer-import-lift
-eligibility check — the plan has consumers importing v1 AND a
-bridge that also imports v1, but the wrapper's outer world doesn't
-yet lift those v1 imports.
+Pass-4's outer-import-lift eligibility extended to cover non-root
+binding-CONSUMERS (previously only accepted root + providers +
+export-sources). Two small changes in
+`crates/wasmos-compose/src/native.rs`:
 
-The exact failure signature (captured in the e2e test):
+1. `all_needed_are_root_or_provider_or_export_source` extended to
+   also accept components that appear as `consumer_id` in any
+   binding.
+2. `provider_order` (the wrapper's instantiation topological order)
+   extended to include binding-CONSUMERS in `plan.components`
+   declaration order, alongside binding-providers and
+   explicit-export sources.
 
-```text
-native composer cannot lift these outer imports on the current
-pass-4 eligibility path (slice 2b). Unsatisfied imports:
-  * "cv1" imports "test:io-xv-e2e/streams@0.2.6"
-  * "bridge" imports "test:io-xv-e2e/streams@0.2.6"
-```
+**Result**: version-skew workload composes end-to-end. Test
+`f2_redeclare_mode_composes_version_skewed_consumers` now prints
+`F2 CLOSED via Option A redeclare shim — 6793 bytes` and the
+composed component wasmparser-validates cleanly.
 
-This is a documented slice-2b eligibility limitation in
-`crates/wasmos-compose/src/native.rs` — pass-4 handles specific
-plan shapes (bindings-and-plugs), but a bridge with an unsatisfied
-v1 outer import lifted to the wrapper's outer world is a new shape.
-Extending pass-4 to cover this shape is a **separate wrapper-
-emission arc**, distinct from the shim redesign that just landed.
+**F2 fully closed** — no remaining known gap for the version-skew
+workload class.
 
 ## Open questions to answer before Option A
 
