@@ -351,32 +351,62 @@ pub fn synthesize_adapters(
     let disable_cross_consumer =
         std::env::var_os("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH").is_some();
     let enable_cross_consumer = !disable_cross_consumer;
-    // F2 (2026-09-29): always run detection when tracing so operators
-    // see version-skew findings even with wire-in default off. Only
-    // populate `cross` when wire-in is enabled (so we don't do more
-    // work in the hot path).
+    // F2 partial (2026-09-29): version-family unification in detection.
+    // Skew tuples surface as `version_skew=true` on each conflict.
+    // - When wire-in is on, they route straight to unserved (Path A
+    //   bundled blobs cover fixed versions; cross-version adapter
+    //   synthesis isn't built yet).
+    // - Regardless of wire-in state, a version_skew finding is
+    //   surfaced as an always-on `eprintln!` warning so operators see
+    //   the misalignment before it turns into a pass-4 wasmparser
+    //   rejection.
+    // - `WASMOS_COMPOSE_STRICT_VERSION=1` upgrades the warning to a
+    //   hard error at synthesis time, letting CI catch version-skew
+    //   drift proactively.
+    let strict_version = std::env::var_os("WASMOS_COMPOSE_STRICT_VERSION").is_some();
     let cross: Vec<CrossImportConflict> = if enable_cross_consumer || trace {
         let all = detect_cross_consumer_conflicts(plan, blob_bytes)?;
-        // Trace version-skew tuples separately since they can't be
-        // routed through Path A (bundled blobs cover fixed versions,
-        // and cross-version adapter synthesis isn't built yet — see
-        // F2 in docs/design/wasmos-compose-friction-ledger.md).
-        if trace {
-            for c in &all {
-                if c.version_skew {
-                    eprintln!(
-                        "wasmos-compose adapter-synth: version-skew cross-consumer \
-                         conflict — `{} × {}` (kind `{}`). Consider aligning WASI \
-                         declarations across consumers, or wait for F2/F3 fixes.",
-                        c.using_import, c.used_import, c.used_type_local_name,
-                    );
-                }
+        // Always-on: surface version-skew findings as warnings
+        // regardless of the trace flag. Dedup by pair-shape so we
+        // don't spam the same interface twice.
+        let mut warned_pair_shapes: std::collections::HashSet<(String, String, String)> =
+            std::collections::HashSet::new();
+        let mut skew_summaries: Vec<String> = Vec::new();
+        for c in &all {
+            if !c.version_skew {
+                continue;
             }
+            let key = (
+                strip_version_suffix(&c.using_import).to_string(),
+                strip_version_suffix(&c.used_import).to_string(),
+                c.used_type_local_name.clone(),
+            );
+            if !warned_pair_shapes.insert(key) {
+                continue;
+            }
+            let msg = format!(
+                "wasmos-compose F2: version-skew cross-consumer conflict — \
+                 consumers import `{}` × `{}` (resource `{}`) at DIFFERENT versions. \
+                 Align workload WASI declarations, or wait for cross-version adapter \
+                 synthesis (see docs/design/wasmos-compose-friction-ledger.md §F2).",
+                c.using_import, c.used_import, c.used_type_local_name,
+            );
+            eprintln!("{msg}");
+            skew_summaries.push(msg);
+        }
+        if strict_version && !skew_summaries.is_empty() {
+            return Err(Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "wasmos-compose F2 strict-version mode: {} version-skew conflict(s) detected \
+                     (`WASMOS_COMPOSE_STRICT_VERSION=1`).\n  * {}",
+                    skew_summaries.len(),
+                    skew_summaries.join("\n  * "),
+                ),
+            ));
         }
         if enable_cross_consumer {
-            // Version-skew tuples go straight to unserved — Path A
-            // can't help them (no bundled blob bridges two versions
-            // of the same interface).
+            // Version-skew tuples go straight to unserved.
             let (skew, matched): (Vec<_>, Vec<_>) =
                 all.into_iter().partition(|c| c.version_skew);
             plan_out.unserved.extend(skew);
@@ -1209,6 +1239,96 @@ world dummy { export stdin; }
             .expect("encoder.module")
             .encode()
             .expect("encoder.encode")
+    }
+
+    /// F2 partial (2026-09-29) — WASMOS_COMPOSE_STRICT_VERSION=1
+    /// upgrades version-skew findings into a hard error at
+    /// `synthesize_adapters` time. Useful for CI to catch version
+    /// drift proactively before pass-4 rejection.
+    #[allow(unsafe_code)]
+    #[test]
+    fn f2_strict_version_mode_hard_errors() {
+        // Build a two-consumer plan with mismatched versions.
+        let a_wit = r#"
+package test:consumer-a@0.1.0;
+world a {
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}
+"#;
+        let b_wit = r#"
+package test:consumer-b@0.1.0;
+world b {
+    import test:io/streams@0.2.8;
+    import test:cli/stdin@0.2.8;
+}
+"#;
+        let a_bytes = build_test_component(a_wit);
+        let b_bytes = build_test_component_028(b_wit);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("a"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("a"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("b"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("a".to_string(), a_bytes);
+        blobs.insert("b".to_string(), b_bytes);
+
+        // Save + restore strict-version env var around the call.
+        let prior_strict = std::env::var_os("WASMOS_COMPOSE_STRICT_VERSION");
+        let prior_disable =
+            std::env::var_os("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH");
+        // SAFETY: single-threaded test.
+        unsafe {
+            std::env::set_var("WASMOS_COMPOSE_STRICT_VERSION", "1");
+            // Ensure cross-consumer is enabled to run detection.
+            std::env::remove_var("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH");
+        }
+        let result = synthesize_adapters(&plan, &blobs);
+        // SAFETY: restoration.
+        unsafe {
+            match prior_strict {
+                Some(v) => std::env::set_var("WASMOS_COMPOSE_STRICT_VERSION", v),
+                None => std::env::remove_var("WASMOS_COMPOSE_STRICT_VERSION"),
+            }
+            match prior_disable {
+                Some(v) => {
+                    std::env::set_var("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH", v)
+                }
+                None => {}
+            }
+        }
+        let err = result.err().expect("strict-version should hard-error on skew");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("F2 strict-version"),
+            "expected F2 strict-version marker, got: {msg}",
+        );
+        assert!(
+            msg.contains("version-skew"),
+            "expected `version-skew` in error, got: {msg}",
+        );
     }
 
     #[test]

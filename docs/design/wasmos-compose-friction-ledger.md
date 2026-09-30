@@ -242,29 +242,34 @@ same target WASI version so their adapter shim pins line up. Verify
 with the reproducer above: both consumers must show matching versions
 for all interfaces that transitively `use` each other's types.
 
-**Status update 2026-09-29:** two-layer treatment landed.
+**Status update 2026-09-29:** three-layer treatment landed.
 - **Workload workaround** for F1: aligned aws-sigv4-wasm's declared
   WASI version to 0.2.3 (matching s3-wasm's declaration). Both
   consumers' wit-bindgen-rt shim then produces coherent 0.2.6 output.
   Unblocks F1's live workload without touching wit-bindgen-rt.
-- **Detection improvement** in wasmos-compose: `detect_cross_consumer_conflicts`
-  now also does version-family unification — two consumers importing
-  the same package + interface at different patch versions (e.g.
-  `wasi:io/streams@0.2.6` vs `@0.2.8`) surface as a version_skew=true
-  cross-consumer tuple. Detection-only for now; `WASMOS_COMPOSE_TRACE_ADAPTER_SYNTH=1`
-  traces each version-skew finding so operators can align WASI
-  declarations proactively. Skew tuples ALSO route to
-  `AdapterSynthPlan.unserved` even when wire-in is enabled — Path A
-  bundled blobs can't bridge two versions, and cross-version
-  synthesis (Path B extension) isn't built yet.
+- **Detection improvement** in wasmos-compose (`437a00623`):
+  `detect_cross_consumer_conflicts` now also does version-family
+  unification — two consumers importing the same package + interface
+  at different patch versions (e.g. `wasi:io/streams@0.2.6` vs
+  `@0.2.8`) surface as a version_skew=true cross-consumer tuple.
+- **Always-on diagnostic + strict mode** (2026-09-29 follow-on):
+  version-skew findings now print via `eprintln!` regardless of trace
+  setting so operators see the misalignment before it turns into a
+  pass-4 wasmparser rejection. `WASMOS_COMPOSE_STRICT_VERSION=1`
+  upgrades the warning to a hard error at `synthesize_adapters`
+  time — CI-friendly guard against version drift.
+
+Skew tuples still route to `AdapterSynthPlan.unserved` — Path A
+bundled blobs can't bridge two versions, and cross-version
+synthesis (Path B extension) isn't built yet.
 
 **Remaining work**
 - Cross-version adapter synthesis (Path B extension) — build an
   adapter at compose time that imports both interface versions and
   re-exports either. Needs a compatibility policy (which versions may
-  bridge and which must diverge).
-- Detection-time diagnostic that always fires (not just under trace)
-  for workloads that hit version_skew — would make F2 self-diagnosing.
+  bridge and which must diverge). Not blocking any known workload
+  today; the always-on warning + `STRICT_VERSION` guard let operators
+  align workload-side without needing this layer yet.
 
 **References**
 
