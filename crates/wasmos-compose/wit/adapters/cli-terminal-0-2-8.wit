@@ -1,0 +1,19 @@
+// F2 follow-on (2026-09-30) — cli-terminal adapter for WASI 0.2.8.
+// Sibling of cli-terminal.wit (0.2.3) and cli-terminal-0-2-6.wit
+// (0.2.6). Covers the wasi:cli/terminal-* shape at wit-bindgen-rt
+// version-pin combinations where the shim lands on 0.2.8.
+package adapter:cli-terminal-0-2-8@0.1.0;
+
+world adapter {
+  import wasi:cli/terminal-input@0.2.8;
+  import wasi:cli/terminal-output@0.2.8;
+  import wasi:cli/terminal-stdin@0.2.8;
+  import wasi:cli/terminal-stdout@0.2.8;
+  import wasi:cli/terminal-stderr@0.2.8;
+
+  export wasi:cli/terminal-input@0.2.8;
+  export wasi:cli/terminal-output@0.2.8;
+  export wasi:cli/terminal-stdin@0.2.8;
+  export wasi:cli/terminal-stdout@0.2.8;
+  export wasi:cli/terminal-stderr@0.2.8;
+}

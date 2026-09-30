@@ -1,0 +1,23 @@
+// F2 follow-on (2026-09-30) — cli-stdio adapter for WASI 0.2.8.
+// Sibling of cli-stdio.wit (0.2.3) and cli-stdio-0-2-6.wit (0.2.6).
+// wit-bindgen-rt versions after 0.44 may pin different WASI patch
+// versions; keeping a small roster covers the common shapes.
+//
+// See docs/design/wasmos-compose-friction-ledger.md §F1/F2 for
+// context on why multiple version-specific adapter blobs are
+// bundled.
+package adapter:cli-stdio-0-2-8@0.1.0;
+
+world adapter {
+  import wasi:io/error@0.2.8;
+  import wasi:io/poll@0.2.8;
+  import wasi:io/streams@0.2.8;
+  import wasi:cli/stdin@0.2.8;
+  import wasi:cli/stdout@0.2.8;
+  import wasi:cli/stderr@0.2.8;
+
+  export wasi:io/streams@0.2.8;
+  export wasi:cli/stdin@0.2.8;
+  export wasi:cli/stdout@0.2.8;
+  export wasi:cli/stderr@0.2.8;
+}

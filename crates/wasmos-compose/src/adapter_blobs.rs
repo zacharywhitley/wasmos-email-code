@@ -116,6 +116,52 @@ static BUNDLED: &[AdapterBlob] = &[
             "wasi:cli/stderr@0.2.3",
         ],
     },
+    // F2 follow-on (2026-09-30) — cli-stdio @0.2.8 sibling. Common
+    // wit-bindgen-rt version-pin shape for consumers declaring
+    // wasi:*@0.2.8 without workload alignment.
+    AdapterBlob {
+        name: "cli-stdio-0-2-8",
+        bytes: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/adapter_blobs/cli-stdio-0-2-8.wasm"
+        )),
+        imports: &[
+            "wasi:io/error@0.2.8",
+            "wasi:io/poll@0.2.8",
+            "wasi:io/streams@0.2.8",
+            "wasi:cli/stdin@0.2.8",
+            "wasi:cli/stdout@0.2.8",
+            "wasi:cli/stderr@0.2.8",
+        ],
+        exports: &[
+            "wasi:io/streams@0.2.8",
+            "wasi:cli/stdin@0.2.8",
+            "wasi:cli/stdout@0.2.8",
+            "wasi:cli/stderr@0.2.8",
+        ],
+    },
+    // F2 follow-on (2026-09-30) — cli-terminal @0.2.8 sibling.
+    AdapterBlob {
+        name: "cli-terminal-0-2-8",
+        bytes: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/adapter_blobs/cli-terminal-0-2-8.wasm"
+        )),
+        imports: &[
+            "wasi:cli/terminal-input@0.2.8",
+            "wasi:cli/terminal-output@0.2.8",
+            "wasi:cli/terminal-stdin@0.2.8",
+            "wasi:cli/terminal-stdout@0.2.8",
+            "wasi:cli/terminal-stderr@0.2.8",
+        ],
+        exports: &[
+            "wasi:cli/terminal-input@0.2.8",
+            "wasi:cli/terminal-output@0.2.8",
+            "wasi:cli/terminal-stdin@0.2.8",
+            "wasi:cli/terminal-stdout@0.2.8",
+            "wasi:cli/terminal-stderr@0.2.8",
+        ],
+    },
     // F1 fix arc Slice 4 addendum — cli-terminal @0.2.6 sibling.
     // Real workload cross-consumer detection surfaces this pair-
     // shape on s3-wasm + aws-sigv4-wasm.
@@ -289,5 +335,52 @@ mod tests {
         let blob = find_blob_for_pair("wasi:cli/stdin@0.2.3", "wasi:io/streams@0.2.3")
             .expect("expected a bundled blob for wasi:cli/stdin@0.2.3 × wasi:io/streams@0.2.3");
         assert_eq!(blob.name, "cli-stdio");
+    }
+
+    /// F2 follow-on: the 0.2.8 lookup must resolve to the new
+    /// cli-stdio-0-2-8 blob, not the 0.2.3 / 0.2.6 siblings.
+    #[test]
+    fn find_blob_for_pair_matches_0_2_8_stdin_streams() {
+        let blob = find_blob_for_pair("wasi:cli/stdin@0.2.8", "wasi:io/streams@0.2.8")
+            .expect("expected a bundled blob for wasi:cli/stdin@0.2.8 × wasi:io/streams@0.2.8");
+        assert_eq!(blob.name, "cli-stdio-0-2-8");
+    }
+
+    #[test]
+    fn cli_stdio_0_2_8_blob_registered() {
+        let blob = bundled_blobs()
+            .iter()
+            .find(|b| b.name == "cli-stdio-0-2-8")
+            .expect("cli-stdio-0-2-8 not registered");
+        assert!(!blob.bytes.is_empty());
+        for name in [
+            "wasi:io/error@0.2.8",
+            "wasi:io/poll@0.2.8",
+            "wasi:io/streams@0.2.8",
+            "wasi:cli/stdin@0.2.8",
+            "wasi:cli/stdout@0.2.8",
+            "wasi:cli/stderr@0.2.8",
+        ] {
+            assert!(
+                blob.imports.iter().any(|i| *i == name),
+                "cli-stdio-0-2-8 missing import {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_terminal_0_2_8_blob_registered() {
+        let blob = bundled_blobs()
+            .iter()
+            .find(|b| b.name == "cli-terminal-0-2-8")
+            .expect("cli-terminal-0-2-8 not registered");
+        assert!(!blob.bytes.is_empty());
+        assert!(
+            blob.imports
+                .iter()
+                .any(|i| i.contains("terminal-stdin@0.2.8")),
+            "cli-terminal-0-2-8 imports look wrong: {:?}",
+            blob.imports
+        );
     }
 }
