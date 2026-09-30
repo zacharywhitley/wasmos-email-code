@@ -360,6 +360,14 @@ Test coverage (3 new tests in `adapter_synth_runtime::tests`):
   so consumer_v2's own dummy_module + encoder step fails before
   compose even runs. Requires a different shim design.
 
+**Design note for the redesign** (2026-09-30):
+[wasmos-compose-f2-shim-redesign.md](wasmos-compose-f2-shim-redesign.md)
+scopes three options (re-declare + wasm-encoder alias link;
+compose-time name canonicalization; upstream wit-component
+enhancement) with pros/cons/effort and a recommended path (Option A).
+Includes concrete step-by-step for Option A and open questions to
+answer before starting.
+
 **Not yet wired** into `synthesize_adapters` — the F1 workload uses
 workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the
 runtime bridge. Wire-in would fire on any workload that hits a
