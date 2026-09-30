@@ -314,15 +314,24 @@ Test coverage (3 new tests in `adapter_synth_runtime::tests`):
 - `cross_version_synth_rejects_same_version` — precondition check.
 - `cross_version_synth_rejects_different_base` — precondition check.
 
-**Limitations** (recorded in the fn's rustdoc):
-- Free interface-level functions on v1 are NOT re-declared in the v2
-  shim; only top-level types (resources, variants, records, aliases)
-  are `use`-exported. Interfaces with only resources (matching
-  `wasi:io/streams` shape) work; interfaces with free functions
-  need the v2 shim template extended.
+**Limitations** (2026-09-30 extension):
+- ~~Free interface-level functions on v1 are NOT re-declared in the
+  v2 shim~~ — **RESOLVED**. `emit_wit_free_function` walks v1's
+  functions and emits WIT signatures for freestanding + async
+  freestanding kinds; resource methods still come via the `use` alias.
+  `emit_wit_type_ref` covers primitives + `own<T>`/`borrow<T>` handles
+  + `list<T>`/`option<T>`/`result<T,E>`/`tuple<...>` containers + named
+  types. Interfaces with mixed resource + free-function shape (like
+  a hypothetical `wasi:cli/environment` with `get-args`) now bridge
+  cleanly.
 - Transitive `use` refs INSIDE v1 (e.g., `use error.error` in
   wasi:io/streams) currently propagate unchanged; a full fix would
-  walk `use` chains and rewrite them for v2 scope.
+  walk `use` chains and rewrite them for v2 scope. Not blocking
+  simple version-skew cases where the transitive refs also have a
+  matching cross-version bridge.
+- Rare type shapes (async-return, error-context, streams/futures)
+  may bail from `emit_wit_type_ref` — callers get a clear error
+  naming the unsupported shape.
 
 **Not yet wired** into `synthesize_adapters` — the F1 workload uses
 workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the

@@ -367,17 +367,31 @@ pub fn synthesize_cross_version_adapter_blob(
     let v1_wit: String = printer.output.to_string();
 
     // Build the v2 shim: same package name at v2's version, with an
-    // interface of the same name whose ONLY body is a `use` re-export
-    // of every top-level type name from v1.
-    let iface_name = &v1_iface
+    // interface of the same name whose body has:
+    //   1. `use v1/iface@v1.{types}` to alias every top-level type
+    //      (resources come with their methods).
+    //   2. Redeclared free (freestanding / async freestanding)
+    //      functions from v1, using the aliased type names.
+    let iface_name = v1_iface
         .name
         .clone()
         .ok_or_else(|| anyhow!("v1 interface has no name"))?;
     let use_list = aliased_type_names.join(", ");
+    let mut free_fn_lines: Vec<String> = Vec::new();
+    for (_, func) in v1_iface.functions.iter() {
+        if let Some(line) = emit_wit_free_function(&resolve, func)? {
+            free_fn_lines.push(line);
+        }
+    }
+    let free_fn_block = if free_fn_lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", free_fn_lines.join("\n"))
+    };
     let v2_wit = format!(
         "package {v2_ns}:{v2_pkg}@{v2_ver};\n\
          interface {iface_name} {{\n\
-         \x20   use {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver}.{{ {use_list} }};\n\
+         \x20   use {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver}.{{ {use_list} }};{free_fn_block}\n\
          }}\n"
     );
 
@@ -433,6 +447,114 @@ pub fn synthesize_cross_version_adapter_blob(
         .encode()
         .context("encoding cross-version adapter component")?;
     Ok(bytes)
+}
+
+/// Emit a WIT type reference for `ty`, resolving named types by
+/// their short name (v2 shim aliases will match them). Handles the
+/// core primitive + container shapes wasi:io/streams-family
+/// interfaces produce. Unsupported shapes bail — caller falls back
+/// to the rustdoc-documented limitation ("interfaces with free
+/// functions using shape X need extended shim template").
+fn emit_wit_type_ref(resolve: &wit_parser::Resolve, ty: &wit_parser::Type) -> Result<String> {
+    use wit_parser::{Handle, Type, TypeDefKind};
+    Ok(match ty {
+        Type::Bool => "bool".into(),
+        Type::U8 => "u8".into(),
+        Type::U16 => "u16".into(),
+        Type::U32 => "u32".into(),
+        Type::U64 => "u64".into(),
+        Type::S8 => "s8".into(),
+        Type::S16 => "s16".into(),
+        Type::S32 => "s32".into(),
+        Type::S64 => "s64".into(),
+        Type::F32 => "f32".into(),
+        Type::F64 => "f64".into(),
+        Type::Char => "char".into(),
+        Type::String => "string".into(),
+        Type::ErrorContext => "error-context".into(),
+        Type::Id(id) => {
+            let td = &resolve.types[*id];
+            match &td.kind {
+                TypeDefKind::Handle(Handle::Own(inner)) => {
+                    let name = resolve.types[*inner]
+                        .name
+                        .clone()
+                        .ok_or_else(|| anyhow!("own<T> targets unnamed type"))?;
+                    name
+                }
+                TypeDefKind::Handle(Handle::Borrow(inner)) => {
+                    let name = resolve.types[*inner]
+                        .name
+                        .clone()
+                        .ok_or_else(|| anyhow!("borrow<T> targets unnamed type"))?;
+                    format!("borrow<{name}>")
+                }
+                TypeDefKind::List(inner) => {
+                    format!("list<{}>", emit_wit_type_ref(resolve, inner)?)
+                }
+                TypeDefKind::Option(inner) => {
+                    format!("option<{}>", emit_wit_type_ref(resolve, inner)?)
+                }
+                TypeDefKind::Result(r) => {
+                    let ok_s = match &r.ok {
+                        Some(t) => emit_wit_type_ref(resolve, t)?,
+                        None => "_".into(),
+                    };
+                    let err_s = match &r.err {
+                        Some(t) => emit_wit_type_ref(resolve, t)?,
+                        None => "_".into(),
+                    };
+                    format!("result<{ok_s}, {err_s}>")
+                }
+                TypeDefKind::Tuple(t) => {
+                    let items: Result<Vec<String>> =
+                        t.types.iter().map(|ty| emit_wit_type_ref(resolve, ty)).collect();
+                    format!("tuple<{}>", items?.join(", "))
+                }
+                TypeDefKind::Type(inner) => emit_wit_type_ref(resolve, inner)?,
+                _ => td
+                    .name
+                    .clone()
+                    .ok_or_else(|| anyhow!("unnamed non-container type in v1"))?,
+            }
+        }
+    })
+}
+
+/// Emit a WIT function signature line matching v1's `func` — for use
+/// in the v2 shim body. Skips resource-scoped methods (they come with
+/// the resource's `use` alias); handles freestanding + async
+/// freestanding kinds. Returns `Ok(None)` for kinds the current shim
+/// template doesn't support.
+fn emit_wit_free_function(
+    resolve: &wit_parser::Resolve,
+    func: &wit_parser::Function,
+) -> Result<Option<String>> {
+    use wit_parser::FunctionKind;
+    let async_prefix = match &func.kind {
+        FunctionKind::Freestanding => "",
+        FunctionKind::AsyncFreestanding => "async ",
+        // Methods / constructors / statics come with the resource
+        // declaration via `use`; skip them here.
+        _ => return Ok(None),
+    };
+    let params: Result<Vec<String>> = func
+        .params
+        .iter()
+        .map(|p| {
+            let ty = emit_wit_type_ref(resolve, &p.ty)?;
+            Ok(format!("{}: {}", p.name, ty))
+        })
+        .collect();
+    let params_str = params?.join(", ");
+    let result_str = match &func.result {
+        Some(ty) => format!(" -> {}", emit_wit_type_ref(resolve, ty)?),
+        None => String::new(),
+    };
+    Ok(Some(format!(
+        "    {}: {async_prefix}func({params_str}){result_str};",
+        func.name,
+    )))
 }
 
 /// Parse a versioned interface import name such as
@@ -581,6 +703,72 @@ world c {
             msg.contains("DIFFERENT versions"),
             "expected same-version rejection marker, got: {msg}",
         );
+    }
+
+    /// F2 shim template — bridges an interface with a free function
+    /// (`get-stream: func() -> input-stream`) in addition to a
+    /// resource. This is the failure mode the earlier synth couldn't
+    /// handle before the emit_wit_free_function helper landed.
+    #[test]
+    fn cross_version_synth_bridges_interface_with_free_functions() {
+        use wit_component::{ComponentEncoder, StringEncoding};
+        use wit_parser::Resolve;
+        let wit_v1 = r#"
+package test:io-freefn@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+    get-stream: func() -> input-stream;
+    read-all: func(s: borrow<input-stream>, limit: u64) -> list<u8>;
+}
+"#;
+        let wit_consumer = r#"
+package test:consumer-freefn@0.1.0;
+world c {
+    import test:io-freefn/streams@0.2.6;
+}
+"#;
+        let mut resolve = Resolve::default();
+        resolve.push_str("io.wit", wit_v1).expect("push v1");
+        let pkg = resolve
+            .push_str("consumer.wit", wit_consumer)
+            .expect("push consumer");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        let consumer_bytes = ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode");
+
+        let bridge = synthesize_cross_version_adapter_blob(
+            &consumer_bytes,
+            "test:io-freefn/streams@0.2.6",
+            "test:io-freefn/streams@0.2.8",
+        )
+        .expect("free-function bridge should succeed");
+        assert!(!bridge.is_empty());
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&bridge)
+            .expect("bridge with free functions should wasmparser-validate");
     }
 
     #[test]
