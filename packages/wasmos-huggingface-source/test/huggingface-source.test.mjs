@@ -164,7 +164,7 @@ test('HuggingFaceSource: fetchAndVerify passes when bytes match declared sha256'
     assert.deepEqual(Array.from(got), Array.from(bytes));
 });
 
-test('HuggingFaceSource: fetchAndVerify rejects mismatch with wasmos-shim ShimError', async () => {
+test('HuggingFaceSource: fetchAndVerify rejects mismatch with wasmos-deployment-boot ShimError', async () => {
     const bytes = new TextEncoder().encode('actual bytes');
     const wrongHex = sha256Hex(new TextEncoder().encode('different bytes'));
     const src = new HuggingFaceSource({

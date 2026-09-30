@@ -1,18 +1,18 @@
-// esbuild pipeline for the WasmOS delivery-layer shim.
+// esbuild pipeline for the WasmOS deployment-boot loader.
 //
 // Produces two shippable ES modules under dist/:
 //
-//   dist/wasmos-shim-<hash>.js   — page-scope entry (src/index.ts).
-//                                   Loaded by the top-level HTML via
-//                                   <script src=... integrity="sha256-...">.
-//   dist/wasmos-sw-<hash>.js     — Service Worker script (src/sw.ts) with
-//                                   the digest.ts pure functions inlined
-//                                   (a SW is a separate execution context
-//                                   and cannot share modules with the
-//                                   shim scope — see ADR-0017 §7.1).
+//   dist/wasmos-deployment-boot-<hash>.js   — page-scope entry (src/index.ts).
+//                                             Loaded by the top-level HTML via
+//                                             <script src=... integrity="sha256-...">.
+//   dist/wasmos-sw-<hash>.js                 — Service Worker script (src/sw.ts) with
+//                                             the digest.ts pure functions inlined
+//                                             (a SW is a separate execution context
+//                                             and cannot share modules with the
+//                                             page scope — see ADR-0017 §7.1).
 //
-// Plain-named copies (dist/wasmos-shim.js, dist/wasmos-sw.js) are also
-// written for local development where a stable path is more convenient
+// Plain-named copies (dist/wasmos-deployment-boot.js, dist/wasmos-sw.js) are
+// also written for local development where a stable path is more convenient
 // than chasing digests. The content-addressed variants are byte-identical
 // copies — a deployer serves either and points <script integrity="..."> at
 // the digest recorded in build-info.json.
@@ -21,8 +21,8 @@
 // the SRI attribute:
 //
 //   {
-//     "shim": {
-//       "filename": "wasmos-shim-<hash>.js",
+//     "boot": {
+//       "filename": "wasmos-deployment-boot-<hash>.js",
 //       "sha256":   "<full 64-hex>",
 //       "sri":      "sha256-<base64>",
 //       "bytes":    <int>
@@ -118,16 +118,16 @@ async function writeArtifact(baseName, js, map) {
 await rm(DIST, { recursive: true, force: true });
 await mkdir(DIST, { recursive: true });
 
-const [shimBundle, swBundle] = await Promise.all([
-  bundleEntry("src/index.ts", "wasmos-shim"),
+const [bootBundle, swBundle] = await Promise.all([
+  bundleEntry("src/index.ts", "wasmos-deployment-boot"),
   bundleEntry("src/sw.ts", "wasmos-sw"),
 ]);
 
-const shim = await writeArtifact("wasmos-shim", shimBundle.js, shimBundle.map);
+const boot = await writeArtifact("wasmos-deployment-boot", bootBundle.js, bootBundle.map);
 const sw = await writeArtifact("wasmos-sw", swBundle.js, swBundle.map);
 
 const buildInfo = {
-  shim,
+  boot,
   sw,
   builtAt: new Date().toISOString(),
 };
@@ -139,7 +139,7 @@ await writeFile(
 // eslint-disable-next-line no-console
 console.log(
   [
-    `[build] wrote dist/${shim.filename} (${shim.bytes} bytes, ${shim.brotliBytes} br, ${shim.sri})`,
+    `[build] wrote dist/${boot.filename} (${boot.bytes} bytes, ${boot.brotliBytes} br, ${boot.sri})`,
     `[build] wrote dist/${sw.filename} (${sw.bytes} bytes, ${sw.brotliBytes} br, ${sw.sri})`,
     `[build] build-info.json recorded both digests`,
   ].join("\n"),

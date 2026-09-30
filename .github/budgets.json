@@ -15,29 +15,29 @@
     "",
     "Baseline sizes captured 2026-08-03 (after @noble/hashes blake3):",
     "  dist/wasmos-init.wasm                        20737 bytes",
-    "  packages/wasmos-shim/dist/wasmos-shim.js     24655 bytes",
-    "  packages/wasmos-shim/dist/wasmos-sw.js       11766 bytes",
-    "  packages/wasmos-shim/dist/wasmos-shim.js.br   7826 bytes",
-    "  packages/wasmos-shim/dist/wasmos-sw.js.br     4217 bytes"
+    "  packages/wasmos-deployment-boot/dist/wasmos-deployment-boot.js     24655 bytes",
+    "  packages/wasmos-deployment-boot/dist/wasmos-sw.js       11766 bytes",
+    "  packages/wasmos-deployment-boot/dist/wasmos-deployment-boot.js.br   7826 bytes",
+    "  packages/wasmos-deployment-boot/dist/wasmos-sw.js.br     4217 bytes"
   ],
   "artifacts": {
     "dist/wasmos-init.wasm": {
       "max_bytes": 25000,
       "note": "~20% headroom over 20737 baseline. Bump on deliberate boot-path additions."
     },
-    "packages/wasmos-shim/dist/wasmos-shim.js": {
+    "packages/wasmos-deployment-boot/dist/wasmos-deployment-boot.js": {
       "max_bytes": 31000,
       "note": "~25% headroom over 24655 baseline. Minified ESM bundle; grew from 12833 with the @noble/hashes blake3 verifier."
     },
-    "packages/wasmos-shim/dist/wasmos-sw.js": {
+    "packages/wasmos-deployment-boot/dist/wasmos-sw.js": {
       "max_bytes": 15000,
       "note": "~27% headroom over 11766 baseline. Grew from 3650 when digest.ts started importing blake3 (SW inlines digest.ts)."
     },
-    "packages/wasmos-shim/dist/wasmos-shim.js.br": {
+    "packages/wasmos-deployment-boot/dist/wasmos-deployment-boot.js.br": {
       "max_bytes": 10000,
       "note": "~28% headroom over 7826 baseline. What the CDN actually ships."
     },
-    "packages/wasmos-shim/dist/wasmos-sw.js.br": {
+    "packages/wasmos-deployment-boot/dist/wasmos-sw.js.br": {
       "max_bytes": 5500,
       "note": "~30% headroom over 4217 baseline. Blake3 tables compress modestly."
     }

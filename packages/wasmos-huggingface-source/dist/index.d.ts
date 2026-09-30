@@ -63,7 +63,7 @@ export declare class HuggingFaceSource {
      * Resolve sha256+size for one artifact from HF tree metadata.
      *
      * LFS files: use `lfs.oid` verbatim (canonical sha256).  Non-LFS
-     * files: fetch + hash locally via wasmos-shim's
+     * files: fetch + hash locally via wasmos-deployment-boot's
      * `computeDigestHex('sha256', bytes)`.  HF's plain `oid` is a git
      * blob SHA (not sha256-of-content) so it can't be used as the
      * manifest digest.
@@ -76,8 +76,8 @@ export declare class HuggingFaceSource {
     /**
      * Fetch `(repo, revision, path)` and post-verify the bytes match
      * `expectedSha256Hex`.  Throws {@link Error} on HTTP failure and
-     * {@link import("@tegmentum/wasmos-shim").ShimError} on digest
-     * mismatch (routed through wasmos-shim's `verifyDigest`).
+     * {@link import("@tegmentum/wasmos-deployment-boot").ShimError} on digest
+     * mismatch (routed through wasmos-deployment-boot's `verifyDigest`).
      *
      * Skip-verify when `expectedSha256Hex` is falsy — callers that
      * have no canonical digest (early metadata bootstrap) can still

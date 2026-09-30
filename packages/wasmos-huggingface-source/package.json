@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "HuggingFace file API artifact source — path-based fetch layer that resolves (repo, revision, path) tuples against HF's tree + resolve endpoints and post-verifies bytes against the LFS-declared sha256 via wasmos-shim's digest layer. Complements wasmos-shim's digest-keyed CacheStorageSource with a path-keyed alternative for HF-hosted content.",
+  "description": "HuggingFace file API artifact source — path-based fetch layer that resolves (repo, revision, path) tuples against HF's tree + resolve endpoints and post-verifies bytes against the LFS-declared sha256 via wasmos-deployment-boot's digest layer. Complements wasmos-deployment-boot's digest-keyed CacheStorageSource with a path-keyed alternative for HF-hosted content.",
   "license": "MIT OR Apache-2.0",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -23,7 +23,7 @@
     "prepare": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@tegmentum/wasmos-shim": "file:../wasmos-shim"
+    "@tegmentum/wasmos-deployment-boot": "file:../wasmos-deployment-boot"
   },
   "devDependencies": {
     "typescript": "^5.7.0"

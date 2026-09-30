@@ -1,11 +1,11 @@
 // @tegmentum/wasmos-huggingface-source — path-based artifact source
 // backed by the HuggingFace file API.
 //
-// Complements wasmos-shim's digest-keyed CacheStorageSource with a
+// Complements wasmos-deployment-boot's digest-keyed CacheStorageSource with a
 // path-keyed alternative that resolves (repo, revision, path)
 // tuples against HF's tree + resolve endpoints, extracts the
 // LFS-declared sha256 for each file, and post-verifies fetched
-// bytes through wasmos-shim's digest layer.
+// bytes through wasmos-deployment-boot's digest layer.
 //
 // # Two-step lookup
 //
@@ -27,7 +27,7 @@
 //   - LFS-backed files: use `lfs.oid` verbatim (canonical sha256).
 //   - Non-LFS files (small config JSON, tokenizer.json, etc.): fetch
 //     bytes + hash locally via `computeDigestHex('sha256', bytes)`
-//     from wasmos-shim.  HF's `oid` is a git blob SHA (not
+//     from wasmos-deployment-boot.  HF's `oid` is a git blob SHA (not
 //     sha256-of-content) so we can't trust it as the manifest digest.
 //
 // # Not in this package
@@ -37,7 +37,7 @@
 // the separate `xet-wasm` module and is out of scope here — that's
 // a substantial Rust project.  Callers that want Xet dedup wire this
 // package's `HuggingFaceSource` into their broader fetch orchestration.
-import { computeDigestHex, verifyDigest, parseDigest } from "@tegmentum/wasmos-shim/digest";
+import { computeDigestHex, verifyDigest, parseDigest } from "@tegmentum/wasmos-deployment-boot/digest";
 /**
  * Path-based artifact source backed by HuggingFace's file API.
  *
@@ -95,7 +95,7 @@ export class HuggingFaceSource {
      * Resolve sha256+size for one artifact from HF tree metadata.
      *
      * LFS files: use `lfs.oid` verbatim (canonical sha256).  Non-LFS
-     * files: fetch + hash locally via wasmos-shim's
+     * files: fetch + hash locally via wasmos-deployment-boot's
      * `computeDigestHex('sha256', bytes)`.  HF's plain `oid` is a git
      * blob SHA (not sha256-of-content) so it can't be used as the
      * manifest digest.
@@ -131,8 +131,8 @@ export class HuggingFaceSource {
     /**
      * Fetch `(repo, revision, path)` and post-verify the bytes match
      * `expectedSha256Hex`.  Throws {@link Error} on HTTP failure and
-     * {@link import("@tegmentum/wasmos-shim").ShimError} on digest
-     * mismatch (routed through wasmos-shim's `verifyDigest`).
+     * {@link import("@tegmentum/wasmos-deployment-boot").ShimError} on digest
+     * mismatch (routed through wasmos-deployment-boot's `verifyDigest`).
      *
      * Skip-verify when `expectedSha256Hex` is falsy — callers that
      * have no canonical digest (early metadata bootstrap) can still

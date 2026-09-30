@@ -25,7 +25,7 @@ import {
 } from "./wasmos-init.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// packages/wasmos-shim/src → ../../.. == repo root
+// packages/wasmos-deployment-boot/src → ../../.. == repo root
 const REPO_ROOT = resolve(HERE, "../../..");
 const WASMOS_INIT_PATH = resolve(REPO_ROOT, "dist/wasmos-init.wasm");
 

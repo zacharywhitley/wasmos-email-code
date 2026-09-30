@@ -1,9 +1,9 @@
 {
-  "name": "@tegmentum/wasmos-shim",
+  "name": "@tegmentum/wasmos-deployment-boot",
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Phase D1 (adopt side) of the WasmOS delivery layer (ADR-0017). Small JS entry point that feature-detects the host, fetches the runtime manifest, and satisfies the wasmos:bootstrap-host/artifact-source imports wasmos-init needs during boot. Delivered as a single content-addressed file; the only runtime dependency is @noble/hashes for the pure-JS blake3 verifier (bundled inline).",
+  "description": "WasmOS deployment-boot loader (was @tegmentum/wasmos-shim). Fetches a signed WasmOS deployment manifest, walks and fetches its digest closure from content-addressed storage (blake3/sha256 verified), and instantiates wasmos-init to bring the deployment to RUNNING. Feature-detects the host and optionally registers a service worker as a delivery accelerator. Renamed 2026-09-30 — 'shim' understated what the package actually does.",
   "license": "MIT OR Apache-2.0",
   "main": "./dist-node/index.js",
   "types": "./dist-node/index.d.ts",

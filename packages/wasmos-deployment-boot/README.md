@@ -1,4 +1,4 @@
-# @tegmentum/wasmos-shim
+# @tegmentum/wasmos-deployment-boot
 
 Phase D1 (adopt side) of the WasmOS delivery layer. Accepted in
 [ADR-0017](../../docs/adr/ADR-0017-wasmos-delivery.md). Full design in
@@ -27,7 +27,7 @@ logic.
 
 - Not a component runtime. It brings up `wasmos-init` and stops.
 - Not a bundler. It is delivered as one content-addressed file
-  (`wasmos-shim-<digest>.js`) that the page loads via
+  (`wasmos-deployment-boot-<digest>.js`) that the page loads via
   `<script src=… integrity=…>`.
 - Not a package manager. On repeat visits the Service Worker
   (Phase D3) serves cached artifacts; the shim's fetch calls hit
@@ -76,14 +76,14 @@ npm run build
 
 Emits under `dist/` (gitignored):
 
-- `wasmos-shim-<digest>.js` — page-scope entry, content-addressed.
-  Loaded via `<script src="wasmos-shim-<digest>.js" integrity="sha256-...">`.
+- `wasmos-deployment-boot-<digest>.js` — page-scope entry, content-addressed.
+  Loaded via `<script src="wasmos-deployment-boot-<digest>.js" integrity="sha256-...">`.
 - `wasmos-sw-<digest>.js` — Service Worker bundle, `digest.ts`
   helpers inlined (a SW is a separate execution context and cannot
   share modules with the shim scope — see the delivery-layer design
   doc §7.1).
-- `wasmos-shim.js`, `wasmos-sw.js` — byte-identical plain-named copies
-  for local iteration.
+- `wasmos-deployment-boot.js`, `wasmos-sw.js` — byte-identical plain-named
+  copies for local iteration.
 - `*.js.map` — external sourcemaps for both bundles.
 - `build-info.json` — records the sha256 (hex + `sha256-<base64>` SRI
   form) and byte size of each bundle. This is what a deployer's
@@ -95,7 +95,7 @@ authority.
 
 ## Home
 
-Scaffolded in-repo at `packages/wasmos-shim/` alongside the WIT and
+Scaffolded in-repo at `packages/wasmos-deployment-boot/` alongside the WIT and
 Rust artefacts it delivers. Long-term this package graduates to its
-own repo (`tegmentum/wasmos-shim-js`) alongside `wasmos-host-js` and
+own repo (`tegmentum/wasmos-deployment-boot-js`) alongside `wasmos-host-js` and
 `wit-js-bindgen`. Until then it is convenient to iterate here.

@@ -39,7 +39,7 @@
  * Verified against `tests/conformance/manifest-signing.json` at the
  * workspace root — a byte-for-byte shared fixture the Rust codec
  * emits and both `wasmos-manifest-codec::signature::tests` and
- * `packages/wasmos-shim/src/signature.test.ts` iterate. See
+ * `packages/wasmos-deployment-boot/src/signature.test.ts` iterate. See
  * `tests/conformance/README.md` for the case shape, taxonomy, and
  * regeneration recipe. Do not pin vectors here — the shared file
  * wins on any drift.
