@@ -375,12 +375,25 @@ pub fn synthesize_cross_version_adapter_blob(
         .context("WitPrinter::print_package for v1")?;
     let v1_wit: String = printer.output.to_string();
 
-    // Build the v2 shim: same package name at v2's version, with an
-    // interface of the same name whose body has:
-    //   1. `use v1/iface@v1.{types}` to alias every top-level type
-    //      (resources come with their methods).
-    //   2. Redeclared free (freestanding / async freestanding)
-    //      functions from v1, using the aliased type names.
+    // Build the v2 shim: same package name at v2's version. Two
+    // shim strategies are provided; caller selects via
+    // WASMOS_COMPOSE_XVERSION_SHIM_MODE:
+    //
+    // * `"use"` (default): `use v1/iface.{types}` aliases every
+    //   top-level type name. Works for the standalone bridge
+    //   component (bridge encodes + validates) but does NOT satisfy
+    //   downstream v2-importing consumers because `use` doesn't
+    //   propagate resource methods to v2's aliased scope
+    //   (documented in F2 ledger).
+    //
+    // * `"redeclare"` (F2 shim redesign Option A): v2 re-declares
+    //   v1's interface body byte-for-byte at v2's package version.
+    //   Downstream consumers importing v2 see a fully-declared
+    //   interface at v2's scope, so their dummy_module + encoder
+    //   builds cleanly. Resource identities live in v2's scope, not
+    //   v1's; wit-component links them via wasm-encoder-level type
+    //   aliases when it encodes the adapter. Verified to compile
+    //   for common WIT shapes (record/variant/enum/flags/resource).
     let iface_name = v1_iface
         .name
         .clone()
@@ -397,12 +410,42 @@ pub fn synthesize_cross_version_adapter_blob(
     } else {
         format!("\n{}", free_fn_lines.join("\n"))
     };
-    let v2_wit = format!(
-        "package {v2_ns}:{v2_pkg}@{v2_ver};\n\
-         interface {iface_name} {{\n\
-         \x20   use {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver}.{{ {use_list} }};{free_fn_block}\n\
-         }}\n"
-    );
+    let shim_mode = std::env::var("WASMOS_COMPOSE_XVERSION_SHIM_MODE")
+        .unwrap_or_else(|_| "use".to_string());
+    let v2_wit = match shim_mode.as_str() {
+        "redeclare" => {
+            // Full re-declaration of v1's interface body at v2's
+            // package version. Downstream consumers importing v2
+            // see complete method signatures.
+            let mut decls: Vec<String> = Vec::new();
+            for (name, tid) in v1_iface.types.iter() {
+                let td = &resolve.types[*tid];
+                if let Some(decl) = emit_wit_type_decl(&resolve, v1_iface, name, td)? {
+                    decls.push(decl);
+                }
+            }
+            let type_block = if decls.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", decls.join("\n"))
+            };
+            format!(
+                "package {v2_ns}:{v2_pkg}@{v2_ver};\n\
+                 interface {iface_name} {{{type_block}{free_fn_block}\n\
+                 }}\n"
+            )
+        }
+        _ => {
+            // Default `use`-based shim (bridge encodes cleanly but
+            // is not usable as v2 provider — see F2 ledger).
+            format!(
+                "package {v2_ns}:{v2_pkg}@{v2_ver};\n\
+                 interface {iface_name} {{\n\
+                 \x20   use {v1_ns}:{v1_pkg}/{iface_name}@{v1_ver}.{{ {use_list} }};{free_fn_block}\n\
+                 }}\n"
+            )
+        }
+    };
 
     // Adapter world — imports v1, exports v2. Package name includes a
     // deterministic slug so multiple bridge adapters coexist.
@@ -552,6 +595,54 @@ fn emit_wit_type_ref(resolve: &wit_parser::Resolve, ty: &wit_parser::Type) -> Re
     })
 }
 
+/// Emit a WIT function signature (no leading name, no trailing `;`)
+/// matching `func`'s shape. Used by both free-function and resource-
+/// method emitters.
+///
+/// **Method vs. freestanding**: for method-kind funcs, wit-parser's
+/// `Function.params` prepends the `self: borrow<Resource>` implicit
+/// argument. We skip that param when emitting the method signature
+/// (WIT syntax doesn't declare it explicitly on the method line).
+fn emit_wit_function_signature(
+    resolve: &wit_parser::Resolve,
+    func: &wit_parser::Function,
+) -> Result<String> {
+    use wit_parser::FunctionKind;
+    let (async_prefix, skip_self) = match &func.kind {
+        FunctionKind::Freestanding => ("", false),
+        FunctionKind::AsyncFreestanding => ("async ", false),
+        FunctionKind::Method(_) => ("", true),
+        FunctionKind::AsyncMethod(_) => ("async ", true),
+        FunctionKind::Static(_) | FunctionKind::AsyncStatic(_) => ("", false),
+        FunctionKind::Constructor(_) => ("", false),
+    };
+    let params: Result<Vec<String>> = func
+        .params
+        .iter()
+        .skip(if skip_self { 1 } else { 0 })
+        .map(|p| {
+            let ty = emit_wit_type_ref(resolve, &p.ty)?;
+            Ok(format!("{}: {}", p.name, ty))
+        })
+        .collect();
+    let params_str = params?.join(", ");
+    // Constructor shorthand doesn't emit its return type (implicit).
+    let is_constructor = matches!(func.kind, FunctionKind::Constructor(_));
+    let result_str = if is_constructor {
+        String::new()
+    } else {
+        match &func.result {
+            Some(ty) => format!(" -> {}", emit_wit_type_ref(resolve, ty)?),
+            None => String::new(),
+        }
+    };
+    let head = match &func.kind {
+        FunctionKind::Constructor(_) => "constructor".to_string(),
+        _ => format!("{async_prefix}func"),
+    };
+    Ok(format!("{head}({params_str}){result_str}"))
+}
+
 /// Emit a WIT function signature line matching v1's `func` — for use
 /// in the v2 shim body. Skips resource-scoped methods (they come with
 /// the resource's `use` alias); handles freestanding + async
@@ -562,30 +653,171 @@ fn emit_wit_free_function(
     func: &wit_parser::Function,
 ) -> Result<Option<String>> {
     use wit_parser::FunctionKind;
-    let async_prefix = match &func.kind {
-        FunctionKind::Freestanding => "",
-        FunctionKind::AsyncFreestanding => "async ",
+    match &func.kind {
+        FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => {}
         // Methods / constructors / statics come with the resource
-        // declaration via `use`; skip them here.
+        // declaration; skip them here.
         _ => return Ok(None),
-    };
-    let params: Result<Vec<String>> = func
-        .params
-        .iter()
-        .map(|p| {
-            let ty = emit_wit_type_ref(resolve, &p.ty)?;
-            Ok(format!("{}: {}", p.name, ty))
-        })
-        .collect();
-    let params_str = params?.join(", ");
-    let result_str = match &func.result {
-        Some(ty) => format!(" -> {}", emit_wit_type_ref(resolve, ty)?),
-        None => String::new(),
-    };
-    Ok(Some(format!(
-        "    {}: {async_prefix}func({params_str}){result_str};",
-        func.name,
-    )))
+    }
+    let sig = emit_wit_function_signature(resolve, func)?;
+    Ok(Some(format!("    {}: {sig};", func.name)))
+}
+
+/// F2 shim redesign (2026-09-30, Option A step 2-3) — emit a top-level
+/// type declaration for `td` inside an interface body. Handles the
+/// common WIT type kinds: Record, Variant, Enum, Flags, Type alias,
+/// and Resource (with its methods gathered from `iface.functions`).
+///
+/// Container-shape types (List/Option/Result/Tuple/Map/Future/Stream/
+/// FixedLengthList) are usually anonymous / referenced inline via
+/// `emit_wit_type_ref`; when they appear as named top-level types they
+/// serialize as `type NAME = <ref>` via the Type alias branch.
+///
+/// Handle types (own<T>/borrow<T>) are not top-level named types in
+/// WIT and shouldn't reach here.
+///
+/// Returns `Ok(None)` for kinds we intentionally skip (e.g., Unknown,
+/// or handles that shouldn't appear at the interface top level).
+fn emit_wit_type_decl(
+    resolve: &wit_parser::Resolve,
+    iface: &wit_parser::Interface,
+    name: &str,
+    td: &wit_parser::TypeDef,
+) -> Result<Option<String>> {
+    use wit_parser::{FunctionKind, TypeDefKind};
+    Ok(Some(match &td.kind {
+        TypeDefKind::Record(record) => {
+            let fields: Result<Vec<String>> = record
+                .fields
+                .iter()
+                .map(|f| {
+                    let ty = emit_wit_type_ref(resolve, &f.ty)?;
+                    Ok(format!("        {}: {ty},", f.name))
+                })
+                .collect();
+            format!(
+                "    record {name} {{\n{}\n    }}",
+                fields?.join("\n"),
+            )
+        }
+        TypeDefKind::Variant(variant) => {
+            let cases: Result<Vec<String>> = variant
+                .cases
+                .iter()
+                .map(|c| {
+                    let payload = match &c.ty {
+                        Some(ty) => format!("({})", emit_wit_type_ref(resolve, ty)?),
+                        None => String::new(),
+                    };
+                    Ok(format!("        {}{payload},", c.name))
+                })
+                .collect();
+            format!(
+                "    variant {name} {{\n{}\n    }}",
+                cases?.join("\n"),
+            )
+        }
+        TypeDefKind::Enum(enum_) => {
+            let cases: Vec<String> = enum_
+                .cases
+                .iter()
+                .map(|c| format!("        {},", c.name))
+                .collect();
+            format!(
+                "    enum {name} {{\n{}\n    }}",
+                cases.join("\n"),
+            )
+        }
+        TypeDefKind::Flags(flags) => {
+            let flag_names: Vec<String> = flags
+                .flags
+                .iter()
+                .map(|f| format!("        {},", f.name))
+                .collect();
+            format!(
+                "    flags {name} {{\n{}\n    }}",
+                flag_names.join("\n"),
+            )
+        }
+        TypeDefKind::Resource => {
+            // Collect resource methods from iface.functions. Each
+            // function whose kind is Method/Static/Constructor and
+            // whose associated resource-id matches this type's id
+            // belongs here.
+            let self_id = iface
+                .types
+                .get(name)
+                .copied()
+                .ok_or_else(|| anyhow!("resource `{name}` not found in interface types map"))?;
+            let mut method_lines: Vec<String> = Vec::new();
+            for (fname, func) in iface.functions.iter() {
+                let is_ours = match &func.kind {
+                    FunctionKind::Method(rid)
+                    | FunctionKind::AsyncMethod(rid)
+                    | FunctionKind::Static(rid)
+                    | FunctionKind::AsyncStatic(rid)
+                    | FunctionKind::Constructor(rid) => *rid == self_id,
+                    _ => false,
+                };
+                if !is_ours {
+                    continue;
+                }
+                let sig = emit_wit_function_signature(resolve, func)?;
+                // Emitted names strip the resource prefix that
+                // wit-parser adds — e.g. `[method]input-stream.read`
+                // becomes `read`. `func.item_name()` may do this
+                // but we do a fallback here since the API isn't
+                // stable across wit-parser versions.
+                let short_name = match fname.split(['.', ']']).next_back() {
+                    Some(s) if !s.is_empty() => s,
+                    _ => fname.as_str(),
+                };
+                let line = match &func.kind {
+                    FunctionKind::Constructor(_) => format!("        {sig};"),
+                    FunctionKind::Static(_) | FunctionKind::AsyncStatic(_) => {
+                        format!("        {short_name}: static {sig};")
+                    }
+                    _ => format!("        {short_name}: {sig};"),
+                };
+                method_lines.push(line);
+            }
+            if method_lines.is_empty() {
+                format!("    resource {name};")
+            } else {
+                format!(
+                    "    resource {name} {{\n{}\n    }}",
+                    method_lines.join("\n"),
+                )
+            }
+        }
+        TypeDefKind::Type(inner) => {
+            format!("    type {name} = {};", emit_wit_type_ref(resolve, inner)?)
+        }
+        // Container types as top-level named aliases — treat as
+        // `type NAME = container<...>`.
+        TypeDefKind::List(_)
+        | TypeDefKind::Option(_)
+        | TypeDefKind::Result(_)
+        | TypeDefKind::Tuple(_)
+        | TypeDefKind::Map(_, _)
+        | TypeDefKind::FixedLengthList(_, _)
+        | TypeDefKind::Future(_)
+        | TypeDefKind::Stream(_) => {
+            // Wrap the whole td.kind as a type-alias body.
+            let synth_ty = wit_parser::Type::Id(
+                iface
+                    .types
+                    .get(name)
+                    .copied()
+                    .ok_or_else(|| anyhow!("container type `{name}` not found in interface types"))?,
+            );
+            format!(
+                "    type {name} = {};",
+                emit_wit_type_ref(resolve, &synth_ty)?,
+            )
+        }
+        TypeDefKind::Handle(_) | TypeDefKind::Unknown => return Ok(None),
+    }))
 }
 
 /// Public feasibility check — given a `(v1_name, v2_name)` pair,
@@ -660,6 +892,72 @@ mod tests {
     /// consumer that imports a resource-only interface at v1, then
     /// call `synthesize_cross_version_adapter_blob` to bridge to v2.
     /// Assert the emitted bytes wasmparser-validate cleanly.
+    /// F2 shim redesign — verify emit_wit_type_decl produces WIT
+    /// syntax that ROUND-TRIPS back through wit_parser cleanly.
+    /// Emits each type from a source interface, wraps the outputs in
+    /// a fresh package + interface, pushes back through Resolve.
+    #[test]
+    fn emit_wit_type_decl_round_trips_common_shapes() {
+        let mut resolve = wit_parser::Resolve::default();
+        let wit_all_shapes = r#"
+package test:shapes@0.1.0;
+interface all {
+    record point {
+        x: u32,
+        y: u32,
+    }
+    variant shape {
+        circle(u32),
+        square,
+        rect(point),
+    }
+    enum color {
+        red,
+        green,
+        blue,
+    }
+    flags perms {
+        read,
+        write,
+        execute,
+    }
+    type coord = point;
+    type names = list<string>;
+    resource counter {
+        constructor(initial: u32);
+        get: func() -> u32;
+        inc: func();
+    }
+}
+"#;
+        let pkg = resolve.push_str("shapes.wit", wit_all_shapes).unwrap();
+        let iface_id = resolve.packages[pkg]
+            .interfaces
+            .values()
+            .copied()
+            .next()
+            .unwrap();
+        let iface = &resolve.interfaces[iface_id];
+        let mut lines: Vec<String> = Vec::new();
+        for (name, tid) in iface.types.iter() {
+            let td = &resolve.types[*tid];
+            let emitted = emit_wit_type_decl(&resolve, iface, name, td)
+                .expect("emit type decl")
+                .expect("named type should emit");
+            lines.push(emitted);
+        }
+        let regenerated = format!(
+            "package test:shapes-regen@0.1.0;\ninterface all {{\n{}\n}}\n",
+            lines.join("\n"),
+        );
+        eprintln!("[regenerated]\n{regenerated}");
+        // Push back into a fresh Resolve — this proves the emitted
+        // WIT is syntactically + semantically valid.
+        let mut r2 = wit_parser::Resolve::default();
+        r2.push_str("regen.wit", &regenerated)
+            .unwrap_or_else(|e| panic!("round-trip failed:\n{regenerated}\n\nerror: {e:?}"));
+    }
+
     #[test]
     fn cross_version_synth_bridges_resource_only_interface() {
         use wit_component::{ComponentEncoder, StringEncoding};
@@ -792,6 +1090,125 @@ world c {
         .err()
         .expect("unversioned name should reject");
         assert!(format!("{err:?}").contains("has no @version suffix"));
+    }
+
+    /// F2 shim redesign Option A — verify that with
+    /// WASMOS_COMPOSE_XVERSION_SHIM_MODE=redeclare, the bridge
+    /// synth emits a component whose v2 interface has FULL
+    /// declarations (methods on resources, free functions, records
+    /// etc.), not just `use v1.T` aliases.
+    #[allow(unsafe_code)]
+    #[test]
+    fn cross_version_synth_redeclare_mode_emits_full_v2_body() {
+        use wit_component::{ComponentEncoder, StringEncoding};
+        use wit_parser::Resolve;
+        let wit_v1 = r#"
+package test:io-redecl@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+"#;
+        let wit_consumer = r#"
+package test:consumer-redecl@0.1.0;
+world c {
+    import test:io-redecl/streams@0.2.6;
+}
+"#;
+        let mut resolve = Resolve::default();
+        resolve.push_str("io.wit", wit_v1).expect("push v1");
+        let pkg = resolve
+            .push_str("consumer.wit", wit_consumer)
+            .expect("push consumer");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("consumer has one world");
+        let mut module = wit_component::dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        let consumer_bytes = ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module")
+            .encode()
+            .expect("encoder.encode");
+
+        // Enable redeclare mode.
+        let prior = std::env::var_os("WASMOS_COMPOSE_XVERSION_SHIM_MODE");
+        // SAFETY: single-threaded test.
+        unsafe {
+            std::env::set_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE", "redeclare");
+        }
+        let result = synthesize_cross_version_adapter_blob(
+            &consumer_bytes,
+            "test:io-redecl/streams@0.2.6",
+            "test:io-redecl/streams@0.2.8",
+        );
+        // SAFETY: restore.
+        unsafe {
+            match prior {
+                Some(v) => std::env::set_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE", v),
+                None => std::env::remove_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE"),
+            }
+        }
+        let bridge = result.expect("redeclare-mode synth should succeed");
+        assert!(!bridge.is_empty());
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&bridge)
+            .expect("redeclare-mode bridge should wasmparser-validate");
+
+        // Decode the bridge and inspect its exported v2 interface.
+        // The exported interface should carry the input-stream
+        // resource WITH its `read` method, not just an alias.
+        let decoded = wit_parser::decoding::decode(&bridge).expect("decode bridge");
+        let (r2, w2) = match decoded {
+            wit_parser::decoding::DecodedWasm::Component(r, w) => (r, w),
+            _ => panic!("bridge decoded as WIT package"),
+        };
+        let bridge_world = &r2.worlds[w2];
+        let export_iface_id = bridge_world
+            .exports
+            .iter()
+            .find_map(|(k, item)| {
+                if let wit_parser::WorldItem::Interface { id, .. } = item {
+                    let name = r2.name_world_key(k);
+                    if name.contains("streams@0.2.8") {
+                        return Some(*id);
+                    }
+                }
+                None
+            })
+            .expect("bridge should export streams@0.2.8");
+        let export_iface = &r2.interfaces[export_iface_id];
+        // The exported interface must declare `input-stream` AND
+        // have `read` as a method on it (via iface.functions).
+        assert!(
+            export_iface.types.contains_key("input-stream"),
+            "exported v2 interface missing input-stream type",
+        );
+        let has_read_method = export_iface
+            .functions
+            .iter()
+            .any(|(fname, _)| fname.contains("read"));
+        assert!(
+            has_read_method,
+            "exported v2 interface missing read method — redeclare mode failed. \
+             Functions: {:?}",
+            export_iface.functions.keys().collect::<Vec<_>>(),
+        );
     }
 
     #[test]

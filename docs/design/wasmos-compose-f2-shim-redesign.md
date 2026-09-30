@@ -1,7 +1,10 @@
 # F2 v2-shim redesign — options for downstream-import satisfaction
 
-**Status:** design note, 2026-09-30. No code lands here — this is a
-scoping document for a future arc that would complete F2.
+**Status:** Option A **LANDED via redeclare mode** 2026-09-30 (commit
+range `d74d89211..HEAD`). The shim design gap is closed; remaining
+work is a pass-4 outer-import-lift extension (documented in §Remaining
+below). This document is retained as the design context; per-step
+progress is annotated inline.
 
 **Companion documents:**
 - [wasmos-compose-friction-ledger.md](wasmos-compose-friction-ledger.md)
@@ -110,37 +113,75 @@ A's wasm-encoder alias mechanism turns out unavailable; Option C is
 a parallel upstream conversation, valuable regardless of which
 option lands in wasmos-compose.
 
-## Concrete steps for Option A
+## Concrete steps for Option A — LANDED 2026-09-30
 
-1. Extend `emit_wit_type_ref` further if needed (currently covers
-   primitives + Handle::Own/Borrow + List + Option + Result + Tuple
-   + Type alias + Map + FixedLengthList + Future + Stream). Named
-   types (Record, Resource, Flags, Variant, Enum) fall through as
-   name references.
-2. Add `emit_wit_record_body`, `emit_wit_variant_body`,
-   `emit_wit_flags_body`, `emit_wit_enum_body` for the non-resource
-   type kinds (currently just referenced by name; the shim needs
-   the full declaration).
-3. Add `emit_wit_resource_body` that walks resource methods + emits
-   them as WIT `method: func(...)` lines inside a `resource X { ...
-   }` block. `emit_wit_free_function` already handles method-shape
-   signatures — split out the reusable parts.
-4. Rewrite `synthesize_cross_version_adapter_blob`'s shim template
-   to emit v2 as a full mirror of v1's interface body — resources
-   with methods, records with fields, variants with cases, etc. Only
-   the package version + WIT identifiers change.
-5. Investigate wasm-encoder's `alias export N type M` mechanism.
-   Component-model spec allows aliasing a type from an outer
-   component into the current scope. If we emit the v2 export
-   pointing at v1's resource type via such an alias, wasmparser
-   sees them as identical.
-6. Update `cross_version_synth_bridges_resource_only_interface` and
-   `cross_version_synth_bridges_interface_with_free_functions` to
-   verify the new shim shape.
-7. **Re-add the e2e integration test** deleted in commit
-   `f6100e288` — the aspirational one that composes two version-
-   skewed consumers through the bridge. When it passes, F2 is fully
-   closed.
+1. ~~Extend `emit_wit_type_ref` further if needed~~ — DONE (already
+   broad; container shapes Map/FixedLengthList/Future/Stream landed
+   in `0a0c9a2fc`).
+2. ~~Add per-type-kind emitters (record/variant/flags/enum body)~~
+   — DONE. Consolidated into `emit_wit_type_decl` (single
+   dispatch-on-kind function that handles Record, Variant, Enum,
+   Flags, Resource, Type alias, plus container aliases).
+3. ~~Add `emit_wit_resource_body`~~ — DONE. `emit_wit_type_decl`'s
+   Resource branch walks `iface.functions` for methods matching the
+   resource's TypeId, emits WIT method lines using the shared
+   `emit_wit_function_signature` helper.
+4. ~~Rewrite the shim template~~ — DONE. Added
+   `WASMOS_COMPOSE_XVERSION_SHIM_MODE=redeclare` opt-in mode that
+   emits v2 as a full mirror of v1's interface body. Default remains
+   `use`-based (backwards compatible; standalone bridge emission
+   works there too, just not usable as a v2 provider). Round-trip
+   verified in `emit_wit_type_decl_round_trips_common_shapes` for
+   record/variant/enum/flags/resource/type-alias/list shapes.
+5. **Investigate wasm-encoder's type-alias primitives** — TURNED
+   OUT UNNECESSARY. Testing showed that with the redeclare shim,
+   wit-component's encoder handles resource-identity linking
+   internally when the bridge's outer world declares `import v1;
+   export v2;` — the resource identity flows through wit-component's
+   own type-graph management. No hand-crafted wasm-encoder alias
+   needed.
+6. ~~Update existing tests~~ — the passing
+   `cross_version_synth_bridges_resource_only_interface` and
+   `cross_version_synth_bridges_interface_with_free_functions`
+   tests still pass under the default `use` mode. New test
+   `cross_version_synth_redeclare_mode_emits_full_v2_body` verifies
+   the redeclare-mode bridge decodes with `input-stream` + `read`
+   method visible at v2's scope.
+7. ~~Re-add the e2e integration test~~ — DONE at
+   `crates/wasmos-compose/tests/f2_redeclare_e2e.rs`. It
+   asserts EITHER compose succeeds outright (F2 fully closed) OR
+   fails with the specific pass-4 outer-import-lift limitation
+   ("cannot lift these outer imports on the current pass-4
+   eligibility path (slice 2b)"). Currently hits the latter,
+   confirming the shim design is sound and the remaining scope
+   is a pass-4 wrapper extension — see §Remaining below.
+
+## Remaining after Option A
+
+The redeclare shim closes the shim-design gap: the bridge's v2 export
+now has full resource-method declarations at v2's scope, so
+downstream v2-importing consumers can build their own dummy_module +
+encoder cleanly. But composing two version-skewed consumers through
+a bridge in one plan still hits pass-4's outer-import-lift
+eligibility check — the plan has consumers importing v1 AND a
+bridge that also imports v1, but the wrapper's outer world doesn't
+yet lift those v1 imports.
+
+The exact failure signature (captured in the e2e test):
+
+```text
+native composer cannot lift these outer imports on the current
+pass-4 eligibility path (slice 2b). Unsatisfied imports:
+  * "cv1" imports "test:io-xv-e2e/streams@0.2.6"
+  * "bridge" imports "test:io-xv-e2e/streams@0.2.6"
+```
+
+This is a documented slice-2b eligibility limitation in
+`crates/wasmos-compose/src/native.rs` — pass-4 handles specific
+plan shapes (bindings-and-plugs), but a bridge with an unsatisfied
+v1 outer import lifted to the wrapper's outer world is a new shape.
+Extending pass-4 to cover this shape is a **separate wrapper-
+emission arc**, distinct from the shim redesign that just landed.
 
 ## Open questions to answer before Option A
 

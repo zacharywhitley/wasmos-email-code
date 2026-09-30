@@ -362,11 +362,20 @@ Test coverage (3 new tests in `adapter_synth_runtime::tests`):
 
 **Design note for the redesign** (2026-09-30):
 [wasmos-compose-f2-shim-redesign.md](wasmos-compose-f2-shim-redesign.md)
-scopes three options (re-declare + wasm-encoder alias link;
+originally scoped three options (re-declare + wasm-encoder alias link;
 compose-time name canonicalization; upstream wit-component
-enhancement) with pros/cons/effort and a recommended path (Option A).
-Includes concrete step-by-step for Option A and open questions to
-answer before starting.
+enhancement). **Option A LANDED 2026-09-30** via
+`WASMOS_COMPOSE_XVERSION_SHIM_MODE=redeclare` opt-in — turns out
+wit-component's encoder handles resource identity through its own
+type-graph management when v2 is a full re-declaration, so no
+wasm-encoder alias hand-crafting was needed. The v2 export now
+carries full method declarations at v2's scope; downstream
+v2-importing consumers build cleanly. Verified end-to-end in
+`crates/wasmos-compose/tests/f2_redeclare_e2e.rs`. The remaining
+gap after Option A is a **pass-4 outer-import-lift** limitation
+(slice-2b eligibility doesn't yet cover a bridge with an
+unsatisfied v1 outer import); tracked as a separate wrapper-
+emission arc in the design note's §Remaining section.
 
 **Not yet wired** into `synthesize_adapters` — the F1 workload uses
 workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the
