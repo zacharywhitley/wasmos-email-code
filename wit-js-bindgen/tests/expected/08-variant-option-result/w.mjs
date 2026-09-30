@@ -723,11 +723,26 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};
     _exports["process"] = (...args) => {
-        const _argPtr0 = _realloc(0, 0, _align_Status, _size_Status);
-        _lower_Status(_memory, _realloc, _argPtr0, args[0]);
-        const _argPtr1 = _realloc(0, 0, _align_anon1, _size_anon1);
-        _lower_anon1(_memory, _realloc, _argPtr1, args[1]);
-        const _retPtr = _instance.exports["process"](_argPtr0, _argPtr1);
+        const _d0 = _cases_Status.indexOf((args[0]).tag);
+        let _vs1 = 0;
+        let _vs2 = 0;
+        switch (_d0) {
+            case 0: {
+                break;
+            }
+            case 1: {
+                const _s3 = _writeString(_memory, _realloc, (args[0]).val);
+                _vs1 = _s3[0];
+                _vs2 = _s3[1];
+                break;
+            }
+        }
+        const _od4 = (args[1]) === undefined ? 0 : 1;
+        let _os5 = 0;
+        if (_od4 === 1) {
+            _os5 = (args[1]) | 0;
+        }
+        const _retPtr = _instance.exports["process"](_d0, _vs1, _vs2, _od4, _os5);
         const _r = _lift_anon2(_memory, _retPtr);
         _instance.exports["cabi_post_process"]?.(_retPtr);
         return _r;

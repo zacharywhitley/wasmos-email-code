@@ -2129,7 +2129,7 @@ pub(crate) fn emit_export_body_wrapped(
     for (i, p) in f.params.iter().enumerate() {
         let slots = flat_slots(ctx, &p.ty);
         let js = format!("args[{i}]");
-        if slots <= 16 && !contains_variant(ctx, &p.ty) {
+        if slots <= 16 {
             emit_flat_lower(
                 ctx,
                 &p.ty,
@@ -2258,7 +2258,7 @@ fn emit_async_export_body(
     for (i, p) in f.params.iter().enumerate() {
         let slots = flat_slots(ctx, &p.ty);
         let js = format!("args[{i}]");
-        if slots <= 16 && !contains_variant(ctx, &p.ty) {
+        if slots <= 16 {
             emit_flat_lower(
                 ctx,
                 &p.ty,
@@ -2367,7 +2367,7 @@ pub(crate) fn emit_import_body_mem(
     let mut cursor = 0usize;
     for p in f.params.iter() {
         let slots = flat_slots(ctx, &p.ty);
-        if slots <= 16 && !contains_variant(ctx, &p.ty) {
+        if slots <= 16 {
             // Preserve byte-identical root-scope output: use the historic
             // `lift_flat_expr` (which inlines `_memory` verbatim) only when
             // the caller passes the historic bindings. For scoped bag
@@ -2859,6 +2859,155 @@ fn emit_flat_lower(
                 }
                 TypeDefKind::Type(inner) => {
                     emit_flat_lower(ctx, inner, js_val, indent, prelude, arg_exprs, fresh)?
+                }
+                TypeDefKind::Variant(v) => {
+                    // Canonical-ABI variant flatten: 1 discriminant slot
+                    // followed by `max(case_flat_slots)` payload slots.
+                    // Each case's payload is lowered inside its `switch`
+                    // arm; slots the active case does not fill stay 0.
+                    // Applies to `state = text(string) | ...` &c. — see
+                    // fix commit note "emit_flat_lower Variant support".
+                    let name = type_slug(ctx, *id);
+                    let max_slots: usize = v
+                        .cases
+                        .iter()
+                        .filter_map(|c| c.ty.as_ref())
+                        .map(|t| flat_slots(ctx, t))
+                        .max()
+                        .unwrap_or(0);
+                    let disc_tmp = fresh_var("_d", fresh);
+                    writeln!(
+                        prelude,
+                        "{indent}const {disc_tmp} = _cases_{name}.indexOf(({js_val}).tag);"
+                    )?;
+                    if max_slots == 0 {
+                        arg_exprs.push(disc_tmp);
+                    } else {
+                        let slot_tmps: Vec<String> =
+                            (0..max_slots).map(|_| fresh_var("_vs", fresh)).collect();
+                        for t in &slot_tmps {
+                            writeln!(prelude, "{indent}let {t} = 0;")?;
+                        }
+                        writeln!(prelude, "{indent}switch ({disc_tmp}) {{")?;
+                        let case_indent = format!("{indent}        ");
+                        for (i, c) in v.cases.iter().enumerate() {
+                            writeln!(prelude, "{indent}    case {i}: {{")?;
+                            if let Some(ty) = &c.ty {
+                                let mut case_exprs: Vec<String> = Vec::new();
+                                emit_flat_lower(
+                                    ctx,
+                                    ty,
+                                    &format!("({js_val}).val"),
+                                    &case_indent,
+                                    prelude,
+                                    &mut case_exprs,
+                                    fresh,
+                                )?;
+                                for (k, e) in case_exprs.iter().enumerate() {
+                                    writeln!(prelude, "{case_indent}{} = {};", slot_tmps[k], e)?;
+                                }
+                            }
+                            writeln!(prelude, "{case_indent}break;")?;
+                            writeln!(prelude, "{indent}    }}")?;
+                        }
+                        writeln!(prelude, "{indent}}}")?;
+                        arg_exprs.push(disc_tmp);
+                        arg_exprs.extend(slot_tmps);
+                    }
+                }
+                TypeDefKind::Option(inner) => {
+                    // Canonical-ABI option flatten: 1 discriminant +
+                    // `flat_slots(inner)` payload slots.
+                    let inner_flat = flat_slots(ctx, inner);
+                    let disc_tmp = fresh_var("_od", fresh);
+                    writeln!(
+                        prelude,
+                        "{indent}const {disc_tmp} = ({js_val}) === undefined ? 0 : 1;"
+                    )?;
+                    if inner_flat == 0 {
+                        arg_exprs.push(disc_tmp);
+                    } else {
+                        let slot_tmps: Vec<String> =
+                            (0..inner_flat).map(|_| fresh_var("_os", fresh)).collect();
+                        for t in &slot_tmps {
+                            writeln!(prelude, "{indent}let {t} = 0;")?;
+                        }
+                        writeln!(prelude, "{indent}if ({disc_tmp} === 1) {{")?;
+                        let mut inner_exprs: Vec<String> = Vec::new();
+                        let inner_indent = format!("{indent}    ");
+                        emit_flat_lower(
+                            ctx,
+                            inner,
+                            js_val,
+                            &inner_indent,
+                            prelude,
+                            &mut inner_exprs,
+                            fresh,
+                        )?;
+                        for (k, e) in inner_exprs.iter().enumerate() {
+                            writeln!(prelude, "{inner_indent}{} = {};", slot_tmps[k], e)?;
+                        }
+                        writeln!(prelude, "{indent}}}")?;
+                        arg_exprs.push(disc_tmp);
+                        arg_exprs.extend(slot_tmps);
+                    }
+                }
+                TypeDefKind::Result(r) => {
+                    // Canonical-ABI result flatten: 1 disc + max(ok, err) slots.
+                    let ok_flat = r.ok.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let err_flat = r.err.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let max_slots = ok_flat.max(err_flat);
+                    let disc_tmp = fresh_var("_rd", fresh);
+                    writeln!(
+                        prelude,
+                        "{indent}const {disc_tmp} = ({js_val}).tag === \"ok\" ? 0 : 1;"
+                    )?;
+                    if max_slots == 0 {
+                        arg_exprs.push(disc_tmp);
+                    } else {
+                        let slot_tmps: Vec<String> =
+                            (0..max_slots).map(|_| fresh_var("_rs", fresh)).collect();
+                        for t in &slot_tmps {
+                            writeln!(prelude, "{indent}let {t} = 0;")?;
+                        }
+                        writeln!(prelude, "{indent}if ({disc_tmp} === 0) {{")?;
+                        if let Some(ok_ty) = &r.ok {
+                            let mut case_exprs: Vec<String> = Vec::new();
+                            let branch_indent = format!("{indent}    ");
+                            emit_flat_lower(
+                                ctx,
+                                ok_ty,
+                                &format!("({js_val}).val"),
+                                &branch_indent,
+                                prelude,
+                                &mut case_exprs,
+                                fresh,
+                            )?;
+                            for (k, e) in case_exprs.iter().enumerate() {
+                                writeln!(prelude, "{branch_indent}{} = {};", slot_tmps[k], e)?;
+                            }
+                        }
+                        writeln!(prelude, "{indent}}} else {{")?;
+                        if let Some(err_ty) = &r.err {
+                            let mut case_exprs: Vec<String> = Vec::new();
+                            let branch_indent = format!("{indent}    ");
+                            emit_flat_lower(
+                                ctx,
+                                err_ty,
+                                &format!("({js_val}).val"),
+                                &branch_indent,
+                                prelude,
+                                &mut case_exprs,
+                                fresh,
+                            )?;
+                            for (k, e) in case_exprs.iter().enumerate() {
+                                writeln!(prelude, "{branch_indent}{} = {};", slot_tmps[k], e)?;
+                            }
+                        }
+                        writeln!(prelude, "{indent}}}")?;
+                        arg_exprs.push(disc_tmp);
+                        arg_exprs.extend(slot_tmps);
+                    }
                 }
                 _ => arg_exprs.push(format!("/* flat-lower unhandled: {} */ 0", td.kind.as_str())),
             }
