@@ -314,24 +314,51 @@ Test coverage (3 new tests in `adapter_synth_runtime::tests`):
 - `cross_version_synth_rejects_same_version` — precondition check.
 - `cross_version_synth_rejects_different_base` — precondition check.
 
-**Limitations** (2026-09-30 extension):
-- ~~Free interface-level functions on v1 are NOT re-declared in the
-  v2 shim~~ — **RESOLVED**. `emit_wit_free_function` walks v1's
-  functions and emits WIT signatures for freestanding + async
-  freestanding kinds; resource methods still come via the `use` alias.
-  `emit_wit_type_ref` covers primitives + `own<T>`/`borrow<T>` handles
-  + `list<T>`/`option<T>`/`result<T,E>`/`tuple<...>` containers + named
-  types. Interfaces with mixed resource + free-function shape (like
-  a hypothetical `wasi:cli/environment` with `get-args`) now bridge
-  cleanly.
-- Transitive `use` refs INSIDE v1 (e.g., `use error.error` in
-  wasi:io/streams) currently propagate unchanged; a full fix would
-  walk `use` chains and rewrite them for v2 scope. Not blocking
-  simple version-skew cases where the transitive refs also have a
-  matching cross-version bridge.
-- Rare type shapes (async-return, error-context, streams/futures)
-  may bail from `emit_wit_type_ref` — callers get a clear error
-  naming the unsupported shape.
+**Limitations** (2026-09-30 extension + falsification):
+- **Free interface-level functions** — `emit_wit_free_function`
+  walks v1's functions and emits WIT signatures for freestanding +
+  async freestanding kinds; resource methods still come via the
+  `use` alias. `emit_wit_type_ref` covers primitives + `own<T>`/
+  `borrow<T>` handles + `list<T>`/`option<T>`/`result<T,E>`/
+  `tuple<...>` containers + named types.
+- **Transitive `use` refs inside v1** — propagate unchanged in the
+  serialized shim; not blocking as long as the transitive refs also
+  have a matching cross-version bridge.
+- **Fundamental limitation of `use v1.T` shim (falsified 2026-09-30
+  by an e2e integration test attempt).** The shim produces a valid
+  BRIDGE COMPONENT (its outer world exports v2, encoded shape is
+  fine), but downstream consumers that IMPORT v2 fail to encode
+  because `use` aliases a resource's TYPE identity but not its
+  METHOD interface at the aliased scope. Concretely: consumer_v2
+  imports `test:io-xv/streams@0.2.8`, v2's WIT is
+  `interface streams { use v1/streams.{input-stream}; }`,
+  dummy_module for consumer_v2 wants
+  `[method]input-stream.read` as a core import, but wit-component's
+  encoder can't find the method declaration at v2's scope
+  (methods live on v1's declaration; `use` doesn't re-export them).
+  Full compose-time wire-in of cross-version bridges therefore needs
+  a different approach — likely re-declaring resources + methods at
+  v2's scope AND proving type identity via some out-of-WIT mechanism
+  (wasm-encoder-level alias, or the wasmparser type-equivalence
+  channel). The current bridge is useful as a standalone artifact
+  and as evidence that the emit pipeline supports the shape; making
+  it usable as a v2 provider is a bigger arc.
+
+**What actually works today (2026-09-30):**
+- `synthesize_cross_version_adapter_blob` emits a valid bridge
+  component that wasmparser accepts. Verified in
+  `cross_version_synth_bridges_resource_only_interface` +
+  `cross_version_synth_bridges_interface_with_free_functions`.
+- The bridge's outer world correctly declares `import v1` and
+  `export v2` at the top level.
+- Precondition guards (same-base-name, different-version) work.
+
+**What still doesn't work (documented for future arc):**
+- Wiring the bridge into a compose plan such that a v2-importing
+  consumer's args get satisfied by the bridge's re-exported v2. The
+  shim's `use v1.T` semantics don't propagate methods to v2's scope,
+  so consumer_v2's own dummy_module + encoder step fails before
+  compose even runs. Requires a different shim design.
 
 **Not yet wired** into `synthesize_adapters` — the F1 workload uses
 workload-alignment (aws-sigv4-wasm@0.2.3) which doesn't require the

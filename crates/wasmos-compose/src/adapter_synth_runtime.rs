@@ -288,16 +288,25 @@ fn short_pair_slug(using_import: &str, used_import: &str) -> String {
 /// * `v1_name` and `v2_name` must differ only in version (same
 ///   package namespace, package name, and interface name).
 ///
-/// **Limitations** (2026-09-30 landing):
-/// * Free interface-level functions on v1 are NOT re-declared in the
-///   v2 shim — the shim only aliases resources. Interfaces with only
-///   resources (like `wasi:io/streams`) work; interfaces with free
-///   functions (like a hypothetical `wasi:cli/environment.get-args`)
-///   would need the v2 shim extended.
-/// * Transitive `use` refs INSIDE v1's interface (e.g., `use error.error`
-///   in wasi:io/streams) currently propagate unchanged; a full fix
-///   requires walking `use` chains and re-writing them for v2 scope.
-///   `wasi:io/streams@0.2.x` case is exercised by the inline test.
+/// **Limitations** (2026-09-30):
+/// * Free interface-level functions on v1 are re-declared in the v2
+///   shim via `emit_wit_free_function`; resource methods still come
+///   via the `use` alias. Interfaces with mixed resource + free-fn
+///   shape bridge cleanly (verified in
+///   `cross_version_synth_bridges_interface_with_free_functions`).
+/// * Transitive `use` refs inside v1 propagate unchanged.
+/// * **Fundamental gap (falsified 2026-09-30):** the emitted bridge
+///   is a valid COMPONENT (its outer world encodes fine) but is NOT
+///   yet usable as a v2 provider in a compose plan. `use v1.T` on
+///   the v2 shim aliases a resource's TYPE identity but not its
+///   METHOD interface at the aliased scope, so a downstream
+///   v2-importing consumer's own `dummy_module + ComponentEncoder`
+///   step fails with "import interface `v2` is missing function
+///   `[method]resource.method`". Closing this requires a different
+///   shim design — likely re-declaring resources + methods at v2's
+///   scope AND proving type identity via a wasm-encoder-level alias
+///   channel. See `docs/design/wasmos-compose-friction-ledger.md`
+///   §F2 for the full write-up.
 ///
 /// Returns the ~2-3 KB bridge component `.wasm` bytes.
 pub fn synthesize_cross_version_adapter_blob(
