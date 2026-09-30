@@ -521,6 +521,28 @@ fn emit_wit_type_ref(resolve: &wit_parser::Resolve, ty: &wit_parser::Type) -> Re
                     format!("tuple<{}>", items?.join(", "))
                 }
                 TypeDefKind::Type(inner) => emit_wit_type_ref(resolve, inner)?,
+                // Container shapes added 2026-09-30.
+                TypeDefKind::Map(k, v) => {
+                    format!(
+                        "map<{}, {}>",
+                        emit_wit_type_ref(resolve, k)?,
+                        emit_wit_type_ref(resolve, v)?,
+                    )
+                }
+                TypeDefKind::FixedLengthList(inner, n) => {
+                    format!(
+                        "list<{}, {n}>",
+                        emit_wit_type_ref(resolve, inner)?,
+                    )
+                }
+                TypeDefKind::Future(inner) => match inner {
+                    Some(t) => format!("future<{}>", emit_wit_type_ref(resolve, t)?),
+                    None => "future".into(),
+                },
+                TypeDefKind::Stream(inner) => match inner {
+                    Some(t) => format!("stream<{}>", emit_wit_type_ref(resolve, t)?),
+                    None => "stream".into(),
+                },
                 _ => td
                     .name
                     .clone()
