@@ -1344,6 +1344,80 @@ world b {
         assert!(tys_ok, "test:io streams @0.2.6 and @0.2.8 should share type set");
     }
 
+    /// F2 remaining — cross-version adapter synthesis end-to-end.
+    /// Builds a bridge component that imports interface@v1 and
+    /// exports interface@v2 with resource identity aliased from v1.
+    /// Confirms wit_component::ComponentEncoder emits a valid
+    /// component for this shape.
+    #[test]
+    fn cross_version_bridge_encodes_to_component() {
+        let mut resolve = Resolve::default();
+        let wit_v1 = r#"
+package test:io-mv@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+"#;
+        let wit_v2 = r#"
+package test:io-mv@0.2.8;
+interface streams {
+    use test:io-mv/streams@0.2.6.{input-stream};
+    read-all: func(s: borrow<input-stream>) -> list<u8>;
+}
+"#;
+        let wit_adapter = r#"
+package adapter:xversion-io@0.1.0;
+world adapter {
+    import test:io-mv/streams@0.2.6;
+    export test:io-mv/streams@0.2.8;
+}
+"#;
+        resolve.push_str("v1.wit", wit_v1).expect("push v1");
+        resolve.push_str("v2.wit", wit_v2).expect("push v2");
+        let adapter_pkg = resolve
+            .push_str("adapter.wit", wit_adapter)
+            .expect("push adapter");
+        let world_id = resolve.packages[adapter_pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .expect("adapter package has one world");
+
+        // Try the standard forwarding_module + ComponentEncoder path.
+        // If wit_component rejects the export-at-different-version
+        // shape, this test will fail and we know cross-version
+        // synthesis needs a different WIT construction.
+        let mut module = crate::forwarding::forwarding_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            wit_component::StringEncoding::UTF8,
+        )
+        .expect("embed metadata");
+        let mut encoded = wit_component::ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .expect("encoder.module accepts bridge core module");
+        let bytes = match encoded.encode() {
+            Ok(b) => b,
+            Err(e) => panic!("cross-version bridge encode failed: {e:?}"),
+        };
+        assert!(!bytes.is_empty(), "bridge component should not be empty");
+        // Validate the emitted bytes.
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&bytes)
+            .expect("bridge component should wasmparser-validate");
+        eprintln!("cross-version bridge component OK ({} bytes)", bytes.len());
+    }
+
     #[test]
     fn strip_version_suffix_basics() {
         assert_eq!(strip_version_suffix("wasi:io/streams@0.2.6"), "wasi:io/streams");

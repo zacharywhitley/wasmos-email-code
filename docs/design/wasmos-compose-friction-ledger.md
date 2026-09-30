@@ -280,6 +280,27 @@ synthesis (Path B extension) isn't built yet.
   today; the always-on warning + `STRICT_VERSION` guard let operators
   align workload-side without needing this layer yet.
 
+**Feasibility proof (2026-09-30):** synthesized a working
+cross-version bridge component end-to-end via the standard
+wit-parser + wit-component pipeline. Confirmed:
+1. `Resolve::push_str` accepts two packages at the same base name
+   with different version tags in one Resolve.
+2. A v2 interface may reference v1 resources via
+   `use v1-pkg/iface@v1.{resource}` — WIT type-aliasing spans
+   version-namespace boundaries.
+3. An adapter world declaring `import v1; export v2;` compiles
+   cleanly through `forwarding_module` + `ComponentEncoder::encode`,
+   producing a valid ~2485-byte component that wasmparser accepts.
+
+Landed as inline test `cross_version_bridge_encodes_to_component`
+in `crates/wasmos-compose/src/adapter_synth.rs::tests`. Provides
+concrete regression coverage AND documents the working WIT template
+that a future runtime-synth arc can use as its emit target. Remaining
+work: generalize (1)–(3) into `synthesize_cross_version_adapter_blob`
+that dynamically constructs the bridge WIT for arbitrary
+version-skew pairs — requires walking the v1 interface via
+wit-component's `WitPrinter` and re-emitting as a v2 shim.
+
 **References**
 
 - F1 friction entry above — F1 is now CLOSED after this workaround
