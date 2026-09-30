@@ -1236,6 +1236,75 @@ world {b_id} {{
         );
     }
 
+    /// F1 fix plan §7.2 answer — does version-skew detection fire
+    /// when BOTH consumers declare the SAME WASI version? This
+    /// tests the ambiguity the plan flagged: F1's original workload
+    /// had s3-wasm=0.2.3 (declared) and aws-sigv4-wasm=0.2.8
+    /// (declared). What if both declared 0.2.6?
+    ///
+    /// Expected: no version_skew tuple, because both consumers
+    /// share the same import name at the same version, matched via
+    /// the direct (non-version-family) path.
+    #[test]
+    fn f2_no_skew_when_both_consumers_share_version() {
+        // Both consumers declare @0.2.6 — same version.
+        let a_wit = r#"
+package test:consumer-a@0.1.0;
+world a {
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}
+"#;
+        let b_wit = r#"
+package test:consumer-b@0.1.0;
+world b {
+    import test:io/streams@0.2.6;
+    import test:cli/stdin@0.2.6;
+}
+"#;
+        let a_bytes = build_test_component(a_wit);
+        let b_bytes = build_test_component(b_wit);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: ComponentId::from("a"),
+            components: vec![
+                ComponentSpec {
+                    id: ComponentId::from("a"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: ComponentId::from("b"),
+                    digest: Digest::default(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        blobs.insert("a".to_string(), a_bytes);
+        blobs.insert("b".to_string(), b_bytes);
+        let conflicts = detect_cross_consumer_conflicts(&plan, &blobs).unwrap();
+        // Should find a conflict (both consumers import stdin+streams
+        // with a `use` relationship) but WITHOUT the version_skew
+        // flag — same version match via the direct path.
+        assert_eq!(conflicts.len(), 1, "expected 1 conflict, got: {conflicts:?}");
+        assert!(
+            !conflicts[0].version_skew,
+            "same-version conflict should NOT be flagged as version_skew; got: {:?}",
+            conflicts[0],
+        );
+    }
+
     #[test]
     fn cross_consumer_ignores_disjoint_imports() {
         // Two consumers that share NO imports produce no cross-
