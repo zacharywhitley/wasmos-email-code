@@ -314,10 +314,20 @@ pub(crate) fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let closure = extended_type_closure_with_resource_methods(ctx);
     for id in &closure {
         let td = ctx.typedef(*id);
-        let name = type_slug(ctx, *id);
-        if matches!(td.kind, TypeDefKind::Type(_)) {
-            continue;
+        // Skip kinds that emit no helpers *before* claiming the slug in
+        // `emitted`. Otherwise a no-op kind whose slug collides with a
+        // real emitter (e.g. `wasi:io/error@0.2.0` — a resource named
+        // `error`, pascal-slug `Error` — coming before a user variant
+        // `error` at the same slug) silently blocks the real emit and
+        // leaves `_lift_Error` / `_lower_Error` undefined at runtime.
+        match &td.kind {
+            TypeDefKind::Type(_)
+            | TypeDefKind::Resource
+            | TypeDefKind::Handle(_)
+            | TypeDefKind::Unknown => continue,
+            _ => {}
         }
+        let name = type_slug(ctx, *id);
         if !emitted.insert(name.clone()) {
             continue;
         }
@@ -330,8 +340,6 @@ pub(crate) fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             TypeDefKind::Option(inner) => emit_option_helpers(ctx, &name, inner, out)?,
             TypeDefKind::Result(r) => emit_result_helpers(ctx, &name, r, out)?,
             TypeDefKind::List(inner) => emit_list_helpers(ctx, &name, inner, out)?,
-            TypeDefKind::Resource | TypeDefKind::Handle(_) => {}
-            TypeDefKind::Type(_) => {}
             _ => {}
         }
     }
