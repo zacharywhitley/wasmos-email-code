@@ -55,9 +55,9 @@ pub mod plan;
 // wrapper's outer world unifies the resource identity and
 // wasmparser's post-encode subtype check accepts the composition.
 // See `docs/adapter-synthesis.md` (ported from wac-graph 2026-09-14).
-mod adapter_blobs;
+pub mod adapter_blobs;
 mod adapter_synth;
-mod adapter_synth_runtime;
+pub mod adapter_synth_runtime;
 mod forwarding;
 
 pub use compose::{compose, BlobProvider, CompositionResult};

@@ -588,6 +588,38 @@ fn emit_wit_free_function(
     )))
 }
 
+/// Public feasibility check — given a `(v1_name, v2_name)` pair,
+/// return whether `synthesize_cross_version_adapter_blob` will
+/// accept the pair based on its parseable-name preconditions.
+/// Callers use this to decide between Path A (bundled) and Path B
+/// (runtime cross-version synth) BEFORE decoding consumer bytes.
+///
+/// The check is purely name-based; it does NOT verify that the two
+/// versions are structurally equivalent or that a specific consumer
+/// declares one of them. For those deeper checks, call the synth
+/// function directly and inspect the `Result`.
+///
+/// Returns:
+/// * `Ok(())` — pair passes name-only preconditions (same
+///   namespace + package + interface, different version).
+/// * `Err(reason)` — human-readable reason the pair can't be
+///   bridged by name-based synth.
+pub fn can_synthesize_bridge_between(v1_name: &str, v2_name: &str) -> Result<()> {
+    let (v1_ns, v1_pkg, v1_iface, v1_ver) = parse_versioned_import(v1_name)?;
+    let (v2_ns, v2_pkg, v2_iface, v2_ver) = parse_versioned_import(v2_name)?;
+    if v1_ns != v2_ns || v1_pkg != v2_pkg || v1_iface != v2_iface {
+        bail!(
+            "cross-version bridge requires same base name; got `{v1_name}` × `{v2_name}`"
+        );
+    }
+    if v1_ver == v2_ver {
+        bail!(
+            "cross-version bridge requires DIFFERENT versions; got `{v1_ver}` on both sides"
+        );
+    }
+    Ok(())
+}
+
 /// Parse a versioned interface import name such as
 /// `wasi:io/streams@0.2.6` into `(namespace, package, interface, version)`.
 fn parse_versioned_import(name: &str) -> Result<(String, String, String, String)> {
@@ -718,6 +750,48 @@ world c {
             export_names.iter().any(|n| n == "test:io-xv/streams@0.2.8"),
             "bridge missing v2 export; exports were: {export_names:?}",
         );
+    }
+
+    #[test]
+    fn can_synthesize_bridge_between_accepts_valid_pair() {
+        can_synthesize_bridge_between(
+            "wasi:io/streams@0.2.6",
+            "wasi:io/streams@0.2.8",
+        )
+        .expect("valid version-skew pair should be accepted");
+    }
+
+    #[test]
+    fn can_synthesize_bridge_between_rejects_same_version() {
+        let err = can_synthesize_bridge_between(
+            "wasi:io/streams@0.2.6",
+            "wasi:io/streams@0.2.6",
+        )
+        .err()
+        .expect("same version should reject");
+        assert!(format!("{err:?}").contains("DIFFERENT versions"));
+    }
+
+    #[test]
+    fn can_synthesize_bridge_between_rejects_different_base() {
+        let err = can_synthesize_bridge_between(
+            "wasi:io/streams@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+        )
+        .err()
+        .expect("mismatched base should reject");
+        assert!(format!("{err:?}").contains("same base name"));
+    }
+
+    #[test]
+    fn can_synthesize_bridge_between_rejects_missing_version() {
+        let err = can_synthesize_bridge_between(
+            "wasi:io/streams",
+            "wasi:io/streams@0.2.8",
+        )
+        .err()
+        .expect("unversioned name should reject");
+        assert!(format!("{err:?}").contains("has no @version suffix"));
     }
 
     #[test]

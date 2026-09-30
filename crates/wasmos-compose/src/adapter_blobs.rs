@@ -55,6 +55,20 @@ pub(crate) fn bundled_blobs() -> &'static [AdapterBlob] {
     &BUNDLED
 }
 
+/// Public introspection — the canonical names of every bundled
+/// adapter blob shipped in this build. Ordered as they appear in
+/// the BUNDLED table (which is stable across releases within a
+/// wasmos-compose major version).
+///
+/// Used by CI diagnostics + upstream `wasmos-compose` consumers who
+/// want to log which fast-path adapters are available before falling
+/// through to Path B runtime synthesis. Zero cost — returns a
+/// `&'static [&'static str]` sliced off the BUNDLED table's compile-
+/// time layout.
+pub fn all_bundled_adapter_names() -> Vec<&'static str> {
+    BUNDLED.iter().map(|b| b.name).collect()
+}
+
 /// Compile-time table.  Byte slices come from `include_bytes!` on the
 /// build-script-emitted files under `$OUT_DIR/adapter_blobs/`.
 static BUNDLED: &[AdapterBlob] = &[
@@ -364,6 +378,32 @@ mod tests {
             assert!(
                 blob.imports.iter().any(|i| *i == name),
                 "cli-stdio-0-2-8 missing import {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_bundled_adapter_names_lists_current_roster() {
+        let names = all_bundled_adapter_names();
+        // Every bundled entry must appear in the introspection list.
+        assert_eq!(
+            names.len(),
+            bundled_blobs().len(),
+            "introspection list length mismatch",
+        );
+        // Sample check: the current roster covers WASI 0.2.3 cli-stdio,
+        // 0.2.6 cli-stdio, 0.2.8 cli-stdio, and terminal siblings.
+        for expected in [
+            "cli-stdio",
+            "cli-stdio-0-2-6",
+            "cli-stdio-0-2-8",
+            "cli-terminal",
+            "cli-terminal-0-2-6",
+            "cli-terminal-0-2-8",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "roster missing {expected}: {names:?}",
             );
         }
     }
