@@ -1,0 +1,24 @@
+{
+  "name": "@wasmos-examples/neat-viz",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vela example for ~/git/neat's roadmap E3 — mounts the wasmos-neat-viz-component capsule, drives it with a 'tick' interval, and renders generation + best-fitness updates through @wasmos/dom-patcher.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

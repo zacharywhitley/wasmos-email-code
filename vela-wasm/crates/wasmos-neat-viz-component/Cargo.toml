@@ -1,0 +1,17 @@
+[package]
+name = "wasmos-neat-viz-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela guest wasm component for a NEAT evolution viz. Owns a Generation counter, advances on 'tick' commands, emits SetText patches for generation + best-fitness display nodes. Companion example lives at vela-wasm/examples/neat-viz/. Roadmap E3 of ~/git/neat."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Matches wasmos-ui-test-components' deps so both compile with the
+# same wit-bindgen surface (0.60's stream<patch-set> + async func).
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }

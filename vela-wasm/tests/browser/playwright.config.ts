@@ -153,6 +153,10 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // because the SSR path spins up the wasmos-ui-ssr-render-cli
     // subprocess supervisor.
     "settings-pane": [server("settings-pane", 5198, 180_000)],
+    // ~/git/neat roadmap E3 — Vela guest capsule for a NEAT
+    // evolution viz. Example dev server builds the companion
+    // wasmos-neat-viz-component via `just build-neat-viz`.
+    "neat-viz": [server("neat-viz", 5199)],
     // Phase-1 auth showcase — the @vela/identity-local end-to-end
     // demo. Two processes: an axum backend on 8090 (built + run via
     // `cargo run --example auth-local-server -p identity-local`) and a

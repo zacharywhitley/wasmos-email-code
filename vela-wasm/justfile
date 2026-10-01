@@ -209,6 +209,25 @@ example NAME:
 example-counter: build-counter
     cd examples/counter && pnpm start
 
+# Build the neat-viz guest wasm component — companion to ~/git/neat's
+# roadmap E3. Same recipe shape as build-counter (cargo build +
+# wasm-tools component new, no WASI adapter needed).
+build-neat-viz:
+    cargo build -p wasmos-neat-viz-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_neat_viz_component.wasm \
+        -o target/wasm32-unknown-unknown/release/neat-viz.component.wasm
+
+# One-command spin-up for the neat-viz demo: builds the wasm
+# component, then launches the Vite dev server on
+# http://127.0.0.1:5195.
+example-neat-viz: build-neat-viz
+    cd examples/neat-viz && pnpm start
+
 # Build the terminal guest wasm component (same recipe shape as
 # build-counter — cargo build + wasm-tools component new).
 build-terminal:
