@@ -1,0 +1,14 @@
+[package]
+name = "wasmos-exec-tunnel"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 honest-limits plan D6: Tunnel trait + reference impls for the host↔build-agent transport. Each cloud provider (D1-D5) wires its own tunnel impl (WireGuard, IAP TCP forward, ECS exec, ACI exec, SSH port-forward); the Firecracker provider uses the vsock UDS path directly. This crate ships the trait + a straight TcpTunnel useful for integration tests and dev deployments."
+
+[dependencies]
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util", "sync", "rt", "macros", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "sync", "rt-multi-thread", "macros", "time"] }
