@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-exec-protocol"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-3 build-agent wire protocol (brief §14). Length-prefixed, versioned framing of ExecuteRequest / Event over any AsyncRead+AsyncWrite. Used between a provider (host side, e.g. wasmos-exec-provider-firecracker) and the build-agent daemon running on the worker. Pure vocabulary — no transport, no provider logic."
+
+[dependencies]
+bytes = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "rt", "macros"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

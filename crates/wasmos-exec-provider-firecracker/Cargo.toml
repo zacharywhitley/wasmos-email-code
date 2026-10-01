@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-exec-provider-firecracker"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-3 Firecracker microVM provider. Implements ExecutionProvider by launching a Firecracker VM per lease, speaking wasmos-exec-protocol over vsock to the build-agent daemon inside, and tearing the VM down on release. Linux + KVM required at runtime; cross-compiles cleanly on macOS."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-protocol = { path = "../wasmos-exec-protocol" }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "net", "fs", "io-util", "sync", "rt", "time", "macros"] }
+tracing = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio", "client", "client-legacy"] }
+http = "1"
+http-body-util = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
