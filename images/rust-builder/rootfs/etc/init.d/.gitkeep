@@ -1,0 +1,3 @@
+# Keep this dir in git. Phase 3 bypasses init.d — PID 1 is the
+# wasmos-build-agent binary directly. Later phases (warm-pool,
+# snapshot-restore) may add OpenRC services here.
