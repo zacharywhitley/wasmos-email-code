@@ -7112,6 +7112,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-capability-cargo"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-cargo-cli"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wasmos-capability-cargo",
+ "wasmos-exec-broker",
+ "wasmos-exec-provider-local",
+]
+
+[[package]]
 name = "wasmos-chronos"
 version = "0.1.0"
 dependencies = [
@@ -7373,6 +7396,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-exec-broker"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "wasmos-exec-provider-local"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
 name = "wasmos-execution-model-invariants"
 version = "0.1.0"
 dependencies = [
@@ -7415,6 +7463,13 @@ dependencies = [
  "wasmos-bootstrap-log",
  "wasmos-capability",
  "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-host-engine-core"
+version = "0.1.0"
+dependencies = [
+ "wasmos-runtime-api",
 ]
 
 [[package]]

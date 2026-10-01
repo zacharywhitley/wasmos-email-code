@@ -322,6 +322,10 @@ fn default_capabilities() -> RuntimeCapabilities {
 
 #[async_trait]
 impl Runtime for WasmtimeEdgeRuntime {
+    fn create(config: RuntimeConfig) -> RuntimeResult<Self> {
+        Self::new(config)
+    }
+
     fn metadata(&self) -> &RuntimeMetadata {
         &self.metadata
     }

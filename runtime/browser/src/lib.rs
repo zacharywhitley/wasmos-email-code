@@ -94,7 +94,7 @@ use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::{
     CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
     ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion, RuntimeCapabilities,
-    RuntimeChannel, RuntimeError, RuntimeMetadata, RuntimeResult, SharedMemory,
+    RuntimeChannel, RuntimeConfig, RuntimeError, RuntimeMetadata, RuntimeResult, SharedMemory,
     SharedMemoryDescriptor,
 };
 
@@ -581,6 +581,17 @@ impl Default for BrowserRuntime {
 
 #[async_trait]
 impl Runtime for BrowserRuntime {
+    fn create(_config: RuntimeConfig) -> RuntimeResult<Self> {
+        // Browser's native construction is nullary — the skeleton
+        // path has nothing to configure, and the SDK path (via
+        // `wasm-bindgen` driver boot) requires a JS-side driver
+        // handle not expressible on the portable `RuntimeConfig`.
+        // Honor the trait shape so `SelectedRuntime::create(config)`
+        // works uniformly across adapters; drop the config until a
+        // workload demands a specific portable knob.
+        Ok(Self::new())
+    }
+
     fn metadata(&self) -> &RuntimeMetadata {
         &self.metadata
     }

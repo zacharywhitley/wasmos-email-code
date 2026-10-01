@@ -89,7 +89,7 @@ use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::{
     CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
     ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion, RuntimeCapabilities,
-    RuntimeChannel, RuntimeError, RuntimeMetadata, RuntimeResult, SharedMemory,
+    RuntimeChannel, RuntimeConfig, RuntimeError, RuntimeMetadata, RuntimeResult, SharedMemory,
     SharedMemoryDescriptor,
 };
 
@@ -258,6 +258,17 @@ impl Default for WamrCmRuntime {
 
 #[async_trait]
 impl Runtime for WamrCmRuntime {
+    fn create(_config: RuntimeConfig) -> RuntimeResult<Self> {
+        // wamr-cm's native construction is nullary — the skeleton
+        // path has nothing to configure, and the SDK path spawns a
+        // worker thread whose only knobs live in `WamrPortableRuntime`
+        // (currently none exposed on `RuntimeConfig`). Honor the
+        // trait shape so `SelectedRuntime::create(config)` works
+        // uniformly; drop the config until a workload asks for a
+        // specific knob.
+        Self::try_new()
+    }
+
     fn metadata(&self) -> &RuntimeMetadata {
         &self.metadata
     }

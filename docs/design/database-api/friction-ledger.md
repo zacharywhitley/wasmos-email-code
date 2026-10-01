@@ -501,13 +501,20 @@ categories added only when an entry genuinely does not fit.
   hits it, and A3's scaffolding rollout to 4 crates just made 3
   more potential surfaces available.
 - **Date filed:** 2026-09-26 evening (roadmap A3 execution).
-- **Status:** DOCUMENTED. A3's scaffolding lands as-is because
-  its scope is Cargo-feature toggles, not source-portability
-  fixes. The gateway-adapter harness's wamr-cm swap will start
-  compiling as soon as this friction closes; other 3 crates in
-  A3 already compile clean under both features (they construct
-  through `SelectedSyncRuntime::new` which currently happens to
-  align across adapters).
+- **Status:** **CLOSED 2026-10-01.** Option (a) landed as
+  `Runtime::create(config: RuntimeConfig) -> RuntimeResult<Self>`
+  (object-safety-preserving `where Self: Sized`) on
+  `wasmos_runtime_api::Runtime`, with concrete overrides on all
+  four shipping adapters (wasmtime-v48, wasmtime-edge, wamr-cm,
+  browser). Consumers migrate from
+  `SelectedRuntime::new(cfg)?` to `SelectedRuntime::create(cfg)?`;
+  the inherent `::new` stays in place on wasmtime-v48/edge for
+  backward compat. `pkcs11-gateway-adapter/harness` migrated to
+  `::create` and verified building under BOTH
+  `--features adapter-wasmtime-lts` and
+  `--no-default-features --features adapter-wamr-cm` (via
+  `scripts/wamr-env.sh`). Plan reference:
+  `docs/design/ledger-followups-roadmap.md` §2 Item 1.
 
 ### vtpm-wasm smoke traps with `unreachable` inside libtpms _initialize on wamr-cm
 

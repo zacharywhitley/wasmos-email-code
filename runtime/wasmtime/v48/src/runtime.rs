@@ -663,6 +663,10 @@ fn default_capabilities(config: &RuntimeConfig) -> RuntimeCapabilities {
 
 #[async_trait]
 impl Runtime for WasmtimeV48Runtime {
+    fn create(config: RuntimeConfig) -> RuntimeResult<Self> {
+        Self::new(config)
+    }
+
     fn metadata(&self) -> &RuntimeMetadata {
         &self.metadata
     }

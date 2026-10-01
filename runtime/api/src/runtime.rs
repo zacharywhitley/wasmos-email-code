@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 
 use crate::component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
-use crate::config::CompileOptions;
+use crate::config::{CompileOptions, RuntimeConfig};
 use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
 use crate::metadata::{RuntimeIdentity, RuntimeMetadata};
@@ -34,6 +34,45 @@ use crate::value::{CoreValue, Value};
 /// runtime handle.
 #[async_trait]
 pub trait Runtime: Send + Sync + 'static {
+    /// Construct an adapter instance from a portable [`RuntimeConfig`].
+    ///
+    /// The canonical adapter construction entry point — every
+    /// adapter answers the same construction question with the same
+    /// signature so a consumer that holds `SelectedRuntime` can
+    /// write `SelectedRuntime::create(RuntimeConfig::default())?`
+    /// without caring which adapter was selected at build time.
+    ///
+    /// Introduced by the database-api friction ledger follow-up
+    /// (docs/design/ledger-followups-roadmap.md §2 Item 1); replaces
+    /// the pre-existing per-adapter inherent `::new` divergence that
+    /// made `SelectedRuntime::new(RuntimeConfig::default())` break
+    /// on wamr-cm (nullary `::new`) and browser (nullary `::new`).
+    ///
+    /// # Default
+    ///
+    /// `unimplemented!()` — adapters MUST override. The default is a
+    /// deliberate forcing function so a new adapter can't silently
+    /// skip the construction contract. Adapters whose native
+    /// construction is nullary (e.g. wamr-cm's skeleton, browser)
+    /// drop or record the config as appropriate.
+    ///
+    /// # Object safety
+    ///
+    /// Requires `Self: Sized`, so this method cannot be called via
+    /// `dyn Runtime` — the factory shape only makes sense on a
+    /// concrete adapter type (or a type alias like
+    /// `wasmos_runtime_select::SelectedRuntime`). The rest of the
+    /// trait stays object-safe.
+    fn create(_config: RuntimeConfig) -> RuntimeResult<Self>
+    where
+        Self: Sized,
+    {
+        unimplemented!(
+            "Runtime::create: adapter must override. See \
+             docs/design/ledger-followups-roadmap.md §2 Item 1."
+        )
+    }
+
     /// Runtime identity + capabilities. Cheap (no allocation, no
     /// I/O); consumers may call frequently.
     fn metadata(&self) -> &RuntimeMetadata;

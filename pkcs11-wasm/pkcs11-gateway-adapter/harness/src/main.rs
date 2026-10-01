@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
     let bytes = std::fs::read(&comp_path)
         .map_err(|e| anyhow!("reading {}: {e}", comp_path.display()))?;
 
-    let runtime = SelectedRuntime::new(RuntimeConfig::default())
+    let runtime = SelectedRuntime::create(RuntimeConfig::default())
         .map_err(|e| anyhow!("initialising SelectedRuntime: {e}"))?;
 
     let _component = runtime
