@@ -1,0 +1,34 @@
+{
+  "name": "@wasmos/browser-primitives",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser-side JS implementations of the wasmos:browser-* WIT primitive interfaces (console, env, opfs, fetch, clock, crypto). The sole JS seam for the browser-WASI arc — see wit/browser-primitives/.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepare": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@wasmos/codec": "file:../../vela-wasm/packages/codec"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

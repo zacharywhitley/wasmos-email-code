@@ -1,4 +1,5 @@
 packages:
+  - packages/browser-primitives
   - packages/runtime-guest-bridge
   - packages/wasi-plugins
   # Second-adapter Path B arc Slice 3 workspace member
