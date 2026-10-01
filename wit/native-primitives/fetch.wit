@@ -1,0 +1,59 @@
+// wasmos:native-fetch — outbound HTTP.
+//
+// Backs wasi:http/outgoing-handler + response read via wasi:io
+// streams.  Node implementor uses the global `fetch` (Node 18+)
+// or an injectable `undici`-shaped client.  Shape mirrors
+// wasmos:browser-fetch — the only difference is which network
+// stack the implementor sits on.
+
+
+interface fetch {
+    /// A response as the primitive sees it.  Status + headers come
+    /// back immediately; the body streams through `read-response-
+    /// chunk`.
+    resource response-handle;
+
+    /// Request method.  Lower case.
+    type method = string;
+    /// Request URL.
+    type url = string;
+    /// One HTTP header pair.
+    type header-pair = tuple<string, string>;
+
+    variant fetch-error {
+        /// DNS or connect failure.
+        network-error(string),
+        /// Response status not in 2xx and `strict` was requested.
+        status-error(u16),
+        /// Response body ran out before the caller's read.
+        truncated,
+        /// Underlying network client raised an unknown error.
+        other(string),
+    }
+
+    /// Send a request.  Body (when present) is sent in full.  The
+    /// response arrives with status + headers available immediately;
+    /// the body is read lazily through `read-response-chunk`.
+    send-request: func(
+        method: method,
+        url: url,
+        headers: list<header-pair>,
+        body: option<list<u8>>,
+    ) -> result<response-handle, fetch-error>;
+
+    /// Status + response headers for a sent request.
+    response-info: func(
+        handle: borrow<response-handle>,
+    ) -> tuple<u16, list<header-pair>>;
+
+    /// Pull up to `max` bytes from the response body.  Empty list
+    /// signals end-of-body.
+    read-response-chunk: func(
+        handle: borrow<response-handle>,
+        max: u64,
+    ) -> result<list<u8>, fetch-error>;
+
+    /// Cancel an in-flight response (equivalent to AbortController
+    /// signal).  Idempotent.
+    cancel: func(handle: borrow<response-handle>);
+}

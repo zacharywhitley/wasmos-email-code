@@ -1,0 +1,13 @@
+// wasmos:native-crypto — cryptographically-strong randomness.
+//
+// Backs wasi:random/random.get-random-bytes.  Node implementor uses
+// `crypto.randomBytes`.  Non-blocking; the primitive is expected to
+// always succeed (lots of randomness on any sane platform).
+
+
+interface crypto {
+    /// Fill a fresh buffer of `len` bytes with cryptographically
+    /// strong randomness.  `len` is capped at an implementation
+    /// limit (host-defined; Node's randomBytes caps at ~2^31).
+    random-bytes: func(len: u64) -> list<u8>;
+}

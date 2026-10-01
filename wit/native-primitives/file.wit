@@ -1,0 +1,78 @@
+// wasmos:native-file — file system over the native file-system.
+//
+// Backs the whole wasi:filesystem/{types,preopens} surface.  Shape
+// mirrors wasmos:browser-opfs: preopens-by-index with relative
+// paths beneath, keeping the Rust `wasi-native-fs` component (and
+// `wasi-browser-fs`) interchangeable at the WIT level.
+//
+// Node implementor backs preopens with real directories under
+// `fs.promises.open`; a host may scope to a chroot by passing a
+// restricted preopen list at construction.
+//
+// Note on name: `file` (not `fs`) because `wasi:filesystem` already
+// has the fs name on the WASI side.  Here the primitive sits
+// one layer below — this is what the Rust `wasi-native-fs`
+// component imports to then export wasi:filesystem/*.
+
+
+interface file {
+    /// Error shape surfaced by every fallible op.  The Rust-side
+    /// wasi-native-fs component maps these to the richer
+    /// wasi:filesystem.error-code variant.
+    variant error-code {
+        not-found,
+        permission-denied,
+        invalid-arg,
+        io-error(string),
+        bad-handle,
+    }
+
+    record stat-record {
+        kind: node-kind,
+        size: u64,
+        mtime-ns: u64,
+    }
+
+    enum node-kind {
+        regular-file,
+        directory,
+    }
+
+    /// Opaque handle to an opened file.  Lifetime is explicit:
+    /// `open` → `read`/`write`/`stat` → `close`.
+    resource file-handle;
+
+    /// Return the preopen directory labels configured on this
+    /// primitives host.  Index into this list is the
+    /// `preopen-index` other ops take.
+    list-preopens: func() -> list<string>;
+
+    /// Open a file under preopen `preopen-index` at relative
+    /// path `path`.  `write` requests write access; false opens
+    /// read-only.  Parent directories are created on write.
+    open: func(
+        preopen-index: u32,
+        path: string,
+        write: bool,
+    ) -> result<file-handle, error-code>;
+
+    /// Read up to `max` bytes starting at `offset`.
+    read: func(
+        handle: borrow<file-handle>,
+        offset: u64,
+        max: u64,
+    ) -> result<list<u8>, error-code>;
+
+    /// Write `bytes` starting at `offset`.  Partial writes are
+    /// reported as io-error so callers do not have to loop.
+    write: func(
+        handle: borrow<file-handle>,
+        offset: u64,
+        bytes: list<u8>,
+    ) -> result<u64, error-code>;
+
+    /// Stat the open file.  Does not require write access.
+    stat: func(
+        handle: borrow<file-handle>,
+    ) -> result<stat-record, error-code>;
+}

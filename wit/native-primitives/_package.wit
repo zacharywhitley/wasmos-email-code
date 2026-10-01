@@ -1,0 +1,13 @@
+// Package root for wasmos:native@0.1.0.
+//
+// Phase 4.3 scaffold — mirror of wasmos:browser@0.1.0 for a Node
+// (or other POSIX-shell) host.  Interfaces in sibling files share
+// this namespace; WIT requires exactly one file to carry the
+// authoritative package declaration.
+//
+// The @wasmos/wasi-native sibling arc (6 Rust components mirroring
+// @wasmos/wasi-browser-*, plus a Node JS seam package) is the full
+// 4.3 scope.  This WIT contract comes first because every piece of
+// the arc builds against it.
+
+package wasmos:native@0.1.0;

@@ -1,0 +1,20 @@
+// wasmos:native-clock — wall + monotonic time sources.
+//
+// Backs wasi:clocks/{wall-clock, monotonic-clock}.  Node implementor
+// uses `Date.now` (wall) and `process.hrtime.bigint` (monotonic).
+// Both are reported in nanoseconds since the Unix epoch (wall) or
+// since an unspecified fixed origin (monotonic).
+
+
+interface clock {
+    /// Current wall-clock time, nanoseconds since Unix epoch.
+    wall-now-ns: func() -> u64;
+
+    /// Current monotonic time, nanoseconds since an unspecified
+    /// fixed origin.  Monotonically non-decreasing within a run.
+    monotonic-now-ns: func() -> u64;
+
+    /// Nominal resolution of `monotonic-now-ns`, in nanoseconds.
+    /// Node reports ~1ns; a host may report higher granularity.
+    monotonic-resolution-ns: func() -> u64;
+}

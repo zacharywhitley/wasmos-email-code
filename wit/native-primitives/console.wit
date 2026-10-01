@@ -1,0 +1,22 @@
+// wasmos:native-console — stdout / stderr / stdin.
+//
+// Backs the whole wasi:cli/{stdout,stderr,stdin}.get-* surface via
+// wasi-native-io's console-adapter path.  Byte-level, no implicit
+// line-buffering (matches browser-primitives console shape).
+
+
+interface console {
+    /// Write `bytes` to stdout.  Node implementor writes to
+    /// `process.stdout`; a host may redirect to a file, a pipe or
+    /// an in-process buffer.
+    write-stdout: func(bytes: list<u8>);
+
+    /// Write `bytes` to stderr.
+    write-stderr: func(bytes: list<u8>);
+
+    /// Read up to `max` bytes from stdin.  Non-blocking: returns an
+    /// empty list on EOF or when no data is available.  Blocking
+    /// stdin shapes (readline) stay out of this primitive —
+    /// consumers that need them bring their own.
+    read-stdin: func(max: u64) -> list<u8>;
+}
