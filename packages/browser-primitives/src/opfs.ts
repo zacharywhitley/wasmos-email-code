@@ -322,6 +322,17 @@ export function createOpfsRegistration(opts: OpfsOptions): WasmcmRegistration {
   const handles = new Map<number, OpfsOpenedFile>()
   let nextHandle = 1
 
+  // Slot order follows wasi-browser-fs's component binary — not the
+  // source WIT order.  Verified via `wasm-tools print` on
+  // wasi_browser_fs.wasm: `open` (slot 0), `stat` (1), `list-preopens`
+  // (2), `read` (3), `write` (4).  Resource-drops are routed through a
+  // separate synthesized trampoline, not through this host-call path.
+  //
+  // Source WIT order would be list-preopens/open/read/write/stat; the
+  // compose pass renumbers.  Dispatching by source order instead of
+  // this binary order yields a "canonical: type mismatch: expected
+  // list, got result" trap when the preview1 adapter's fd_prestat_get
+  // walks get-directories (which eventually calls list-preopens).
   const router: WasmcmRouter = async (
     funcIdx: number,
     argsFrame: Uint8Array,
@@ -329,16 +340,7 @@ export function createOpfsRegistration(opts: OpfsOptions): WasmcmRegistration {
     const args = decodeFrame(argsFrame)
     try {
       switch (funcIdx) {
-        case 0: {  // list-preopens -> list<string>
-          const labels = backend.listPreopens()
-          return encodeFrame([
-            {
-              tag: 'list',
-              items: labels.map((s) => ({ tag: 'string', val: s })),
-            },
-          ])
-        }
-        case 1: {  // open(preopen-index: u32, path: string, write: bool) -> result<file-handle, error-code>
+        case 0: {  // open(preopen-index: u32, path: string, write: bool) -> result<file-handle, error-code>
           const preopenIndex = extractU32(args[0])
           const path = extractString(args[1])
           const write = extractBool(args[2])
@@ -353,37 +355,7 @@ export function createOpfsRegistration(opts: OpfsOptions): WasmcmRegistration {
             },
           ])
         }
-        case 2: {  // read(handle: borrow<file-handle>, offset: u64, max: u64) -> result<list<u8>, error-code>
-          const h = extractHandle(args[0])
-          const offset = extractU64(args[1])
-          const max = extractU64(args[2])
-          const file = handles.get(h)
-          if (!file) throw new OpfsError('bad-handle', `read: unknown handle ${h}`)
-          const bytes = await file.read(offset, max)
-          return encodeFrame([
-            {
-              tag: 'result',
-              ok: true,
-              payload: bytesToListU8(bytes),
-            },
-          ])
-        }
-        case 3: {  // write(handle, offset: u64, bytes: list<u8>) -> result<u64, error-code>
-          const h = extractHandle(args[0])
-          const offset = extractU64(args[1])
-          const bytes = extractBytes(args[2])
-          const file = handles.get(h)
-          if (!file) throw new OpfsError('bad-handle', `write: unknown handle ${h}`)
-          const n = await file.write(offset, bytes)
-          return encodeFrame([
-            {
-              tag: 'result',
-              ok: true,
-              payload: { tag: 'u64', val: n },
-            },
-          ])
-        }
-        case 4: {  // stat(handle) -> result<stat-record, error-code>
+        case 1: {  // stat(handle) -> result<stat-record, error-code>
           const h = extractHandle(args[0])
           const file = handles.get(h)
           if (!file) throw new OpfsError('bad-handle', `stat: unknown handle ${h}`)
@@ -410,14 +382,44 @@ export function createOpfsRegistration(opts: OpfsOptions): WasmcmRegistration {
             },
           ])
         }
-        case 5: {  // [resource-drop]file-handle (implicit)
+        case 2: {  // list-preopens -> list<string>
+          const labels = backend.listPreopens()
+          return encodeFrame([
+            {
+              tag: 'list',
+              items: labels.map((s) => ({ tag: 'string', val: s })),
+            },
+          ])
+        }
+        case 3: {  // read(handle: borrow<file-handle>, offset: u64, max: u64) -> result<list<u8>, error-code>
           const h = extractHandle(args[0])
+          const offset = extractU64(args[1])
+          const max = extractU64(args[2])
           const file = handles.get(h)
-          if (file) {
-            handles.delete(h)
-            void file.close()
-          }
-          return encodeFrame([])
+          if (!file) throw new OpfsError('bad-handle', `read: unknown handle ${h}`)
+          const bytes = await file.read(offset, max)
+          return encodeFrame([
+            {
+              tag: 'result',
+              ok: true,
+              payload: bytesToListU8(bytes),
+            },
+          ])
+        }
+        case 4: {  // write(handle, offset: u64, bytes: list<u8>) -> result<u64, error-code>
+          const h = extractHandle(args[0])
+          const offset = extractU64(args[1])
+          const bytes = extractBytes(args[2])
+          const file = handles.get(h)
+          if (!file) throw new OpfsError('bad-handle', `write: unknown handle ${h}`)
+          const n = await file.write(offset, bytes)
+          return encodeFrame([
+            {
+              tag: 'result',
+              ok: true,
+              payload: { tag: 'u64', val: n },
+            },
+          ])
         }
         default:
           throw new Error(`${INTERFACE_NAME}: funcIdx ${funcIdx} out of range`)
@@ -438,7 +440,12 @@ export function createOpfsRegistration(opts: OpfsOptions): WasmcmRegistration {
 
   return {
     interfaceName: INTERFACE_NAME,
-    numFuncs: 6,  // 5 declared + 1 implicit resource-drop
+    // 5 funcs: open, stat, list-preopens, read, write.  Resource-drops
+    // for file-handle are routed through wasmcm's synthesized
+    // resource-drop trampoline and do NOT consume a slot in this
+    // host-call table (confirmed via wasm-tools print of composed
+    // artifact's `wit-component-shim-instance` aliases).
+    numFuncs: 5,
     makeRouter: () => router,
   }
 }

@@ -36,7 +36,7 @@ async function callRouter(
 describe('wasmos:browser-env', () => {
   it('get-env returns the configured pairs', async () => {
     const reg = createEnvRegistration({ env: { FOO: 'bar', HOME: '/tmp' } })
-    const out = await callRouter(reg, 0, [])
+    const out = await callRouter(reg, 0, [])  // get-env
     expect(out).toHaveLength(1)
     expect(out[0].tag).toBe('list')
     const items = (out[0] as { items: ComponentValue[] }).items
@@ -89,7 +89,7 @@ describe('wasmos:browser-clock', () => {
   it('wall-now-ns is close to Date.now * 1_000_000', async () => {
     const reg = createClockRegistration()
     const before = BigInt(Date.now()) * 1_000_000n
-    const out = await callRouter(reg, 0, [])
+    const out = await callRouter(reg, 0, [])  // wall-now-ns
     const got = (out[0] as { val: bigint }).val
     const after = BigInt(Date.now()) * 1_000_000n
     expect(got >= before && got <= after + 1_000_000_000n).toBe(true)
@@ -137,7 +137,7 @@ describe('wasmos:browser-opfs (in-memory backend)', () => {
       ],
     })
     const reg = createOpfsRegistration({ backend })
-    const out = await callRouter(reg, 0, [])
+    const out = await callRouter(reg, 2, [])  // list-preopens
     const items = (out[0] as { items: Array<{ val: string }> }).items
     expect(items.map((it) => it.val)).toEqual(['/models', '/inputs'])
   })
@@ -152,7 +152,7 @@ describe('wasmos:browser-opfs (in-memory backend)', () => {
     const router = reg.makeRouter()
 
     // open(0, "hello.txt", write=false)
-    const openOut = decodeFrame(await router(1, encodeFrame([
+    const openOut = decodeFrame(await router(0, encodeFrame([
       { tag: 'u32', val: 0 },
       { tag: 'string', val: 'hello.txt' },
       { tag: 'bool', val: false },
@@ -162,7 +162,7 @@ describe('wasmos:browser-opfs (in-memory backend)', () => {
     const handle = openResult.payload.handle
 
     // read(handle, offset=0, max=10)
-    const readOut = decodeFrame(await router(2, encodeFrame([
+    const readOut = decodeFrame(await router(3, encodeFrame([
       { tag: 'own', handle },
       { tag: 'u64', val: 0n },
       { tag: 'u64', val: 10n },
@@ -180,7 +180,7 @@ describe('wasmos:browser-opfs (in-memory backend)', () => {
     const backend = createOpfsMemoryBackend({ preopens: [{ label: '/x', files: {} }] })
     const reg = createOpfsRegistration({ backend })
     const router = reg.makeRouter()
-    const out = decodeFrame(await router(1, encodeFrame([
+    const out = decodeFrame(await router(0, encodeFrame([
       { tag: 'u32', val: 0 },
       { tag: 'string', val: 'missing.txt' },
       { tag: 'bool', val: false },
