@@ -1,0 +1,23 @@
+// Compose gliner.composed.wasm with the wasi-browser-* set.
+//
+// GLiNER's native-shape composed artifact imports only wasi:*@0.2.12
+// + host:onnx-runtime/runtime@0.1.0 — identical shape to detect.
+
+package wasmos:gliner-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let random = new wasmos:wasi-browser-random { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:gliner-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;
