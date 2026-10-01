@@ -1,0 +1,31 @@
+[package]
+name = "wasi-browser-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:http implementor — exports wasi:http/{types,
+outgoing-handler}@0.2.12 by importing wasmos:browser/fetch for the
+network IO and wasi:io/streams for request/response body resources.
+
+Phase 2.6 — scaffold only.  No cognition workload exercises
+wasi:http today; this ships with Phase 2 for a complete surface
+but can wait on body impls until an http consumer surfaces.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+wasi-browser-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-http"
+
+[package.metadata.component.target]
+path = "wit"
+world = "http"

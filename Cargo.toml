@@ -63,6 +63,15 @@ exclude = [
     # wasi-rs crates by running cargo from within wasi-rs/ or by
     # targeting -p <crate> --manifest-path wasi-rs/Cargo.toml.
     "wasi-rs",
+    # Nested workspace — components/ holds the wasi-browser-*
+    # components (Phase 2 of the browser-WASI arc).  Separate
+    # workspace because every crate there targets wasm32-wasip2
+    # only, declares per-crate [profile.release] size tuning,
+    # and carries wit-bindgen deps unrelated to the host-triple
+    # crates in this top-level workspace.  Build with
+    # `cargo build --target wasm32-wasip2` run from within
+    # components/.
+    "components",
     # Nested workspace — wasm-continuity/ has its own [workspace]
     # block defining ~35 members (crates/wasm-continuity-*,
     # examples/*). Outward path deps into wasmos's runtime/api and

@@ -1,0 +1,30 @@
+[package]
+name = "wasi-browser-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:filesystem implementor — exports wasi:filesystem/{types,
+preopens}@0.2.12 by importing wasmos:browser/opfs for the actual
+file operations and wasi:io/streams (from wasi-browser-io) for the
+read-via-stream / write-via-stream descriptor methods.
+
+Phase 2.5 — scaffold only.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+wasi-browser-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-fs"
+
+[package.metadata.component.target]
+path = "wit"
+world = "fs"

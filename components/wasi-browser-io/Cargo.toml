@@ -1,0 +1,39 @@
+[package]
+name = "wasi-browser-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:io implementor — exports wasi:io/{error, poll, streams}@0.2.12.
+
+Owns the resource tables (input-stream, output-stream, pollable,
+error) that wasi-browser-cli hands back from `get-stdout`,
+wasi-browser-fs hands back from `open`, and wasi-browser-http
+hands back from `send-request`.  The shared wire representation
+lives in wasi-browser-shared.
+
+Imports only wasmos:browser/console (for stdout/stderr sink
+bytes) + wasmos:browser/opfs (for file reads/writes) + wasmos:browser/fetch
+(for HTTP body streams) — the Rust side owns pollable scheduling
+and error construction.
+
+Phase 2.4 — scaffold only.  The streams/pollable impls land in a
+focused commit.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+wasi-browser-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-io"
+
+[package.metadata.component.target]
+path = "wit"
+world = "io"

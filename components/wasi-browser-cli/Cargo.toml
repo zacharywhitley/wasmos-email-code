@@ -1,0 +1,33 @@
+[package]
+name = "wasi-browser-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:cli implementor — exports wasi:cli/{environment, exit, stdin,
+stdout, stderr, terminal-*}@0.2.12 by importing wasmos:browser/env
++ wasmos:browser/console.
+
+Shares the stream-handle resource table with wasi-browser-io so
+that `get-stdout` returns a handle that `output-stream.write`
+later consumes (Phase 2.4 wires that).
+
+Phase 2.3 — not yet implemented beyond scaffold.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+wasi-browser-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-cli"
+
+[package.metadata.component.target]
+path = "wit"
+world = "cli"

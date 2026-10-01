@@ -1,0 +1,59 @@
+# Dedicated Cargo workspace for the wasi-browser-* wasm components.
+#
+# Separated from the top-level wasmos workspace (which is excluded
+# via wasmos/Cargo.toml::workspace.exclude) because these crates:
+#   * target wasm32-wasip2 only — they are not meant to compile for
+#     the host triple that most of wasmos/ builds for.
+#   * declare per-crate [profile.release] overrides tuned for size
+#     and reproducibility (lto, strip, opt-level=z).
+#   * carry wit-bindgen deps that would churn the top-level
+#     Cargo.lock for crates that don't need wit-bindgen.
+#
+# Same isolation rationale as wasi-rs/, wasm-cm/, wasm-continuity/.
+#
+# Build (from within this directory):
+#
+#     cargo build --release --target wasm32-wasip2
+#
+# produces one `.wasm` per workspace member under
+# `target/wasm32-wasip2/release/`.
+
+[workspace]
+resolver = "2"
+members = [
+    "wasi-browser-shared",
+    "wasi-browser-clocks",
+    "wasi-browser-random",
+    "wasi-browser-cli",
+    "wasi-browser-io",
+    "wasi-browser-fs",
+    "wasi-browser-http",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# wit-bindgen generates Rust bindings for WIT interfaces at build
+# time; wit-bindgen-rt supplies the generated code's runtime deps.
+# Pinning here keeps every component on the same codegen for
+# reproducible builds.
+wit-bindgen = "0.33"
+wit-bindgen-rt = { version = "0.33", features = ["bitflags"] }
+
+# Shared cross-cutting state (resource tables, error types) lives
+# in the local wasi-browser-shared crate so cli ↔ io can agree on
+# stream handle representation.
+wasi-browser-shared = { path = "wasi-browser-shared", version = "0.1.0" }
+
+[profile.release]
+# Size-tuned.  Each wasi-browser-* component is composed INTO an
+# application artifact; keeping them small adds up.
+opt-level = "z"
+lto = true
+strip = "debuginfo"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,25 @@
+[package]
+name = "wasi-browser-random"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:random implementor — exports wasi:random/random@0.2.12 by
+importing wasmos:browser-crypto@0.1.0 for the underlying RNG.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-random"
+
+[package.metadata.component.target]
+path = "wit"
+world = "random"

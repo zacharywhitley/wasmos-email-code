@@ -1,0 +1,11 @@
+// wasi-browser-clocks component world — exports wasi:clocks/*
+// by importing wasmos:browser/clock.
+
+package wasmos:wasi-browser-clocks@0.1.0;
+
+world clocks {
+    import wasmos:browser/clock@0.1.0;
+
+    export wasi:clocks/wall-clock@0.2.12;
+    export wasi:clocks/monotonic-clock@0.2.12;
+}

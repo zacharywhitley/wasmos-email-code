@@ -1,0 +1,29 @@
+[package]
+name = "wasi-browser-clocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:clocks implementor — exports wasi:clocks/{wall-clock,
+monotonic-clock}@0.2.12 by importing wasmos:browser-clock@0.1.0.
+
+The import boundary is the only JS seam this component touches;
+every other operation (datetime record construction, resolution
+arithmetic) lives in Rust.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-browser-clocks"
+
+[package.metadata.component.target]
+path = "wit"
+world = "clocks"

@@ -1,0 +1,13 @@
+// wasi-browser-io component world.
+
+package wasmos:wasi-browser-io@0.1.0;
+
+world io {
+    import wasmos:browser/console@0.1.0;
+    import wasmos:browser/opfs@0.1.0;
+    import wasmos:browser/fetch@0.1.0;
+
+    export wasi:io/error@0.2.12;
+    export wasi:io/poll@0.2.12;
+    export wasi:io/streams@0.2.12;
+}
