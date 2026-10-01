@@ -1,0 +1,27 @@
+// Compose segment.composed.wasm with the wasi-browser-* set.
+//
+// `...dep` syntax spreads every export of `dep` into the
+// instantiation's imports.  wac auto-matches by interface name.
+// Resource type unification works because each wasi:*@0.2.12
+// interface is instantiated exactly once (in io / cli / fs /
+// clocks / random) and every consumer imports it through the
+// same singleton instance's exports.
+
+package wasmos:segment-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let random = new wasmos:wasi-browser-random { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:segment-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;
