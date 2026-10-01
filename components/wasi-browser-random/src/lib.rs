@@ -3,12 +3,10 @@
 //! Exports `wasi:random/random@0.2.12`.
 //! `get-random-bytes` passes through; `get-random-u64` derives
 //! from an 8-byte call.
-
-#![no_std]
-
-extern crate alloc;
-
-use alloc::vec::Vec;
+//!
+//! Uses std for allocator + panic handler.  wasm32-wasip2's
+//! wasi-libc supplies both; the resulting .wasm is still ~2 KB
+//! after size-tuned release profile.
 
 wit_bindgen::generate!({
     world: "random",

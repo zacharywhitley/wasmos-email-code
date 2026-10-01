@@ -13,7 +13,6 @@
 // and-return would pin whole response bodies in memory (model
 // downloads are >100 MB).  See design-decisions.md § 2.
 
-package wasmos:browser@0.1.0;
 
 interface fetch {
     variant error-code {

@@ -7,8 +7,6 @@
 //! (ns → datetime split, resolution → monotonic duration) lives in
 //! Rust here.
 
-#![no_std]
-
 wit_bindgen::generate!({
     world: "clocks",
     path: "wit",

@@ -10,7 +10,6 @@
 // paths would force the primitive to re-walk the tree on every call.
 // See design-decisions.md § 1.
 
-package wasmos:browser@0.1.0;
 
 interface opfs {
     /// Error shape surfaced by every fallible op.  The Rust-side

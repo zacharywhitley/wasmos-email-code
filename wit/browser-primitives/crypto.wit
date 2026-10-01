@@ -4,7 +4,6 @@
 // wasi-browser-random derives the u64 helper from an 8-byte
 // random-bytes call.
 
-package wasmos:browser@0.1.0;
 
 interface crypto {
     /// Return `len` cryptographically strong random bytes.

@@ -1,0 +1,9 @@
+// Package root for wasmos:browser@0.1.0.
+//
+// Interfaces in sibling files (env.wit, console.wit, clock.wit,
+// crypto.wit, opfs.wit, fetch.wit) share this package namespace;
+// WIT requires exactly one file to carry the authoritative package
+// declaration with any doc comments.  Siblings declare interfaces
+// only — their package membership is inferred from this file.
+
+package wasmos:browser@0.1.0;

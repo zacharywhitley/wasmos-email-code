@@ -5,7 +5,6 @@
 // splits wall-now-ns into (seconds, nanoseconds) for wasi:clocks's
 // datetime record shape.
 
-package wasmos:browser@0.1.0;
 
 interface clock {
     /// Nanoseconds since the Unix epoch.  Monotonically increasing

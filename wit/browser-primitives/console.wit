@@ -8,7 +8,6 @@
 // avoid DevTools spam from byte-at-a-time writes.  See
 // design-decisions.md § 3.
 
-package wasmos:browser@0.1.0;
 
 interface console {
     /// Write bytes to the stdout sink.  The JS implementor

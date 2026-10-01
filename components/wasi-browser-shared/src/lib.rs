@@ -9,12 +9,6 @@
 //! For Phase 2.{2,3} (clocks, random, cli with no stream integration
 //! yet), only the small types below are used.
 
-#![no_std]
-
-extern crate alloc;
-
-use alloc::string::String;
-
 /// A monotonic sequence of u32 handles, starting at 1.  Zero is
 /// reserved as the "no handle" sentinel to match the wasmcm wire
 /// convention cognition uses today.
