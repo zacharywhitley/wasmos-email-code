@@ -25,6 +25,33 @@
 
 import { execSync } from "node:child_process";
 
+// Ancestry check — return true if `candidate` is a descendant of
+// `root` (walking parent pids). Playwright 1.62+ runs `webServer`
+// BEFORE `globalSetup`, so by the time this file runs the dev
+// server we're about to kill may be one Playwright started itself.
+// Skipping those preserves the live run; stale sibling-worktree
+// Vites still get swept because their process tree doesn't trace
+// back to us.
+function isDescendantOf(root: number, candidate: number): boolean {
+    let pid = candidate;
+    for (let i = 0; i < 32; i++) {
+        if (pid === root) return true;
+        if (pid === 0 || pid === 1) return false;
+        try {
+            const out = execSync(`ps -o ppid= -p ${pid}`, {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "ignore"],
+            }).trim();
+            const parent = Number.parseInt(out, 10);
+            if (!Number.isFinite(parent) || parent === pid) return false;
+            pid = parent;
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
 // Range covers every port hard-coded in webServer[] plus a small
 // buffer. Keep this in sync with playwright.config.ts webServer
 // entries and the corresponding examples/*/vite.config.mjs files.
@@ -110,6 +137,8 @@ export default async function globalSetup(): Promise<void> {
     if (process.env["CI"]) return;
 
     const freed: number[] = [];
+    const skippedSelfOwned: number[] = [];
+    const ownRoot = process.pid;
     const portsToSweep: number[] = [];
     for (let p = PORT_RANGE_START; p <= PORT_RANGE_END; p++) portsToSweep.push(p);
     for (const p of NON_STANDARD_PORTS) portsToSweep.push(p);
@@ -117,6 +146,14 @@ export default async function globalSetup(): Promise<void> {
         const pids = pidsOnPort(port);
         if (pids.length === 0) continue;
         for (const pid of pids) {
+            // Playwright 1.62+ starts webServer BEFORE globalSetup —
+            // a pid that chains back to our own process tree is a
+            // Playwright-owned Vite we must NOT kill. Only sweep
+            // stale siblings.
+            if (isDescendantOf(ownRoot, pid)) {
+                skippedSelfOwned.push(port);
+                continue;
+            }
             if (killPid(pid)) {
                 freed.push(port);
             }

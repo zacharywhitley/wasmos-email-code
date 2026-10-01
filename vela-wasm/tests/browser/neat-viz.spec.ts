@@ -25,7 +25,10 @@ test.describe("neat-viz example — Vela guest capsule", () => {
             errors.push(text);
         });
 
-        await page.goto(URL);
+        // `waitUntil: 'domcontentloaded'` because the Vela guest keeps a
+        // long-lived subscribePatches stream open — the default `load`
+        // event never fires for the page lifetime, which hangs `goto`.
+        await page.goto(URL, { waitUntil: "domcontentloaded" });
         await expect(page.locator("html")).toHaveAttribute(
             "data-wasmos-ready",
             "",
