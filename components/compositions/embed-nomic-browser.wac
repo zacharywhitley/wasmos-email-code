@@ -1,0 +1,26 @@
+// Compose embed.composed.wasm (nomic-embed-text-v1.5) with the
+// wasi-browser-* set.  Same shape as embed-e5-browser; only the
+// embedded model differs.
+//
+// Enabled by the stringcheese tokenizer sibling's cargo-component
+// migration — the embed.composed.wasm now imports all-@0.2.12
+// wasi:*.
+
+package wasmos:embed-nomic-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let random = new wasmos:wasi-browser-random { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:embed-nomic-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;
