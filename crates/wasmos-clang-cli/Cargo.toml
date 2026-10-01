@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-clang-cli"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-9 CLI stand-in for clang/clang++. Wires wasmos-exec-broker + wasmos-exec-provider-local + wasmos-capability-clang so `wasmos-clang <args>` exercises the full capability chain for a C/C++ compiler invocation."
+
+[[bin]]
+name = "wasmos-clang"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
+wasmos-capability-clang = { path = "../wasmos-capability-clang" }
+
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "io-std", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

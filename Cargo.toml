@@ -45,6 +45,13 @@ exclude = [
     # the parent crate's `tests/e2e_wasm.rs` skips cleanly if the
     # produced .wasm is absent.
     "crates/wasmos-sqlite/tests/e2e/guest",
+    # examples/native-host/ is a JS-only project (package.json,
+    # node_modules, smoke.mjs) that landed via b29cf81fb; the
+    # `examples/*` glob at line 4 picks it up and fails because it
+    # has no Cargo.toml. Excluded here so the Rust workspace walk
+    # ignores it. Build the JS smoke by `cd examples/native-host &&
+    # node smoke.mjs`.
+    "examples/native-host",
     # Category-2 follow-on — dual-engine wasm guest that imports
     # both wasmos:sqlite/session AND wasmos:duckdb/session in one
     # instance. Same isolation-and-skip-if-missing shape as the

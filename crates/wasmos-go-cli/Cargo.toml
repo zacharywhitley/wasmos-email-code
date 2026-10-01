@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-go-cli"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-9 CLI stand-in for the go toolchain. Wires wasmos-exec-broker + wasmos-exec-provider-local + wasmos-capability-go so `wasmos-go <args>` exercises the full capability chain."
+
+[[bin]]
+name = "wasmos-go"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
+wasmos-capability-go = { path = "../wasmos-capability-go" }
+
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "io-std", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
