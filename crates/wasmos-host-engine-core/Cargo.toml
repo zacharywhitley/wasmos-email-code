@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-host-engine-core"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmos satisfier for mohabi engine-core's custom imports (host-callbacks, caller-realm-hook, tegmentum:case, tegmentum:url). Lets wdp-runtime-wasmos deploy & run engine-core.component.wasm directly, without build-time wac composition — mirrors launcher-rs/src/bindings.rs but on the ADR-0029 wasmos-runtime-api abstraction."
+
+# Positioning: a sibling to wasmos-host-terminal and wasmos-host-network.
+# Each is a #[host_iface(sync)] handler bundle a wasmdev-server
+# consumer calls `install_matching(imports, &compiled, ())` against.
+# When a deployed component imports any of the four engine-core
+# namespaces, the respective service(s) land on the linker and the
+# component instantiates — same pattern as the pty + network crates
+# shipped in D-98/D-99.
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }
