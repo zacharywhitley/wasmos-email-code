@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-exec-workspace"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-4 workspace vocabulary + local backend. Workspace generations (content-addressed), the five-namespace split (/workspace, /target, /cache/cargo, /cache/rustc, /tmp), and a Workspace trait a provider receives on `execute`. Local backend bakes against the host filesystem; a ZeroFS backend is a trait impl for a later slice."
+
+[dependencies]
+async-trait = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-exec-pool"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-6 warm-pool wrapper. Wraps an ExecutionProvider and keeps `min_ready` pre-leased workers warm; a lease request first tries a READY worker before falling through to a cold acquire. Lifecycle states per brief §19 (COLD, BOOTING, READY, LEASED, RESETTING, DEAD). Tested with a mock provider."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
+tracing = { workspace = true }
+bytes = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
