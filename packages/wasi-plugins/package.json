@@ -12,10 +12,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./wasmcm": {
-      "types": "./dist/wasmcm/index.d.ts",
-      "default": "./dist/wasmcm/index.js"
     }
   },
   "files": [
@@ -29,9 +25,6 @@
     "test": "vitest run",
     "lint": "echo 'no lint yet'",
     "prepare": "tsc -p tsconfig.json"
-  },
-  "dependencies": {
-    "@wasmos/codec": "file:../../vela-wasm/packages/codec"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
