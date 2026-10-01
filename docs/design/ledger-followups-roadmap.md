@@ -1,5 +1,10 @@
 # Ledger follow-up roadmap — database-api + wasmos-api-redesign
 
+**Status**: Items 1 + 3 EXECUTED 2026-10-01 (session 5 commits
+`dc2ae7dc7..602a2c621`). Items 2, 4, 5, 6 explicitly deferred —
+their triggers (workload demand, stakeholder co-design, external arc)
+have NOT fired. Full details per-item below; the TL;DR is in §9.
+
 Scopes the remaining open items from the two running ledgers at
 `docs/design/database-api/friction-ledger.md` and
 `docs/design/wasmos-api-redesign/ledger.md`. Not a design proposal
@@ -282,3 +287,24 @@ While picking up these items, verify these neighbouring arcs don't need realignm
 - **IAM consolidation arc**: closed; 78 identity-wasm tests green. Any auth-adjacent work has a stable test surface.
 
 Picking any item in this plan should run the full `cargo test -p wasmos-runtime-api -p wasmos-compose` sweep before + after to confirm no neighbouring breakage.
+
+---
+
+## §9 Execution summary (2026-10-01 session)
+
+| Item | Status | Commits |
+|---|---|---|
+| 1 — `SelectedRuntime::new` normalization | **CLOSED** | `dc2ae7dc7` |
+| 2 — WASI preview2 I/O tranche on wamr-cm | **NOT TRIGGERED** — no workload demands it today; preview1 short-circuit covers vtpm-wasm smoke. Will fire when a wasmos consumer targets wasm32-wasip2 on wamr-cm. | — |
+| 3 — P2 `sync_dispatch` replacement | **Slices 1/2/5 CLOSED**; 3/4 verified no-op; 6 deferred | `feb50b60d` (plan), `4ec44e56e` (Slice 1), `4afdf1a1b` (Slice 2), `602a2c621` (Slice 5) |
+| 4 — §S3 composition primitive | **DEFERRED** — needs sqlink + ducklink stakeholder co-design on `wasmos:data`/`wasmos:sqlite`/`wasmos:duckdb` WIT contracts | — |
+| 5 — §7 Instance fluent builder | **DEFERRED** — blocked on Item 4 | — |
+| 6 — Girder consumer adoption | **DEFERRED** — external arc owned by girder session | — |
+
+Final regression gate: `cargo test -p wasmos-runtime-api -p wasmos-compose --lib` → **151 + 105 passing**. No neighbouring breakage.
+
+Verified side effects:
+- Friction-ledger `SelectedRuntime::new shape diverges across adapters` flipped DOCUMENTED → CLOSED
+- `pkcs11-gateway-adapter/harness` now builds under BOTH `--features adapter-wasmtime-lts` AND `--no-default-features --features adapter-wamr-cm` (via `scripts/wamr-env.sh`)
+- Zero in-tree consumers still name `SyncHostCallAdapter` directly (deprecation-warning count on workspace build: 0)
+- Zero in-tree consumers name BOTH `register_sync` AND `with_sync_dispatch(true)` — Slice 2 auto-derive doesn't need any migration churn to fire
