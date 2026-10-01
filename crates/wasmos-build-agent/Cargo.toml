@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-build-agent"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-3 build-agent daemon (honest-limits plan C1). Runs as PID-1-ish inside the worker (microVM or cloud instance); listens on vsock or TCP, authenticates the lease token baked into its boot env, speaks wasmos-exec-protocol, and dispatches ExecuteRequest to tokio::process::Command. Cross-platform build; vsock-only on Linux, TCP for test environments on all platforms."
+
+[[bin]]
+name = "wasmos-build-agent"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-exec-protocol = { path = "../wasmos-exec-protocol" }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "net", "fs", "io-util", "sync", "rt-multi-thread", "macros", "signal", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lib]
+name = "wasmos_build_agent"
+path = "src/lib.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "net", "sync", "time", "process"] }
