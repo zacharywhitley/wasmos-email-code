@@ -6,10 +6,12 @@ world fs {
     import wasmos:browser/opfs@0.1.0;
     // wasi:io/streams is re-imported here so our descriptor
     // methods can return input-stream/output-stream types that
-    // callers resolve against wasi-browser-io.  The composition
-    // step (Phase 3.1) wires both components so these resource
-    // types unify.
+    // callers resolve against wasi-browser-io.
     import wasi:io/streams@0.2.12;
+    // Internal composition seam: fs opens opfs file-handles and
+    // hands them to io's stream-factory to construct streams of
+    // io's own resource type.
+    import wasmos:wasi-browser-internal/stream-factory@0.1.0;
 
     export wasi:filesystem/types@0.2.12;
     export wasi:filesystem/preopens@0.2.12;

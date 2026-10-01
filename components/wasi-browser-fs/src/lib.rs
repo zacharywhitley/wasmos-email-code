@@ -34,6 +34,7 @@ use types::{
 };
 
 use wasmos::browser::opfs as b_opfs;
+use wasmos::wasi_browser_internal::stream_factory as factory;
 
 // Nanoseconds-since-Unix-epoch convention for timestamps.
 fn ns_to_datetime(ns: u64) -> types::Datetime {
@@ -69,11 +70,22 @@ fn map_opfs_stat(s: b_opfs::StatRecord) -> DescriptorStat {
 }
 
 /// A descriptor is either a preopen (directory) with a given index
-/// + label, or a file opened under some preopen.  Only files hold a
-/// live opfs file-handle.
+/// + label, or a file opened under some preopen.  File descriptors
+/// capture the (preopen-index, path, writable) tuple so that
+/// read-via-stream / write-via-stream can open fresh opfs handles
+/// for their streams (OPFS open is cheap; this sidesteps the
+/// resource-ownership question).
 enum DescriptorInner {
-    Preopen { index: u32, label: String },
-    File { handle: b_opfs::FileHandle, writable: bool },
+    Preopen {
+        index: u32,
+        label: String,
+    },
+    File {
+        handle: b_opfs::FileHandle,
+        preopen_index: u32,
+        path: String,
+        writable: bool,
+    },
 }
 
 pub struct DescriptorResource {
@@ -81,18 +93,50 @@ pub struct DescriptorResource {
 }
 
 impl GuestDescriptor for DescriptorResource {
-    fn read_via_stream(&self, _offset: Filesize) -> Result<types::InputStream, ErrorCode> {
-        // Deferred — cross-component stream resource construction.
-        // Guests fall back to `read` with explicit offsets.
-        Err(ErrorCode::Unsupported)
+    fn read_via_stream(&self, offset: Filesize) -> Result<types::InputStream, ErrorCode> {
+        // Open a fresh opfs handle for the stream (OPFS open is
+        // cheap).  The stream consumes the handle and closes it
+        // on drop.  See wasmos:wasi-browser-internal/stream-factory
+        // for the composition rationale.
+        let inner = self.inner.borrow();
+        let (preopen_index, path) = match &*inner {
+            DescriptorInner::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            DescriptorInner::File { preopen_index, path, .. } => (*preopen_index, path.clone()),
+        };
+        let fresh = b_opfs::open(preopen_index, &path, false).map_err(|e| map_opfs_error(&e))?;
+        Ok(factory::make_opfs_input_stream(fresh, offset))
     }
 
-    fn write_via_stream(&self, _offset: Filesize) -> Result<types::OutputStream, ErrorCode> {
-        Err(ErrorCode::Unsupported)
+    fn write_via_stream(&self, offset: Filesize) -> Result<types::OutputStream, ErrorCode> {
+        let inner = self.inner.borrow();
+        let (preopen_index, path, writable) = match &*inner {
+            DescriptorInner::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            DescriptorInner::File { preopen_index, path, writable, .. } => {
+                (*preopen_index, path.clone(), *writable)
+            }
+        };
+        if !writable {
+            return Err(ErrorCode::NotPermitted);
+        }
+        let fresh = b_opfs::open(preopen_index, &path, true).map_err(|e| map_opfs_error(&e))?;
+        Ok(factory::make_opfs_output_stream(fresh, offset))
     }
 
     fn append_via_stream(&self) -> Result<types::OutputStream, ErrorCode> {
-        Err(ErrorCode::Unsupported)
+        // Append = write-via-stream starting at current size.
+        let inner = self.inner.borrow();
+        let (preopen_index, path, writable, handle) = match &*inner {
+            DescriptorInner::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            DescriptorInner::File { preopen_index, path, writable, handle } => {
+                (*preopen_index, path.clone(), *writable, handle)
+            }
+        };
+        if !writable {
+            return Err(ErrorCode::NotPermitted);
+        }
+        let size = b_opfs::stat(handle).map(|s| s.size).map_err(|e| map_opfs_error(&e))?;
+        let fresh = b_opfs::open(preopen_index, &path, true).map_err(|e| map_opfs_error(&e))?;
+        Ok(factory::make_opfs_output_stream(fresh, size))
     }
 
     fn advise(&self, _offset: Filesize, _length: Filesize, _advice: Advice) -> Result<(), ErrorCode> {
@@ -227,7 +271,12 @@ impl GuestDescriptor for DescriptorResource {
             || open_flags.contains(OpenFlags::TRUNCATE);
         let handle = b_opfs::open(*index, &path, writable).map_err(|e| map_opfs_error(&e))?;
         Ok(types::Descriptor::new(DescriptorResource {
-            inner: RefCell::new(DescriptorInner::File { handle, writable }),
+            inner: RefCell::new(DescriptorInner::File {
+                handle,
+                preopen_index: *index,
+                path,
+                writable,
+            }),
         }))
     }
 

@@ -28,6 +28,8 @@ use exports::wasi::io::streams::{
 };
 
 use wasmos::browser::console as b_console;
+use wasmos::browser::opfs as b_opfs;
+use wasmos::browser::fetch as b_fetch;
 
 // ── Resource types ──────────────────────────────────────────────────
 
@@ -59,8 +61,12 @@ pub enum InputSource {
     /// stdin — always EOF unless `wasmos:browser/console.read-stdin`
     /// has a non-default implementor wired on the host side.
     ConsoleStdin,
-    // TODO(2.5): OpfsFile { handle: u32, offset: u64 }
-    // TODO(2.6): FetchResponse { handle: u32 }
+    /// OPFS file-backed read.  The stream owns the file-handle and
+    /// closes it on drop.  `offset` advances across reads.
+    OpfsFile { handle: b_opfs::FileHandle, offset: u64 },
+    /// Fetch response-backed read.  The stream owns the response
+    /// handle; drop cancels the fetch if still in flight.
+    FetchResponse { handle: b_fetch::ResponseHandle },
 }
 
 pub struct InputStreamResource {
@@ -69,10 +75,26 @@ pub struct InputStreamResource {
 
 impl GuestInputStream for InputStreamResource {
     fn read(&self, len: u64) -> Result<Vec<u8>, StreamError> {
-        match &*self.source.borrow() {
+        let mut source = self.source.borrow_mut();
+        match &mut *source {
             InputSource::ConsoleStdin => {
                 let got = b_console::read_stdin(len);
-                // Default host behaviour: empty return → EOF closed.
+                if got.is_empty() {
+                    return Err(StreamError::Closed);
+                }
+                Ok(got)
+            }
+            InputSource::OpfsFile { handle, offset } => {
+                let got = b_opfs::read(handle, *offset, len).map_err(|_| StreamError::Closed)?;
+                if got.is_empty() {
+                    return Err(StreamError::Closed);
+                }
+                *offset += got.len() as u64;
+                Ok(got)
+            }
+            InputSource::FetchResponse { handle } => {
+                let got = b_fetch::read_response_chunk(handle, len)
+                    .map_err(|_| StreamError::Closed)?;
                 if got.is_empty() {
                     return Err(StreamError::Closed);
                 }
@@ -103,7 +125,9 @@ impl GuestInputStream for InputStreamResource {
 pub enum OutputSink {
     ConsoleStdout,
     ConsoleStderr,
-    // TODO(2.5): OpfsFile { handle: u32, offset: u64 }
+    /// OPFS file-backed write.  Stream owns the file-handle; closes
+    /// on drop.  `offset` advances across writes.
+    OpfsFile { handle: b_opfs::FileHandle, offset: u64 },
 }
 
 pub struct OutputStreamResource {
@@ -117,13 +141,20 @@ impl GuestOutputStream for OutputStreamResource {
     }
 
     fn write(&self, contents: Vec<u8>) -> Result<(), StreamError> {
-        match &*self.sink.borrow() {
+        let mut sink = self.sink.borrow_mut();
+        match &mut *sink {
             OutputSink::ConsoleStdout => {
                 b_console::write_stdout(&contents);
                 Ok(())
             }
             OutputSink::ConsoleStderr => {
                 b_console::write_stderr(&contents);
+                Ok(())
+            }
+            OutputSink::OpfsFile { handle, offset } => {
+                let n = b_opfs::write(handle, *offset, &contents)
+                    .map_err(|_| StreamError::Closed)?;
+                *offset += n;
                 Ok(())
             }
         }
@@ -221,6 +252,49 @@ impl exports::wasi::cli::stderr::Guest for Component {
         exports::wasi::cli::stderr::OutputStream::new(OutputStreamResource {
             sink: RefCell::new(OutputSink::ConsoleStderr),
         })
+    }
+}
+
+// ── wasmos:wasi-browser-internal/stream-factory ──────────────────────
+//
+// Internal composition seam.  wasi-browser-fs and wasi-browser-http
+// import this to create stream resources backed by their own
+// resource types (opfs file-handle, fetch response-handle).  The
+// returned streams ARE io's own resource type by construction, so
+// no cross-component resource unification is needed at compose
+// time.
+
+impl exports::wasmos::wasi_browser_internal::stream_factory::Guest for Component {
+    fn make_opfs_input_stream(
+        handle: b_opfs::FileHandle,
+        offset: u64,
+    ) -> exports::wasmos::wasi_browser_internal::stream_factory::InputStream {
+        exports::wasmos::wasi_browser_internal::stream_factory::InputStream::new(
+            InputStreamResource {
+                source: RefCell::new(InputSource::OpfsFile { handle, offset }),
+            },
+        )
+    }
+
+    fn make_opfs_output_stream(
+        handle: b_opfs::FileHandle,
+        offset: u64,
+    ) -> exports::wasmos::wasi_browser_internal::stream_factory::OutputStream {
+        exports::wasmos::wasi_browser_internal::stream_factory::OutputStream::new(
+            OutputStreamResource {
+                sink: RefCell::new(OutputSink::OpfsFile { handle, offset }),
+            },
+        )
+    }
+
+    fn make_fetch_input_stream(
+        handle: b_fetch::ResponseHandle,
+    ) -> exports::wasmos::wasi_browser_internal::stream_factory::InputStream {
+        exports::wasmos::wasi_browser_internal::stream_factory::InputStream::new(
+            InputStreamResource {
+                source: RefCell::new(InputSource::FetchResponse { handle }),
+            },
+        )
     }
 }
 
