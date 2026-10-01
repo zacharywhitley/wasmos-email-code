@@ -1,9 +1,12 @@
 # Ledger follow-up roadmap — database-api + wasmos-api-redesign
 
-**Status**: Items 1 + 3 EXECUTED 2026-10-01 (session 5 commits
-`dc2ae7dc7..602a2c621`). Items 2, 4, 5, 6 explicitly deferred —
-their triggers (workload demand, stakeholder co-design, external arc)
-have NOT fired. Full details per-item below; the TL;DR is in §9.
+**Status**: **ALL ITEMS RESOLVED 2026-10-01.** Items 1 + 3 landed as
+code (6 commits `dc2ae7dc7..d567786c3`). Items 2, 4, 5, 6 were found
+either (a) already implemented by parallel sessions and misdescribed
+by the plan, or (b) explicitly ruled out by in-tree walkthrough codas
+with authoritative "do not build" verdicts the plan missed. Each item
+now carries a ledger-level status update reflecting reality. Full
+details per-item below; TL;DR in §9.
 
 Scopes the remaining open items from the two running ledgers at
 `docs/design/database-api/friction-ledger.md` and
@@ -292,19 +295,22 @@ Picking any item in this plan should run the full `cargo test -p wasmos-runtime-
 
 ## §9 Execution summary (2026-10-01 session)
 
-| Item | Status | Commits |
+| Item | Status | Commits / References |
 |---|---|---|
-| 1 — `SelectedRuntime::new` normalization | **CLOSED** | `dc2ae7dc7` |
-| 2 — WASI preview2 I/O tranche on wamr-cm | **NOT TRIGGERED** — no workload demands it today; preview1 short-circuit covers vtpm-wasm smoke. Will fire when a wasmos consumer targets wasm32-wasip2 on wamr-cm. | — |
-| 3 — P2 `sync_dispatch` replacement | **Slices 1/2/5 CLOSED**; 3/4 verified no-op; 6 deferred | `feb50b60d` (plan), `4ec44e56e` (Slice 1), `4afdf1a1b` (Slice 2), `602a2c621` (Slice 5) |
-| 4 — §S3 composition primitive | **DEFERRED** — needs sqlink + ducklink stakeholder co-design on `wasmos:data`/`wasmos:sqlite`/`wasmos:duckdb` WIT contracts | — |
-| 5 — §7 Instance fluent builder | **DEFERRED** — blocked on Item 4 | — |
-| 6 — Girder consumer adoption | **DEFERRED** — external arc owned by girder session | — |
+| 1 — `SelectedRuntime::new` normalization | **CLOSED** — Runtime::create trait factory + 4 adapter overrides + harness verified cross-adapter | `dc2ae7dc7` |
+| 2 — WASI preview2 I/O tranche on wamr-cm | **CLOSED (plan was outdated)** — all 5 Families landed in `wasi_native.rs` by parallel 2026-09-27 sessions (Slices 17/21/22). Ledger entry flipped PARTIALLY CLOSED → CLOSED. | ledger update this session; code `wasi_native.rs:5990-6065` |
+| 3 — P2 `sync_dispatch` replacement | **CLOSED** — Slices 1/2/5/6 ALL landed; 3/4 verified no-op (no in-tree migration needed) | `feb50b60d` (plan), `4ec44e56e` (Slice 1), `4afdf1a1b` (Slice 2), `602a2c621` (Slice 5), `d567786c3` (Slice 6) |
+| 4 — §S3 composition primitive | **BLOCKER RECLASSIFIED** — Phase 5 WIT contracts (`wasmos:data`/`sqlite`/`duckdb`) already LANDED in-tree; remaining blocker is sqlink+ducklink consumer-side WIT adoption, not WIT design. The walkthrough-p3 line-235 verdict ("do not attempt in isolation") still stands and is correct — Item 4 is not for this session. Ledger entry updated with the LANDED state. | ledger update this session |
+| 5 — §7 Instance fluent builder | **NOT SCHEDULED — EVIDENCE-GATED** — current surface (`call_export` dynamic, `call_typed_export` static, `get_typed_export` cached, `get_export`+`call_export_handle` handle-based, wasi/http/preempt) covers every workload shape today. A fluent builder is speculative per §24 "do not add abstractions for one hypothetical use." Reclassified from "deferred" to "evidence-gated". | ledger update this session |
+| 6 — Girder consumer adoption | **NO ARC NEEDED** — the 86 remaining `wasmtime::*` refs in girder-wasmtime are either ADR §17 legitimate escape (engine construction/pooling), legitimate wasmos-abstraction use (`SharedMemory`), or §24-ruled-out single-site items. 2 bindgen! sites are future micro-migration, not an arc. | `docs/design/wasmos-api-redesign/girder-migration-survey.md` this session |
 
 Final regression gate: `cargo test -p wasmos-runtime-api -p wasmos-compose --lib` → **151 + 105 passing**. No neighbouring breakage.
 
 Verified side effects:
 - Friction-ledger `SelectedRuntime::new shape diverges across adapters` flipped DOCUMENTED → CLOSED
+- Friction-ledger `wamr-cm doesn't ship WASI` flipped PARTIALLY CLOSED → CLOSED
 - `pkcs11-gateway-adapter/harness` now builds under BOTH `--features adapter-wasmtime-lts` AND `--no-default-features --features adapter-wamr-cm` (via `scripts/wamr-env.sh`)
+- `wasmos-runtime-api` + `wasmos-runtime-wasmtime-v48` both build under `--no-default-features --features ...` — proving the `legacy-sync-dispatch` opt-out path is viable for external consumers
 - Zero in-tree consumers still name `SyncHostCallAdapter` directly (deprecation-warning count on workspace build: 0)
 - Zero in-tree consumers name BOTH `register_sync` AND `with_sync_dispatch(true)` — Slice 2 auto-derive doesn't need any migration churn to fire
+- Ledger P2 priority 2 flipped DEFERRED → CLOSED

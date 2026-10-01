@@ -357,23 +357,30 @@ categories added only when an entry genuinely does not fit.
 - **Frequency:** 1 (but likely to recur — most real wasmos
   workloads use WASI).
 - **Date filed:** 2026-09-26 evening.
-- **Status:** PARTIALLY CLOSED (2026-09-26, roadmap-post-second-
-  adapter §A1a Slice 3 + §A1b). A1b Slices 1-3 shipped
-  wasmos-native handlers for 6 preview2 WASI interfaces
-  (`wasi:cli/environment`, `wasi:cli/exit`, `wasi:clocks/wall-
-  clock`, `wasi:clocks/monotonic-clock`, `wasi:random/random`,
-  `wasi:random/insecure`) plus a `default_wasi_imports` bundle.
-  A1a Slice 3 added version-agnostic auto-injection: when
-  `ExecutionContext::with_wasi(...)` is set, `sdk::instantiate`
-  walks the guest's `imported_instance_names` and auto-registers
-  real handlers (where one exists, at any `@0.2.x` version) plus
-  trap-on-invocation stubs for every other `wasi:*` interface.
-  The MissingImport wall is closed for vtpm-wasm; the smoke now
-  reaches instantiation and surfaces the SEPARATE
-  wamr-cm-host cross-module CoreFunc gap (see next entry).
-  Full closure blocked on §A1b remaining preview2 tranche —
-  `wasi:cli/stdin`, `stdout`, `stderr`, `wasi:io/*`,
-  `wasi:filesystem/*` — which each need resource-handle plumbing.
+- **Status:** **CLOSED 2026-10-01.** Full preview2 I/O tranche landed
+  across Slices 17/21/22 (2026-09-27, parallel session) — the
+  `runtime/wamr-cm/src/wasi_native.rs` module now exports handler
+  constructors for every WASI preview2 family named in the plan:
+  - Family 1 (`wasi:cli/stdin|stdout|stderr`, +`cli/terminal-*`)
+  - Family 2 (`wasi:io/error|poll|streams`)
+  - Family 3 (`wasi:filesystem/types|preopens`, with shared `FsTable`)
+  - Family 4 (`wasi:sockets/tcp|udp|instance-network|ip-name-lookup`,
+    shared `SocketTable` + `allow_network` capability gate)
+  - Family 5 (`wasi:http/outgoing-handler|types`, shared `HttpTable`)
+  All interfaces are version-agnostic-registered via
+  `sdk::instantiate` → `default_wasi_import_for_with_all_tables`,
+  which iterates every `wasi:*` interface the guest imports and
+  routes it to a real handler (or a trap-on-invocation stub for the
+  edge cases). vtpm-wasm smoke's remaining failure is the
+  wamr-cm-host cross-module CoreFunc gap (next entry), NOT a WASI
+  wiring gap. Original roadmap-post-second-adapter §A1b slice plan
+  of 2-4 days per family × 5 families is retired.
+
+  Verified 2026-10-01 as part of
+  `docs/design/ledger-followups-roadmap.md` §3 Item 2 execution: the
+  plan's assumption that only 6 handlers existed was outdated; the
+  parallel 2026-09-27 session finished the whole tranche before the
+  plan was written.
 
 ### wamr-cm-host doesn't wire cross-module CoreFunc imports
 
