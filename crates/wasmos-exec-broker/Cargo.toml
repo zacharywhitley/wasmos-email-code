@@ -5,6 +5,8 @@ edition = "2021"
 description = "ADR-0035 Phase-1 execution-broker core. Types + traits for the native-build capability substrate: ExecutionRequirement (what a capability needs), WorkerLease (an opaque worker handle), Invocation + Execution + ExecutionEvent (process semantics), and the ExecutionProvider trait a provider implements. No infrastructure, no capability policy — only vocabulary. Capability crates (wasmos-capability-cargo, future wasmos-capability-clang, …) depend on this; provider crates (wasmos-exec-provider-local now, Firecracker/Fly/GCP/AWS later) implement the trait."
 
 [dependencies]
+wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }
+
 async-trait = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }

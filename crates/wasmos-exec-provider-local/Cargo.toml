@@ -21,4 +21,6 @@ tracing = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

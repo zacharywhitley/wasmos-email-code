@@ -64,6 +64,7 @@ async fn main() -> ExitCode {
         env,
         stdin: StdinMode::InheritHost,
         timeout: Some(Duration::from_secs(60 * 60)),
+        workspace: None,
     };
 
     // Wire the chain.

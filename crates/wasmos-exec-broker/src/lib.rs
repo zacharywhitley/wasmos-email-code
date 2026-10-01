@@ -215,7 +215,7 @@ pub struct WorkerLease {
 /// narrower than `std::process::Command`: no inherited handles, no
 /// signal masks — those surfaces come back only when a specific
 /// capability asks for them.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Invocation {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
@@ -224,7 +224,35 @@ pub struct Invocation {
     /// Hard wall-clock timeout for the invocation. The provider
     /// kills the process group when this expires.
     pub timeout: Option<Duration>,
+    /// Honest-limits A2: optional workspace handle. When `Some`,
+    /// providers resolve namespaces through the workspace (so cwd
+    /// becomes `Namespace::Workspace`, target output goes under
+    /// `Namespace::Target`, caches under their namespaces) and MAY
+    /// invoke `commit_workspace()` after execution to publish
+    /// mutations as a new generation. When `None`, providers use
+    /// `cwd` verbatim — Phase-1 behavior.
+    pub workspace: Option<Arc<dyn wasmos_exec_workspace::Workspace>>,
 }
+
+impl std::fmt::Debug for Invocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invocation")
+            .field("argv", &self.argv)
+            .field("cwd", &self.cwd)
+            .field("env", &self.env)
+            .field("stdin", &self.stdin)
+            .field("timeout", &self.timeout)
+            .field(
+                "workspace",
+                &self.workspace.as_ref().map(|w| w.id().to_string()),
+            )
+            .finish()
+    }
+}
+
+// Re-export so consumers of wasmos-exec-broker can name the trait
+// without pulling the workspace crate directly.
+pub use wasmos_exec_workspace::{self, Namespace, Workspace, WorkspaceId, Generation};
 
 #[derive(Debug, Clone)]
 pub enum StdinMode {

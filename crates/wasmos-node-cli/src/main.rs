@@ -65,6 +65,7 @@ async fn main() -> ExitCode {
         env: env_vars,
         stdin: StdinMode::InheritHost,
         timeout: Some(Duration::from_secs(60 * 60)),
+        workspace: None,
     };
 
     let mut broker = Broker::new();

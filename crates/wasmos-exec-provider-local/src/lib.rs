@@ -201,9 +201,48 @@ impl ExecutionProvider for LocalProvider {
             .cloned()
             .unwrap_or(NetworkPolicy::CargoStandard);
 
+        // A2 (honest-limits plan): when the capability provided a
+        // Workspace, resolve cwd + target dir through the namespace
+        // split. Otherwise fall through to Phase-1 behavior (use
+        // invocation.cwd verbatim).
+        let (effective_cwd, workspace_target_env) =
+            match invocation.workspace.as_ref() {
+                Some(ws) => {
+                    let ws_path = ws
+                        .namespace_path(wasmos_exec_broker::Namespace::Workspace)
+                        .await
+                        .map_err(|e| BrokerError::Execute {
+                            provider: self.name.as_ref().to_string(),
+                            reason: format!(
+                                "workspace namespace_path(Workspace): {e}"
+                            ),
+                        })?;
+                    let target_path = ws
+                        .namespace_path(wasmos_exec_broker::Namespace::Target)
+                        .await
+                        .map_err(|e| BrokerError::Execute {
+                            provider: self.name.as_ref().to_string(),
+                            reason: format!(
+                                "workspace namespace_path(Target): {e}"
+                            ),
+                        })?;
+                    tracing::debug!(
+                        provider = self.name(),
+                        lease = %lease.lease_id,
+                        workspace = %ws.id(),
+                        generation = %ws.generation(),
+                        cwd = %ws_path.display(),
+                        target = %target_path.display(),
+                        "A2: resolving via Workspace handle",
+                    );
+                    (ws_path, Some(target_path))
+                }
+                None => (invocation.cwd.clone(), None),
+            };
+
         let mut cmd = Command::new(&program);
         cmd.args(&args)
-            .current_dir(&invocation.cwd)
+            .current_dir(&effective_cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -263,6 +302,17 @@ impl ExecutionProvider for LocalProvider {
             }
         }
 
+        // A2: when a Workspace is in use, point CARGO_TARGET_DIR
+        // (and the analogous env vars other toolchains honor) at
+        // the Target namespace path so build artifacts land in a
+        // persistent, generation-aware location. The capability
+        // can still override via `invocation.env`.
+        if let Some(target_path) = &workspace_target_env {
+            if !invocation.env.contains_key("CARGO_TARGET_DIR") {
+                cmd.env("CARGO_TARGET_DIR", target_path);
+            }
+        }
+
         match invocation.stdin {
             StdinMode::Null => {
                 cmd.stdin(Stdio::null());
@@ -302,6 +352,9 @@ impl ExecutionProvider for LocalProvider {
         let timeout = invocation.timeout;
         let provider_name = self.name.as_ref().to_string();
         let lease_id = lease.lease_id;
+        // A2: clone the workspace handle into the task so we can
+        // call commit_workspace() after the child exits.
+        let workspace_for_commit = invocation.workspace.clone();
 
         tokio::spawn(async move {
             let _ = events_tx.send(ExecutionEvent::Started).await;
@@ -348,6 +401,35 @@ impl ExecutionProvider for LocalProvider {
                 provider = %provider_name,
                 "execution terminal event: {event:?}",
             );
+
+            // A2: commit workspace mutations as a new generation so
+            // `cargo fmt` / `cargo fix` / `build.rs`-generated files
+            // propagate. Best-effort — a commit failure is logged
+            // but doesn't change the terminal event the caller sees.
+            if let Some(ws) = workspace_for_commit {
+                match ws.commit_workspace().await {
+                    Ok(new_gen) => {
+                        if &new_gen != ws.generation() {
+                            tracing::info!(
+                                lease = %lease_id,
+                                provider = %provider_name,
+                                workspace = %ws.id(),
+                                from = %ws.generation(),
+                                to = %new_gen,
+                                "workspace generation advanced",
+                            );
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        lease = %lease_id,
+                        provider = %provider_name,
+                        workspace = %ws.id(),
+                        error = %e,
+                        "workspace commit failed",
+                    ),
+                }
+            }
+
             let _ = events_tx.send(event).await;
         });
 
@@ -546,6 +628,7 @@ mod tests {
                     env: HashMap::new(),
                     stdin: StdinMode::Null,
                     timeout: Some(Duration::from_secs(5)),
+                    workspace: None,
                 },
             )
             .await
@@ -569,6 +652,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn execute_with_workspace_resolves_cwd_and_commits() {
+        use wasmos_exec_workspace::{
+            Generation, LocalWorkspace, Workspace as _, WorkspaceId,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = LocalWorkspace::open(
+            WorkspaceId::new("a2-test"),
+            tmp.path().to_path_buf(),
+            Generation("sha256:0000".into()),
+        )
+        .await
+        .unwrap();
+        let gen0 = ws.generation().clone();
+
+        let mut broker = Broker::new();
+        broker.register(Arc::new(LocalProvider::new()));
+        let lease = broker.acquire(&rust_cargo_req()).await.unwrap();
+
+        // Run a command that prints its cwd on stdout AND writes a
+        // file so commit sees a mutation.
+        let mut exec = broker
+            .execute(
+                &lease,
+                Invocation {
+                    argv: vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "pwd && echo touched > hello.txt".into(),
+                    ],
+                    cwd: PathBuf::from("/nonexistent-should-be-overridden"),
+                    env: HashMap::new(),
+                    stdin: StdinMode::Null,
+                    timeout: Some(Duration::from_secs(5)),
+                    workspace: Some(ws.clone()),
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut saw_stdout = Vec::new();
+        let mut final_code = None;
+        while let Some(evt) = exec.events.recv().await {
+            match evt {
+                ExecutionEvent::Stdout(b) => saw_stdout.extend_from_slice(&b),
+                ExecutionEvent::Exited { code } => {
+                    final_code = code;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(final_code, Some(0), "sh should succeed in the workspace cwd");
+        let printed_cwd = String::from_utf8_lossy(&saw_stdout).trim().to_string();
+        // The pwd printed by `sh` should be the Workspace namespace path
+        // the provider resolved, not the "/nonexistent-..." we passed in.
+        let ws_path = ws
+            .namespace_path(wasmos_exec_workspace::Namespace::Workspace)
+            .await
+            .unwrap();
+        // On macOS /tmp -> /private/tmp canonicalization makes
+        // string equality brittle, so compare canonical forms.
+        let printed_canonical = std::fs::canonicalize(printed_cwd.lines().next().unwrap_or(""))
+            .ok();
+        let expected_canonical = std::fs::canonicalize(&ws_path).ok();
+        assert_eq!(
+            printed_canonical, expected_canonical,
+            "pwd inside the child should be the Workspace namespace path"
+        );
+
+        // Give the provider's commit task a tick to run.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Commit should have advanced the generation.
+        let gen_now = ws.commit_workspace().await.unwrap();
+        assert_ne!(gen0, gen_now, "writing a file should advance the generation");
+
+        broker.release(lease).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn execute_streams_stdout() {
         let mut broker = Broker::new();
         broker.register(Arc::new(LocalProvider::new()));
@@ -582,6 +746,7 @@ mod tests {
                     env: HashMap::new(),
                     stdin: StdinMode::Null,
                     timeout: Some(Duration::from_secs(5)),
+                    workspace: None,
                 },
             )
             .await
