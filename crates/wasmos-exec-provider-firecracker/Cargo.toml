@@ -7,6 +7,8 @@ description = "ADR-0035 Phase-3 Firecracker microVM provider. Implements Executi
 [dependencies]
 wasmos-exec-broker = { path = "../wasmos-exec-broker" }
 wasmos-exec-protocol = { path = "../wasmos-exec-protocol" }
+# B6 (honest-limits): opt-in SnapshotCapable impl for Firecracker.
+wasmos-exec-snapshot = { path = "../wasmos-exec-snapshot" }
 
 async-trait = { workspace = true }
 bytes = { workspace = true }

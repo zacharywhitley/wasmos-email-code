@@ -87,6 +87,87 @@ pub struct InstanceAction<'a> {
     pub action_type: &'a str,
 }
 
+/// B6 (honest-limits): `PATCH /vm` to a `Paused` state before
+/// snapshotting. Firecracker refuses `PUT /snapshot/create` on a
+/// running VM.
+#[derive(Debug, Clone, Serialize)]
+pub struct VmState<'a> {
+    pub state: &'a str,
+}
+
+/// B6: body for `PUT /snapshot/create`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotCreate<'a> {
+    pub snapshot_path: &'a str,
+    pub mem_file_path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_type: Option<&'a str>,
+}
+
+/// B6: body for `PUT /snapshot/load`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotLoad<'a> {
+    pub snapshot_path: &'a str,
+    pub mem_backend: SnapshotMemBackend<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_vm: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotMemBackend<'a> {
+    pub backend_path: &'a str,
+    pub backend_type: &'a str,
+}
+
+/// B6: plan the three-PUT sequence for creating a snapshot
+/// (pause → create → optionally resume).
+pub fn plan_snapshot_create(
+    snapshot_path: &str,
+    mem_file_path: &str,
+    resume_after: bool,
+) -> Result<Vec<ApiPut>, ApiError> {
+    let mut out = Vec::with_capacity(3);
+    out.push(ApiPut {
+        path: "/vm".into(),
+        body: serde_json::to_vec(&VmState { state: "Paused" })?,
+    });
+    out.push(ApiPut {
+        path: "/snapshot/create".into(),
+        body: serde_json::to_vec(&SnapshotCreate {
+            snapshot_path,
+            mem_file_path,
+            snapshot_type: None,
+        })?,
+    });
+    if resume_after {
+        out.push(ApiPut {
+            path: "/vm".into(),
+            body: serde_json::to_vec(&VmState { state: "Resumed" })?,
+        });
+    }
+    Ok(out)
+}
+
+/// B6: plan the two-PUT sequence for loading a snapshot into a
+/// fresh Firecracker instance.
+pub fn plan_snapshot_load(
+    snapshot_path: &str,
+    mem_file_path: &str,
+    resume: bool,
+) -> Result<Vec<ApiPut>, ApiError> {
+    Ok(vec![ApiPut {
+        path: "/snapshot/load".into(),
+        body: serde_json::to_vec(&SnapshotLoad {
+            snapshot_path,
+            mem_backend: SnapshotMemBackend {
+                backend_path: mem_file_path,
+                backend_type: "File",
+            },
+            resume_vm: Some(resume),
+        })?,
+    }])
+}
+
 /// Static boot-plan input the provider has at `launch_vm` time.
 #[derive(Debug, Clone)]
 pub struct BootPlan {
@@ -451,6 +532,44 @@ mod tests {
             args.contains("quiet loglevel=1"),
             "extra args should land in cmdline: {args}"
         );
+    }
+
+    #[test]
+    fn snapshot_create_plan_pauses_then_creates() {
+        let puts =
+            plan_snapshot_create("/snap/vm.state", "/snap/vm.mem", false).unwrap();
+        let paths: Vec<_> = puts.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, vec!["/vm", "/snapshot/create"]);
+        let pause: serde_json::Value =
+            serde_json::from_slice(&puts[0].body).unwrap();
+        assert_eq!(pause["state"], "Paused");
+        let create: serde_json::Value =
+            serde_json::from_slice(&puts[1].body).unwrap();
+        assert_eq!(create["snapshot_path"], "/snap/vm.state");
+        assert_eq!(create["mem_file_path"], "/snap/vm.mem");
+    }
+
+    #[test]
+    fn snapshot_create_plan_with_resume() {
+        let puts =
+            plan_snapshot_create("/snap/vm.state", "/snap/vm.mem", true).unwrap();
+        let paths: Vec<_> = puts.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, vec!["/vm", "/snapshot/create", "/vm"]);
+        let resume: serde_json::Value =
+            serde_json::from_slice(&puts[2].body).unwrap();
+        assert_eq!(resume["state"], "Resumed");
+    }
+
+    #[test]
+    fn snapshot_load_plan_targets_file_backend() {
+        let puts = plan_snapshot_load("/snap/vm.state", "/snap/vm.mem", true).unwrap();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].path, "/snapshot/load");
+        let body: serde_json::Value = serde_json::from_slice(&puts[0].body).unwrap();
+        assert_eq!(body["snapshot_path"], "/snap/vm.state");
+        assert_eq!(body["mem_backend"]["backend_type"], "File");
+        assert_eq!(body["mem_backend"]["backend_path"], "/snap/vm.mem");
+        assert_eq!(body["resume_vm"], true);
     }
 
     #[tokio::test]

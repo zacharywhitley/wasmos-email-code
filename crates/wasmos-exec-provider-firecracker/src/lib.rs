@@ -59,7 +59,17 @@ pub mod api;
 #[derive(Debug, Clone)]
 pub struct FirecrackerConfig {
     pub firecracker_binary: PathBuf,
+    /// B3: when `Some`, launch_vm invokes Firecracker through the
+    /// jailer wrapper (chroot + cgroups + seccomp). When `None`,
+    /// Firecracker runs directly — suitable only for dev work.
     pub jailer_binary: Option<PathBuf>,
+    /// B3: unprivileged uid/gid the jailer drops to inside the
+    /// chroot. Only consulted when jailer_binary is Some.
+    pub jailer_uid: u32,
+    pub jailer_gid: u32,
+    /// B3: base directory the jailer uses as `/srv/jailer`.
+    /// Per-VM chroots land under `<chroot_base>/firecracker/vm-N/`.
+    pub jailer_chroot_base: PathBuf,
     pub kernel_image: PathBuf,
     pub rootfs_image: PathBuf,
     pub api_socket_dir: PathBuf,
@@ -73,6 +83,35 @@ pub struct FirecrackerConfig {
     /// Resources::CARGO_DEFAULT at minimum.
     pub cpu_count: u32,
     pub memory_mib: u64,
+    /// B6 (honest-limits): directory under which snapshot
+    /// state + memory files land. Each snapshot gets its own
+    /// subdirectory keyed by SnapshotId.
+    pub snapshot_dir: PathBuf,
+    /// B4: how to materialize per-VM rootfs copies from the
+    /// template image. Default: ReflinkOrCopy — try CoW reflink,
+    /// fall back to full byte-copy. Overlayfs needs root + a
+    /// Linux-only mount call; opt-in by jailer-equipped
+    /// deployments.
+    pub rootfs_cow: RootfsCow,
+}
+
+/// B4: strategy for producing a per-VM rootfs from the template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootfsCow {
+    /// Try reflink (copy_file_range CoW on ext4/btrfs/xfs); fall
+    /// back to a plain byte copy if the filesystem doesn't
+    /// support it. Safe default — correctness is guaranteed,
+    /// performance depends on the host filesystem.
+    ReflinkOrCopy,
+    /// Mount an overlayfs union per VM. Instant start, but needs
+    /// CAP_SYS_ADMIN (i.e. jailer) and Linux.
+    Overlayfs,
+    /// Plain file copy. Last resort — safe anywhere but slow
+    /// for large rootfs images.
+    PlainCopy,
+    /// Symlink (Phase-1 behavior). UNSAFE for concurrent VMs; kept
+    /// only for dev-single-VM tests that explicitly opt in.
+    SymlinkUnsafe,
 }
 
 impl FirecrackerConfig {
@@ -80,7 +119,12 @@ impl FirecrackerConfig {
     pub fn linux_dev_default() -> Self {
         Self {
             firecracker_binary: PathBuf::from("/usr/local/bin/firecracker"),
-            jailer_binary: Some(PathBuf::from("/usr/local/bin/jailer")),
+            // Dev default: jailer OFF for simplicity. Production
+            // flips this to Some + fills in uid/gid.
+            jailer_binary: None,
+            jailer_uid: 10001,
+            jailer_gid: 10001,
+            jailer_chroot_base: PathBuf::from("/srv/wasmos-fc/jailer"),
             kernel_image: PathBuf::from("/var/lib/wasmos-fc/vmlinux"),
             rootfs_image: PathBuf::from("/var/lib/wasmos-fc/rust-builder.ext4"),
             api_socket_dir: PathBuf::from("/run/wasmos-fc"),
@@ -89,6 +133,8 @@ impl FirecrackerConfig {
             max_lease_ttl: Duration::from_secs(60 * 60),
             cpu_count: 8,
             memory_mib: 16 * 1024,
+            snapshot_dir: PathBuf::from("/var/lib/wasmos-fc/snapshots"),
+            rootfs_cow: RootfsCow::ReflinkOrCopy,
         }
     }
 }
@@ -113,6 +159,9 @@ pub struct FirecrackerProvider {
     name: Arc<str>,
     vms: Mutex<std::collections::HashMap<LeaseId, LaunchedVm>>,
     next_cid: Mutex<u32>,
+    // B6: shared snapshot registry. Opened once per provider;
+    // dropped when the provider is dropped.
+    registry: Arc<wasmos_exec_snapshot::InMemorySnapshotRegistry>,
 }
 
 impl FirecrackerProvider {
@@ -123,12 +172,12 @@ impl FirecrackerProvider {
             name: Arc::from("firecracker"),
             vms: Mutex::new(std::collections::HashMap::new()),
             next_cid,
+            registry: Arc::new(wasmos_exec_snapshot::InMemorySnapshotRegistry::new()),
         }
     }
 
     #[cfg(target_os = "linux")]
     async fn launch_vm(&self, capability_token_hex: &str) -> Result<LaunchedVm, BrokerError> {
-        use std::os::unix::fs::symlink;
         // 1) Allocate a vsock CID.
         let cid = {
             let mut n = self.next_cid.lock().await;
@@ -152,31 +201,28 @@ impl FirecrackerProvider {
                 reason: format!("api socket dir: {e}"),
             })?;
 
-        // 3) Rootfs overlay. For Phase 3 we just symlink to the
-        // template; a real deployment copies-on-write using
-        // reflink or overlayfs. Capability is responsible for
-        // workspace mounts separately.
+        // 3) B4: materialize per-VM rootfs per the configured
+        //    policy. ReflinkOrCopy is the safe default.
         let rootfs_overlay =
             self.config.api_socket_dir.join(format!("rootfs-{cid}.ext4"));
         let _ = tokio::fs::remove_file(&rootfs_overlay).await;
-        symlink(&self.config.rootfs_image, &rootfs_overlay).map_err(|e| {
-            BrokerError::WorkerBootFailed {
-                provider: self.name.as_ref().into(),
-                reason: format!("rootfs symlink: {e}"),
-            }
+        materialize_rootfs(
+            &self.config.rootfs_image,
+            &rootfs_overlay,
+            self.config.rootfs_cow,
+        )
+        .await
+        .map_err(|e| BrokerError::WorkerBootFailed {
+            provider: self.name.as_ref().into(),
+            reason: format!("rootfs materialize ({:?}): {e}", self.config.rootfs_cow),
         })?;
 
-        // 4) Spawn Firecracker.
-        let mut cmd = tokio::process::Command::new(&self.config.firecracker_binary);
-        cmd.arg("--api-sock")
-            .arg(&api_socket)
-            .arg("--id")
-            .arg(format!("vm-{cid}"))
-            .kill_on_drop(true);
-        let child = cmd.spawn().map_err(|e| BrokerError::WorkerBootFailed {
-            provider: self.name.as_ref().into(),
-            reason: format!("spawn firecracker: {e}"),
-        })?;
+        // 4) B3: spawn Firecracker — directly or through the jailer.
+        let child = spawn_firecracker(&self.config, cid, &api_socket)
+            .map_err(|e| BrokerError::WorkerBootFailed {
+                provider: self.name.as_ref().into(),
+                reason: format!("spawn firecracker: {e}"),
+            })?;
         let pid = child.id().ok_or_else(|| BrokerError::WorkerBootFailed {
             provider: self.name.as_ref().into(),
             reason: "firecracker pid unavailable".into(),
@@ -603,6 +649,180 @@ async fn agent_session<S>(
     }
 }
 
+/// B4 (honest-limits): produce a per-VM rootfs at `dst` from the
+/// template at `src` per the chosen `RootfsCow` policy.
+///
+/// Correctness ranking (worst to best):
+/// - `SymlinkUnsafe`: unsafe for concurrent VMs.
+/// - `PlainCopy`: correct everywhere, slow for big rootfs.
+/// - `ReflinkOrCopy`: fast CoW on ext4/btrfs/xfs, falls back to
+///   PlainCopy on other filesystems.
+/// - `Overlayfs`: fastest, requires root (jailer provides it).
+async fn materialize_rootfs(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    policy: RootfsCow,
+) -> std::io::Result<()> {
+    match policy {
+        RootfsCow::SymlinkUnsafe => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                symlink(src, dst)
+            }
+            #[cfg(not(unix))]
+            {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "SymlinkUnsafe requires a Unix-ish host",
+                ))
+            }
+        }
+        RootfsCow::PlainCopy => tokio::fs::copy(src, dst).await.map(|_| ()),
+        RootfsCow::ReflinkOrCopy => {
+            // Attempt reflink via `cp --reflink=auto`, falling back
+            // to plain copy on filesystems that don't support CoW.
+            #[cfg(target_os = "linux")]
+            {
+                let status = tokio::process::Command::new("cp")
+                    .arg("--reflink=auto")
+                    .arg(src)
+                    .arg(dst)
+                    .status()
+                    .await?;
+                if status.success() {
+                    return Ok(());
+                }
+                tracing::warn!(
+                    "cp --reflink=auto failed ({status:?}); plain copy fallback"
+                );
+                tokio::fs::copy(src, dst).await.map(|_| ())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                tokio::fs::copy(src, dst).await.map(|_| ())
+            }
+        }
+        RootfsCow::Overlayfs => {
+            #[cfg(target_os = "linux")]
+            {
+                // Overlayfs needs CAP_SYS_ADMIN. The provider calls
+                // out to `mount` so a deployment can swap in a
+                // sudo-wrapped helper via PATH if needed.
+                let parent = dst.parent().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "overlayfs: dst must have a parent",
+                    )
+                })?;
+                let name = dst
+                    .file_name()
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "overlayfs: dst file_name missing",
+                        )
+                    })?
+                    .to_string_lossy()
+                    .into_owned();
+                let upper = parent.join(format!("{name}-upper"));
+                let work = parent.join(format!("{name}-work"));
+                tokio::fs::create_dir_all(&upper).await?;
+                tokio::fs::create_dir_all(&work).await?;
+                tokio::fs::create_dir_all(dst).await?;
+                let opts = format!(
+                    "lowerdir={},upperdir={},workdir={}",
+                    src.display(),
+                    upper.display(),
+                    work.display()
+                );
+                let status = tokio::process::Command::new("mount")
+                    .arg("-t")
+                    .arg("overlay")
+                    .arg("overlay")
+                    .arg("-o")
+                    .arg(&opts)
+                    .arg(dst)
+                    .status()
+                    .await?;
+                if !status.success() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("overlayfs mount failed ({status:?}); likely missing CAP_SYS_ADMIN"),
+                    ));
+                }
+                Ok(())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "overlayfs requires Linux",
+                ))
+            }
+        }
+    }
+}
+
+/// B3 (honest-limits): spawn Firecracker directly or through the
+/// jailer. Jailer path: `--id vm-N --exec-file <firecracker> --uid
+/// --gid --chroot-base-dir ... -- --api-sock <path>`.
+#[cfg(target_os = "linux")]
+fn spawn_firecracker(
+    config: &FirecrackerConfig,
+    cid: u32,
+    api_socket: &std::path::Path,
+) -> std::io::Result<tokio::process::Child> {
+    let mut cmd = match &config.jailer_binary {
+        Some(jailer) => {
+            tracing::debug!(
+                jailer = %jailer.display(),
+                uid = config.jailer_uid,
+                gid = config.jailer_gid,
+                chroot_base = %config.jailer_chroot_base.display(),
+                "B3: launching Firecracker through jailer"
+            );
+            let mut c = tokio::process::Command::new(jailer);
+            c.arg("--id")
+                .arg(format!("vm-{cid}"))
+                .arg("--exec-file")
+                .arg(&config.firecracker_binary)
+                .arg("--uid")
+                .arg(config.jailer_uid.to_string())
+                .arg("--gid")
+                .arg(config.jailer_gid.to_string())
+                .arg("--chroot-base-dir")
+                .arg(&config.jailer_chroot_base)
+                // After `--` the jailer passes args to Firecracker.
+                .arg("--")
+                .arg("--api-sock")
+                .arg(api_socket);
+            c
+        }
+        None => {
+            let mut c = tokio::process::Command::new(&config.firecracker_binary);
+            c.arg("--api-sock")
+                .arg(api_socket)
+                .arg("--id")
+                .arg(format!("vm-{cid}"));
+            c
+        }
+    };
+    cmd.kill_on_drop(true).spawn()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_firecracker(
+    _config: &FirecrackerConfig,
+    _cid: u32,
+    _api_socket: &std::path::Path,
+) -> std::io::Result<tokio::process::Child> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "spawn_firecracker: requires Linux",
+    ))
+}
+
 /// Poll until `path` exists or `budget` expires. Firecracker opens
 /// its API socket a few hundred milliseconds after spawn; a cold
 /// retry here is cheaper than failing the first PUT.
@@ -656,6 +876,259 @@ fn uuid_like() -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("req-{n:032x}")
+}
+
+// ---------------------------------------------------------------
+// B6 (honest-limits): SnapshotCapable implementation
+// ---------------------------------------------------------------
+
+use wasmos_exec_snapshot::{
+    InMemorySnapshotRegistry, SnapshotCapable, SnapshotError, SnapshotId,
+    SnapshotMetadata,
+};
+
+/// FirecrackerProvider wires an in-memory snapshot registry so
+/// `list_snapshots` / `delete_snapshot` can round-trip. The actual
+/// state + memory files live under `config.snapshot_dir`.
+impl FirecrackerProvider {
+    fn snapshot_registry(&self) -> Arc<InMemorySnapshotRegistry> {
+        // Lazily-initialized shared registry. One per provider
+        // instance; a cloned provider is a fresh registry (same
+        // discipline as the policies map in LocalProvider).
+        self.registry.clone()
+    }
+
+    fn snapshot_path(&self, id: &SnapshotId) -> PathBuf {
+        self.config.snapshot_dir.join(id.as_str())
+    }
+
+    fn host_class(&self) -> String {
+        // Phase-7 scaffold: a short, portable fingerprint. A
+        // production deployment reads /proc/cpuinfo on Linux and
+        // includes microarchitecture + CPUID feature set.
+        format!(
+            "{}-{}",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        )
+    }
+}
+
+#[async_trait]
+impl SnapshotCapable for FirecrackerProvider {
+    async fn snapshot(
+        &self,
+        lease: WorkerLease,
+    ) -> Result<SnapshotMetadata, SnapshotError> {
+        // Look up the VM.
+        let (api_socket, vsock_cid) = {
+            let g = self.vms.lock().await;
+            let vm = g.get(&lease.lease_id).ok_or_else(|| {
+                SnapshotError::Broker(BrokerError::UnknownLease {
+                    lease: lease.lease_id,
+                })
+            })?;
+            (vm.api_socket.clone(), vm.vsock_cid)
+        };
+
+        let id = SnapshotId::new();
+        let dir = self.snapshot_path(&id);
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| SnapshotError::Other(format!("snapshot dir: {e}")))?;
+        let state_path = dir.join("vm.state");
+        let mem_path = dir.join("vm.mem");
+
+        // Plan + send the pause-create sequence. Non-Linux platforms
+        // fail at send_boot_sequence with a clear diagnostic.
+        let state_s = state_path
+            .to_str()
+            .ok_or_else(|| SnapshotError::Other("non-UTF8 state_path".into()))?;
+        let mem_s = mem_path
+            .to_str()
+            .ok_or_else(|| SnapshotError::Other("non-UTF8 mem_path".into()))?;
+        let puts = api::plan_snapshot_create(state_s, mem_s, false)
+            .map_err(|e| SnapshotError::Other(format!("plan_snapshot_create: {e}")))?;
+        api::send_boot_sequence(&api_socket, &puts)
+            .await
+            .map_err(|e| SnapshotError::Other(format!("snapshot API: {e}")))?;
+
+        let meta = SnapshotMetadata {
+            id: id.clone(),
+            provider: self.name.as_ref().into(),
+            created_at: SystemTime::now(),
+            host_class: self.host_class(),
+            environment_family: "rust".into(),
+            environment_toolchain: "stable".into(),
+            ttl: Duration::from_secs(60 * 60 * 24),
+            input_hash_hex: wasmos_exec_snapshot::compute_input_hash(&[
+                ("kernel_sha", self.config.kernel_image.display().to_string().as_bytes()),
+                ("rootfs_sha", self.config.rootfs_image.display().to_string().as_bytes()),
+            ]),
+        };
+        self.snapshot_registry().insert(meta.clone()).await;
+
+        // After snapshotting, the live VM has served its purpose;
+        // destroy it. Caller's lease is consumed.
+        let maybe_vm = self.vms.lock().await.remove(&lease.lease_id);
+        if let Some(vm) = maybe_vm {
+            self.teardown(vm).await;
+        }
+        tracing::info!(
+            provider = &*self.name,
+            snapshot = %meta.id,
+            cid = vsock_cid,
+            "snapshot created, source VM destroyed"
+        );
+        Ok(meta)
+    }
+
+    async fn restore_from_snapshot(
+        &self,
+        snapshot: &SnapshotId,
+    ) -> Result<WorkerLease, SnapshotError> {
+        let meta = self.snapshot_registry().get(snapshot).await.ok_or_else(|| {
+            SnapshotError::NotFound { id: snapshot.clone() }
+        })?;
+        if meta.is_expired() {
+            return Err(SnapshotError::Expired {
+                id: snapshot.clone(),
+            });
+        }
+        if meta.host_class != self.host_class() {
+            return Err(SnapshotError::HostClassMismatch {
+                id: snapshot.clone(),
+                need: meta.host_class.clone(),
+                have: self.host_class(),
+            });
+        }
+
+        // Launch a fresh Firecracker process that will load the
+        // snapshot instead of running the boot sequence. B6
+        // scaffold: we spawn Firecracker then send snapshot/load
+        // via the API.
+        let token_bytes = fresh_capability_token();
+        let token_hex = hex(&token_bytes);
+        let vm = self
+            .launch_bare_vm_for_restore(&token_hex)
+            .await
+            .map_err(SnapshotError::Broker)?;
+
+        let dir = self.snapshot_path(snapshot);
+        let state_s = dir
+            .join("vm.state")
+            .to_str()
+            .ok_or_else(|| SnapshotError::Other("non-UTF8 state path".into()))?
+            .to_string();
+        let mem_s = dir
+            .join("vm.mem")
+            .to_str()
+            .ok_or_else(|| SnapshotError::Other("non-UTF8 mem path".into()))?
+            .to_string();
+        let puts = api::plan_snapshot_load(&state_s, &mem_s, true)
+            .map_err(|e| SnapshotError::Other(format!("plan_snapshot_load: {e}")))?;
+        api::send_boot_sequence(&vm.api_socket, &puts)
+            .await
+            .map_err(|e| SnapshotError::Other(format!("snapshot load API: {e}")))?;
+
+        let now = SystemTime::now();
+        let lease = WorkerLease {
+            lease_id: LeaseId::new(),
+            provider: self.name.as_ref().into(),
+            worker_id: format!("fc-vsock-cid-{} (restored)", vm.vsock_cid),
+            issued_at: now,
+            expires_at: now + self.config.max_lease_ttl,
+            execution_capability: ExecutionCapability(Bytes::from(
+                token_bytes.to_vec(),
+            )),
+        };
+        self.vms.lock().await.insert(lease.lease_id, vm);
+        tracing::info!(
+            provider = &*self.name,
+            snapshot = %snapshot,
+            lease = %lease.lease_id,
+            "lease restored from snapshot"
+        );
+        Ok(lease)
+    }
+
+    async fn delete_snapshot(
+        &self,
+        snapshot: &SnapshotId,
+    ) -> Result<(), SnapshotError> {
+        self.snapshot_registry().remove(snapshot).await;
+        let dir = self.snapshot_path(snapshot);
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    async fn list_snapshots(&self) -> Result<Vec<SnapshotMetadata>, SnapshotError> {
+        Ok(self.snapshot_registry().all().await)
+    }
+}
+
+/// Helper for restore_from_snapshot: start Firecracker with its API
+/// socket + vsock set up, but DO NOT run the normal boot sequence —
+/// the snapshot load replaces that step.
+impl FirecrackerProvider {
+    #[cfg(target_os = "linux")]
+    async fn launch_bare_vm_for_restore(
+        &self,
+        _capability_token_hex: &str,
+    ) -> Result<LaunchedVm, BrokerError> {
+        let cid = {
+            let mut n = self.next_cid.lock().await;
+            let allocated = *n;
+            *n += 1;
+            if *n >= self.config.vsock_cid_range.end {
+                *n = self.config.vsock_cid_range.start;
+            }
+            allocated
+        };
+        let api_socket = self
+            .config
+            .api_socket_dir
+            .join(format!("firecracker-{cid}.sock"));
+        let vsock_uds =
+            self.config.api_socket_dir.join(format!("vsock-{cid}.sock"));
+        let rootfs_overlay =
+            self.config.api_socket_dir.join(format!("rootfs-{cid}.ext4"));
+        tokio::fs::create_dir_all(&self.config.api_socket_dir)
+            .await
+            .map_err(|e| BrokerError::WorkerBootFailed {
+                provider: self.name.as_ref().into(),
+                reason: format!("api socket dir: {e}"),
+            })?;
+        let child = spawn_firecracker(&self.config, cid, &api_socket).map_err(|e| {
+            BrokerError::WorkerBootFailed {
+                provider: self.name.as_ref().into(),
+                reason: format!("spawn firecracker: {e}"),
+            }
+        })?;
+        let pid = child.id().ok_or_else(|| BrokerError::WorkerBootFailed {
+            provider: self.name.as_ref().into(),
+            reason: "firecracker pid unavailable".into(),
+        })?;
+        let _ = wait_for_socket(&api_socket, self.config.boot_timeout).await;
+        Ok(LaunchedVm {
+            firecracker_pid: pid,
+            api_socket,
+            vsock_cid: cid,
+            vsock_uds,
+            rootfs_overlay,
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn launch_bare_vm_for_restore(
+        &self,
+        _capability_token_hex: &str,
+    ) -> Result<LaunchedVm, BrokerError> {
+        Err(BrokerError::WorkerBootFailed {
+            provider: self.name.as_ref().into(),
+            reason: "Firecracker snapshot restore requires Linux + KVM".into(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -764,6 +1237,54 @@ mod tests {
             "32*3=96 bytes should contain >16 distinct values; got {}",
             unique_bytes.len()
         );
+    }
+
+    #[tokio::test]
+    async fn rootfs_plain_copy_duplicates_contents() {
+        // B4: cross-platform PlainCopy sanity check — write to the
+        // "overlay" and prove the template is unchanged.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("template.ext4");
+        let dst = dir.path().join("overlay.ext4");
+        tokio::fs::write(&src, b"template-contents").await.unwrap();
+        materialize_rootfs(&src, &dst, RootfsCow::PlainCopy).await.unwrap();
+        tokio::fs::write(&dst, b"overlay-contents").await.unwrap();
+        let src_now = tokio::fs::read(&src).await.unwrap();
+        let dst_now = tokio::fs::read(&dst).await.unwrap();
+        assert_eq!(src_now, b"template-contents");
+        assert_eq!(dst_now, b"overlay-contents");
+    }
+
+    #[tokio::test]
+    async fn rootfs_reflink_or_copy_succeeds_or_falls_back() {
+        // B4: ReflinkOrCopy is the production default. On macOS
+        // this reaches tokio::fs::copy directly (no reflink
+        // attempt). On Linux it tries `cp --reflink=auto`; if `cp`
+        // is missing or the fs doesn't support reflink the code
+        // falls back to tokio::fs::copy. Either way the destination
+        // must exist afterwards with the template's content.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("template.ext4");
+        let dst = dir.path().join("overlay.ext4");
+        tokio::fs::write(&src, b"template-contents").await.unwrap();
+        materialize_rootfs(&src, &dst, RootfsCow::ReflinkOrCopy)
+            .await
+            .unwrap();
+        let got = tokio::fs::read(&dst).await.unwrap();
+        assert_eq!(got, b"template-contents");
+    }
+
+    #[tokio::test]
+    #[cfg(not(target_os = "linux"))]
+    async fn rootfs_overlayfs_rejects_non_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("template.ext4");
+        let dst = dir.path().join("overlay.ext4");
+        tokio::fs::write(&src, b"x").await.unwrap();
+        let err = materialize_rootfs(&src, &dst, RootfsCow::Overlayfs)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
     }
 
     #[test]
