@@ -1,0 +1,33 @@
+[package]
+name = "wasi-native-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:filesystem implementor — exports wasi:filesystem/{types,
+preopens}@0.2.12 by importing wasmos:native/opfs for the actual
+file operations and wasi:io/streams (from wasi-native-io) for the
+read-via-stream / write-via-stream descriptor methods.
+
+Phase 2.5 — scaffold only.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.62", default-features = false, features = ["macros", "realloc", "bitflags"] }
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+talc = { version = "4.4", default-features = false, features = ["lock_api"] }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
+bitflags = "2"
+wasi-native-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-native-fs"
+
+[package.metadata.component.target]
+path = "wit"
+world = "fs"

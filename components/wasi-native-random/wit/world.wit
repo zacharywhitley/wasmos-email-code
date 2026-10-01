@@ -1,0 +1,9 @@
+// wasi-browser-random component world.
+
+package wasmos:wasi-native-random@0.1.0;
+
+world random {
+    import wasmos:native/crypto@0.1.0;
+
+    export wasi:random/random@0.2.12;
+}

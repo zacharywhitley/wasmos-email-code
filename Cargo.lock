@@ -7123,6 +7123,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-capability-clang"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-capability-go"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-capability-node"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
 name = "wasmos-cargo-cli"
 version = "0.1.0"
 dependencies = [
@@ -7409,6 +7439,143 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-exec-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "wasmos-exec-pool"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-exec-protocol"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "wasmos-exec-provider-aws"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
+name = "wasmos-exec-provider-azure"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
+name = "wasmos-exec-provider-digitalocean"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
+name = "wasmos-exec-provider-firecracker"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
+name = "wasmos-exec-provider-flyio"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
+name = "wasmos-exec-provider-gcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
 name = "wasmos-exec-provider-local"
 version = "0.1.0"
 dependencies = [
@@ -7418,6 +7585,30 @@ dependencies = [
  "tokio",
  "tracing",
  "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-exec-snapshot"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-exec-workspace"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

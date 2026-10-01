@@ -1,0 +1,26 @@
+// wasi-browser-io component world.
+//
+// Owns the stream resource table (input-stream, output-stream,
+// pollable, error), the wasi:cli/{stdin,stdout,stderr} accessors,
+// AND the wasmos-internal stream-factory used by wasi-browser-fs
+// and wasi-browser-http to create streams backed by their own
+// resource types (opfs file-handle, fetch response-handle).  The
+// factory function returns io's own input-stream/output-stream
+// resource types by construction — composition resolves the
+// factory import on the consumer side.
+
+package wasmos:wasi-native-io@0.1.0;
+
+world io {
+    import wasmos:native/console@0.1.0;
+    import wasmos:native/file@0.1.0;
+    import wasmos:native/fetch@0.1.0;
+
+    export wasi:io/error@0.2.12;
+    export wasi:io/poll@0.2.12;
+    export wasi:io/streams@0.2.12;
+    export wasi:cli/stdin@0.2.12;
+    export wasi:cli/stdout@0.2.12;
+    export wasi:cli/stderr@0.2.12;
+    export wasmos:wasi-native-internal/stream-factory@0.1.0;
+}

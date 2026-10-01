@@ -1,0 +1,24 @@
+// Compose detect.composed.wasm with the wasi-native-* set.
+// Mirror of detect-browser.wac — only the implementor set differs.
+//
+// Phase 4.3 compositions.  Same app component as the browser-side
+// compose; the implementor swap at wac time is all that changes.
+
+package wasmos:detect-native@0.1.0;
+
+let io     = new wasmos:wasi-native-io { ... };
+let cli    = new wasmos:wasi-native-cli { ... };
+let clocks = new wasmos:wasi-native-clocks { ... };
+let random = new wasmos:wasi-native-random { ... };
+let fs     = new wasmos:wasi-native-fs { ...io, ... };
+
+let app = new root:detect-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;

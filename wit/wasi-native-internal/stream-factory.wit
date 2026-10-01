@@ -1,0 +1,40 @@
+// wasmos:wasi-native-internal/stream-factory — composition seam
+// parallel to wasmos:wasi-browser-internal/stream-factory.
+//
+// wasi-native-io owns the stream resource table and exports this
+// interface; wasi-native-fs and the future wasi-native-http
+// import it to construct streams of io's resource type backed by
+// native file-handle / fetch response-handle resources.
+//
+// Phase 4.3 scaffold.  Interface shape is byte-identical to the
+// browser twin so the only difference between browser and native
+// composition is which primitive package the handles come from.
+
+package wasmos:wasi-native-internal@0.1.0;
+
+interface stream-factory {
+    use wasi:io/streams@0.2.12.{input-stream, output-stream};
+    use wasmos:native/file@0.1.0.{file-handle};
+    use wasmos:native/fetch@0.1.0.{response-handle};
+
+    /// Create an input-stream reading from a native file-handle
+    /// starting at `offset`.  Consumes the handle for the stream's
+    /// lifetime.
+    make-file-input-stream: func(
+        handle: file-handle,
+        offset: u64,
+    ) -> input-stream;
+
+    /// Create an output-stream writing to a native file-handle
+    /// starting at `offset`.
+    make-file-output-stream: func(
+        handle: file-handle,
+        offset: u64,
+    ) -> output-stream;
+
+    /// Create an input-stream reading chunks from an in-flight
+    /// native-fetch response.
+    make-fetch-input-stream: func(
+        handle: response-handle,
+    ) -> input-stream;
+}

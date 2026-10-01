@@ -1,0 +1,32 @@
+[package]
+name = "wasi-native-random"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:random implementor — exports wasi:random/random@0.2.12 by
+importing wasmos:native-crypto@0.1.0 for the underlying RNG.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# no_std-friendly: disable the `std` default feature so the final
+# .wasm doesn't carry wasi-libc @0.2.6 internal imports.  Phase 3.1
+# composition prerequisite — detect/segment/ocr app artifacts
+# import wasi:*@0.2.12, and a mix of @0.2.6 + @0.2.12 at the same
+# interface prefix (via resource identity) fails wac's validator.
+wit-bindgen = { version = "0.42", default-features = false, features = ["macros", "realloc"] }
+wit-bindgen-rt = { version = "0.42", default-features = false, features = ["bitflags"] }
+talc = { version = "4.4", default-features = false, features = ["lock_api"] }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
+
+[package.metadata.component]
+package = "wasmos:wasi-native-random"
+
+[package.metadata.component.target]
+path = "wit"
+world = "random"

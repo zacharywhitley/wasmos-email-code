@@ -1,0 +1,41 @@
+[package]
+name = "wasi-native-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+wasi:io implementor — exports wasi:io/{error, poll, streams}@0.2.12.
+
+Owns the resource tables (input-stream, output-stream, pollable,
+error) that wasi-native-cli hands back from `get-stdout`,
+wasi-native-fs hands back from `open`, and wasi-native-http
+hands back from `send-request`.  The shared wire representation
+lives in wasi-native-shared.
+
+Imports only wasmos:native/console (for stdout/stderr sink
+bytes) + wasmos:native/opfs (for file reads/writes) + wasmos:native/fetch
+(for HTTP body streams) — the Rust side owns pollable scheduling
+and error construction.
+
+Phase 2.4 — scaffold only.  The streams/pollable impls land in a
+focused commit.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.62", default-features = false, features = ["macros", "realloc"] }
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+talc = { version = "4.4", default-features = false, features = ["lock_api"] }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
+wasi-native-shared = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:wasi-native-io"
+
+[package.metadata.component.target]
+path = "wit"
+world = "io"

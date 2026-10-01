@@ -28,6 +28,14 @@ members = [
     "wasi-browser-io",
     "wasi-browser-fs",
     "wasi-browser-http",
+    # Phase 4.3 — native-host mirror of the browser-* set
+    "wasi-native-shared",
+    "wasi-native-clocks",
+    "wasi-native-random",
+    "wasi-native-cli",
+    "wasi-native-io",
+    "wasi-native-fs",
+    "wasi-native-http",
 ]
 
 [workspace.package]
@@ -50,6 +58,7 @@ wit-bindgen-rt = { version = "0.42", features = ["bitflags"] }
 # in the local wasi-browser-shared crate so cli ↔ io can agree on
 # stream handle representation.
 wasi-browser-shared = { path = "wasi-browser-shared", version = "0.1.0" }
+wasi-native-shared  = { path = "wasi-native-shared",  version = "0.1.0" }
 
 [profile.release]
 # Size-tuned.  Each wasi-browser-* component is composed INTO an
