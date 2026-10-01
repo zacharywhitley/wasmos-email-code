@@ -1,4 +1,14 @@
 // wasi-browser-http component world.
+//
+// Phase 2.6 — SCAFFOLD.  Both wasi:http interfaces have large
+// resource-method surfaces (~60 methods across 15 resources) and
+// no cognition workload exercises them today.  World is currently
+// imports-only — the component builds + reserves the slot without
+// trying to export unimplemented methods.
+//
+// When a wasi:http consumer surfaces, flip these imports to the
+// exports they should be, implement the full Guest surface in
+// src/lib.rs, and rebuild.
 
 package wasmos:wasi-browser-http@0.1.0;
 
@@ -6,6 +16,7 @@ world http {
     import wasmos:browser/fetch@0.1.0;
     import wasi:io/streams@0.2.12;
 
-    export wasi:http/types@0.2.12;
-    export wasi:http/outgoing-handler@0.2.12;
+    // TODO(2.6): promote to exports when implementation lands.
+    // export wasi:http/types@0.2.12;
+    // export wasi:http/outgoing-handler@0.2.12;
 }
