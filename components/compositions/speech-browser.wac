@@ -1,0 +1,27 @@
+// Compose inflect.composed.wasm (speech) with the wasi-browser-* set.
+//
+// Native-shape artifact is 100% @0.2.12 after rebuilding
+// inflect-component / phonemizer-provider-piper / inference-provider-ort
+// through componentize_crate (the cognition-side migration).
+//
+// Browser-side import beyond wasi:*:
+//   host:onnx-runtime/runtime@0.1.0 — Piper's voice ONNX inference.
+
+package wasmos:speech-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let random = new wasmos:wasi-browser-random { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:speech-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;
