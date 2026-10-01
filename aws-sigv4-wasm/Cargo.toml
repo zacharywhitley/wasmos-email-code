@@ -21,8 +21,8 @@ world = "sigv4"
 "wasi:random" = { path = "wit/deps/random" }
 
 [dependencies]
-wit-bindgen = "0.44"
-wit-bindgen-rt = "0.44"
+wit-bindgen = "=0.44.0"
+wit-bindgen-rt = "=0.44.0"
 
 # Crypto for AWS Signature V4
 sha2 = { version = "0.10", default-features = false }

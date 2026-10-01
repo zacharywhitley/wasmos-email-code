@@ -21,8 +21,8 @@ world = "s3-lib"
 "aws:sigv4" = { path = "wit/deps/aws-sigv4" }
 
 [dependencies]
-wit-bindgen = "0.44"
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen = "=0.44.0"
+wit-bindgen-rt = { version = "=0.44.0", features = ["bitflags"] }
 
 # URL encoding (still needed for URI encoding in client)
 percent-encoding = "2.3"
