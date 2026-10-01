@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-exec-provider-azure"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-8 Azure remote provider. Implements ExecutionProvider by driving the Azure compute API — one worker per lease. Scaffolded: config + trait shape ship; cloud-account integration slice fills in the API-call bodies."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-protocol = { path = "../wasmos-exec-protocol" }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-exec-provider-flyio"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-8 Fly.io remote provider. Implements ExecutionProvider by driving the Fly.io Machines API — one machine per lease, authenticated over mTLS-tunneled HTTP/2 to the build-agent inside. Scaffolded: config + trait shape ship; a cloud-account integration slice fills in the API-call bodies."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-protocol = { path = "../wasmos-exec-protocol" }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
