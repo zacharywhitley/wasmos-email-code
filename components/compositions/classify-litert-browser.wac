@@ -1,0 +1,33 @@
+// Compose classify-litert.composed.wasm with the wasi-browser-* set.
+//
+// Imports beyond the standard wasi-browser-* satisfy set:
+//   host:litert-runtime/runtime@0.1.0
+//     — classify LiteRT inference; browser host needs to register.
+//   wasmos:image/{types,image}@0.1.0
+//     — image preprocessing; browser host provides via createImageBitmap.
+//   tegmentum:cognition-model-store/types@0.1.0
+//     — model-store resource; browser host wires to the xet-wasm model
+//       store (post xet-wasm's cargo-component migration).
+//
+// Three browser-side satisfiers must be plugged at JS layer.
+// The wasi-browser-* set covers the wasi:* and wasmos:browser-* imports.
+
+package wasmos:classify-litert-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+// classify-litert.composed.wasm doesn't import wasi:random, so skip
+// that implementor — spread arms must match exports to concrete imports.
+
+let app = new root:classify-litert-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
