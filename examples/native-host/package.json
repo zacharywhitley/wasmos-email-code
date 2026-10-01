@@ -1,0 +1,14 @@
+{
+  "name": "wasmos-native-host-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Phase 4.3 smoke — drive @wasmos/native-primitives routers end-to-end under Node.",
+  "scripts": {
+    "start": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@wasmos/native-primitives": "file:../../packages/native-primitives",
+    "@wasmos/codec": "file:../../vela-wasm/packages/codec"
+  }
+}
