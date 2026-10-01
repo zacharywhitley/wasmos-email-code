@@ -1,0 +1,11 @@
+[package]
+name = "wasmos-capability-go"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-9 go capability. Routes `go <subcommand>` through the broker. Depends on wasmos-exec-broker only."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }

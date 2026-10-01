@@ -1,0 +1,11 @@
+[package]
+name = "wasmos-capability-clang"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-9 clang/clang++/cc capability. Proves the broker is capability-polymorphic — same shape as wasmos-capability-cargo, different EnvironmentReq (family=\"clang\"). Depends on wasmos-exec-broker only."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
