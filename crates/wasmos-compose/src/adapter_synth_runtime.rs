@@ -263,7 +263,7 @@ fn short_pair_slug(using_import: &str, used_import: &str) -> String {
     format!("{:08x}", (hasher.finish() as u32))
 }
 
-/// F2 remaining — cross-version adapter synthesis.
+/// F2 CLOSED (2026-09-30) — cross-version adapter synthesis.
 ///
 /// Given a consumer whose world imports the same interface at TWO
 /// different versions (or one consumer at v1 and another at v2 with
@@ -865,7 +865,7 @@ mod tests {
         assert_ne!(a, c, "different pairs should produce different slugs");
     }
 
-    /// F2 remaining — runtime cross-version synthesis. Build a
+    /// F2 CLOSED — runtime cross-version synthesis. Build a
     /// consumer that imports a resource-only interface at v1, then
     /// call `synthesize_cross_version_adapter_blob` to bridge to v2.
     /// Assert the emitted bytes wasmparser-validate cleanly.
