@@ -1,0 +1,17 @@
+// wasmos:browser-crypto — RNG primitive.
+//
+// Backs wasi:random/random.{get-random-bytes, get-random-u64}.
+// wasi-browser-random derives the u64 helper from an 8-byte
+// random-bytes call.
+
+package wasmos:browser@0.1.0;
+
+interface crypto {
+    /// Return `len` cryptographically strong random bytes.
+    ///
+    /// Backing: `crypto.getRandomValues(new Uint8Array(len))`.
+    /// Browsers cap one call at 65536 bytes — larger requests
+    /// loop in the JS implementor; the WIT does not expose that
+    /// cap.
+    random-bytes: func(len: u64) -> list<u8>;
+}

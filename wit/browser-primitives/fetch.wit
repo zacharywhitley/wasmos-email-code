@@ -1,0 +1,73 @@
+// wasmos:browser-fetch — HTTP via browser `fetch`.
+//
+// Backs wasi:http/{types,outgoing-handler}.  wasi-browser-http is
+// the Rust component that maps between wasi:http's request/response
+// resources and this chunked-stream shape.
+//
+// Scope: Phase 2.6.  Shape is pinned here so that any Phase 1 work
+// touching fetch stays consistent, but the Rust implementor
+// component is deferred until wasi:http imports actually land in a
+// cognition workload's artifact set.
+//
+// Decision: chunked read via a response-handle resource — collect-
+// and-return would pin whole response bodies in memory (model
+// downloads are >100 MB).  See design-decisions.md § 2.
+
+package wasmos:browser@0.1.0;
+
+interface fetch {
+    variant error-code {
+        /// The browser's `fetch` rejected (CORS, DNS, abort).
+        /// Payload carries the DOMException-style name/message.
+        network-error(string),
+        /// Caller passed a malformed argument.
+        invalid-arg,
+        /// Reading from a response handle that was already fully
+        /// consumed or closed.
+        bad-handle,
+    }
+
+    /// Header record.  Flat list over tuple matches `fetch`'s
+    /// `headers.entries()` iterator shape.
+    type header-map = list<tuple<string, string>>;
+
+    /// Opaque handle to an in-flight / drained response.  Lifetime:
+    /// `send-request` → repeated `read-response-chunk` → zero-length
+    /// return signals EOF → optional `cancel` or resource-drop.
+    resource response-handle;
+
+    /// Metadata available once the response headers arrive.
+    record response-head {
+        /// HTTP status (e.g. 200, 404).
+        status: u16,
+        headers: header-map,
+    }
+
+    /// Dispatch an HTTP request.  The returned handle is usable as
+    /// soon as the response headers are available; chunked body
+    /// bytes stream in via `read-response-chunk`.
+    send-request: func(
+        method: string,
+        url: string,
+        headers: header-map,
+        body: list<u8>,
+    ) -> result<response-handle, error-code>;
+
+    /// Fetch the status + headers of a response.  Available after
+    /// `send-request` returns; stable across repeated calls.
+    response-info: func(
+        handle: borrow<response-handle>,
+    ) -> result<response-head, error-code>;
+
+    /// Read up to `max` bytes from the response body.  Returns an
+    /// empty list to signal EOF.  Short reads are normal; callers
+    /// stream until an empty return.
+    read-response-chunk: func(
+        handle: borrow<response-handle>,
+        max: u64,
+    ) -> result<list<u8>, error-code>;
+
+    /// Abort the in-flight fetch.  Subsequent reads return
+    /// bad-handle.  Idempotent.
+    cancel: func(handle: borrow<response-handle>);
+}

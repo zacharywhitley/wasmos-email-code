@@ -1,0 +1,39 @@
+// wasmos:browser-console — stdout / stderr / optional stdin.
+//
+// Backs wasi:cli/{stdin,stdout,stderr}.get-* + the writes/reads
+// composed artifacts dispatch on those stream resources.
+//
+// Granularity: byte-level writes.  JS-side implementors buffer
+// per-newline before `console.log` / `console.error` fires, to
+// avoid DevTools spam from byte-at-a-time writes.  See
+// design-decisions.md § 3.
+
+package wasmos:browser@0.1.0;
+
+interface console {
+    /// Write bytes to the stdout sink.  The JS implementor
+    /// buffers until a newline (or until the buffer passes a
+    /// generous threshold) before flushing to the browser's
+    /// console.log.  Any trailing partial line flushes when the
+    /// component is destroyed.
+    ///
+    /// Never blocks; return is void.  Errors (buffer full, no
+    /// sink wired) are a logic bug in the primitives host and
+    /// surface as a trap, not a return value — the WIT keeps the
+    /// shape clean so wasi-browser-cli does not have to invent
+    /// error branches that will never fire.
+    write-stdout: func(bytes: list<u8>);
+
+    /// As `write-stdout` but routes to `console.error`.
+    write-stderr: func(bytes: list<u8>);
+
+    /// Read up to `max` bytes from the stdin source.  Returns an
+    /// empty list to signal EOF.  Default implementor returns EOF
+    /// immediately; an xterm.js-style provider can be wired at
+    /// construction to supply real input.
+    ///
+    /// Never blocks — this is a non-blocking read.  Callers
+    /// wanting to await input compose a wasi:io poll surface
+    /// above this and spin.
+    read-stdin: func(max: u64) -> list<u8>;
+}
