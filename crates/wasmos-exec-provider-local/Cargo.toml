@@ -1,0 +1,17 @@
+[package]
+name = "wasmos-exec-provider-local"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-1 local execution provider: dispatches an ExecutionRequirement to a host process (tokio::process::Command). The simplest ExecutionProvider impl — proves the broker abstraction without any VM, container, or remote machinery. Later phases swap this for microVM / cloud providers behind the same trait."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "sync", "time", "io-util", "rt", "macros"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

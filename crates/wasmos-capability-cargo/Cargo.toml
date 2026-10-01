@@ -1,0 +1,12 @@
+[package]
+name = "wasmos-capability-cargo"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-1 Cargo capability. Translates a cargo-shaped Invocation (argv = [\"cargo\", ...]) into an ExecutionRequirement and runs it through a Broker. Depends on wasmos-exec-broker only — never names a specific provider."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }

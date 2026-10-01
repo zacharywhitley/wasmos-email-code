@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-cargo-cli"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 Phase-1 CLI stand-in for the agent. Wires wasmos-exec-broker + wasmos-exec-provider-local + wasmos-capability-cargo so a developer (or integration test) can run `wasmos-cargo <args>` and see the full capability chain in action — same shape the agent will later invoke, with the broker in the middle."
+
+[[bin]]
+name = "wasmos-cargo"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
+wasmos-capability-cargo = { path = "../wasmos-capability-cargo" }
+
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "io-std", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
