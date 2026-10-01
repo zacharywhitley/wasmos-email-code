@@ -13,5 +13,12 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["process", "sync", "time", "io-util", "rt", "macros"] }
 tracing = { workspace = true }
 
+# A1 (honest-limits plan): Linux-only Offline enforcement via
+# unshare(CLONE_NEWUSER | CLONE_NEWNET) pre-exec. libc is already in
+# wasmos's transitive dep graph; declared here directly so the
+# cfg(target_os = "linux") code block has an unambiguous import.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

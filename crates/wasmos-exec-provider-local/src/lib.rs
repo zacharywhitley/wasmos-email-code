@@ -21,6 +21,7 @@
 //!   either select a provider that enforces or trust the host.
 //!   Documented and asserted below for `can_satisfy`.
 
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -29,7 +30,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 use wasmos_exec_broker::{
     Architecture, BrokerError, Execution, ExecutionCapability, ExecutionEvent,
@@ -38,12 +39,28 @@ use wasmos_exec_broker::{
 };
 
 /// Phase-1 provider; one instance serves every lease.
-#[derive(Clone)]
 pub struct LocalProvider {
     name: Arc<str>,
     /// Max lease TTL this provider is willing to honor. Capability
     /// requests above this are clamped. Default: 1 hour.
     max_lease_ttl: Duration,
+    /// Honest-limits A1: per-lease NetworkPolicy memory so execute()
+    /// knows whether the acquire-time policy demanded enforcement.
+    policies: Mutex<HashMap<LeaseId, NetworkPolicy>>,
+}
+
+impl Clone for LocalProvider {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            max_lease_ttl: self.max_lease_ttl,
+            // Cloning starts with an empty policy map — a cloned
+            // provider is a fresh view, not a shared handle. In
+            // practice LocalProvider is wrapped in Arc, so this
+            // clone path is rare.
+            policies: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 impl Default for LocalProvider {
@@ -57,6 +74,7 @@ impl LocalProvider {
         Self {
             name: Arc::from("local"),
             max_lease_ttl: Duration::from_secs(60 * 60),
+            policies: Mutex::new(HashMap::new()),
         }
     }
 
@@ -91,17 +109,32 @@ impl ExecutionProvider for LocalProvider {
             a if a == Architecture::HOST => {}
             _ => return false,
         }
-        // NetworkPolicy: the local provider enforces nothing — it
-        // trusts the host network. We accept every policy and emit
-        // a tracing warning when the capability asked for stricter
-        // enforcement than we can provide. A deployment that needs
-        // real policy enforcement selects a sandboxed provider
-        // (future Firecracker / cloud / microVM providers).
+        // NetworkPolicy — enforcement by platform (honest-limits A1):
+        //
+        // - Linux: Offline is enforced via a pre-exec unshare into a
+        //   fresh user+net namespace. We accept.
+        // - macOS / Windows / other: no cheap per-process network
+        //   sandbox; we REFUSE Offline so the broker can route to a
+        //   sandboxed provider (Firecracker, cloud) instead of
+        //   silently granting host-network access.
+        //
+        // CargoStandard and Custom are always accepted — the host's
+        // own egress is the authority there.
         if matches!(req.network, NetworkPolicy::Offline) {
-            tracing::warn!(
-                provider = self.name(),
-                "capability requested NetworkPolicy::Offline but local provider cannot enforce; falling back to host network"
-            );
+            #[cfg(target_os = "linux")]
+            {
+                // Accepted; enforcement happens in execute() via
+                // Command::pre_exec.
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                tracing::debug!(
+                    provider = self.name(),
+                    "refusing NetworkPolicy::Offline on {} — local provider cannot enforce",
+                    std::env::consts::OS,
+                );
+                return false;
+            }
         }
         // Environment: the local provider trusts the host to have
         // the toolchain pre-installed. A later version may probe
@@ -126,10 +159,18 @@ impl ExecutionProvider for LocalProvider {
                 uuid_v4_bytes().to_vec(),
             )),
         };
+        // A1: remember the acquire-time policy so execute() enforces
+        // (Linux) or honors (non-Linux via refusal that already
+        // happened at can_satisfy).
+        self.policies
+            .lock()
+            .await
+            .insert(lease.lease_id, req.network.clone());
         tracing::debug!(
             lease = %lease.lease_id,
             provider = self.name(),
             ttl_secs = ttl.as_secs(),
+            network = ?req.network,
             "local lease issued",
         );
         Ok(lease)
@@ -150,12 +191,61 @@ impl ExecutionProvider for LocalProvider {
         let program = invocation.argv[0].clone();
         let args: Vec<String> = invocation.argv[1..].to_vec();
 
+        // A1: look up the lease's recorded NetworkPolicy so we know
+        // whether to enforce Offline isolation via a pre-exec unshare.
+        let network_policy = self
+            .policies
+            .lock()
+            .await
+            .get(&lease.lease_id)
+            .cloned()
+            .unwrap_or(NetworkPolicy::CargoStandard);
+
         let mut cmd = Command::new(&program);
         cmd.args(&args)
             .current_dir(&invocation.cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+
+        // A1: Linux-only Offline enforcement. On a fresh user+net
+        // namespace the child has no network interfaces beyond
+        // loopback (which is created by the kernel), so any attempt
+        // to reach host networking fails cleanly.
+        #[cfg(target_os = "linux")]
+        if matches!(network_policy, NetworkPolicy::Offline) {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                cmd.pre_exec(|| {
+                    // CLONE_NEWUSER lets an unprivileged caller enter
+                    // the net namespace without root. CLONE_NEWNET
+                    // gives us the isolated network view.
+                    let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNET;
+                    if libc::unshare(flags) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            tracing::debug!(
+                provider = self.name(),
+                lease = %lease.lease_id,
+                "Offline enforcement: child will unshare(CLONE_NEWUSER | CLONE_NEWNET) pre-exec"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        if matches!(network_policy, NetworkPolicy::Offline) {
+            // Shouldn't happen — can_satisfy returns false on
+            // non-Linux for Offline — but belt-and-braces guard in
+            // case a caller bypassed the broker.
+            return Err(BrokerError::Execute {
+                provider: self.name.as_ref().to_string(),
+                reason: format!(
+                    "NetworkPolicy::Offline requested on {} but local provider cannot enforce — route to a sandboxed provider",
+                    std::env::consts::OS
+                ),
+            });
+        }
 
         // Env: start from a clean slate and set only what the
         // capability asked for. Phase 1 compromise: pass through
@@ -271,7 +361,10 @@ impl ExecutionProvider for LocalProvider {
         // Local provider owns no persistent per-lease state —
         // `kill_on_drop(true)` already handles the process-tree
         // half. The broker's own bookkeeping is already updated by
-        // the time we're called.
+        // the time we're called. A1: drop the per-lease policy map
+        // entry so the map doesn't grow unbounded over a server's
+        // lifetime.
+        self.policies.lock().await.remove(&lease.lease_id);
         tracing::debug!(
             lease = %lease.lease_id,
             provider = self.name(),
@@ -419,14 +512,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepts_offline_policy_phase1() {
-        // Phase 1: local provider doesn't ENFORCE Offline, but it
-        // still accepts it (warns in logs). A sandboxed provider
-        // would reject or enforce.
+    async fn offline_policy_platform_dependent() {
+        // A1: enforcement is Linux-only. On Linux we accept and the
+        // execute path wires an unshare(CLONE_NEWUSER | CLONE_NEWNET)
+        // pre-exec. On non-Linux we refuse so the broker routes to a
+        // sandboxed provider instead of silently granting host
+        // network access.
         let p = LocalProvider::new();
         let mut req = rust_cargo_req();
         req.network = NetworkPolicy::Offline;
-        assert!(p.can_satisfy(&req).await);
+        let accepted = p.can_satisfy(&req).await;
+        if cfg!(target_os = "linux") {
+            assert!(accepted, "Linux should accept Offline (enforced via netns)");
+        } else {
+            assert!(
+                !accepted,
+                "non-Linux should refuse Offline — cannot enforce"
+            );
+        }
     }
 
     #[tokio::test]
