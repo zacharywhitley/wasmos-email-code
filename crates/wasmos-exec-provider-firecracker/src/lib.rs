@@ -53,6 +53,8 @@ use wasmos_exec_protocol::{
     AuthHello, ExecuteRequest, Frame, StdinMode as ProtoStdin,
 };
 
+pub mod api;
+
 /// Static configuration for one Firecracker provider instance.
 #[derive(Debug, Clone)]
 pub struct FirecrackerConfig {
@@ -121,7 +123,7 @@ impl FirecrackerProvider {
     }
 
     #[cfg(target_os = "linux")]
-    async fn launch_vm(&self) -> Result<LaunchedVm, BrokerError> {
+    async fn launch_vm(&self, capability_token_hex: &str) -> Result<LaunchedVm, BrokerError> {
         use std::os::unix::fs::symlink;
         // 1) Allocate a vsock CID.
         let cid = {
@@ -176,24 +178,52 @@ impl FirecrackerProvider {
             reason: "firecracker pid unavailable".into(),
         })?;
 
-        // 5) Configure boot: kernel + rootfs + machine config +
-        //    vsock. Phase 3 does this via a short series of PUTs
-        //    on the API socket. See
-        //    firecracker/docs/getting-started.md.
-        //
-        // TODO: implement API-socket PUT /boot-source,
-        //       /drives/rootfs, /vsock, /machine-config, and
-        //       InstanceStart. The crate dep on hyper + hyper-util
-        //       is already in place for a UDS-connected client.
-        //
-        // For now, this scaffold returns a lease that the agent
-        // can't actually connect through — the follow-up slice
-        // wires the API calls.
-        tracing::warn!(
+        // 5) B2 (honest-limits): configure boot via the API socket
+        //    and issue InstanceStart. The request bodies live in
+        //    the `api` module; `plan_boot_requests` composes the
+        //    full six-PUT sequence from the per-VM BootPlan.
+        let vsock_uds =
+            self.config.api_socket_dir.join(format!("vsock-{cid}.sock"));
+        let plan = api::BootPlan {
+            kernel_image: self.config.kernel_image.clone(),
+            rootfs_overlay: rootfs_overlay.clone(),
+            vcpu_count: self.config.cpu_count,
+            memory_mib: self.config.memory_mib,
+            vsock_cid: cid,
+            vsock_uds: vsock_uds.clone(),
+            extra_boot_args: None,
+            tap_device: None,
+            arch: api::TargetArch::HOST,
+            capability_token_hex: capability_token_hex.into(),
+        };
+        let puts =
+            api::plan_boot_requests(&plan).map_err(|e| BrokerError::WorkerBootFailed {
+                provider: self.name.as_ref().into(),
+                reason: format!("plan_boot_requests: {e}"),
+            })?;
+
+        // Give Firecracker a short moment to open its API socket.
+        // A real deployment polls — Phase-3 scaffold uses a bounded
+        // retry.
+        let _ = wait_for_socket(&api_socket, self.config.boot_timeout).await;
+
+        if let Err(e) = api::send_boot_sequence(&api_socket, &puts).await {
+            tracing::error!(
+                provider = &*self.name,
+                cid,
+                error = %e,
+                "firecracker API boot sequence failed",
+            );
+            return Err(BrokerError::WorkerBootFailed {
+                provider: self.name.as_ref().into(),
+                reason: format!("boot sequence: {e}"),
+            });
+        }
+        tracing::info!(
             provider = &*self.name,
             cid,
             api_socket = %api_socket.display(),
-            "Phase-3 Firecracker launch: VM spawned, API configuration TODO"
+            "Firecracker VM configured + started"
         );
 
         Ok(LaunchedVm {
@@ -205,7 +235,7 @@ impl FirecrackerProvider {
     }
 
     #[cfg(not(target_os = "linux"))]
-    async fn launch_vm(&self) -> Result<LaunchedVm, BrokerError> {
+    async fn launch_vm(&self, _capability_token_hex: &str) -> Result<LaunchedVm, BrokerError> {
         Err(BrokerError::WorkerBootFailed {
             provider: self.name.as_ref().into(),
             reason: format!(
@@ -268,21 +298,16 @@ impl ExecutionProvider for FirecrackerProvider {
         req: &ExecutionRequirement,
     ) -> Result<WorkerLease, BrokerError> {
         let ttl = req.ttl.min(self.config.max_lease_ttl);
-        let vm = self.launch_vm().await?;
+        // Capability token: 32 bytes from OsRng. Honest-limits B5.
+        // Generated BEFORE launch_vm so B2 can bake the hex form into
+        // the kernel cmdline, where the build-agent reads it from
+        // /proc/cmdline on boot.
+        let token_bytes = fresh_capability_token();
+        let token_hex = hex(&token_bytes);
+        let vm = self.launch_vm(&token_hex).await?;
         let now = SystemTime::now();
         let lease_id = LeaseId::new();
-
-        // Capability token: random 32 bytes the build-agent
-        // compares against the one baked into its boot env.
-        // Phase-3 placeholder — real tokens come out of
-        // rand::rngs::OsRng.
-        let token = {
-            let now_nanos = now
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u128;
-            Bytes::copy_from_slice(&now_nanos.to_le_bytes())
-        };
+        let token = Bytes::from(token_bytes.to_vec());
 
         let lease = WorkerLease {
             lease_id,
@@ -512,6 +537,42 @@ async fn agent_session<S>(
     }
 }
 
+/// Poll until `path` exists or `budget` expires. Firecracker opens
+/// its API socket a few hundred milliseconds after spawn; a cold
+/// retry here is cheaper than failing the first PUT.
+#[cfg(target_os = "linux")]
+async fn wait_for_socket(path: &std::path::Path, budget: Duration) -> std::io::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        if tokio::fs::try_exists(path).await.unwrap_or(false) {
+            return Ok(());
+        }
+        if start.elapsed() >= budget {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "firecracker api socket did not appear within {}ms: {}",
+                    budget.as_millis(),
+                    path.display()
+                ),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// B5 (honest-limits): 32 bytes from OsRng for the lease capability
+/// token. Fallible-free — if OsRng cannot produce bytes the process
+/// is in a seriously degraded state (no entropy sources, no clock),
+/// and the correct response is to panic rather than ship a weak
+/// token that an attacker could grind.
+fn fresh_capability_token() -> [u8; 32] {
+    use rand::RngCore;
+    let mut buf = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    buf
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -534,6 +595,29 @@ fn uuid_like() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_tokens_are_distinct() {
+        // Not a cryptographic test — just confirms we got fresh
+        // bytes per call rather than a timestamp-shaped collision.
+        let a = fresh_capability_token();
+        let b = fresh_capability_token();
+        let c = fresh_capability_token();
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        // 32 bytes, each byte varies — a timestamp-derived token
+        // would have most upper bytes equal.
+        let mut unique_bytes = std::collections::HashSet::new();
+        for &byte in a.iter().chain(b.iter()).chain(c.iter()) {
+            unique_bytes.insert(byte);
+        }
+        assert!(
+            unique_bytes.len() > 16,
+            "32*3=96 bytes should contain >16 distinct values; got {}",
+            unique_bytes.len()
+        );
+    }
 
     #[test]
     fn config_default_is_sensible() {

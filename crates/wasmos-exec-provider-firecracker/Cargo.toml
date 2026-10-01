@@ -20,6 +20,9 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio", "client", "client-legacy"] }
 http = "1"
 http-body-util = "0.1"
+# B5 (honest-limits): 32-byte OsRng tokens for lease-authenticated
+# handshakes with the build-agent.
+rand = "0.8"
 
 [dev-dependencies]
 tempfile = { workspace = true }
