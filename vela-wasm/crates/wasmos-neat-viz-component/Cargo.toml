@@ -5,13 +5,29 @@ edition = "2024"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Vela guest wasm component for a NEAT evolution viz. Owns a Generation counter, advances on 'tick' commands, emits SetText patches for generation + best-fitness display nodes. Companion example lives at vela-wasm/examples/neat-viz/. Roadmap E3 of ~/git/neat."
+description = "Vela guest wasm component for a NEAT evolution viz. Owns a Snake-playing NEAT population, advances one generation per 'tick' command, emits a single SetText patch carrying a serialized GenerationSnapshot (network + playback + stats). Companion example at vela-wasm/examples/neat-viz/. Roadmap E3 of ~/git/neat."
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-# Matches wasmos-ui-test-components' deps so both compile with the
-# same wit-bindgen surface (0.60's stream<patch-set> + async func).
+# wit-bindgen stack — same versions wasmos-ui-test-components uses so
+# both compile against the same stream<patch-set> + async-func
+# surface.
 wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+
+# Cross-repo path deps into the neat workspace. Each neat-* crate is a
+# standalone package whose own Cargo.toml references its own
+# workspace at ~/git/neat/Cargo.toml for shared dep versions —
+# Cargo resolves those correctly from the crate's path, so no
+# changes needed in neat itself.
+neat-core        = { path = "../../../../neat/crates/neat-core" }
+neat-genome      = { path = "../../../../neat/crates/neat-genome" }
+neat-evolution   = { path = "../../../../neat/crates/neat-evolution" }
+neat-develop     = { path = "../../../../neat/crates/neat-develop" }
+neat-exec-scalar = { path = "../../../../neat/crates/neat-exec-scalar" }
+neat-experiments = { path = "../../../../neat/crates/neat-experiments" }
+
+serde      = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
