@@ -69,42 +69,11 @@ Expected output imports:
 Expected output exports:
   * `tegmentum:wasi-nn-image-classify-smoke/tester`
 
-## Attempted composition — known blocker
+## Composition — working end-to-end
 
-File: `detect-browser.wac` + the invocation at the bottom of this
-README was first attempt.  It fails with:
-
-```
-type mismatch for import `wasi:cli/stdin@0.2.6`
-  type mismatch in instance export `input-stream`
-  resource types are not the same
-```
-
-Root cause: every `wasi-browser-*` component is a Rust cdylib
-compiled against `wasm32-wasip2`, which links wasi-libc.  wasi-libc
-pulls in `wasi:*@0.2.6` as *internal* imports.  Those internal
-imports are meant to be satisfied by the HOST at runtime, not by
-other components during composition.  `wac compose` sees them,
-tries to auto-wire via name, and hits a resource-identity mismatch.
-
-Two realistic resolutions (next session):
-
-1. **Build wasi-browser-\* as `no_std` + custom allocator** so no
-   wasi-libc links in.  Removes the `@0.2.6` baggage.  Non-trivial
-   — needs `#[global_allocator]` + `#[panic_handler]` + probably a
-   tiny bump allocator.
-2. **Use `wac plug` with explicit import filtering** — identify
-   each wasi-libc-internal import and leave it as an outer import.
-   Simpler but requires the composition tooling to support
-   per-interface filtering.
-
-Either way, the resource-type unification works *within* our
-`wasi-browser-*` set (verified: `wac plug` of io+fs succeeds).
-The problem is composing against a native-shape app artifact
-that already uses `@0.2.12` while our Rust components also carry
-`@0.2.6` imports from wasi-libc.
-
-Trying the invocation yourself:
+The `wasi-browser-*` components are all `no_std` + talc allocator,
+so no wasi-libc links in.  Composition against the native-shape
+`detect.composed.wasm` succeeds cleanly.
 
 ```
 cd wasmos/components/compositions
@@ -119,8 +88,39 @@ wac compose \
     -o /tmp/detect-via-wit-components.wasm
 ```
 
-The next-session commit path:
-  1. Convert wasi-browser-\* to `no_std` to shed wasi-libc.
-  2. Re-run the compose; verify validator passes.
-  3. Smoke-test the output in `wasmos-browser` with the
-     `@wasmos/browser-primitives` JS side.
+Verified result: 1.45 MB artifact with these clean imports:
+
+- `wasmos:browser/{console, opfs, fetch, env, clock, crypto}` —
+  the 6 JS primitive seams.  Satisfied by `@wasmos/browser-primitives`.
+- `wasi:io/poll@0.2.12` + `wasi:clocks/wall-clock@0.2.12` — small
+  remainder from internal component model references.  Also provided
+  by the browser pipeline (via wasi-browser-* exports when fed
+  back in future compositions).
+- `host:onnx-runtime/runtime@0.1.0` — cognition's own extension.
+  Satisfied by cognition's existing JS router.
+
+Export: `tegmentum:ai/vision` — detect's own capability contract,
+unchanged.
+
+## Phase 3.1 completion status
+
+- ✅ wac composition succeeds end-to-end.
+- ✅ Output artifact validates (`wasm-tools component wit` prints
+  the full WIT without error).
+- ⏳ Browser-side smoke test — wire the output into `web-vela`'s
+  cognition-detect panel via `@wasmos/browser-primitives` +
+  cognition's `host:onnx-runtime` provider.  That's Phase 3.2.
+
+## Historical: the no_std conversion
+
+Rust cdylibs targeting `wasm32-wasip2` link wasi-libc, which brings
+`wasi:*@0.2.6` as internal imports.  When composed with a `@0.2.12`
+app, wac sees two different wasi:* resource identities (one from
+wasi-libc, one from the app) and refuses to validate.
+
+Fix: `no_std` with talc as the allocator + an inline `cabi_realloc`
+export.  All six components ship this.  Prerequisite dep bumps:
+wit-bindgen 0.33 → 0.62 (0.33 lacks `@since` parse; 0.42 doesn't
+emit no_std-friendly code for resource-heavy interfaces; 0.62's
+`default-features=false` + `features=["macros","realloc","bitflags"]`
+is the sweet spot).

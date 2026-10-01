@@ -1,25 +1,60 @@
 //! wasi:io implementor over wasmos:browser/{console, opfs, fetch}.
 //!
-//! Phase 2.4.  The central resource-table owner: input-stream,
-//! output-stream, pollable, error.
-//!
-//! Stream backing is a tagged enum per resource — one of:
-//!   * `StreamSource::Console(Which)` — stdin reads / stdout+stderr writes
-//!   * `StreamSource::OpfsFile {...}` — reads/writes via wasmos:browser/opfs
-//!   * `StreamSource::FetchResponse {...}` — chunked reads via wasmos:browser/fetch
-//!
-//! The impl is deliberately conservative: our browser primitives
-//! are all synchronous (no real async), so pollables are always
-//! ready and `blocking-*` ops are equivalent to the non-blocking
-//! ones.
+//! Phase 2.4.  no_std.  The central resource-table owner.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::alloc::Layout;
+use core::cell::RefCell;
+
+const HEAP_SIZE: usize = 128 * 1024;
+static mut HEAP: [u8; HEAP_SIZE] = [0; HEAP_SIZE];
+
+#[global_allocator]
+static ALLOCATOR: talc::Talck<spin::Mutex<()>, talc::ClaimOnOom> =
+    talc::Talc::new(unsafe {
+        talc::ClaimOnOom::new(talc::Span::from_array(core::ptr::addr_of_mut!(HEAP)))
+    })
+    .lock();
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cabi_realloc(
+    old_ptr: *mut u8,
+    old_size: usize,
+    align: usize,
+    new_size: usize,
+) -> *mut u8 {
+    use alloc::alloc::{alloc, dealloc, realloc};
+    if new_size == 0 {
+        if !old_ptr.is_null() {
+            let layout = Layout::from_size_align_unchecked(old_size, align);
+            dealloc(old_ptr, layout);
+        }
+        return align as *mut u8;
+    }
+    let new_layout = Layout::from_size_align_unchecked(new_size, align);
+    if old_ptr.is_null() {
+        return alloc(new_layout);
+    }
+    let old_layout = Layout::from_size_align_unchecked(old_size, align);
+    realloc(old_ptr, old_layout, new_size)
+}
 
 wit_bindgen::generate!({
     world: "io",
     path: "wit",
     generate_all,
 });
-
-use std::cell::RefCell;
 
 use exports::wasi::io::error::GuestError;
 use exports::wasi::io::poll::GuestPollable;

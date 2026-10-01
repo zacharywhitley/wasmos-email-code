@@ -27,8 +27,10 @@ focused commit.
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = { workspace = true }
-wit-bindgen-rt = { workspace = true }
+wit-bindgen = { version = "0.62", default-features = false, features = ["macros", "realloc"] }
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+talc = { version = "4.4", default-features = false, features = ["lock_api"] }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
 wasi-browser-shared = { workspace = true }
 
 [package.metadata.component]

@@ -1,13 +1,13 @@
 //! Cross-cutting state for the wasi-browser-* components.
 //!
-//! Each wasi:*-exporting component owns its own resource tables
-//! internally; this crate defines the shared types + helpers that
-//! let `wasi-browser-cli` and `wasi-browser-io` agree on stream
-//! handle representation.  The full handle-sharing wire is
-//! documented in Phase 2.4 of the plan.
-//!
-//! For Phase 2.{2,3} (clocks, random, cli with no stream integration
-//! yet), only the small types below are used.
+//! no_std.  Shared types that cli and io agree on for stream
+//! handle representation + error reporting.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
 
 /// A monotonic sequence of u32 handles, starting at 1.  Zero is
 /// reserved as the "no handle" sentinel to match the wasmcm wire

@@ -1,30 +1,61 @@
 //! wasi:filesystem implementor over wasmos:browser/opfs.
 //!
-//! Phase 2.5 — hot-path real impl.  Methods detect/segment/ocr
-//! exercise for model loading are implemented:
-//!   * `preopens.get-directories`      — enumerate opfs preopens
-//!   * `descriptor.open-at`            — nested file open
-//!   * `descriptor.read` / `write`     — explicit-offset byte IO
-//!   * `descriptor.stat` / `stat-at`   — size + kind + mtime
-//!   * `descriptor.get-type` / `get-flags`  — type + flags readback
-//!
-//! Stream-returning methods (`read-via-stream`, `write-via-stream`,
-//! `append-via-stream`) + the mutating directory methods are still
-//! `Err(ErrorCode::Unsupported)` — a focused follow-up adds those
-//! once the composition story for cross-component stream resources
-//! (fs's streams unifying with io's resource type) is settled.
-//!
-//! Guests that need `read-via-stream` fall back to the slower
-//! explicit-offset `read` loop in Rust's std::fs implementation.
-//! That's not optimal but it works.
+//! no_std.  Full hot-path impl plus stream-returning methods via
+//! the wasmos:wasi-browser-internal/stream-factory seam.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::Layout;
+use core::cell::RefCell;
+use bitflags::Flags as _;
+
+const HEAP_SIZE: usize = 128 * 1024;
+static mut HEAP: [u8; HEAP_SIZE] = [0; HEAP_SIZE];
+
+#[global_allocator]
+static ALLOCATOR: talc::Talck<spin::Mutex<()>, talc::ClaimOnOom> =
+    talc::Talc::new(unsafe {
+        talc::ClaimOnOom::new(talc::Span::from_array(core::ptr::addr_of_mut!(HEAP)))
+    })
+    .lock();
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cabi_realloc(
+    old_ptr: *mut u8,
+    old_size: usize,
+    align: usize,
+    new_size: usize,
+) -> *mut u8 {
+    use alloc::alloc::{alloc, dealloc, realloc};
+    if new_size == 0 {
+        if !old_ptr.is_null() {
+            let layout = Layout::from_size_align_unchecked(old_size, align);
+            dealloc(old_ptr, layout);
+        }
+        return align as *mut u8;
+    }
+    let new_layout = Layout::from_size_align_unchecked(new_size, align);
+    if old_ptr.is_null() {
+        return alloc(new_layout);
+    }
+    let old_layout = Layout::from_size_align_unchecked(old_size, align);
+    realloc(old_ptr, old_layout, new_size)
+}
 
 wit_bindgen::generate!({
     world: "fs",
     path: "wit",
     generate_all,
 });
-
-use std::cell::RefCell;
 
 use exports::wasi::filesystem::{preopens, types};
 use types::{
