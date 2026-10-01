@@ -491,6 +491,78 @@ pub trait ExecutionProvider: Send + Sync + 'static {
     /// Release the lease. The provider MUST reset or destroy the
     /// worker before another lease can land on it.
     async fn release(&self, lease: WorkerLease) -> Result<(), BrokerError>;
+
+    /// F2 (honest-limits): extend a lease's TTL. The provider
+    /// decides whether an extension is possible — a backing cloud
+    /// worker may have a hard cap. Returns the lease's new
+    /// expires_at on success. Default: not supported; providers
+    /// that can renew override.
+    async fn renew(
+        &self,
+        lease: &WorkerLease,
+        _extra: Duration,
+    ) -> Result<SystemTime, BrokerError> {
+        Err(BrokerError::Provider(format!(
+            "provider {} does not support lease renew (lease {})",
+            self.name(),
+            lease.lease_id
+        )))
+    }
+
+    /// F2: force-cancel an in-flight execution without going
+    /// through the Execution stream. Used by broker policy to
+    /// enforce hard timeouts across lease boundaries. Default:
+    /// not supported; providers that can cancel without the
+    /// stream override.
+    async fn cancel(&self, lease: &WorkerLease) -> Result<(), BrokerError> {
+        Err(BrokerError::Provider(format!(
+            "provider {} does not support out-of-band cancel (lease {})",
+            self.name(),
+            lease.lease_id
+        )))
+    }
+
+    /// F2: operator-facing lease inspection. Returns metadata the
+    /// broker + a dashboard find useful. Default returns a
+    /// minimal LeaseInfo built from fields the provider already
+    /// has.
+    async fn inspect(&self, lease: &WorkerLease) -> Result<LeaseInfo, BrokerError> {
+        Ok(LeaseInfo {
+            lease_id: lease.lease_id,
+            provider: self.name().to_string(),
+            worker_id: lease.worker_id.clone(),
+            issued_at: lease.issued_at,
+            expires_at: lease.expires_at,
+            state: LeaseState::Unknown,
+        })
+    }
+}
+
+/// F2: lease-state view returned by `inspect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseInfo {
+    pub lease_id: LeaseId,
+    pub provider: String,
+    pub worker_id: String,
+    pub issued_at: SystemTime,
+    pub expires_at: SystemTime,
+    pub state: LeaseState,
+}
+
+/// F2: lease state as the provider sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    /// Provider doesn't track state at this fidelity.
+    Unknown,
+    /// Worker is up + idle, ready for execute().
+    Ready,
+    /// Worker is currently serving an execute().
+    Executing,
+    /// Worker has been released but the registry hasn't been
+    /// purged yet (brief transient).
+    Draining,
+    /// Lease expired per expires_at.
+    Expired,
 }
 
 // ---------------------------------------------------------------
@@ -753,6 +825,63 @@ impl Broker {
             })?;
         provider.release(lease).await
     }
+
+    /// F2: extend a lease's TTL. Delegates to the lease's
+    /// provider. On success, returns the new `expires_at` — the
+    /// caller is responsible for keeping their local `WorkerLease`
+    /// struct in sync.
+    pub async fn renew(
+        &self,
+        lease: &WorkerLease,
+        extra: Duration,
+    ) -> Result<SystemTime, BrokerError> {
+        let provider = self
+            .issued
+            .lock()
+            .await
+            .get(&lease.lease_id)
+            .cloned()
+            .ok_or(BrokerError::UnknownLease {
+                lease: lease.lease_id,
+            })?;
+        provider.renew(lease, extra).await
+    }
+
+    /// F2: out-of-band cancel. Does NOT purge the lease from the
+    /// broker's registry — callers still call `release` to clean
+    /// up. Provider decides what cancel does; typically it kills
+    /// the running process and emits a terminal event on any
+    /// outstanding Execution stream.
+    pub async fn cancel(&self, lease: &WorkerLease) -> Result<(), BrokerError> {
+        let provider = self
+            .issued
+            .lock()
+            .await
+            .get(&lease.lease_id)
+            .cloned()
+            .ok_or(BrokerError::UnknownLease {
+                lease: lease.lease_id,
+            })?;
+        provider.cancel(lease).await
+    }
+
+    /// F2: inspect a lease. Returns the provider's view of the
+    /// lease — operator-facing diagnostics. Does not mutate state.
+    pub async fn inspect(
+        &self,
+        lease: &WorkerLease,
+    ) -> Result<LeaseInfo, BrokerError> {
+        let provider = self
+            .issued
+            .lock()
+            .await
+            .get(&lease.lease_id)
+            .cloned()
+            .ok_or(BrokerError::UnknownLease {
+                lease: lease.lease_id,
+            })?;
+        provider.inspect(lease).await
+    }
 }
 
 impl Default for Broker {
@@ -950,6 +1079,143 @@ mod tests {
         async fn release(&self, _lease: WorkerLease) -> Result<(), BrokerError> {
             Ok(())
         }
+    }
+
+    /// Provider that supports renew/cancel/inspect. Verifies the
+    /// trait default is overridable.
+    struct SupportsEverythingProvider {
+        acquire_count: AtomicU32,
+    }
+
+    #[async_trait]
+    impl ExecutionProvider for SupportsEverythingProvider {
+        fn name(&self) -> &str {
+            "supports-everything"
+        }
+        async fn can_satisfy(&self, _req: &ExecutionRequirement) -> bool {
+            true
+        }
+        async fn acquire(
+            &self,
+            _req: &ExecutionRequirement,
+        ) -> Result<WorkerLease, BrokerError> {
+            let _ = self.acquire_count.fetch_add(1, Ordering::SeqCst);
+            let now = SystemTime::now();
+            Ok(WorkerLease {
+                lease_id: LeaseId::new(),
+                provider: "supports-everything".into(),
+                worker_id: "w1".into(),
+                issued_at: now,
+                expires_at: now + Duration::from_secs(60),
+                execution_capability: ExecutionCapability(Bytes::new()),
+            })
+        }
+        async fn execute(
+            &self,
+            _lease: &WorkerLease,
+            _invocation: Invocation,
+        ) -> Result<Execution, BrokerError> {
+            unreachable!()
+        }
+        async fn release(&self, _lease: WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+        async fn renew(
+            &self,
+            lease: &WorkerLease,
+            extra: Duration,
+        ) -> Result<SystemTime, BrokerError> {
+            Ok(lease.expires_at + extra)
+        }
+        async fn cancel(&self, _lease: &WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+        async fn inspect(
+            &self,
+            lease: &WorkerLease,
+        ) -> Result<LeaseInfo, BrokerError> {
+            Ok(LeaseInfo {
+                lease_id: lease.lease_id,
+                provider: "supports-everything".into(),
+                worker_id: "w1".into(),
+                issued_at: lease.issued_at,
+                expires_at: lease.expires_at,
+                state: LeaseState::Ready,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn f2_renew_extends_expires_at() {
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(Arc::new(SupportsEverythingProvider {
+            acquire_count: AtomicU32::new(0),
+        }));
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        let original_expires = lease.expires_at;
+        let new_expires = broker
+            .renew(&lease, Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert!(new_expires > original_expires);
+    }
+
+    #[tokio::test]
+    async fn f2_cancel_delegates_to_provider() {
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(Arc::new(SupportsEverythingProvider {
+            acquire_count: AtomicU32::new(0),
+        }));
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        broker.cancel(&lease).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn f2_inspect_returns_provider_view() {
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(Arc::new(SupportsEverythingProvider {
+            acquire_count: AtomicU32::new(0),
+        }));
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        let info = broker.inspect(&lease).await.unwrap();
+        assert_eq!(info.lease_id, lease.lease_id);
+        assert_eq!(info.state, LeaseState::Ready);
+    }
+
+    #[tokio::test]
+    async fn f2_unknown_lease_renew_rejected() {
+        let broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        // Synthetic lease; broker has never seen it.
+        let now = SystemTime::now();
+        let lease = WorkerLease {
+            lease_id: LeaseId::new(),
+            provider: "ghost".into(),
+            worker_id: "w1".into(),
+            issued_at: now,
+            expires_at: now + Duration::from_secs(60),
+            execution_capability: ExecutionCapability(Bytes::new()),
+        };
+        let err = broker
+            .renew(&lease, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerError::UnknownLease { .. }));
+    }
+
+    #[tokio::test]
+    async fn f2_default_impl_rejects_renew() {
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(Arc::new(FlakeyProvider {
+            name: "no-renew".into(),
+            fail_count: AtomicU32::new(0),
+            boot_failures_before_success: 0,
+        }));
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        let err = broker
+            .renew(&lease, Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerError::Provider(_)));
     }
 
     #[tokio::test]
