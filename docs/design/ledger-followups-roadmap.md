@@ -36,7 +36,7 @@ first. Columns:
 
 | # | Item | Ledger | Impact | Effort | Trigger | Blocking |
 |---|---|---|---|---|---|---|
-| 1 | `SelectedRuntime::new` shape across adapters | database-api | API surface — restores cross-adapter source-portability | D | ready now | pkcs11-gateway-adapter/harness wamr-cm swap |
+| 1 | `SelectedRuntime::new` shape across adapters | database-api | API surface — restores cross-adapter source-portability | D | **CLOSED 2026-10-01 (`dc2ae7dc7`)** | pkcs11-gateway-adapter/harness wamr-cm swap |
 | 2 | WASI preview2 I/O tranche on wamr-cm | database-api | vtpm-wasm smoke robustness + any future WASI-heavy workload on wamr-cm | M | vtpm-wasm already smokes; needs a concrete workload demanding stdio/filesystem/sockets to justify | wasi:io-dependent workloads on wamr-cm |
 | 3 | P2 replacement for `sync_dispatch` wire knob | wasmos-api-redesign | retires 22+ `register_sync` sites to a single invocation-site API | W | needs `Instance::call_export_sync/async` seam designed; evidence-ready | consumer migration churn (22 sites across ≥5 crates) |
 | 4 | §S3 composition primitive (`wasmos:data`/`wasmos:sqlite`/`wasmos:duckdb` WIT) | wasmos-api-redesign | unblocks sqlink's `compose_provider` migration off raw wasmtime | M | needs sqlink + ducklink co-design of shared WIT surface | sqlink final-mile migration |
@@ -49,7 +49,9 @@ first. Columns:
 
 ## §2 Item 1 — `SelectedRuntime::new` normalization
 
-**Status**: DOCUMENTED, 2026-09-26. Three candidate approaches recorded in the ledger entry. No code change landed; `pkcs11-gateway-adapter/harness` compiles clean under `wasmtime-lts` only.
+**Status**: **CLOSED 2026-10-01** via commit `dc2ae7dc7`. Option A landed as described below; see commit for the full diff. `pkcs11-gateway-adapter/harness` now compiles under BOTH `--features adapter-wasmtime-lts` and `--no-default-features --features adapter-wamr-cm` (verified via `scripts/wamr-env.sh`). Friction-ledger entry `SelectedRuntime::new shape diverges across adapters` flipped DOCUMENTED → CLOSED same commit.
+
+**Original plan (preserved for reference):** three candidate approaches recorded in the ledger entry. `pkcs11-gateway-adapter/harness` compiled clean under `wasmtime-lts` only.
 
 ### Three options
 

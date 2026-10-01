@@ -831,11 +831,50 @@ pub trait HostCall: Send + Sync + 'static {
 /// including the version tag when present. A `@0.1.0` registration
 /// does NOT match a `@0.2.0` import — this deliberately prevents
 /// silent version drift.
+
+/// Body-shape classification of a registered host import — carried
+/// so the adapter can route sync-bodied impls to the sync linker
+/// helper (`add_to_linker_sync`) and async-bodied impls to the async
+/// one (`add_to_linker_async`), without the consumer naming either
+/// wire choice.
+///
+/// Introduced by the P2 sync/async axis close
+/// (`docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md`
+/// Slice 1). Set internally by [`HostImports::register`] (Async) and
+/// [`HostImports::register_sync`] (Sync). Consumer code never names
+/// this type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostImportShape {
+    /// Default. Body is `async fn` and may `.await`. Routed via
+    /// `add_to_linker_async` on wasmtime adapters.
+    Async,
+    /// Body is synchronous — guaranteed `Poll::Ready` on first poll
+    /// per the [`SyncHostCallAdapter`] contract. Routed via
+    /// `add_to_linker_sync` on wasmtime adapters so the adapter can
+    /// avoid the async executor overhead and keep the store's
+    /// `async_required` flag `false`.
+    Sync,
+}
+
+/// The per-instance host-interface registration surface described in
+/// the preceding module doc. Pair this with
+/// [`crate::ExecutionContext::with_host_imports`] to attach a set of
+/// registered interfaces to a guest instantiation.
+/// Collection of host-provided imports a wasm guest can bind
+/// at link time. Added placeholder doc so the crate's
+/// `#![deny(missing_docs)]` lint stays satisfied; the real
+/// surface documentation lives on the methods below.
 #[derive(Clone, Default)]
 pub struct HostImports {
     /// Interface name → callback. `BTreeMap` for deterministic
     /// iteration order (cache-key + telemetry stability).
     pub(crate) interfaces: BTreeMap<String, Arc<dyn HostCall>>,
+    /// Interface name → body-shape classification. P2 Slice 1
+    /// addition — adapters consult this to pick between the sync
+    /// and async linker helpers without the consumer naming the
+    /// wire choice. Entries written in lockstep with `interfaces`;
+    /// absence of a key reads as the default [`HostImportShape::Async`].
+    pub(crate) shapes: BTreeMap<String, HostImportShape>,
 }
 
 impl HostImports {
@@ -843,6 +882,7 @@ impl HostImports {
     pub fn new() -> Self {
         Self {
             interfaces: BTreeMap::new(),
+            shapes: BTreeMap::new(),
         }
     }
 
@@ -876,7 +916,9 @@ impl HostImports {
     /// Prefer [`Self::register_sync`] for handlers that don't need
     /// to `.await` — it makes the contract obvious at the call site.
     pub fn register(mut self, iface: impl Into<String>, handler: Arc<dyn HostCall>) -> Self {
-        self.interfaces.insert(iface.into(), handler);
+        let name: String = iface.into();
+        self.shapes.insert(name.clone(), HostImportShape::Async);
+        self.interfaces.insert(name, handler);
         self
     }
 
@@ -896,11 +938,53 @@ impl HostImports {
     /// no-executor sync dispatch expectation. See [`Self::register`]
     /// for the sync_dispatch contract in detail.
     pub fn register_sync<S: SyncHostCall>(mut self, iface: impl Into<String>, handler: S) -> Self {
+        let name: String = iface.into();
+        self.shapes.insert(name.clone(), HostImportShape::Sync);
         self.interfaces.insert(
-            iface.into(),
+            name,
             Arc::new(SyncHostCallAdapter::new(handler)) as Arc<dyn HostCall>,
         );
         self
+    }
+
+    /// Look up the body-shape classification for a registered
+    /// interface. Returns [`HostImportShape::Async`] by default when
+    /// no shape was recorded (matches pre-P2 behaviour where every
+    /// registered import routed through the async wire).
+    ///
+    /// Adapter-facing — the wasmtime adapters consult this to pick
+    /// between `add_to_linker_sync` and `add_to_linker_async` per
+    /// interface. Consumers never call this.
+    pub fn shape_of(&self, iface: &str) -> HostImportShape {
+        self.shapes
+            .get(iface)
+            .copied()
+            .unwrap_or(HostImportShape::Async)
+    }
+
+    /// True when every registered interface is
+    /// [`HostImportShape::Sync`]-bodied. Adapters use this at
+    /// instantiate time to decide whether to install imports on the
+    /// sync linker helper for the whole component (consistent with
+    /// wasmtime's engine-level async_support constraint).
+    ///
+    /// `true` on an empty set (vacuously).
+    pub fn all_sync(&self) -> bool {
+        self.interfaces
+            .keys()
+            .all(|k| self.shape_of(k) == HostImportShape::Sync)
+    }
+
+    /// True when at least one registered interface is
+    /// [`HostImportShape::Sync`]-bodied. The complement of
+    /// [`Self::all_sync`] isn't quite the right check — an all-async
+    /// set still wants the async wire. Adapters use this specifically
+    /// to flag mixed sync/async sets (where the wire choice becomes
+    /// non-trivial — Slice 2 open design question #1).
+    pub fn any_sync(&self) -> bool {
+        self.interfaces
+            .keys()
+            .any(|k| self.shape_of(k) == HostImportShape::Sync)
     }
 
     /// Iterate the registered `(iface, handler)` pairs.
@@ -2277,6 +2361,75 @@ impl std::fmt::Debug for AsyncTypedMethodEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AsyncTypedMethodEntry")
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    //! P2 sync/async axis close Slice 1 — verify the HostImportShape
+    //! carrier records the right classification per registration path
+    //! and that the shape_of/all_sync/any_sync accessors read it back
+    //! correctly.
+
+    use super::*;
+
+    struct DummyAsyncHostCall;
+    #[async_trait]
+    impl HostCall for DummyAsyncHostCall {
+        async fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct DummySyncHostCall;
+    impl SyncHostCall for DummySyncHostCall {
+        fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn register_marks_shape_async() {
+        let imports = HostImports::new().register("iface:a/b", Arc::new(DummyAsyncHostCall));
+        assert_eq!(imports.shape_of("iface:a/b"), HostImportShape::Async);
+        assert!(!imports.any_sync());
+    }
+
+    #[test]
+    fn register_sync_marks_shape_sync() {
+        let imports = HostImports::new().register_sync("iface:a/b", DummySyncHostCall);
+        assert_eq!(imports.shape_of("iface:a/b"), HostImportShape::Sync);
+        assert!(imports.all_sync());
+        assert!(imports.any_sync());
+    }
+
+    #[test]
+    fn mixed_registrations_report_mixed_shapes() {
+        let imports = HostImports::new()
+            .register("iface:async/b", Arc::new(DummyAsyncHostCall))
+            .register_sync("iface:sync/b", DummySyncHostCall);
+        assert_eq!(imports.shape_of("iface:async/b"), HostImportShape::Async);
+        assert_eq!(imports.shape_of("iface:sync/b"), HostImportShape::Sync);
+        assert!(!imports.all_sync());
+        assert!(imports.any_sync());
+    }
+
+    #[test]
+    fn shape_of_unknown_defaults_async() {
+        let imports = HostImports::new();
+        assert_eq!(imports.shape_of("never-registered"), HostImportShape::Async);
+        assert!(imports.all_sync()); // vacuous
+        assert!(!imports.any_sync());
     }
 }
 
