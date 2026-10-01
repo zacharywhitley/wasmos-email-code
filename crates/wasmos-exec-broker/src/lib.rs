@@ -458,6 +458,40 @@ impl BrokerError {
 // Provider trait
 // ---------------------------------------------------------------
 
+/// F1 (honest-limits): cost / preference score a provider returns
+/// for a specific requirement. The broker's selection layer sorts
+/// providers by this score (lower is better) before first-fit.
+///
+/// Fields are intentionally coarse — a dashboard-friendly summary,
+/// not a performance model. Providers that have no good number
+/// pick a reasonable default and move on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProviderScore {
+    /// Base weight — lower is better. The broker uses this
+    /// first for a stable ordering; ties fall through to the
+    /// other fields.
+    pub base: u32,
+    /// Expected acquire + boot time in milliseconds. 0 for a
+    /// warm pool slot.
+    pub latency_ms: u32,
+    /// Operator-facing dollar cost per worker-hour in cents.
+    /// 0 for a local provider.
+    pub cost_cents_per_hour: u32,
+}
+
+impl ProviderScore {
+    pub const LOCAL_PREFERRED: ProviderScore = ProviderScore {
+        base: 10,
+        latency_ms: 50,
+        cost_cents_per_hour: 0,
+    };
+    pub const REMOTE_FALLBACK: ProviderScore = ProviderScore {
+        base: 100,
+        latency_ms: 5_000,
+        cost_cents_per_hour: 15,
+    };
+}
+
 /// What a provider implements. Each provider is one strategy for
 /// turning an [`ExecutionRequirement`] into a running worker.
 /// Phase-1 ships `wasmos-exec-provider-local`; later phases add
@@ -491,6 +525,19 @@ pub trait ExecutionProvider: Send + Sync + 'static {
     /// Release the lease. The provider MUST reset or destroy the
     /// worker before another lease can land on it.
     async fn release(&self, lease: WorkerLease) -> Result<(), BrokerError>;
+
+    /// F1 (honest-limits): optional cost / preference score for a
+    /// specific requirement. A broker that sorts providers before
+    /// first-fit uses this to prefer e.g. the local provider over
+    /// a remote one when both can serve. Lower is better.
+    /// Default: `None` → the broker preserves registration order
+    /// (Phase-1 behavior).
+    async fn score(
+        &self,
+        _req: &ExecutionRequirement,
+    ) -> Option<ProviderScore> {
+        None
+    }
 
     /// F2 (honest-limits): extend a lease's TTL. The provider
     /// decides whether an extension is possible — a backing cloud
@@ -717,19 +764,67 @@ impl Broker {
         &self,
         req: &ExecutionRequirement,
     ) -> Result<WorkerLease, BrokerError> {
+        // F1 (honest-limits): build an ordered candidate list.
+        // Providers that return a ProviderScore sort first (ascending);
+        // providers with None preserve registration order after.
+        // This gives us scoring behavior where providers opt in,
+        // without disturbing the Phase-1 first-fit shape for
+        // providers that haven't been taught to score yet.
+        let mut scored: Vec<(Option<ProviderScore>, Arc<dyn ExecutionProvider>)> =
+            Vec::with_capacity(self.providers.len());
         for provider in &self.providers {
-            if provider.can_satisfy(req).await {
-                let lease = provider.acquire(req).await?;
-                self.issued
-                    .lock()
-                    .await
-                    .insert(lease.lease_id, Arc::clone(provider));
-                return Ok(lease);
+            if !provider.can_satisfy(req).await {
+                continue;
+            }
+            let score = provider.score(req).await;
+            scored.push((score, Arc::clone(provider)));
+        }
+        scored.sort_by(|(a, _), (b, _)| match (a, b) {
+            (Some(l), Some(r)) => l.cmp(r),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+
+        let mut last_retryable: Option<BrokerError> = None;
+        for (_score, provider) in &scored {
+            match provider.acquire(req).await {
+                Ok(lease) => {
+                    self.issued
+                        .lock()
+                        .await
+                        .insert(lease.lease_id, Arc::clone(provider));
+                    return Ok(lease);
+                }
+                Err(e) if e.is_pre_execution_retryable() => {
+                    // Try the next-ranked provider before giving
+                    // up. Remember the error so the outer retry
+                    // loop can decide whether to retry.
+                    tracing::debug!(
+                        provider = provider.name(),
+                        error = %e,
+                        "scored provider acquire failed; trying next-ranked"
+                    );
+                    last_retryable = Some(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
         }
-        Err(BrokerError::NoProvider {
-            req: Box::new(req.clone()),
-        })
+
+        if scored.is_empty() {
+            Err(BrokerError::NoProvider {
+                req: Box::new(req.clone()),
+            })
+        } else {
+            // Every candidate failed with a retryable error. Return
+            // the LAST specific error we saw so the outer retry
+            // loop + the caller see the real reason, not a
+            // synthesized one.
+            Err(last_retryable.unwrap_or_else(|| BrokerError::NoProvider {
+                req: Box::new(req.clone()),
+            }))
+        }
     }
 
     /// Dispatch an invocation. Emits a `worker_start_ms` span —
@@ -1143,6 +1238,116 @@ mod tests {
                 state: LeaseState::Ready,
             })
         }
+    }
+
+    /// F1: provider with a configurable score.
+    struct ScoredProvider {
+        name: &'static str,
+        score: Option<ProviderScore>,
+        acquires: AtomicU32,
+    }
+    #[async_trait]
+    impl ExecutionProvider for ScoredProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn can_satisfy(&self, _r: &ExecutionRequirement) -> bool {
+            true
+        }
+        async fn score(
+            &self,
+            _r: &ExecutionRequirement,
+        ) -> Option<ProviderScore> {
+            self.score
+        }
+        async fn acquire(
+            &self,
+            _r: &ExecutionRequirement,
+        ) -> Result<WorkerLease, BrokerError> {
+            self.acquires.fetch_add(1, Ordering::SeqCst);
+            let now = SystemTime::now();
+            Ok(WorkerLease {
+                lease_id: LeaseId::new(),
+                provider: self.name.into(),
+                worker_id: "w".into(),
+                issued_at: now,
+                expires_at: now + Duration::from_secs(60),
+                execution_capability: ExecutionCapability(Bytes::new()),
+            })
+        }
+        async fn execute(
+            &self,
+            _l: &WorkerLease,
+            _i: Invocation,
+        ) -> Result<Execution, BrokerError> {
+            unreachable!()
+        }
+        async fn release(&self, _l: WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn f1_scored_provider_wins_over_unscored_when_lower() {
+        let local = Arc::new(ScoredProvider {
+            name: "local",
+            score: Some(ProviderScore::LOCAL_PREFERRED),
+            acquires: AtomicU32::new(0),
+        });
+        let remote = Arc::new(ScoredProvider {
+            name: "remote",
+            score: Some(ProviderScore::REMOTE_FALLBACK),
+            acquires: AtomicU32::new(0),
+        });
+        // Register remote FIRST — Phase-1 would have picked it.
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(remote.clone());
+        broker.register(local.clone());
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        assert_eq!(lease.provider, "local");
+        assert_eq!(local.acquires.load(Ordering::SeqCst), 1);
+        assert_eq!(remote.acquires.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn f1_unscored_providers_preserve_registration_order() {
+        // Baseline behavior: when nobody scores, first-fit still
+        // wins.
+        let a = Arc::new(ScoredProvider {
+            name: "a",
+            score: None,
+            acquires: AtomicU32::new(0),
+        });
+        let b = Arc::new(ScoredProvider {
+            name: "b",
+            score: None,
+            acquires: AtomicU32::new(0),
+        });
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(a.clone());
+        broker.register(b.clone());
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        assert_eq!(lease.provider, "a");
+    }
+
+    #[tokio::test]
+    async fn f1_scored_outranks_unscored() {
+        let scored = Arc::new(ScoredProvider {
+            name: "scored",
+            score: Some(ProviderScore::LOCAL_PREFERRED),
+            acquires: AtomicU32::new(0),
+        });
+        let unscored = Arc::new(ScoredProvider {
+            name: "unscored",
+            score: None,
+            acquires: AtomicU32::new(0),
+        });
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(unscored.clone());
+        broker.register(scored.clone());
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        // Any Some score beats None.
+        assert_eq!(lease.provider, "scored");
     }
 
     #[tokio::test]
