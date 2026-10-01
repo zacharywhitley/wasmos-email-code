@@ -166,9 +166,9 @@ After Slice 4 lands, the sync-adapter types have zero remaining consumer uses. D
 
 ## §4 Open design questions
 
-1. **Instance-level vs engine-level wire choice.** Today `sync_dispatch` is engine-level (one wire choice per `WasmtimeV48Runtime`). Auto-derive at instantiate-time (§2.2) moves it to per-instance. Verify that's compatible with wasmtime's `Engine::new` semantics — the engine's `Config::async_support` is set once at engine construction. If per-instance wire conflicts with engine-level async_support, Slice 2 needs a different approach: either (a) force the engine to always use async, and only the linker helper varies per-instance, or (b) rebuild engine per-instance (bad; defeats the shared-engine purpose).
+1. **Instance-level vs engine-level wire choice.** **RESOLVED 2026-10-01.** `runtime/wasmtime/v48/src/runtime.rs:414-425` documents that in wasmtime 42+, `Config::async_support` is a no-op — async-ness is derived at the Store level from which runtime trait methods you call. The adapter already builds an **always-async engine** and picks the linker helper per-instantiate (see runtime.rs:971-986: `if sync_dispatch { add_to_linker_sync } else { add_to_linker_async }`). Option (a) from the original Q #1 (always-async engine + per-instance linker helper) is therefore **the current behaviour**; Slice 2's auto-derive just moves the wire-choice input from `config.sync_dispatch` to `host_imports.all_sync()`.
 
-   **Pre-Slice-2 investigation needed**: trace through wasmtime 48's `Store::call_hook_async` / `Func::call` requirements. If option (a) is viable, Slice 2 is straightforward; if not, the shape needs rethinking.
+   This also implies Slice 2 does NOT need to touch the engine construction path — only the `linker` setup inside `instantiate`. The engine stays async-only; the linker is chosen per-call.
 
 2. **Keep or drop `sync_dispatch` as an escape hatch?** §9.6 scope A says drop it; move the escape to `WasmtimeV48Tuning`. But a consumer who wants to force the sync wire DESPITE registering only async imports has no portable way to express that today. The engine-independence arc added `.grant(capability)` as a verb for forcing a capability on; a similar `WasmtimeV48Tuning::force_sync_wire` is the natural home.
 

@@ -976,7 +976,15 @@ impl Runtime for WasmtimeV48Runtime {
         // branches wire the same wasi + host-import surface — sync
         // mode is a pure dispatch-shape difference, not a capability
         // reduction.
-        if self.sync_dispatch {
+        //
+        // P2 Slice 2 (2026-10-01): auto-derive from the registered
+        // host imports' body shape. If every registered import is
+        // #[host_iface(sync)]-bodied, pick the sync wire automatically.
+        // Falls back to the config field for backward compat with
+        // consumers who still name `with_sync_dispatch(true)`.
+        let sync_wire = self.sync_dispatch
+            || (!context.host_imports.is_empty() && context.host_imports.all_sync());
+        if sync_wire {
             wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(instantiation)?;
         } else {
             wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
@@ -996,7 +1004,7 @@ impl Runtime for WasmtimeV48Runtime {
         // imports wasi:http anyway.
         let http_enabled = context.wasi.as_ref().map(|w| w.enable_http).unwrap_or(true);
         if http_enabled {
-            if self.sync_dispatch {
+            if sync_wire {
                 wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker)
                     .map_err(instantiation)?;
             } else {
@@ -1010,7 +1018,7 @@ impl Runtime for WasmtimeV48Runtime {
             wt_component,
             &context.host_imports,
             &mut host_state.host_resource_types,
-            self.sync_dispatch,
+            sync_wire,
         )?;
         // Opt-in strict-registration check: fail early when the caller
         // registered a handler for an interface the guest doesn't
@@ -1253,7 +1261,7 @@ impl Runtime for WasmtimeV48Runtime {
         // there to explain the pattern in comment. Discard.
         let _ = raw;
 
-        let raw_instance = if self.sync_dispatch {
+        let raw_instance = if sync_wire {
             // Sync-dispatch instantiate: mirror the sync host-import
             // wire. The InstancePre's asyncness is `No` (every method
             // handler was registered via `func_new`, WASI via
@@ -1294,7 +1302,7 @@ impl Runtime for WasmtimeV48Runtime {
         // that store (its `async_required` flag stays false). Bind
         // the sync `sync::Command` shape instead; `call_wasi_command`
         // routes through it. Same for the http Proxy binding below.
-        let (command, command_sync) = if self.sync_dispatch {
+        let (command, command_sync) = if sync_wire {
             let sync =
                 wasmtime_wasi::p2::bindings::sync::Command::new(&mut store, &raw_instance).ok();
             (None, sync)
@@ -1309,7 +1317,7 @@ impl Runtime for WasmtimeV48Runtime {
         // (i.e. `wasi:http/incoming-handler.handle`); non-http
         // guests get `None`, and call_wasi_http_incoming_handler
         // surfaces MissingImport cleanly.
-        let (proxy, proxy_sync) = if self.sync_dispatch {
+        let (proxy, proxy_sync) = if sync_wire {
             let sync =
                 wasmtime_wasi_http::p2::bindings::sync::Proxy::new(&mut store, &raw_instance).ok();
             (None, sync)
@@ -1331,7 +1339,7 @@ impl Runtime for WasmtimeV48Runtime {
             deadline_timer,
             preemption_yield_import,
             instance_id: next_instance_id(),
-            sync_dispatch: self.sync_dispatch,
+            sync_dispatch: sync_wire,
         })))
     }
 

@@ -363,3 +363,70 @@ fn from_engine_sync_dispatch_call_wasi_http_on_non_proxy_returns_missing_import(
         ),
     }
 }
+
+/// P2 Slice 2 (2026-10-01) regression test — auto-derive the sync wire
+/// from a `register_sync`-only `HostImports`, WITHOUT the consumer
+/// naming `with_sync_dispatch(true)` on the config.
+///
+/// Pre-Slice-2 shape: this test would fail at
+/// `call_export_reentrant` with "store configuration requires that
+/// `*_async` functions are used instead" because the config field
+/// defaults to false → wasmos uses the async wire → sync Func::call
+/// is refused.
+///
+/// Post-Slice-2 shape: adapter observes `host_imports.all_sync() &&
+/// !host_imports.is_empty()` and picks the sync linker helper, so
+/// the test passes.
+///
+/// This locks the Slice 2 success criterion from
+/// `docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md` §3
+/// Slice 2.
+#[test]
+fn host_imports_all_sync_auto_derives_sync_wire() {
+    let engine = build_ducklink_style_engine();
+
+    let runtime = WasmtimeV48Runtime::from_engine(
+        engine,
+        RuntimeConfig::default()
+            // No .with_sync_dispatch(true) — the auto-derive must
+            // pick the sync wire from the host imports' body shape.
+            .with_consume_fuel(false),
+    )
+    .expect("WasmtimeV48Runtime::from_engine");
+
+    let sync_rt = SyncRuntime::from_runtime(runtime).expect("SyncRuntime::from_runtime");
+
+    let bytes = Bytes::from(wat::parse_str(TARGET_WAT).expect("wat parse"));
+    let compiled = sync_rt
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("auto-derive-sync-wire".into()),
+            },
+            CompileOptions::default(),
+        )
+        .expect("compile_component");
+
+    // The only host import is register_sync-bodied. Slice 2 derives
+    // sync_wire = (all_sync && !is_empty).
+    let imports = HostImports::new().register_sync("example:target/host", DoublingHandler);
+    let mut inst = sync_rt
+        .instantiate(
+            &compiled,
+            ExecutionContext::new().with_host_imports(imports),
+        )
+        .expect("instantiate under auto-derived sync wire");
+
+    // Falsification condition: if auto-derive didn't fire, the
+    // sync Func::call path refuses with "store configuration
+    // requires that `*_async` functions are used instead". The
+    // test MUST reach the Value::U32(42) assertion for Slice 2
+    // to be considered green.
+    let out = inst
+        .call_export_reentrant("outer", &[Value::U32(21)])
+        .expect(
+            "call_export_reentrant should succeed on an auto-derived sync wire \
+             (Slice 2 falsification condition)",
+        );
+    assert_eq!(out, vec![Value::U32(42)]);
+}
