@@ -41,6 +41,7 @@ fn install_tracing() {
 #[tokio::main]
 async fn main() -> ExitCode {
     install_tracing();
+    let total_start = std::time::Instant::now();
 
     // argv convention: `wasmos-cargo build --release` →
     // the capability sees argv = ["cargo", "build", "--release"].
@@ -81,8 +82,14 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Err(CargoError::Broker(e)) => {
-            eprintln!("wasmos-cargo: broker error: {e}");
-            return ExitCode::from(70); // sysexits EX_SOFTWARE
+            // Agent-facing phrasing (brief §27): never leak the raw
+            // provider error; translate to a short, infrastructure-
+            // neutral diagnostic.
+            eprintln!("cargo: {}", e.agent_diagnostic());
+            // In debug/verbose mode the full chain still goes to
+            // tracing — reconstructable via WASMOS_CARGO_LOG=debug.
+            tracing::debug!(error = %e, "broker returned error");
+            return ExitCode::from(70);
         }
     };
 
@@ -135,13 +142,28 @@ async fn main() -> ExitCode {
         }
     }
 
+    // Emit the §29 execution_ms span before release so the metric
+    // is scoped to work-done, not to the release wait.
+    run.mark_execution_finished(exit_code);
+
     // Explicit release so the broker's bookkeeping tracks correctly.
     if let Err(e) = run.release().await {
         eprintln!("wasmos-cargo: lease release failed: {e}");
     }
 
+    // §29 top-of-stack metric.
+    tracing::info!(
+        stage = "total",
+        elapsed_ms = total_start.elapsed().as_millis() as u64,
+        exit_code = ?exit_code,
+        "wasmos-cargo total elapsed",
+    );
+
     if let Some(reason) = failed_reason {
-        eprintln!("wasmos-cargo: {reason}");
+        // Infrastructure failure that landed on the event stream
+        // (not a BrokerError returned from acquire/execute).
+        // Phrased as cargo:-prefixed per the agent-facing style.
+        eprintln!("cargo: {reason}");
         return ExitCode::from(70);
     }
 

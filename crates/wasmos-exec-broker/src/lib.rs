@@ -272,22 +272,158 @@ pub enum ExecutionEvent {
 // Errors
 // ---------------------------------------------------------------
 
+/// Infrastructure-side failure taxonomy (brief §27).
+///
+/// These are the error shapes a provider or broker produces for
+/// things that happened OUTSIDE the agent's code. A compiler error
+/// or test failure is NOT a `BrokerError` — it surfaces as a normal
+/// `ExecutionEvent::Exited { code: Some(_) }` with a non-zero code.
+///
+/// A caller may map any of these variants to agent-visible text via
+/// [`BrokerError::agent_diagnostic`], which produces a short,
+/// infrastructure-neutral phrase like
+/// `"cargo: native execution worker unavailable; retrying"`.
 #[derive(Debug, Error)]
 pub enum BrokerError {
+    /// No registered provider's `can_satisfy` returned true for
+    /// this requirement.
     #[error("no provider can satisfy {req:?}")]
     NoProvider { req: Box<ExecutionRequirement> },
+
+    /// Known provider is temporarily out of capacity / offline /
+    /// in cooldown. Distinct from `NoProvider` (which means no
+    /// provider in principle can satisfy the request). Candidate
+    /// for pre-execution retry.
+    #[error("provider {provider} currently unavailable: {reason}")]
+    ProviderUnavailable { provider: String, reason: String },
+
+    /// Provider accepted the request but booting the worker
+    /// failed (microVM failed to launch, droplet failed to come
+    /// up, remote image missing, …). Candidate for pre-execution
+    /// retry.
+    #[error("provider {provider}: worker boot failed: {reason}")]
+    WorkerBootFailed { provider: String, reason: String },
+
+    /// Provider rejected the acquire for a reason that is neither
+    /// "unavailable" nor "boot failed" (quota, auth, policy).
+    /// NOT retried automatically.
     #[error("provider {provider} rejected acquire: {reason}")]
     Acquire { provider: String, reason: String },
+
     #[error("lease {lease} not known to broker")]
     UnknownLease { lease: LeaseId },
+
     #[error("lease {lease} has expired")]
     LeaseExpired { lease: LeaseId },
+
+    /// Worker became unreachable mid-execution. Provider sets this
+    /// as a terminal `ExecutionEvent::Failed` rather than a
+    /// `BrokerError` in most cases; this variant covers the race
+    /// where a caller's follow-up broker call races the worker's
+    /// disappearance.
+    #[error("provider {provider}: worker {worker_id} unreachable: {reason}")]
+    WorkerUnavailable {
+        provider: String,
+        worker_id: String,
+        reason: String,
+    },
+
+    /// Workspace sync (Phase 4+) failed before execution started.
+    /// Pre-execution retryable.
+    #[error("workspace sync failed: {reason}")]
+    WorkspaceSyncFailed { reason: String },
+
+    /// Provider's network policy enforcement refused a destination
+    /// the capability needed. NOT retried — the capability must
+    /// adjust its `NetworkPolicy` request.
+    #[error("network denied: {reason}")]
+    NetworkDenied { reason: String },
+
+    /// Capability or operator wall-clock timeout fired for a
+    /// pre-execution step (acquire queue, workspace fetch).
+    #[error("execution timed out before start: {reason}")]
+    ExecutionTimeout { reason: String },
+
+    /// Build-agent / provider protocol mismatch or malformed
+    /// framing. Phase 3+ specific but reserved now.
+    #[error("protocol error with provider {provider}: {reason}")]
+    ProtocolError { provider: String, reason: String },
+
     #[error("provider {provider} rejected execute: {reason}")]
     Execute { provider: String, reason: String },
+
     #[error("provider {provider} rejected release: {reason}")]
     Release { provider: String, reason: String },
+
     #[error("provider error: {0}")]
     Provider(String),
+}
+
+impl BrokerError {
+    /// Whether a pre-execution retry is safe (brief §28). Once
+    /// execution starts the broker MUST NOT auto-retry — those
+    /// cases don't produce a `BrokerError` from `execute`; they
+    /// stream through as `ExecutionEvent::Failed`.
+    pub fn is_pre_execution_retryable(&self) -> bool {
+        matches!(
+            self,
+            BrokerError::ProviderUnavailable { .. }
+                | BrokerError::WorkerBootFailed { .. }
+                | BrokerError::WorkspaceSyncFailed { .. }
+                | BrokerError::ExecutionTimeout { .. }
+        )
+    }
+
+    /// Short, agent-facing rephrasing for a capability's error
+    /// surface. The capability prefixes with its own name (e.g.
+    /// `"cargo"`); this method supplies the suffix.
+    ///
+    /// This is deliberately infrastructure-neutral — nothing about
+    /// Firecracker, Fly, GCP, etc. The agent only ever sees
+    /// phrases of the shape "native execution worker unavailable",
+    /// "workspace unavailable", "network denied", …
+    pub fn agent_diagnostic(&self) -> String {
+        match self {
+            BrokerError::NoProvider { .. } => {
+                "no native execution environment available".into()
+            }
+            BrokerError::ProviderUnavailable { .. }
+            | BrokerError::WorkerUnavailable { .. } => {
+                "native execution worker unavailable".into()
+            }
+            BrokerError::WorkerBootFailed { .. } => {
+                "native execution worker failed to start".into()
+            }
+            BrokerError::Acquire { .. } => {
+                "native execution environment refused this request".into()
+            }
+            BrokerError::UnknownLease { .. } => {
+                "native execution lease lost (internal state desync)".into()
+            }
+            BrokerError::LeaseExpired { .. } => {
+                "native execution lease expired".into()
+            }
+            BrokerError::WorkspaceSyncFailed { .. } => {
+                "workspace unavailable to native execution worker".into()
+            }
+            BrokerError::NetworkDenied { .. } => {
+                "network destination blocked by policy".into()
+            }
+            BrokerError::ExecutionTimeout { .. } => {
+                "native execution environment did not start in time".into()
+            }
+            BrokerError::ProtocolError { .. } => {
+                "communication with native execution worker failed".into()
+            }
+            BrokerError::Execute { .. } => {
+                "native execution environment refused to run the command".into()
+            }
+            BrokerError::Release { .. } => {
+                "native execution environment failed to release cleanly".into()
+            }
+            BrokerError::Provider(_) => "native execution environment error".into(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------
@@ -333,6 +469,41 @@ pub trait ExecutionProvider: Send + Sync + 'static {
 // Broker
 // ---------------------------------------------------------------
 
+/// Retry policy for pre-execution broker failures.
+///
+/// Brief §28: automatic retries are allowed ONLY for failures that
+/// occur BEFORE execution begins (worker boot flake, acquire queue
+/// time-out). Once arbitrary user code has started running, retrying
+/// is unsafe — those failures stream through as
+/// `ExecutionEvent::Failed` and are never auto-retried by the broker.
+#[derive(Debug, Clone, Copy)]
+pub struct RetryPolicy {
+    /// Max total attempts (initial + retries). `1` disables retry.
+    pub max_attempts: u32,
+    /// Initial backoff; doubles each attempt up to `max_backoff`.
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl RetryPolicy {
+    pub const NONE: RetryPolicy = RetryPolicy {
+        max_attempts: 1,
+        initial_backoff: Duration::from_millis(0),
+        max_backoff: Duration::from_millis(0),
+    };
+    pub const DEFAULT: RetryPolicy = RetryPolicy {
+        max_attempts: 3,
+        initial_backoff: Duration::from_millis(200),
+        max_backoff: Duration::from_secs(5),
+    };
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Phase-1 broker. Holds a static list of providers and asks each
 /// one in registration order whether it can satisfy a requirement.
 /// First yes wins. Later phases will replace this with a scoring /
@@ -340,6 +511,7 @@ pub trait ExecutionProvider: Send + Sync + 'static {
 pub struct Broker {
     providers: Vec<Arc<dyn ExecutionProvider>>,
     issued: Mutex<HashMap<LeaseId, Arc<dyn ExecutionProvider>>>,
+    retry: RetryPolicy,
 }
 
 impl Broker {
@@ -347,7 +519,15 @@ impl Broker {
         Self {
             providers: Vec::new(),
             issued: Mutex::new(HashMap::new()),
+            retry: RetryPolicy::DEFAULT,
         }
+    }
+
+    /// Replace the retry policy. Default is [`RetryPolicy::DEFAULT`]
+    /// (3 attempts, 200ms→5s exponential backoff).
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
     }
 
     pub fn register(&mut self, provider: Arc<dyn ExecutionProvider>) {
@@ -362,7 +542,78 @@ impl Broker {
 
     /// First-fit provider selection. Returns a lease the caller
     /// hands to [`Broker::execute`] / [`Broker::release`].
+    ///
+    /// Emits a `broker_acquire_ms` span (brief §29 metric name)
+    /// with the total elapsed time (across any retries) and the
+    /// picked provider.
+    ///
+    /// Retries pre-execution failures per the broker's
+    /// [`RetryPolicy`]. See [`BrokerError::is_pre_execution_retryable`]
+    /// for which variants are retried.
     pub async fn acquire(
+        &self,
+        req: &ExecutionRequirement,
+    ) -> Result<WorkerLease, BrokerError> {
+        let start = std::time::Instant::now();
+        let mut backoff = self.retry.initial_backoff;
+        let mut last_err: Option<BrokerError> = None;
+
+        for attempt in 1..=self.retry.max_attempts {
+            match self.acquire_inner(req).await {
+                Ok(lease) => {
+                    let elapsed_ms = start.elapsed().as_millis() as u64;
+                    tracing::info!(
+                        stage = "broker_acquire",
+                        elapsed_ms,
+                        attempt,
+                        provider = %lease.provider,
+                        lease = %lease.lease_id,
+                        "lease acquired",
+                    );
+                    return Ok(lease);
+                }
+                Err(e) if e.is_pre_execution_retryable()
+                    && attempt < self.retry.max_attempts =>
+                {
+                    tracing::warn!(
+                        stage = "broker_acquire_retry",
+                        attempt,
+                        error = %e,
+                        backoff_ms = backoff.as_millis() as u64,
+                        "retryable failure; sleeping before retry",
+                    );
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(self.retry.max_backoff);
+                    last_err = Some(e);
+                }
+                Err(e) => {
+                    let elapsed_ms = start.elapsed().as_millis() as u64;
+                    tracing::warn!(
+                        stage = "broker_acquire",
+                        elapsed_ms,
+                        attempt,
+                        error = %e,
+                        "lease acquire failed (not retried)",
+                    );
+                    return Err(e);
+                }
+            }
+        }
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        let err = last_err.unwrap_or_else(|| BrokerError::Provider(
+            "retry exhausted without a captured error".into(),
+        ));
+        tracing::warn!(
+            stage = "broker_acquire",
+            elapsed_ms,
+            attempts = self.retry.max_attempts,
+            error = %err,
+            "lease acquire exhausted retries",
+        );
+        Err(err)
+    }
+
+    async fn acquire_inner(
         &self,
         req: &ExecutionRequirement,
     ) -> Result<WorkerLease, BrokerError> {
@@ -373,11 +624,6 @@ impl Broker {
                     .lock()
                     .await
                     .insert(lease.lease_id, Arc::clone(provider));
-                tracing::debug!(
-                    lease = %lease.lease_id,
-                    provider = provider.name(),
-                    "lease acquired",
-                );
                 return Ok(lease);
             }
         }
@@ -386,7 +632,40 @@ impl Broker {
         })
     }
 
+    /// Dispatch an invocation. Emits a `worker_start_ms` span —
+    /// per brief §29, this is the time from `execute` call to the
+    /// provider returning a running `Execution` handle; the
+    /// `execution_ms` interval between start and terminal event
+    /// is captured by the caller around the event stream.
     pub async fn execute(
+        &self,
+        lease: &WorkerLease,
+        invocation: Invocation,
+    ) -> Result<Execution, BrokerError> {
+        let start = std::time::Instant::now();
+        let result = self.execute_inner(lease, invocation).await;
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        match &result {
+            Ok(_) => tracing::info!(
+                stage = "worker_start",
+                elapsed_ms,
+                provider = %lease.provider,
+                lease = %lease.lease_id,
+                "execution started",
+            ),
+            Err(e) => tracing::warn!(
+                stage = "worker_start",
+                elapsed_ms,
+                provider = %lease.provider,
+                lease = %lease.lease_id,
+                error = %e,
+                "execution start failed",
+            ),
+        }
+        result
+    }
+
+    async fn execute_inner(
         &self,
         lease: &WorkerLease,
         invocation: Invocation,
@@ -408,7 +687,34 @@ impl Broker {
         provider.execute(lease, invocation).await
     }
 
+    /// Release the lease. Emits a `worker_release_ms` span.
     pub async fn release(&self, lease: WorkerLease) -> Result<(), BrokerError> {
+        let start = std::time::Instant::now();
+        let lease_id = lease.lease_id;
+        let provider_name = lease.provider.clone();
+        let result = self.release_inner(lease).await;
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        match &result {
+            Ok(()) => tracing::info!(
+                stage = "worker_release",
+                elapsed_ms,
+                provider = %provider_name,
+                lease = %lease_id,
+                "lease released",
+            ),
+            Err(e) => tracing::warn!(
+                stage = "worker_release",
+                elapsed_ms,
+                provider = %provider_name,
+                lease = %lease_id,
+                error = %e,
+                "release failed",
+            ),
+        }
+        result
+    }
+
+    async fn release_inner(&self, lease: WorkerLease) -> Result<(), BrokerError> {
         let provider = self
             .issued
             .lock()
@@ -417,11 +723,6 @@ impl Broker {
             .ok_or(BrokerError::UnknownLease {
                 lease: lease.lease_id,
             })?;
-        tracing::debug!(
-            lease = %lease.lease_id,
-            provider = provider.name(),
-            "lease released",
-        );
         provider.release(lease).await
     }
 }
@@ -435,6 +736,18 @@ impl Default for Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn test_req() -> ExecutionRequirement {
+        ExecutionRequirement {
+            runtime: RuntimeKind::Native,
+            architecture: Architecture::HOST,
+            environment: EnvironmentReq::rust_stable(),
+            resources: Resources::CARGO_DEFAULT,
+            network: NetworkPolicy::CargoStandard,
+            ttl: Duration::from_secs(60),
+        }
+    }
 
     #[test]
     fn resources_cargo_default_is_sensible() {
@@ -450,18 +763,180 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    #[test]
+    fn retryable_errors_are_classified_correctly() {
+        assert!(BrokerError::WorkerBootFailed {
+            provider: "p".into(),
+            reason: "r".into()
+        }
+        .is_pre_execution_retryable());
+        assert!(BrokerError::ProviderUnavailable {
+            provider: "p".into(),
+            reason: "r".into()
+        }
+        .is_pre_execution_retryable());
+        assert!(!BrokerError::NoProvider {
+            req: Box::new(test_req())
+        }
+        .is_pre_execution_retryable());
+        assert!(!BrokerError::Acquire {
+            provider: "p".into(),
+            reason: "r".into()
+        }
+        .is_pre_execution_retryable());
+    }
+
+    #[test]
+    fn agent_diagnostic_is_infrastructure_neutral() {
+        let msg = BrokerError::WorkerBootFailed {
+            provider: "firecracker".into(),
+            reason: "KVM /dev/kvm not accessible".into(),
+        }
+        .agent_diagnostic();
+        // Must not leak provider name or internal reason.
+        assert!(!msg.contains("firecracker"));
+        assert!(!msg.contains("KVM"));
+        assert!(!msg.contains("/dev/kvm"));
+    }
+
     #[tokio::test]
     async fn empty_broker_reports_no_provider() {
-        let broker = Broker::new();
-        let req = ExecutionRequirement {
-            runtime: RuntimeKind::Native,
-            architecture: Architecture::HOST,
-            environment: EnvironmentReq::rust_stable(),
-            resources: Resources::CARGO_DEFAULT,
-            network: NetworkPolicy::Offline,
-            ttl: Duration::from_secs(60),
-        };
-        let err = broker.acquire(&req).await.unwrap_err();
+        let broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        let err = broker.acquire(&test_req()).await.unwrap_err();
         assert!(matches!(err, BrokerError::NoProvider { .. }));
+    }
+
+    /// Provider that fails `fail_count` times with a retryable
+    /// error, then succeeds. Used to prove the broker's retry
+    /// policy.
+    struct FlakeyProvider {
+        name: String,
+        fail_count: AtomicU32,
+        boot_failures_before_success: u32,
+    }
+
+    #[async_trait]
+    impl ExecutionProvider for FlakeyProvider {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        async fn can_satisfy(&self, _req: &ExecutionRequirement) -> bool {
+            true
+        }
+        async fn acquire(
+            &self,
+            _req: &ExecutionRequirement,
+        ) -> Result<WorkerLease, BrokerError> {
+            let n = self.fail_count.fetch_add(1, Ordering::SeqCst);
+            if n < self.boot_failures_before_success {
+                return Err(BrokerError::WorkerBootFailed {
+                    provider: self.name.clone(),
+                    reason: format!("simulated flake #{n}"),
+                });
+            }
+            let now = SystemTime::now();
+            Ok(WorkerLease {
+                lease_id: LeaseId::new(),
+                provider: self.name.clone(),
+                worker_id: "test".into(),
+                issued_at: now,
+                expires_at: now + Duration::from_secs(60),
+                execution_capability: ExecutionCapability(Bytes::new()),
+            })
+        }
+        async fn execute(
+            &self,
+            _lease: &WorkerLease,
+            _invocation: Invocation,
+        ) -> Result<Execution, BrokerError> {
+            unreachable!("test only exercises acquire retry")
+        }
+        async fn release(&self, _lease: WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_execution_retry_recovers_from_boot_flake() {
+        let flakey = Arc::new(FlakeyProvider {
+            name: "flakey".into(),
+            fail_count: AtomicU32::new(0),
+            boot_failures_before_success: 2,
+        });
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(1),
+            max_backoff: Duration::from_millis(1),
+        });
+        broker.register(flakey.clone());
+        let lease = broker.acquire(&test_req()).await.unwrap();
+        assert_eq!(lease.provider, "flakey");
+        assert_eq!(flakey.fail_count.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn retry_exhaustion_surfaces_last_error() {
+        let flakey = Arc::new(FlakeyProvider {
+            name: "flakey".into(),
+            fail_count: AtomicU32::new(0),
+            boot_failures_before_success: 10,
+        });
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy {
+            max_attempts: 2,
+            initial_backoff: Duration::from_millis(1),
+            max_backoff: Duration::from_millis(1),
+        });
+        broker.register(flakey);
+        let err = broker.acquire(&test_req()).await.unwrap_err();
+        assert!(matches!(err, BrokerError::WorkerBootFailed { .. }));
+    }
+
+    /// Provider that fails with a non-retryable error. Broker
+    /// MUST NOT retry.
+    struct NonRetryableProvider;
+
+    #[async_trait]
+    impl ExecutionProvider for NonRetryableProvider {
+        fn name(&self) -> &str {
+            "nonretryable"
+        }
+        async fn can_satisfy(&self, _req: &ExecutionRequirement) -> bool {
+            true
+        }
+        async fn acquire(
+            &self,
+            _req: &ExecutionRequirement,
+        ) -> Result<WorkerLease, BrokerError> {
+            Err(BrokerError::Acquire {
+                provider: "nonretryable".into(),
+                reason: "quota exceeded".into(),
+            })
+        }
+        async fn execute(
+            &self,
+            _lease: &WorkerLease,
+            _invocation: Invocation,
+        ) -> Result<Execution, BrokerError> {
+            unreachable!()
+        }
+        async fn release(&self, _lease: WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn non_retryable_error_does_not_retry() {
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::DEFAULT);
+        broker.register(Arc::new(NonRetryableProvider));
+        let start = std::time::Instant::now();
+        let err = broker.acquire(&test_req()).await.unwrap_err();
+        let elapsed = start.elapsed();
+        // Default policy would sleep at least 200ms if it retried.
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "non-retryable error should fail-fast (took {:?})",
+            elapsed
+        );
+        assert!(matches!(err, BrokerError::Acquire { .. }));
     }
 }

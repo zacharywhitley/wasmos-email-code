@@ -40,28 +40,33 @@ impl CargoCapability {
     /// into an execution and start it. The returned [`CargoRun`]
     /// bundles the lease with the execution so callers release in
     /// one go.
+    ///
+    /// Emits a `command_resolution_ms` span (brief §29) covering
+    /// the argv validation + requirement derivation. Broker's own
+    /// `broker_acquire_ms` + `worker_start_ms` spans arrive from
+    /// inside its calls.
     pub async fn invoke(
         &self,
         invocation: Invocation,
     ) -> Result<CargoRun, CargoError> {
+        let resolution_start = std::time::Instant::now();
         validate_cargo_argv(&invocation.argv)?;
-
         let requirement = Self::requirement_for(&invocation);
-        let lease = self.broker.acquire(&requirement).await?;
-
-        tracing::debug!(
-            lease = %lease.lease_id,
-            provider = %lease.provider,
+        tracing::info!(
+            stage = "command_resolution",
+            elapsed_ms = resolution_start.elapsed().as_millis() as u64,
             subcommand = ?invocation.argv.get(1),
-            "cargo capability: lease acquired, executing",
+            "cargo capability: argv resolved to requirement",
         );
 
+        let lease = self.broker.acquire(&requirement).await?;
         let execution = self.broker.execute(&lease, invocation).await?;
 
         Ok(CargoRun {
             broker: Arc::clone(&self.broker),
             lease: Some(lease),
             execution,
+            execution_started_at: std::time::Instant::now(),
         })
     }
 
@@ -89,11 +94,34 @@ pub struct CargoRun {
     broker: Arc<Broker>,
     lease: Option<WorkerLease>,
     pub execution: Execution,
+    /// Set when the broker's `execute` returned. The caller uses
+    /// [`CargoRun::mark_execution_finished`] when the terminal
+    /// event arrives, which emits the `execution_ms` metric span.
+    execution_started_at: std::time::Instant,
 }
 
 impl CargoRun {
     pub fn lease(&self) -> Option<&WorkerLease> {
         self.lease.as_ref()
+    }
+
+    /// Caller signals that the terminal `ExecutionEvent` arrived.
+    /// Emits the `execution_ms` metric (brief §29) scoped to this
+    /// run's lease + provider.
+    pub fn mark_execution_finished(&self, exit_code: Option<i32>) {
+        let elapsed_ms = self.execution_started_at.elapsed().as_millis() as u64;
+        let (lease_display, provider) = match &self.lease {
+            Some(l) => (l.lease_id.to_string(), l.provider.clone()),
+            None => ("<released>".into(), "<released>".into()),
+        };
+        tracing::info!(
+            stage = "execution",
+            elapsed_ms,
+            provider = %provider,
+            lease = %lease_display,
+            exit_code = ?exit_code,
+            "cargo execution complete",
+        );
     }
 
     /// Explicit release — preferred over the Drop fallback.
