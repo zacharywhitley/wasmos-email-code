@@ -1,4 +1,10 @@
 // wasi-browser-io component world.
+//
+// Owns the stream resource table (input-stream, output-stream,
+// pollable, error) AND the three wasi:cli/{stdin,stdout,stderr}
+// accessors that return handles of those types.  Co-locating
+// prevents the composition from having to resolve resource-type
+// identity across two components for the stdio-stream path.
 
 package wasmos:wasi-browser-io@0.1.0;
 
@@ -10,4 +16,7 @@ world io {
     export wasi:io/error@0.2.12;
     export wasi:io/poll@0.2.12;
     export wasi:io/streams@0.2.12;
+    export wasi:cli/stdin@0.2.12;
+    export wasi:cli/stdout@0.2.12;
+    export wasi:cli/stderr@0.2.12;
 }
