@@ -38,7 +38,7 @@ first. Columns:
 |---|---|---|---|---|---|---|
 | 1 | `SelectedRuntime::new` shape across adapters | database-api | API surface — restores cross-adapter source-portability | D | **CLOSED 2026-10-01 (`dc2ae7dc7`)** | pkcs11-gateway-adapter/harness wamr-cm swap |
 | 2 | WASI preview2 I/O tranche on wamr-cm | database-api | vtpm-wasm smoke robustness + any future WASI-heavy workload on wamr-cm | M | vtpm-wasm already smokes; needs a concrete workload demanding stdio/filesystem/sockets to justify | wasi:io-dependent workloads on wamr-cm |
-| 3 | P2 replacement for `sync_dispatch` wire knob | wasmos-api-redesign | retires 22+ `register_sync` sites to a single invocation-site API | W | needs `Instance::call_export_sync/async` seam designed; evidence-ready | consumer migration churn (22 sites across ≥5 crates) |
+| 3 | P2 replacement for `sync_dispatch` wire knob | wasmos-api-redesign | retires manual `SyncHostCallAdapter` wrapping + unused `with_sync_dispatch` setter; makes `register_sync` the complete expression of intent | W | **Slices 1/2/5 CLOSED 2026-10-01**; see `docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md` | — |
 | 4 | §S3 composition primitive (`wasmos:data`/`wasmos:sqlite`/`wasmos:duckdb` WIT) | wasmos-api-redesign | unblocks sqlink's `compose_provider` migration off raw wasmtime | M | needs sqlink + ducklink co-design of shared WIT surface | sqlink final-mile migration |
 | 5 | §7 Instance fluent builder growth | wasmos-api-redesign | API ergonomics — resource/capability-aware invocation | W | needs Phase 5 WIT direction first | — |
 | 6 | Girder consumer-side adoption | wasmos-api-redesign | retires ~57 raw wasmtime touches in girder-wasmtime | M | needs girder-session owner | girder cleanup |

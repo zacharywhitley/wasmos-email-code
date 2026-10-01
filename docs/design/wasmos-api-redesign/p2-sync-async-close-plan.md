@@ -1,8 +1,12 @@
 # P2 sync/async axis close — implementation plan
 
-**Status**: Design — ready for implementation. Succeeds the
-`walkthrough-p2-sync-async.md` §9.6 "corrected verdict" with a
-concrete slice sequence + success criteria.
+**Status**: Slices 1, 2, 5 LANDED 2026-10-01. Slices 3, 4 verified
+no-op (zero in-tree consumers needed migration — see commits
+`4ec44e56e`, `4afdf1a1b`, this slice `TBD`). Slice 6 (hard-remove
+`sync_dispatch` field) deferred to a follow-on release window.
+
+Succeeds the `walkthrough-p2-sync-async.md` §9.6 "corrected verdict"
+with a concrete slice sequence + success criteria.
 
 **Companion documents:**
 - [walkthrough-p2-sync-async.md](walkthrough-p2-sync-async.md) — walkthrough + §9.6 verdict (authoritative on the semantic axis)

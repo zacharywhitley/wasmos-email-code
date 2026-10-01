@@ -940,6 +940,7 @@ impl HostImports {
     pub fn register_sync<S: SyncHostCall>(mut self, iface: impl Into<String>, handler: S) -> Self {
         let name: String = iface.into();
         self.shapes.insert(name.clone(), HostImportShape::Sync);
+        #[allow(deprecated)] // internal use of the deprecated-public SyncHostCallAdapter
         self.interfaces.insert(
             name,
             Arc::new(SyncHostCallAdapter::new(handler)) as Arc<dyn HostCall>,
@@ -1394,10 +1395,24 @@ pub trait SyncHostCall: Send + Sync + 'static {
 /// [`HostImports::register_sync`] instead. The type is public so
 /// downstream code that keeps `Arc<dyn HostCall>` in its own
 /// collections can build one explicitly.
+///
+/// **Deprecated as of P2 Slice 5 (2026-10-01).** The P2 sync/async
+/// axis close
+/// (`docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md`)
+/// retires manual `SyncHostCallAdapter::new(_)` wrapping in favour of
+/// `HostImports::register_sync(iface, impl)`, which handles the
+/// wrapping internally. Zero in-tree consumers construct this type
+/// directly; keep for one release window to let external repos drop
+/// explicit uses, then downgrade to `pub(crate)` in Slice 6.
+#[deprecated(
+    since = "0.5.0",
+    note = "construct via HostImports::register_sync(iface, impl) — see docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md Slice 5"
+)]
 pub struct SyncHostCallAdapter<S: SyncHostCall> {
     inner: S,
 }
 
+#[allow(deprecated)]
 impl<S: SyncHostCall> SyncHostCallAdapter<S> {
     /// Wrap `inner` so it satisfies [`HostCall`].
     pub fn new(inner: S) -> Self {
@@ -1406,6 +1421,7 @@ impl<S: SyncHostCall> SyncHostCallAdapter<S> {
 }
 
 #[async_trait]
+#[allow(deprecated)]
 impl<S: SyncHostCall> HostCall for SyncHostCallAdapter<S> {
     async fn call(
         &self,

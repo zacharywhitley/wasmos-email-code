@@ -93,6 +93,7 @@ pub use core_imports::{
 };
 pub use epoch::{EpochCallback, EpochDecision};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
+#[allow(deprecated)] // SyncHostCallAdapter re-export kept for one release — see host_imports.rs
 pub use host_imports::{
     AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl,
     HostImportShape, HostImports, MethodFuture, MethodHandler, ReentryCapability,
