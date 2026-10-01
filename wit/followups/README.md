@@ -116,38 +116,51 @@ Status: not implemented.  Scope is 6 WIT files + 6 Rust components
 `wasi-browser-*` arc with a different primitive set.  Enables
 "compose once, run on either host" for new deployments.
 
-## 4.4 — WIT version-range experiment
+## 4.4 — WIT version-range experiment — WON'T-FIX
 
-**Question:** can one Rust `wasi-browser-io` crate export
-`wasi:io/streams` at multiple point versions (0.2.3 through
-0.2.12) off the same resource definitions, so a single composed
-.wasm serves older and newer app artifacts?
+**Original question:** can one Rust `wasi-browser-io` crate
+export `wasi:io/streams` at multiple point versions (0.2.3
+through 0.2.12) off the same resource definitions, so a single
+composed .wasm serves older and newer app artifacts?
 
-Hypothesis: if the WIT structure of wasi:io/streams is byte-equal
-across the 0.2.x range (and WASI promises this within a 0.2.x
-line), then yes — the Rust component declares exports at every
-version it covers and the composer resolves against whichever
-version the app imports.
+**Original hope:** this would unblock migrating the 7 remaining
+`.adopt.wasm` panels (classify/embed/gliner/…) through the new
+path without rebuilding each one against @0.2.12.
 
-Experiment:
-```wit
-world io {
-    import wasmos:browser/console@0.1.0;
-    export wasi:io/streams@0.2.3;
-    export wasi:io/streams@0.2.4;
-    export wasi:io/streams@0.2.5;
-    ...
-    export wasi:io/streams@0.2.12;
-}
-```
+**Why it doesn't help** — two independent walls, either of which
+is sufficient to close the lever:
 
-Build + `wasm-tools component wit` to verify the resulting
-component declares all exports.  Then compose against a `@0.2.3`
-app and verify validation passes.
+1. **The adopt.wasm panels don't import `wasi:*@0.2.3` directly.**
+   `wasm-tools component wit embed.adopt.wasm` on cognition's
+   current artifacts shows they import
+   `wasip2:host/primitives@0.1.0` — the wasi-rs shim's inner
+   surface — plus a small set of `wasi:cli@0.2.3` terminal-*
+   interfaces (which have no stdin/stdout/stderr/environment/exit
+   at 0.2.3 in their component).  The guts of the adopt-wasm's
+   wasi behavior sit behind `wasip2:host`, not `wasi:*`.
+   Version-coverage on wasi:* exports can't satisfy a missing
+   `wasip2:host/primitives` provider.  To use these panels on the
+   pure WIT path they need rebuilding without the wasi-rs shim —
+   at which point they're native-shape @0.2.12 artifacts anyway.
 
-Status: not run.  Would unblock migrating the `.adopt.wasm`
-panels (classify/embed/gliner/…) through the new path without
-rebuilding each one against @0.2.12.
+2. **Multi-version exports split resource identity.**  In the
+   component model, `wasi:io/streams@0.2.3`'s `input-stream` is a
+   different type from `wasi:io/streams@0.2.12`'s `input-stream`,
+   even when their WIT structure is byte-equal — the version is
+   part of the type identity.  A fs component that produces a
+   `@0.2.3` stream can't hand it to a consumer that wants `@0.2.12`
+   or vice versa.  The multi-export component would be internally
+   split too: it would need two separate resource-table
+   backing-stores and conversion shims.  That erodes the
+   simplicity the arc exists to deliver.
+
+**Resolution.** Phase 3.2's 7 remaining panels (classify, embed,
+embed-e5, gliner, speech, llama-webgpu, vlm) migrate through the
+same native-shape treatment detect/segment/ocr received in
+Phase 3.1/3.3: each capability's substrate pipeline rebuilds to a
+`.composed.wasm` that imports `wasi:*@0.2.12`, then runs through
+`wac compose` against the wasi-browser-* set.  No version-range
+cleverness; just per-capability rebuilds.
 
 ## Scope split
 
@@ -156,9 +169,8 @@ new-arc-sized piece of work.  4.4 is a 1-session research spike
 whose outcome gates the 7 remaining Phase 3.2 panel migrations.
 
 Natural priority:
-1. **4.4 first** — if the version-range experiment works, 7 of
-   the deferred panels light up without rebuilds.
-2. **4.1 / 4.2** — anytime a consumer asks for them; a few
-   hours each.
-3. **4.3** — new-deployment work; comes when there's a Node-host
-   consumer.
+1. **4.1 / 4.2** — anytime a consumer asks for them; a few hours each.
+2. **4.3** — new-deployment work; comes when there's a Node-host consumer.
+3. ~~**4.4**~~ — closed as won't-fix (see section).  Phase 3.2's
+   7 remaining panels migrate through per-capability native-shape
+   rebuilds, not through a dual-version wasi-browser-* export.
