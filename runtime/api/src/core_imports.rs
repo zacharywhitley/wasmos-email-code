@@ -983,11 +983,9 @@ mod tests {
         // Priority 4 sketch consumer shape — girder's
         // Turn actor calls `handle(msg_ptr: i32, msg_len: i32) -> ()`.
         let args: (i32, i32) = (100, 42);
-        let vals =
-            <(i32, i32) as TypedCoreRet>::to_core_values(args);
+        let vals = <(i32, i32) as TypedCoreRet>::to_core_values(args);
         assert_eq!(vals.len(), 2);
-        let round: (i32, i32) =
-            <(i32, i32) as TypedCoreArgs>::from_core_values(vals).unwrap();
+        let round: (i32, i32) = <(i32, i32) as TypedCoreArgs>::from_core_values(vals).unwrap();
         assert_eq!(round, args);
     }
 
@@ -997,8 +995,7 @@ mod tests {
         let ret_val: i64 = 12345678;
         let vals = <i64 as TypedCoreRet>::to_core_values(ret_val);
         assert_eq!(vals.len(), 1);
-        let round: i64 =
-            <i64 as TypedCoreArgs>::from_core_values(vals).unwrap();
+        let round: i64 = <i64 as TypedCoreArgs>::from_core_values(vals).unwrap();
         assert_eq!(round, ret_val);
     }
 }

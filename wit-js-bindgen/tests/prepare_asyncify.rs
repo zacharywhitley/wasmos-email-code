@@ -61,7 +61,10 @@ fn scan_core_module_exports(bytes: &[u8]) -> Vec<String> {
         // Component — extract each ModuleSection's inner range.
         for payload in Parser::new(0).parse_all(bytes) {
             let Ok(payload) = payload else { continue };
-            if let Payload::ModuleSection { unchecked_range, .. } = payload {
+            if let Payload::ModuleSection {
+                unchecked_range, ..
+            } = payload
+            {
                 modules_to_scan.push(bytes[unchecked_range.clone()].to_vec());
             }
         }
@@ -167,8 +170,10 @@ fn prepare_asyncify_cli_end_to_end() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let manifest = manifest_dir().join("Cargo.toml");
     let input = manifest_dir().join("tests/fixtures/wasm/99-jspi-async-import.wasm");
-    let out = std::env::temp_dir()
-        .join(format!("wit-js-bindgen-prepare-asyncify-cli-{}.wasm", std::process::id()));
+    let out = std::env::temp_dir().join(format!(
+        "wit-js-bindgen-prepare-asyncify-cli-{}.wasm",
+        std::process::id()
+    ));
     let status = Command::new(&cargo)
         .arg("run")
         .arg("--quiet")
@@ -191,7 +196,9 @@ fn prepare_asyncify_cli_end_to_end() {
         }
     };
     if !status.success() {
-        eprintln!("skip: `cargo run -- prepare-asyncify` exited {status} (likely wasm-opt build failure)");
+        eprintln!(
+            "skip: `cargo run -- prepare-asyncify` exited {status} (likely wasm-opt build failure)"
+        );
         return;
     }
     let out_bytes = std::fs::read(&out).expect("read prepare-asyncify output");
@@ -222,8 +229,9 @@ fn prepare_asyncify_without_feature_bails() {
     {
         let bytes = fixture_bytes();
         let opts = wit_js_bindgen::EmitOptions::default();
-        let err = wit_js_bindgen::prepare_component_asyncify(&bytes, &["async-double".into()], &opts)
-            .expect_err("feature-off build must fail");
+        let err =
+            wit_js_bindgen::prepare_component_asyncify(&bytes, &["async-double".into()], &opts)
+                .expect_err("feature-off build must fail");
         let msg = format!("{err:#}");
         assert!(
             msg.contains("asyncify") && msg.contains("--features"),

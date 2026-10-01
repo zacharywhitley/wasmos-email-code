@@ -34,7 +34,10 @@ pub fn emit_with_options(
         writeln!(out, "// role: implementer")?;
     }
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "// async-imports: supplied (imports wrapped in `_suspend(...)`)")?;
+        writeln!(
+            out,
+            "// async-imports: supplied (imports wrapped in `_suspend(...)`)"
+        )?;
         writeln!(
             out,
             "// async-fallback: {}",
@@ -49,7 +52,10 @@ pub fn emit_with_options(
     // 1). Sits above the JS_RUNTIME block so it reads as a build
     // annotation, not part of the generated code.
     if ctx.async_surface_seen {
-        writeln!(out, "// p3: async surface detected (--async-abi={{auto|p3}})")?;
+        writeln!(
+            out,
+            "// p3: async surface detected (--async-abi={{auto|p3}})"
+        )?;
         // Phase C C5b — advertise that top-level import wrappers now
         // bridge Promise / AsyncIterable / Error through the scheduler's
         // host-side helpers (`_scheduler.futureNewFromPromise`, etc.)
@@ -122,9 +128,7 @@ pub fn emit_with_options(
     // `isAvailable` predicate (see design Risks §7). PR3.5b extended
     // to Implementer so callers can construct the driver they now must
     // hand to `createImportBag({...}, { ..., driver })`.
-    if matches!(role, Role::Consumer | Role::Implementer)
-        && !ctx.options.async_imports.is_empty()
-    {
+    if matches!(role, Role::Consumer | Role::Implementer) && !ctx.options.async_imports.is_empty() {
         emit_suspension_backends_export(&mut out)?;
     }
     emit_type_helpers(&ctx, &mut out)?;
@@ -210,11 +214,7 @@ pub(crate) fn emit_suspension_guard(out: &mut String) -> Result<()> {
 ///   (d) derived allow-list from the WIT-side `AsyncImports` matcher —
 ///       wildcard interfaces stay wildcards; the CLI resolves them
 ///       from the actual module's import section.
-pub(crate) fn emit_asyncify_prep_banner(
-    ctx: &Ctx<'_>,
-    role: Role,
-    out: &mut String,
-) -> Result<()> {
+pub(crate) fn emit_asyncify_prep_banner(ctx: &Ctx<'_>, role: Role, out: &mut String) -> Result<()> {
     let role_name = match role {
         Role::Consumer => "consumer",
         Role::Implementer => "implementer",
@@ -253,13 +253,19 @@ pub(crate) fn emit_asyncify_prep_banner(
         "//   wit-js-bindgen prepare-asyncify --async-imports=<list> <input.wasm> -o <output.wasm>"
     )?;
     writeln!(out, "//")?;
-    writeln!(out, "// Manual fallback (advanced — you must translate WIT names to wire (mod.field)):")?;
+    writeln!(
+        out,
+        "// Manual fallback (advanced — you must translate WIT names to wire (mod.field)):"
+    )?;
     writeln!(
         out,
         "//   wasm-opt --asyncify --pass-arg=asyncify-imports@{joined} -O2 input.wasm -o output.wasm"
     )?;
     writeln!(out, "//")?;
-    writeln!(out, "// Allow-list (derived from --async-imports; wildcards resolved from module imports):")?;
+    writeln!(
+        out,
+        "// Allow-list (derived from --async-imports; wildcards resolved from module imports):"
+    )?;
     for entry in &entries {
         writeln!(out, "//   {entry}")?;
     }
@@ -353,10 +359,7 @@ fn emit_handle_layout_const(out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn emit_resource_handle_tables_module_scope(
-    ctx: &Ctx<'_>,
-    out: &mut String,
-) -> Result<()> {
+fn emit_resource_handle_tables_module_scope(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     for r in &ctx.resources {
         if !r.exported {
             writeln!(out, "const _ht_{} = _makeHandleTable();", r.slug)?;
@@ -573,7 +576,11 @@ fn emit_flags_helpers(name: &str, f: &Flags, out: &mut String) -> Result<()> {
         FlagsRepr::U16 => (2, 2),
         FlagsRepr::U32(n) => (n * 4, 4),
     };
-    let names: Vec<_> = f.flags.iter().map(|fl| format!("\"{}\"", fl.name)).collect();
+    let names: Vec<_> = f
+        .flags
+        .iter()
+        .map(|fl| format!("\"{}\"", fl.name))
+        .collect();
     let read_fn = disc_read_fn(if size >= 4 { 4 } else { size });
     let write_fn = disc_write_fn(if size >= 4 { 4 } else { size });
     writeln!(out, "const _size_{name} = {size};")?;
@@ -653,14 +660,7 @@ fn emit_variant_helpers(ctx: &Ctx<'_>, name: &str, v: &Variant, out: &mut String
     writeln!(out, "    switch (disc) {{")?;
     for (i, c) in v.cases.iter().enumerate() {
         if let Some(ty) = &c.ty {
-            let stmt = lower_stmt(
-                ctx,
-                ty,
-                "m",
-                "r",
-                &format!("p + _payoff_{name}"),
-                "v.val",
-            );
+            let stmt = lower_stmt(ctx, ty, "m", "r", &format!("p + _payoff_{name}"), "v.val");
             writeln!(out, "        case {i}: {stmt}; break;")?;
         } else {
             writeln!(out, "        case {i}: break;")?;
@@ -692,7 +692,10 @@ fn emit_option_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String
     )?;
     writeln!(out, "}}")?;
     writeln!(out, "function _lower_{name}(m, r, p, v) {{")?;
-    writeln!(out, "    if (v === undefined) {{ _writeU8(m, p, 0); return; }}")?;
+    writeln!(
+        out,
+        "    if (v === undefined) {{ _writeU8(m, p, 0); return; }}"
+    )?;
     writeln!(out, "    _writeU8(m, p, 1);")?;
     writeln!(
         out,
@@ -723,7 +726,10 @@ fn emit_result_helpers(ctx: &Ctx<'_>, name: &str, r: &Result_, out: &mut String)
     match &r.ok {
         Some(ty) => {
             let expr = lift_expr(ctx, ty, "m", &format!("p + _payoff_{name}"));
-            writeln!(out, "    if (disc === 0) return {{ tag: \"ok\", val: {expr} }};")?;
+            writeln!(
+                out,
+                "    if (disc === 0) return {{ tag: \"ok\", val: {expr} }};"
+            )?;
         }
         None => writeln!(out, "    if (disc === 0) return {{ tag: \"ok\" }};")?,
     }
@@ -763,10 +769,7 @@ fn emit_result_helpers(ctx: &Ctx<'_>, name: &str, r: &Result_, out: &mut String)
 fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) -> Result<()> {
     let elem_size = size_of(ctx, inner);
     let elem_align = align_of(ctx, inner);
-    let read_elem = format!(
-        "(m, p) => {}",
-        lift_expr(ctx, inner, "m", "p")
-    );
+    let read_elem = format!("(m, p) => {}", lift_expr(ctx, inner, "m", "p"));
     let write_elem = format!(
         "(m, r, p, v) => {{ {}; }}",
         lower_stmt(ctx, inner, "m", "r", "p", "v")
@@ -798,7 +801,10 @@ fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) 
 }
 
 fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
-    writeln!(out, "export async function instantiate(module, imports = {{}}, extraImports = {{}}) {{")?;
+    writeln!(
+        out,
+        "export async function instantiate(module, imports = {{}}, extraImports = {{}}) {{"
+    )?;
     // PR3.5a: when the caller opted into `--async-imports`, widen the
     // first-arg accept-list to include Uint8Array / ArrayBuffer /
     // Response so consumer callers can feed raw wasm bytes directly
@@ -807,9 +813,18 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // itself is often a stream/bytes in a browser-first fetch flow).
     // Byte-invariant for the default (empty async_imports) path.
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "    if (typeof Response !== \"undefined\" && module instanceof Response) {{")?;
-        writeln!(out, "        module = WebAssembly.compileStreaming(module);")?;
-        writeln!(out, "    }} else if (module instanceof Uint8Array || module instanceof ArrayBuffer) {{")?;
+        writeln!(
+            out,
+            "    if (typeof Response !== \"undefined\" && module instanceof Response) {{"
+        )?;
+        writeln!(
+            out,
+            "        module = WebAssembly.compileStreaming(module);"
+        )?;
+        writeln!(
+            out,
+            "    }} else if (module instanceof Uint8Array || module instanceof ArrayBuffer) {{"
+        )?;
         writeln!(out, "        module = WebAssembly.compile(module);")?;
         writeln!(out, "    }} else {{")?;
         writeln!(out, "        module = _resolveModule(module);")?;
@@ -817,7 +832,10 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     } else {
         writeln!(out, "    module = _resolveModule(module);")?;
     }
-    writeln!(out, "    if (module && typeof module.then === \"function\") module = await module;")?;
+    writeln!(
+        out,
+        "    if (module && typeof module.then === \"function\") module = await module;"
+    )?;
     writeln!(out, "    let _memory, _realloc, _instance;")?;
 
     // Resource handle tables are now emitted at module scope
@@ -888,7 +906,11 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     for (name, f) in &ctx.import_funcs {
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
-        let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+        let prefix = if f.kind.is_async() || jspi {
+            "async "
+        } else {
+            ""
+        };
         let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
@@ -900,16 +922,20 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     for g in &ctx.import_ifaces {
         writeln!(out, "    _wasmImports[{}] = {{}};", js_string(&g.ns))?;
         for (fname, f) in &g.funcs {
-            let src_lookup = format!("(imports[{}] ?? {{}})[{}]", js_string(&g.ns), js_string(fname));
-            let jspi = ctx.options.async_imports.matches(&g.ns, fname);
-            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
-            let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
-            let lhs = format!(
-                "_wasmImports[{}][{}]",
+            let src_lookup = format!(
+                "(imports[{}] ?? {{}})[{}]",
                 js_string(&g.ns),
                 js_string(fname)
             );
+            let jspi = ctx.options.async_imports.matches(&g.ns, fname);
+            let prefix = if f.kind.is_async() || jspi {
+                "async "
+            } else {
+                ""
+            };
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
+            let lhs = format!("_wasmImports[{}][{}]", js_string(&g.ns), js_string(fname));
             let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
             let ctx_name = format!("{}.{fname}", g.ns);
             emit_import_body(ctx, &ctx_name, &src_lookup, f, body_indent, jspi, out)?;
@@ -918,13 +944,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
                 if !r.exported {
-                    emit_imported_resource_binds(
-                        ctx,
-                        r,
-                        "imports",
-                        SuspendSite::LocalDriver,
-                        out,
-                    )?;
+                    emit_imported_resource_binds(ctx, r, "imports", SuspendSite::LocalDriver, out)?;
                 }
             }
         }
@@ -943,7 +963,10 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // base bag; uses `??=` so a user-supplied override for an alias key
     // still wins.
     emit_wasi_version_aliases(ctx, ctx.import_ifaces.iter(), out)?;
-    writeln!(out, "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);")?;
+    writeln!(
+        out,
+        "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);"
+    )?;
     writeln!(out, "    _instance = _instance_;")?;
     // PR3.5a — post-instantiate driver bind.
     //
@@ -966,7 +989,10 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // Supersedes the PR3 dead block that called `bindInstance` without
     // stashing its result (Risks §1 in the design).
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "    const _backend = _selectSuspensionBackend(_instance);")?;
+        writeln!(
+            out,
+            "    const _backend = _selectSuspensionBackend(_instance);"
+        )?;
         // Runtime-detect the memory + realloc export names rather than
         // hard-coding "memory" / "cabi_realloc". Guests produced by
         // wit-component always export both, but hand-authored components
@@ -1009,10 +1035,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // `ctx.async_surface_seen`, so every sync-only fixture stays
     // byte-identical.
     if ctx.async_surface_seen {
-        writeln!(
-            out,
-            "    const _scheduler = _makeScheduler(_instance, {{"
-        )?;
+        writeln!(out, "    const _scheduler = _makeScheduler(_instance, {{")?;
         writeln!(out, "        memory: _memory,")?;
         writeln!(out, "        realloc: _realloc,")?;
         writeln!(out, "    }});")?;
@@ -1356,7 +1379,11 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let impl_key = js_string(&safe_ident(name));
             let src_lookup = format!("impls[{impl_key}]");
             let jspi = ctx.options.async_imports.matches("$root", name);
-            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let prefix = if f.kind.is_async() || jspi {
+                "async "
+            } else {
+                ""
+            };
             let (open, close) = suspending_wrap(jspi, impl_site);
             let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
             let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
@@ -1376,19 +1403,16 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             // Impls-object key: camelCase (matches `.d.ts`); interface key
             // stays raw (WIT namespace on the wire).
             let impl_fkey = js_string(&safe_ident(fname));
-            let src_lookup = format!(
-                "(impls[{}] ?? {{}})[{impl_fkey}]",
-                js_string(&g.ns),
-            );
+            let src_lookup = format!("(impls[{}] ?? {{}})[{impl_fkey}]", js_string(&g.ns),);
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
-            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let prefix = if f.kind.is_async() || jspi {
+                "async "
+            } else {
+                ""
+            };
             let (open, close) = suspending_wrap(jspi, impl_site);
             let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
-            let lhs = format!(
-                "_wasmImports[{}][{}]",
-                js_string(&g.ns),
-                js_string(fname)
-            );
+            let lhs = format!("_wasmImports[{}][{}]", js_string(&g.ns), js_string(fname));
             let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
             writeln!(
                 out,
@@ -1431,9 +1455,7 @@ fn implementer_iface_groups<'a>(ctx: &'a Ctx<'_>) -> Vec<&'a super::IfaceGroup<'
     out
 }
 
-fn implementer_freestanding_funcs<'a>(
-    ctx: &'a Ctx<'_>,
-) -> Vec<(String, &'a wit_parser::Function)> {
+fn implementer_freestanding_funcs<'a>(ctx: &'a Ctx<'_>) -> Vec<(String, &'a wit_parser::Function)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for (name, f) in ctx.import_funcs.iter().chain(ctx.export_funcs.iter()) {
@@ -1456,13 +1478,9 @@ fn emit_impl_resource_binds(
 ) -> Result<()> {
     let ns = r.owner_ns.clone().unwrap_or_default();
     let ns_key = js_string(&ns);
-    let class_lookup = format!(
-        "(impls[{ns_key}] ?? {{}}).{}",
-        r.ts_class
-    );
+    let class_lookup = format!("(impls[{ns_key}] ?? {{}}).{}", r.ts_class);
     let indent = "        ";
-    let mem_prelude =
-        "        const _memory = _mp.memory(); const _realloc = _mp.realloc;\n";
+    let mem_prelude = "        const _memory = _mp.memory(); const _realloc = _mp.realloc;\n";
     // PR3.5b — Implementer resource-op wrap sites participate in the
     // same `--async-imports` matcher the freestanding-function sites
     // use. The matcher key mirrors `emit_imported_resource_binds`:
@@ -1604,14 +1622,18 @@ fn emit_exported_resource_class(
     out: &mut String,
 ) -> Result<()> {
     let class = &r.ts_class;
-    let ns = r
-        .owner_ns
-        .clone()
-        .unwrap_or_default();
-    let core_prefix = if ns.is_empty() { String::new() } else { format!("{ns}#") };
+    let ns = r.owner_ns.clone().unwrap_or_default();
+    let core_prefix = if ns.is_empty() {
+        String::new()
+    } else {
+        format!("{ns}#")
+    };
     writeln!(out, "    class {class} {{")?;
     writeln!(out, "        constructor(...args) {{")?;
-    writeln!(out, "            if (args.length === 1 && args[0] && args[0].__wrap === _wrapToken) {{")?;
+    writeln!(
+        out,
+        "            if (args.length === 1 && args[0] && args[0].__wrap === _wrapToken) {{"
+    )?;
     writeln!(out, "                this._handle = args[0].handle;")?;
     writeln!(out, "                return;")?;
     writeln!(out, "            }}")?;
@@ -1649,7 +1671,10 @@ fn emit_exported_resource_class(
     writeln!(out, "        }}")?;
     let wrap_token = "_wrapToken";
     writeln!(out, "        static _wrap(handle) {{")?;
-    writeln!(out, "            return new {class}({{ __wrap: {wrap_token}, handle }});")?;
+    writeln!(
+        out,
+        "            return new {class}({{ __wrap: {wrap_token}, handle }});"
+    )?;
     writeln!(out, "        }}")?;
     for m in &r.methods {
         let short = short_name(&m.name);
@@ -1664,10 +1689,7 @@ fn emit_exported_resource_class(
     let drop_core = format!("{core_prefix}[resource-drop]{}", r.wit_name);
     writeln!(out, "        drop() {{")?;
     writeln!(out, "            if (this._handle === 0) return;")?;
-    writeln!(
-        out,
-        "            const h = this._handle; this._handle = 0;"
-    )?;
+    writeln!(out, "            const h = this._handle; this._handle = 0;")?;
     writeln!(
         out,
         "            _instance.exports[{}](h);",
@@ -1735,10 +1757,7 @@ fn emit_resource_method(
             let name = ret_ty_name.unwrap();
             let post_name = format!("cabi_post_{core_name}");
             writeln!(out, "{indent}const _retPtr = {call};")?;
-            writeln!(
-                out,
-                "{indent}const _r = _lift_{name}(_memory, _retPtr);"
-            )?;
+            writeln!(out, "{indent}const _r = _lift_{name}(_memory, _retPtr);")?;
             writeln!(
                 out,
                 "{indent}_instance.exports[{}]?.(_retPtr);",
@@ -1764,10 +1783,7 @@ pub(crate) fn emit_imported_resource_binds(
 ) -> Result<()> {
     let ns = r.owner_ns.clone().unwrap_or_default();
     let ns_key = js_string(&ns);
-    let class_lookup = format!(
-        "({source_root}[{ns_key}] ?? {{}}).{}",
-        r.ts_class
-    );
+    let class_lookup = format!("({source_root}[{ns_key}] ?? {{}}).{}", r.ts_class);
     // Phase 2k — per-method JSPI wrap. `[method]session.run` and friends
     // are dispatched off `_wasmImports[<ns>]["[method]<wit_name>.<short>"]`,
     // so the matcher key is that full `[method]…` string. Constructors
@@ -1789,10 +1805,7 @@ pub(crate) fn emit_imported_resource_binds(
             lifted.push(expr);
             cursor += n;
         }
-        writeln!(
-            out,
-            "{body_indent}const _cls = {class_lookup};"
-        )?;
+        writeln!(out, "{body_indent}const _cls = {class_lookup};")?;
         writeln!(
             out,
             "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
@@ -1863,10 +1876,7 @@ pub(crate) fn emit_imported_resource_binds(
             lifted.push(expr);
             cursor += n;
         }
-        writeln!(
-            out,
-            "{body_indent}const _cls = {class_lookup};"
-        )?;
+        writeln!(out, "{body_indent}const _cls = {class_lookup};")?;
         writeln!(
             out,
             "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
@@ -1901,7 +1911,9 @@ fn emit_import_result(
     indent: &str,
     out: &mut String,
 ) -> Result<()> {
-    emit_import_result_mem(ctx, call, result, cursor, indent, "_memory", "_realloc", out)
+    emit_import_result_mem(
+        ctx, call, result, cursor, indent, "_memory", "_realloc", out,
+    )
 }
 
 /// Phase 2ℓ.10 — memory-parameterized companion to `emit_import_result`.
@@ -1967,10 +1979,9 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
             match &td.kind {
                 TypeDefKind::Future(inner) => {
                     if ctx.async_surface_seen {
-                        let desc =
-                            crate::emit::transpile::element_descriptor_pair_for_prim(
-                                &wit_type_option_to_prim(inner.as_ref()),
-                            );
+                        let desc = crate::emit::transpile::element_descriptor_pair_for_prim(
+                            &wit_type_option_to_prim(inner.as_ref()),
+                        );
                         format!("_scheduler.futureNewFromPromise({expr}, {desc})")
                     } else {
                         format!("_lowerFuture({expr})")
@@ -1978,10 +1989,9 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
                 }
                 TypeDefKind::Stream(inner) => {
                     if ctx.async_surface_seen {
-                        let desc =
-                            crate::emit::transpile::element_descriptor_pair_for_prim(
-                                &wit_type_option_to_prim(inner.as_ref()),
-                            );
+                        let desc = crate::emit::transpile::element_descriptor_pair_for_prim(
+                            &wit_type_option_to_prim(inner.as_ref()),
+                        );
                         format!("_scheduler.streamNewFromAsyncIterable({expr}, {desc})")
                     } else {
                         format!("_lowerStream({expr})")
@@ -2196,10 +2206,7 @@ pub(crate) fn emit_export_body_wrapped(
             } else {
                 writeln!(out, "{indent}const _retPtr = {call};")?;
             }
-            writeln!(
-                out,
-                "{indent}const _r = _lift_{name}(_memory, _retPtr);"
-            )?;
+            writeln!(out, "{indent}const _r = _lift_{name}(_memory, _retPtr);")?;
             writeln!(
                 out,
                 "{indent}_instance.exports[{}]?.(_retPtr);",
@@ -2497,7 +2504,11 @@ pub(crate) fn emit_scoped_method_body(
     // Instance methods take `args[0]` as the handle and skip it in the
     // WIT param list; statics do not.
     let mut lifted = Vec::new();
-    let (cursor_start, params_skip) = if is_static { (0usize, 0usize) } else { (1usize, 1usize) };
+    let (cursor_start, params_skip) = if is_static {
+        (0usize, 0usize)
+    } else {
+        (1usize, 1usize)
+    };
     let mut cursor = cursor_start;
     for p in m.params.iter().skip(params_skip) {
         let (expr, n) = if mem_expr == "_memory" {
@@ -2517,11 +2528,7 @@ pub(crate) fn emit_scoped_method_body(
         )?;
         format!("_cls.{}({})", safe_ident(&short), lifted.join(", "))
     } else {
-        writeln!(
-            out,
-            "{indent}const _self = _ht_{}.get(args[0]);",
-            r.slug
-        )?;
+        writeln!(out, "{indent}const _self = _ht_{}.get(args[0]);", r.slug)?;
         format!("_self.{}({})", safe_ident(&short), lifted.join(", "))
     };
     let call = if jspi {
@@ -2529,7 +2536,9 @@ pub(crate) fn emit_scoped_method_body(
     } else {
         raw_call
     };
-    emit_import_result_mem(ctx, &call, &m.result, cursor, indent, mem_expr, rlc_expr, out)?;
+    emit_import_result_mem(
+        ctx, &call, &m.result, cursor, indent, mem_expr, rlc_expr, out,
+    )?;
     Ok(())
 }
 
@@ -2570,7 +2579,10 @@ pub(crate) fn emit_import_wrap_open(
     if migrate {
         writeln!(out, "    {lhs} = {open}(...args) => _packSubtaskResult(")?;
         writeln!(out, "        SUBTASK_STARTING,")?;
-        writeln!(out, "        _scheduler.beginHostImportSubtask(async () => {{")?;
+        writeln!(
+            out,
+            "        _scheduler.beginHostImportSubtask(async () => {{"
+        )?;
         Ok("            ")
     } else {
         writeln!(out, "    {lhs} = {open}{async_prefix}(...args) => {{")?;
@@ -2590,11 +2602,7 @@ pub(crate) fn emit_import_wrap_open(
 /// ```text
 ///     }{close};
 /// ```
-pub(crate) fn emit_import_wrap_close(
-    close: &str,
-    migrate: bool,
-    out: &mut String,
-) -> Result<()> {
+pub(crate) fn emit_import_wrap_close(close: &str, migrate: bool, out: &mut String) -> Result<()> {
     if migrate {
         writeln!(out, "        }}, args[args.length - 1])")?;
         writeln!(out, "    ){close};")?;
@@ -2646,7 +2654,9 @@ pub(crate) enum SuspendSite {
     /// `_drivers[<ci_idx>].suspend(...)` and emits the
     /// `const _driver = _drivers[<primary>];` alias so single-instance
     /// fixtures + tests keep their pins byte-invariantly.
-    PerInstanceDriver { ci_idx: u32 },
+    PerInstanceDriver {
+        ci_idx: u32,
+    },
     ProviderDriver,
 }
 
@@ -2666,10 +2676,7 @@ pub(crate) enum SuspendSite {
 ///
 /// `matched == false` yields empty strings so the caller can splice
 /// the pair around any arrow with zero cost.
-pub(crate) fn suspending_wrap(
-    matched: bool,
-    site: SuspendSite,
-) -> (String, &'static str) {
+pub(crate) fn suspending_wrap(matched: bool, site: SuspendSite) -> (String, &'static str) {
     if !matched {
         return (String::new(), "");
     }
@@ -2703,9 +2710,7 @@ pub(crate) fn suspending_wrap(
         // `emit_transpile_instantiate` time; the D5 alias
         // `const _driver = _drivers[<primary>];` makes primary-consumer
         // reads through `_driver` byte-identical to `_drivers[<primary>]`.
-        SuspendSite::PerInstanceDriver { ci_idx } => {
-            (format!("_drivers[{ci_idx}].suspend("), ")")
-        }
+        SuspendSite::PerInstanceDriver { ci_idx } => (format!("_drivers[{ci_idx}].suspend("), ")"),
         // PR3.5b Implementer contract: the caller passes a driver via
         // `memoryProvider.driver`. Presence + shape are asserted at
         // `createImportBag` entry so the first wrap-site call cannot
@@ -2730,11 +2735,7 @@ pub(crate) fn suspending_wrap(
 ///
 /// Emitted assignments use `??=` so a user-supplied `extraImports`
 /// entry for an alias key wins over the auto-alias.
-fn emit_wasi_version_aliases<'a, I>(
-    ctx: &Ctx<'_>,
-    ifaces: I,
-    out: &mut String,
-) -> Result<()>
+fn emit_wasi_version_aliases<'a, I>(ctx: &Ctx<'_>, ifaces: I, out: &mut String) -> Result<()>
 where
     I: IntoIterator<Item = &'a crate::emit::IfaceGroup<'a>>,
 {
@@ -2746,7 +2747,9 @@ where
         let Some(iface_name) = iface.name.as_ref() else {
             continue;
         };
-        let Some(pkg_id) = iface.package else { continue };
+        let Some(pkg_id) = iface.package else {
+            continue;
+        };
         let pkg = &ctx.resolve.packages[pkg_id];
         if pkg.name.namespace != "wasi" {
             continue;
@@ -3009,7 +3012,10 @@ fn emit_flat_lower(
                         arg_exprs.extend(slot_tmps);
                     }
                 }
-                _ => arg_exprs.push(format!("/* flat-lower unhandled: {} */ 0", td.kind.as_str())),
+                _ => arg_exprs.push(format!(
+                    "/* flat-lower unhandled: {} */ 0",
+                    td.kind.as_str()
+                )),
             }
         }
     }
@@ -3073,7 +3079,14 @@ pub(crate) fn emit_flat_lower_mem(
                     for f in &r.fields {
                         let fv = format!("({js_val}).{}", safe_ident(&f.name));
                         emit_flat_lower_mem(
-                            ctx, &f.ty, &fv, indent, prelude, arg_exprs, fresh, dst_mem,
+                            ctx,
+                            &f.ty,
+                            &fv,
+                            indent,
+                            prelude,
+                            arg_exprs,
+                            fresh,
+                            dst_mem,
                             dst_realloc,
                         )?;
                     }
@@ -3082,7 +3095,15 @@ pub(crate) fn emit_flat_lower_mem(
                     for (i, ty) in t.types.iter().enumerate() {
                         let fv = format!("({js_val})[{i}]");
                         emit_flat_lower_mem(
-                            ctx, ty, &fv, indent, prelude, arg_exprs, fresh, dst_mem, dst_realloc,
+                            ctx,
+                            ty,
+                            &fv,
+                            indent,
+                            prelude,
+                            arg_exprs,
+                            fresh,
+                            dst_mem,
+                            dst_realloc,
                         )?;
                     }
                 }
@@ -3101,9 +3122,7 @@ pub(crate) fn emit_flat_lower_mem(
                     // is the common case and lowers as one slot.
                     match f.repr() {
                         FlagsRepr::U8 | FlagsRepr::U16 | FlagsRepr::U32(1) => {
-                            arg_exprs.push(format!(
-                                "_flagsFromObj(_flags_{name}, {js_val})"
-                            ));
+                            arg_exprs.push(format!("_flagsFromObj(_flags_{name}, {js_val})"));
                         }
                         FlagsRepr::U32(n) => {
                             // TODO(P2j): multi-word flags. Pack into N u32
@@ -3112,9 +3131,7 @@ pub(crate) fn emit_flat_lower_mem(
                                 prelude,
                                 "{indent}/* WARNING: multi-word flags ({n} words) not yet lowered — packing as single-word will corrupt beyond bit 31. */"
                             )?;
-                            arg_exprs.push(format!(
-                                "_flagsFromObj(_flags_{name}, {js_val})"
-                            ));
+                            arg_exprs.push(format!("_flagsFromObj(_flags_{name}, {js_val})"));
                             for _ in 1..n {
                                 arg_exprs.push("0".to_string());
                             }
@@ -3291,7 +3308,15 @@ pub(crate) fn emit_flat_lower_mem(
                     }
                 }
                 TypeDefKind::Type(inner) => emit_flat_lower_mem(
-                    ctx, inner, js_val, indent, prelude, arg_exprs, fresh, dst_mem, dst_realloc,
+                    ctx,
+                    inner,
+                    js_val,
+                    indent,
+                    prelude,
+                    arg_exprs,
+                    fresh,
+                    dst_mem,
+                    dst_realloc,
                 )?,
                 _ => arg_exprs.push(format!(
                     "/* flat-lower-mem unhandled: {} */ 0",
@@ -3349,8 +3374,7 @@ pub(crate) fn lift_flat_expr_mem(
                     let mut used = 0usize;
                     let mut parts = Vec::new();
                     for f in &r.fields {
-                        let (expr, n) =
-                            lift_flat_expr_mem(ctx, &f.ty, arr, cursor + used, src_mem);
+                        let (expr, n) = lift_flat_expr_mem(ctx, &f.ty, arr, cursor + used, src_mem);
                         parts.push(format!("{}: {expr}", safe_ident(&f.name)));
                         used += n;
                     }
@@ -3397,11 +3421,8 @@ pub(crate) fn lift_flat_expr_mem(
                 TypeDefKind::Type(inner) => lift_flat_expr_mem(ctx, inner, arr, cursor, src_mem),
                 TypeDefKind::Option(inner) => {
                     let inner_slots = flat_slots(ctx, inner);
-                    let (some_expr, _) =
-                        lift_flat_expr_mem(ctx, inner, arr, cursor + 1, src_mem);
-                    let expr = format!(
-                        "(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))"
-                    );
+                    let (some_expr, _) = lift_flat_expr_mem(ctx, inner, arr, cursor + 1, src_mem);
+                    let expr = format!("(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))");
                     (expr, 1 + inner_slots)
                 }
                 TypeDefKind::Result(r) => {
@@ -3410,23 +3431,19 @@ pub(crate) fn lift_flat_expr_mem(
                     let payload_slots = ok_slots.max(err_slots);
                     let ok_expr = match &r.ok {
                         Some(t) => {
-                            let (e, _) =
-                                lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
+                            let (e, _) = lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
                             format!("{{ tag: \"ok\", val: {e} }}")
                         }
                         None => "{ tag: \"ok\" }".to_string(),
                     };
                     let err_expr = match &r.err {
                         Some(t) => {
-                            let (e, _) =
-                                lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
+                            let (e, _) = lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
                             format!("{{ tag: \"err\", val: {e} }}")
                         }
                         None => "{ tag: \"err\" }".to_string(),
                     };
-                    let expr = format!(
-                        "(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))"
-                    );
+                    let expr = format!("(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))");
                     (expr, 1 + payload_slots)
                 }
                 TypeDefKind::Variant(v) => {
@@ -3452,10 +3469,7 @@ pub(crate) fn lift_flat_expr_mem(
                             }
                         })
                         .collect();
-                    let expr = format!(
-                        "([{}][{arr}[{cursor}]]())",
-                        arms.join(", ")
-                    );
+                    let expr = format!("([{}][{arr}[{cursor}]]())", arms.join(", "));
                     (expr, 1 + payload_slots)
                 }
                 _ => (
@@ -3483,7 +3497,10 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
         Type::F32 | Type::F64 => (format!("{arr}[{cursor}]"), 1),
         Type::Char => (format!("String.fromCodePoint({arr}[{cursor}])"), 1),
         Type::String => (
-            format!("_readString(_memory, {arr}[{cursor}], {arr}[{}])", cursor + 1),
+            format!(
+                "_readString(_memory, {arr}[{cursor}], {arr}[{}])",
+                cursor + 1
+            ),
             2,
         ),
         Type::ErrorContext => (format!("_liftErrorContext({arr}[{cursor}])"), 1),
@@ -3518,10 +3535,7 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                 }
                 TypeDefKind::Flags(_) => {
                     let name = type_slug(ctx, *id);
-                    (
-                        format!("_flagsToObj(_flags_{name}, {arr}[{cursor}])"),
-                        1,
-                    )
+                    (format!("_flagsToObj(_flags_{name}, {arr}[{cursor}])"), 1)
                 }
                 TypeDefKind::List(_) => {
                     let name = type_slug(ctx, *id);
@@ -3538,9 +3552,7 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                     // slot 0: disc (0=none, 1=some); slots 1..: payload
                     let inner_slots = flat_slots(ctx, inner);
                     let (some_expr, _) = lift_flat_expr(ctx, inner, arr, cursor + 1);
-                    let expr = format!(
-                        "(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))"
-                    );
+                    let expr = format!("(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))");
                     (expr, 1 + inner_slots)
                 }
                 TypeDefKind::Result(r) => {
@@ -3562,9 +3574,7 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                         }
                         None => "{ tag: \"err\" }".to_string(),
                     };
-                    let expr = format!(
-                        "(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))"
-                    );
+                    let expr = format!("(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))");
                     (expr, 1 + payload_slots)
                 }
                 TypeDefKind::Variant(v) => {
@@ -3593,10 +3603,7 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                             }
                         })
                         .collect();
-                    let expr = format!(
-                        "([{}][{arr}[{cursor}]]())",
-                        arms.join(", ")
-                    );
+                    let expr = format!("([{}][{arr}[{cursor}]]())", arms.join(", "));
                     (expr, 1 + payload_slots)
                 }
                 _ => (
@@ -3653,9 +3660,7 @@ fn lift_expr(ctx: &Ctx<'_>, ty: &Type, m: &str, p: &str) -> String {
         Type::F32 => format!("_readF32({m}, {p})"),
         Type::F64 => format!("_readF64({m}, {p})"),
         Type::Char => format!("_readChar({m}, {p})"),
-        Type::String => format!(
-            "_readString({m}, _readU32({m}, {p}), _readU32({m}, ({p}) + 4))"
-        ),
+        Type::String => format!("_readString({m}, _readU32({m}, {p}), _readU32({m}, ({p}) + 4))"),
         Type::ErrorContext => format!("_liftErrorContext(_readU32({m}, {p}))"),
         Type::Id(id) => {
             let td = ctx.typedef(*id);
@@ -3918,11 +3923,9 @@ pub fn size_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
                     v.cases.iter().filter_map(|c| c.ty.as_ref()),
                 ),
                 TypeDefKind::Option(inner) => variant_size(ctx, 1, [inner].into_iter()),
-                TypeDefKind::Result(r) => variant_size(
-                    ctx,
-                    1,
-                    r.ok.as_ref().into_iter().chain(r.err.as_ref()),
-                ),
+                TypeDefKind::Result(r) => {
+                    variant_size(ctx, 1, r.ok.as_ref().into_iter().chain(r.err.as_ref()))
+                }
                 TypeDefKind::Type(inner) => size_of(ctx, inner),
                 TypeDefKind::Future(_) | TypeDefKind::Stream(_) => 4,
                 _ => 0,

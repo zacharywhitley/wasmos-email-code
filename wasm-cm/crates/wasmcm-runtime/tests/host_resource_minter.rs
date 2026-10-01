@@ -32,9 +32,7 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 // declares its resource type at TypeIdx(0).
 const COUNTER_TYPE_IDX: TypeIdx = TypeIdx(0);
 
-fn instantiate_counter(
-    rt: &mut Runtime<WasmtimeCoreEngine>,
-) -> wasmcm_runtime::RuntimeInstance {
+fn instantiate_counter(rt: &mut Runtime<WasmtimeCoreEngine>) -> wasmcm_runtime::RuntimeInstance {
     let bytes = std::fs::read(fixture_path("12-counter-resource"))
         .unwrap_or_else(|e| panic!("read 12-counter-resource: {e}"));
     let component = wasmcm_parser::parse(&bytes).expect("parse");
@@ -101,7 +99,9 @@ fn minter_new_own_registers_in_instance_visible_table() {
 
     // And the minter's own rep lookup returns the same value.
     assert_eq!(
-        minter.rep(COUNTER_TYPE_IDX, handle).expect("rep via minter"),
+        minter
+            .rep(COUNTER_TYPE_IDX, handle)
+            .expect("rep via minter"),
         0xDEADBEEF,
     );
 }
@@ -121,9 +121,7 @@ fn minter_outlives_source_runtime_instance() {
     let minter = {
         let inst = instantiate_counter(&mut rt);
         let m = inst.host_resource_minter();
-        handle = m
-            .new_own(COUNTER_TYPE_IDX, 0x1234)
-            .expect("mint pre-drop");
+        handle = m.new_own(COUNTER_TYPE_IDX, 0x1234).expect("mint pre-drop");
         // Extra clone survives the instance drop.
         let survivor = m.clone();
         drop(inst);

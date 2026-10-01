@@ -84,8 +84,7 @@ pub mod demo {
             ) -> HostImports {
                 imports.register(
                     IFACE_NAME,
-                    ::std::sync::Arc::new(Dispatcher { impl_ })
-                        as ::std::sync::Arc<dyn HostCall>,
+                    ::std::sync::Arc::new(Dispatcher { impl_ }) as ::std::sync::Arc<dyn HostCall>,
                 )
             }
 
@@ -104,10 +103,7 @@ pub mod demo {
             }
 
             impl<T: Host> ::std::fmt::Debug for Dispatcher<T> {
-                fn fmt(
-                    &self,
-                    f: &mut ::std::fmt::Formatter<'_>,
-                ) -> ::std::fmt::Result {
+                fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     f.debug_struct("demo::example::greet::Dispatcher")
                         .finish_non_exhaustive()
                 }
@@ -238,9 +234,7 @@ mod tests {
 
     use super::demo::example::greet;
     use ::async_trait::async_trait;
-    use ::wasmos_runtime_api::{
-        HostImports, RuntimeResult,
-    };
+    use ::wasmos_runtime_api::{HostImports, RuntimeResult};
 
     /// A consumer's implementation of the `greet` interface.
     /// Trivial `hello` body — the point is the trait shape
@@ -258,14 +252,10 @@ mod tests {
     fn add_to_host_imports_compiles() {
         // The exact call site a consumer would write:
         let imports = HostImports::new();
-        let imports =
-            greet::add_to_host_imports(imports, ::std::sync::Arc::new(MyGreetImpl));
+        let imports = greet::add_to_host_imports(imports, ::std::sync::Arc::new(MyGreetImpl));
 
         // Registration landed on the correct interface name.
-        assert_eq!(
-            greet::IFACE_NAME,
-            "demo:example/greet@0.1.0"
-        );
+        assert_eq!(greet::IFACE_NAME, "demo:example/greet@0.1.0");
         assert!(imports.get(greet::IFACE_NAME).is_some());
     }
 
@@ -273,8 +263,7 @@ mod tests {
     fn host_trait_object_safe() {
         // `Host` is a supertrait for `Dispatcher<T: Host>`.
         // This test confirms it's usable with `Arc<T: Host>`.
-        let _boxed: ::std::sync::Arc<dyn greet::Host> =
-            ::std::sync::Arc::new(MyGreetImpl);
+        let _boxed: ::std::sync::Arc<dyn greet::Host> = ::std::sync::Arc::new(MyGreetImpl);
     }
 
     // NOTE: `Demo::call_ping_pong` roundtrip test lives in

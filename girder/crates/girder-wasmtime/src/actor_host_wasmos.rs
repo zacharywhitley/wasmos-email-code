@@ -47,11 +47,11 @@
 
 use std::sync::Arc;
 
+use crate::HostState;
 use wasmos_runtime_api::{
     host_iface, HostCall, HostCallContext, RuntimeError, RuntimeResult, WitEnum, WitRecord,
     WitVariant,
 };
-use crate::HostState;
 
 // ── Mirror types (WitBridge-derived local siblings of the
 // bindgen-generated `bind::girder::actor::types` shapes) ────────

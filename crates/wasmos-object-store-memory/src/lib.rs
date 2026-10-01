@@ -211,7 +211,9 @@ impl MemoryObjectStore {
         let mut inner = self.inner.lock().unwrap();
         let seq = inner.next_seq;
         inner.next_seq += 1;
-        inner.rows.insert(path.into(), Row::new(bytes.into(), seq, 0));
+        inner
+            .rows
+            .insert(path.into(), Row::new(bytes.into(), seq, 0));
     }
 
     /// Test helper: peek at a row's bytes.
@@ -234,7 +236,12 @@ impl MemoryObjectStore {
         self.len() == 0
     }
 
-    fn write_row(&self, path: String, data: Bytes, mode: &PutMode) -> Result<PutResult, StoreError> {
+    fn write_row(
+        &self,
+        path: String,
+        data: Bytes,
+        mode: &PutMode,
+    ) -> Result<PutResult, StoreError> {
         let mut inner = self.inner.lock().unwrap();
         if matches!(mode, PutMode::Create) && inner.rows.contains_key(&path) {
             return Err(StoreError::AlreadyExists(path));
@@ -247,9 +254,12 @@ impl MemoryObjectStore {
         Ok(out)
     }
 
-    fn copy_impl(&self, source: String, dest: String, if_not_exists: bool)
-        -> Result<(), StoreError>
-    {
+    fn copy_impl(
+        &self,
+        source: String,
+        dest: String,
+        if_not_exists: bool,
+    ) -> Result<(), StoreError> {
         let mut inner = self.inner.lock().unwrap();
         let src_bytes = inner
             .rows

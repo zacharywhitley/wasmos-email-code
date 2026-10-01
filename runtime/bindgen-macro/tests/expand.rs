@@ -17,9 +17,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmos_runtime_api::{
-    HostCallContext, HostImports, RuntimeResult,
-};
+use wasmos_runtime_api::{HostCallContext, HostImports, RuntimeResult};
 
 // The actual macro invocation. Reads WIT from
 // `tests/expand-wit/`, generates code for the `demo-world`
@@ -36,11 +34,7 @@ struct MyGreet;
 
 #[async_trait]
 impl demo::expand::greet::Host for MyGreet {
-    async fn hello(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        name: String,
-    ) -> RuntimeResult<String> {
+    async fn hello(&self, _ctx: &mut HostCallContext<'_>, name: String) -> RuntimeResult<String> {
         Ok(format!("hello, {name}"))
     }
 }
@@ -56,8 +50,7 @@ fn macro_expanded_types_compile() {
 
     // Host impl (Slice 2).
     let imports = HostImports::new();
-    let _imports =
-        demo::expand::greet::add_to_host_imports(imports, Arc::new(MyGreet));
+    let _imports = demo::expand::greet::add_to_host_imports(imports, Arc::new(MyGreet));
 
     // Compile-check names only — no runtime execution needed.
     let _ = p;

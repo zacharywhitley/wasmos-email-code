@@ -39,8 +39,8 @@ use wasmcm_runtime::HostResourceMinter;
 use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::host_imports::HostCallCtxImpl;
 use wasmos_runtime_api::{
-    capability::well_known::WASMOS_HOST_CALLBACK_REENTRY, CapabilityId, RuntimeError,
-    RuntimeResult, Value,
+    CapabilityId, RuntimeError, RuntimeResult, Value,
+    capability::well_known::WASMOS_HOST_CALLBACK_REENTRY,
 };
 
 /// Pre-built name → TypeIdx map produced from
@@ -174,15 +174,12 @@ impl HostCallCtxImpl for WamrCmHostCallCtx {
                 Vec::new(),
             )));
         };
-        let handle = rc
-            .minter
-            .new_own(type_idx, u64::from(rep))
-            .map_err(|e| {
-                RuntimeError::msg(format!(
-                    "wamr-cm new_host_resource ({interface}/{resource_name}): \
+        let handle = rc.minter.new_own(type_idx, u64::from(rep)).map_err(|e| {
+            RuntimeError::msg(format!(
+                "wamr-cm new_host_resource ({interface}/{resource_name}): \
                      minter.new_own failed: {e:?}"
-                ))
-            })?;
+            ))
+        })?;
         Ok(Value::Resource {
             store_id: rc.store_id,
             handle_id: encode_handle_id(type_idx, handle),
@@ -239,9 +236,7 @@ impl HostCallCtxImpl for WamrCmHostCallCtx {
         &mut self,
         _interface: &str,
         _resource_name: &str,
-        _producer: Box<
-            dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static,
-        >,
+        _producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
     ) -> RuntimeResult<Value> {
         // Stream primitive is WASI 0.3 territory; wasmcm-runtime
         // M4 doesn't cover it either. CapabilityUnavailable is the
@@ -254,8 +249,7 @@ impl HostCallCtxImpl for WamrCmHostCallCtx {
 
     fn reentry_capability<'a>(
         &'a mut self,
-    ) -> Option<wasmos_runtime_api::host_imports::ReentryCapability<'a>>
-    {
+    ) -> Option<wasmos_runtime_api::host_imports::ReentryCapability<'a>> {
         // wamr-cm has no reentry primitive — a nested guest export
         // call from inside a host callback would require deep
         // wasmcm-runtime cooperation. Report as unavailable via
@@ -293,7 +287,10 @@ mod tests {
             .new_host_resource("test:iface", "widget", 42)
             .expect_err("no-minter path must fail");
         let msg = err.to_string();
-        assert!(msg.contains("no-minter"), "expected no-minter tag, got: {msg}");
+        assert!(
+            msg.contains("no-minter"),
+            "expected no-minter tag, got: {msg}"
+        );
     }
 
     #[test]
@@ -307,7 +304,10 @@ mod tests {
             .resource_rep(&value)
             .expect_err("no-minter path must fail");
         let msg = err.to_string();
-        assert!(msg.contains("no-minter"), "expected no-minter tag, got: {msg}");
+        assert!(
+            msg.contains("no-minter"),
+            "expected no-minter tag, got: {msg}"
+        );
     }
 
     #[test]
@@ -317,9 +317,6 @@ mod tests {
             .resource_rep(&Value::U32(42))
             .expect_err("non-Resource must fail");
         let msg = err.to_string();
-        assert!(
-            msg.contains("expected Value::Resource"),
-            "message: {msg}"
-        );
+        assert!(msg.contains("expected Value::Resource"), "message: {msg}");
     }
 }

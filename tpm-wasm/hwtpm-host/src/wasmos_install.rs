@@ -59,10 +59,7 @@ impl DeviceHost {
 impl DeviceHost {
     /// `open() -> result<_, tpm-error>`.
     fn open(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Result<(), u32>> {
-        let mut guard = self
-            .inner
-            .lock()
-            .expect("hwtpm-host device mutex poisoned");
+        let mut guard = self.inner.lock().expect("hwtpm-host device mutex poisoned");
         Ok(guard.open())
     }
 
@@ -72,19 +69,13 @@ impl DeviceHost {
         _ctx: &mut HostCallContext<'_>,
         command: Vec<u8>,
     ) -> RuntimeResult<Result<Vec<u8>, u32>> {
-        let mut guard = self
-            .inner
-            .lock()
-            .expect("hwtpm-host device mutex poisoned");
+        let mut guard = self.inner.lock().expect("hwtpm-host device mutex poisoned");
         Ok(guard.send(&command))
     }
 
     /// `close()`.
     fn close(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<()> {
-        let mut guard = self
-            .inner
-            .lock()
-            .expect("hwtpm-host device mutex poisoned");
+        let mut guard = self.inner.lock().expect("hwtpm-host device mutex poisoned");
         guard.close();
         Ok(())
     }

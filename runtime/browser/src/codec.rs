@@ -87,8 +87,8 @@ pub trait GuestMemory {
 pub fn encode_value_frame(values: &[Value]) -> Result<Bytes, String> {
     let mut slots = Vec::with_capacity(values.len());
     for (i, v) in values.iter().enumerate() {
-        let (tag, lo) = encode_scalar(v)
-            .ok_or_else(|| format!("value at index {i} is not a scalar: {v:?}"))?;
+        let (tag, lo) =
+            encode_scalar(v).ok_or_else(|| format!("value at index {i} is not a scalar: {v:?}"))?;
         slots.push((tag, lo));
     }
     Ok(frame_bytes(&slots))
@@ -139,10 +139,7 @@ pub fn encode_value_frame_with_memory(
 /// dispatch scratch, copy `bytes` there, return `(ptr, len)`.
 /// UTF-8 strings pass their raw bytes; alignment=1 for both
 /// String and Bytes (canonical ABI alignment for `list<u8>`).
-fn lower_bytes(
-    bytes: &[u8],
-    memory: &dyn GuestMemory,
-) -> Result<(u32, u32), String> {
+fn lower_bytes(bytes: &[u8], memory: &dyn GuestMemory) -> Result<(u32, u32), String> {
     #[allow(clippy::cast_possible_truncation)]
     let len = bytes.len() as u32;
     if len == 0 {
@@ -302,22 +299,19 @@ fn encode_typed_into(
             },
             Some(ty_val @ WitType::Variant(cases)),
         ) => {
-            let case_index = ty_val
-                .variant_case_index(discriminant)
-                .ok_or_else(|| {
-                    let known: Vec<&str> =
-                        cases.iter().map(|c| c.name.as_str()).collect();
-                    format!(
-                        "encode: variant discriminant '{discriminant}' not \
+            let case_index = ty_val.variant_case_index(discriminant).ok_or_else(|| {
+                let known: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+                format!(
+                    "encode: variant discriminant '{discriminant}' not \
                          found in WIT type (known cases: {known:?}) — a \
                          silent case_index=0 default was removed in the \
                          landmine sweep; either supply a matching \
                          discriminant or update the WIT type"
-                    )
-                })?;
+                )
+            })?;
             let matched = cases.get(case_index as usize);
-            let case_payload_slots = matched
-                .map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
+            let case_payload_slots =
+                matched.map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
             let max_payload = cases
                 .iter()
                 .map(|c| c.payload.as_deref().map_or(0, flat_slot_count))
@@ -377,9 +371,8 @@ fn encode_typed_into(
         }
         // Fallback — scalar Value shape carries enough info.
         (v, _) => {
-            let (tag, lo) = encode_scalar(v).ok_or_else(|| {
-                format!("encode: value {v:?} is not scalar-lowerable")
-            })?;
+            let (tag, lo) = encode_scalar(v)
+                .ok_or_else(|| format!("encode: value {v:?} is not scalar-lowerable"))?;
             out.push((tag, lo));
         }
     }
@@ -463,11 +456,7 @@ pub fn decode_value_frame(bytes: &[u8]) -> Result<Vec<Value>, String> {
             #[allow(clippy::cast_possible_truncation)]
             HOST_VT_F32 => Value::F32(f32::from_bits(lo as u32)),
             HOST_VT_F64 => Value::F64(f64::from_bits(lo)),
-            other => {
-                return Err(format!(
-                    "value frame slot {i} has unsupported tag {other}"
-                ))
-            }
+            other => return Err(format!("value frame slot {i} has unsupported tag {other}")),
         });
     }
     Ok(out)
@@ -520,8 +509,7 @@ pub fn decode_value_frame_typed(
             bytes.len()
         ));
     }
-    let count =
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
     let need = COUNT_HEADER_BYTES + count * SLOT_BYTES;
     if bytes.len() < need {
         return Err(format!(
@@ -586,9 +574,7 @@ fn flat_slot_count(ty: &WitType) -> usize {
             1 + max_payload
         }
         WitType::Enum(_) => 1,
-        WitType::Record(fields) => {
-            fields.iter().map(|f| flat_slot_count(&f.ty)).sum()
-        }
+        WitType::Record(fields) => fields.iter().map(|f| flat_slot_count(&f.ty)).sum(),
     }
 }
 
@@ -619,9 +605,10 @@ fn consume_typed(
     memory: &dyn GuestMemory,
 ) -> Result<Value, String> {
     let take_slot = |cursor: &mut usize| -> Result<(u32, u64), String> {
-        let s = slots.get(*cursor).copied().ok_or_else(|| {
-            format!("typed decode: out of slots at cursor {cursor}")
-        })?;
+        let s = slots
+            .get(*cursor)
+            .copied()
+            .ok_or_else(|| format!("typed decode: out of slots at cursor {cursor}"))?;
         *cursor += 1;
         Ok(s)
     };
@@ -707,7 +694,7 @@ fn consume_typed(
                     return Err(format!(
                         "typed decode: String at (ptr={ptr}, len={len}) is \
                          not valid UTF-8"
-                    ))
+                    ));
                 }
             }
         }
@@ -767,9 +754,7 @@ fn consume_typed(
             if disc == 0 {
                 // Ok arm — consume ok's payload if any.
                 let payload = match ok.as_deref() {
-                    Some(t) => Some(Box::new(consume_typed(
-                        t, slots, cursor, memory,
-                    )?)),
+                    Some(t) => Some(Box::new(consume_typed(t, slots, cursor, memory)?)),
                     None => None,
                 };
                 // Discard padding to reach payload_slots consumed.
@@ -780,9 +765,7 @@ fn consume_typed(
                 Value::Result(Ok(payload))
             } else {
                 let payload = match err.as_deref() {
-                    Some(t) => Some(Box::new(consume_typed(
-                        t, slots, cursor, memory,
-                    )?)),
+                    Some(t) => Some(Box::new(consume_typed(t, slots, cursor, memory)?)),
                     None => None,
                 };
                 let consumed = err_slots;
@@ -822,8 +805,7 @@ fn consume_typed(
             let (_, disc) = take_slot(cursor)?;
             let idx = disc as usize;
             let matched = cases.get(idx).ok_or_else(|| {
-                let known: Vec<&str> =
-                    cases.iter().map(|c| c.name.as_str()).collect();
+                let known: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
                 format!(
                     "decode: variant case_index {idx} out of range for WIT \
                      type (known cases: {known:?}, count={}) — the guest \
@@ -895,9 +877,7 @@ fn consume_typed(
                 #[allow(clippy::cast_possible_truncation)]
                 HOST_VT_F32 => Value::F32(f32::from_bits(lo as u32)),
                 HOST_VT_F64 => Value::F64(f64::from_bits(lo)),
-                other => {
-                    return Err(format!("typed decode: unknown tag {other}"))
-                }
+                other => return Err(format!("typed decode: unknown tag {other}")),
             }
         }
     })
@@ -960,15 +940,10 @@ mod tests {
 
     #[test]
     fn multiple_scalars_encode_in_order() {
-        let encoded =
-            encode_value_frame(&[Value::S32(1), Value::S64(2), Value::F32(3.0)])
-                .unwrap();
+        let encoded = encode_value_frame(&[Value::S32(1), Value::S64(2), Value::F32(3.0)]).unwrap();
         assert_eq!(encoded.len(), 4 + 3 * 24);
         let decoded = decode_value_frame(&encoded).unwrap();
-        assert_eq!(
-            decoded,
-            vec![Value::S32(1), Value::S64(2), Value::F32(3.0)]
-        );
+        assert_eq!(decoded, vec![Value::S32(1), Value::S64(2), Value::F32(3.0)]);
     }
 
     #[test]
@@ -980,19 +955,16 @@ mod tests {
 
     #[test]
     fn bool_encodes_as_i32_slot() {
-        let encoded =
-            encode_value_frame(&[Value::Bool(true), Value::Bool(false)]).unwrap();
+        let encoded = encode_value_frame(&[Value::Bool(true), Value::Bool(false)]).unwrap();
         let decoded = decode_value_frame(&encoded).unwrap();
         assert_eq!(decoded, vec![Value::S32(1), Value::S32(0)]);
     }
 
     #[test]
     fn complex_value_returns_error() {
-        let err =
-            encode_value_frame(&[Value::String("hi".to_string())]).expect_err("String");
+        let err = encode_value_frame(&[Value::String("hi".to_string())]).expect_err("String");
         assert!(err.contains("not a scalar"), "got: {err}");
-        let err =
-            encode_value_frame(&[Value::List(vec![Value::S32(1)])]).expect_err("List");
+        let err = encode_value_frame(&[Value::List(vec![Value::S32(1)])]).expect_err("List");
         assert!(err.contains("not a scalar"), "got: {err}");
     }
 
@@ -1052,15 +1024,12 @@ mod tests {
     /// Read `(tag, lo)` pairs back out of a frame for
     /// assertions.
     fn parse_slots(bytes: &[u8]) -> Vec<(u32, u64)> {
-        let count =
-            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let base = 4 + i * 24;
-            let tag =
-                u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap());
-            let lo =
-                u64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+            let tag = u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap());
+            let lo = u64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
             out.push((tag, lo));
         }
         out
@@ -1069,11 +1038,8 @@ mod tests {
     #[test]
     fn string_lowers_to_ptr_len_slot_pair() {
         let mem = FakeGuestMemory::new_at(0x100);
-        let encoded = encode_value_frame_with_memory(
-            &[Value::String("hello".to_string())],
-            &mem,
-        )
-        .unwrap();
+        let encoded =
+            encode_value_frame_with_memory(&[Value::String("hello".to_string())], &mem).unwrap();
         let slots = parse_slots(&encoded);
         assert_eq!(slots.len(), 2, "String → 2 slots");
         assert_eq!(slots[0], (HOST_VT_I32, 0x100));
@@ -1094,20 +1060,14 @@ mod tests {
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[0], (HOST_VT_I32, 0x200));
         assert_eq!(slots[1], (HOST_VT_I32, 4));
-        assert_eq!(
-            mem.writes.borrow().get(&0x200),
-            Some(&vec![1, 2, 3, 4])
-        );
+        assert_eq!(mem.writes.borrow().get(&0x200), Some(&vec![1, 2, 3, 4]));
     }
 
     #[test]
     fn empty_string_lowers_to_null_zero() {
         let mem = FakeGuestMemory::new_at(0x300);
-        let encoded = encode_value_frame_with_memory(
-            &[Value::String(String::new())],
-            &mem,
-        )
-        .unwrap();
+        let encoded =
+            encode_value_frame_with_memory(&[Value::String(String::new())], &mem).unwrap();
         let slots = parse_slots(&encoded);
         assert_eq!(slots, vec![(HOST_VT_I32, 0), (HOST_VT_I32, 0)]);
         // No write should have happened for a zero-length allocation.
@@ -1144,16 +1104,8 @@ mod tests {
         let ptr = mem.alloc(5, 1).unwrap();
         mem.write_bytes(ptr, b"hello");
         // Build a frame with two I32 slots holding ptr, len.
-        let frame = frame_bytes(&[
-            (HOST_VT_I32, u64::from(ptr)),
-            (HOST_VT_I32, 5),
-        ]);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::String],
-            &mem,
-        )
-        .unwrap();
+        let frame = frame_bytes(&[(HOST_VT_I32, u64::from(ptr)), (HOST_VT_I32, 5)]);
+        let decoded = decode_value_frame_typed(&frame, &[WitType::String], &mem).unwrap();
         assert_eq!(decoded, vec![Value::String("hello".to_string())]);
     }
 
@@ -1162,16 +1114,10 @@ mod tests {
         let mem = FakeGuestMemory::new_at(0x200);
         let ptr = mem.alloc(3, 1).unwrap();
         mem.write_bytes(ptr, &[9, 8, 7]);
-        let frame = frame_bytes(&[
-            (HOST_VT_I32, u64::from(ptr)),
-            (HOST_VT_I32, 3),
-        ]);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::List(Box::new(WitType::U8))],
-            &mem,
-        )
-        .unwrap();
+        let frame = frame_bytes(&[(HOST_VT_I32, u64::from(ptr)), (HOST_VT_I32, 3)]);
+        let decoded =
+            decode_value_frame_typed(&frame, &[WitType::List(Box::new(WitType::U8))], &mem)
+                .unwrap();
         // list<u8> decodes to Value::Bytes canonicalisation.
         assert_eq!(
             decoded,
@@ -1185,12 +1131,7 @@ mod tests {
         // slot interpretation.
         let frame = frame_bytes(&[(HOST_VT_I32, 42)]);
         let mem = FakeGuestMemory::new_at(0x300);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::Unknown],
-            &mem,
-        )
-        .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[WitType::Unknown], &mem).unwrap();
         assert_eq!(decoded, vec![Value::S32(42)]);
     }
 
@@ -1205,12 +1146,9 @@ mod tests {
             (HOST_VT_I32, 3),
             (HOST_VT_I32, (-5i32 as u32) as u64),
         ]);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::U32, WitType::String, WitType::S32],
-            &mem,
-        )
-        .unwrap();
+        let decoded =
+            decode_value_frame_typed(&frame, &[WitType::U32, WitType::String, WitType::S32], &mem)
+                .unwrap();
         assert_eq!(
             decoded,
             vec![
@@ -1227,12 +1165,9 @@ mod tests {
         // means disc=0 + payload padded to 0.
         let frame = frame_bytes(&[(HOST_VT_I32, 0), (HOST_VT_I32, 0)]);
         let mem = FakeGuestMemory::new_at(0x500);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::Option(Box::new(WitType::U32))],
-            &mem,
-        )
-        .unwrap();
+        let decoded =
+            decode_value_frame_typed(&frame, &[WitType::Option(Box::new(WitType::U32))], &mem)
+                .unwrap();
         assert_eq!(decoded, vec![Value::Option(None)]);
     }
 
@@ -1241,16 +1176,10 @@ mod tests {
         // option<u32> Some(42): disc=1, payload=42.
         let frame = frame_bytes(&[(HOST_VT_I32, 1), (HOST_VT_I32, 42)]);
         let mem = FakeGuestMemory::new_at(0x600);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[WitType::Option(Box::new(WitType::U32))],
-            &mem,
-        )
-        .unwrap();
-        assert_eq!(
-            decoded,
-            vec![Value::Option(Some(Box::new(Value::U32(42))))]
-        );
+        let decoded =
+            decode_value_frame_typed(&frame, &[WitType::Option(Box::new(WitType::U32))], &mem)
+                .unwrap();
+        assert_eq!(decoded, vec![Value::Option(Some(Box::new(Value::U32(42))))]);
     }
 
     #[test]
@@ -1276,10 +1205,7 @@ mod tests {
     #[test]
     fn typed_decode_result_err_reads_payload() {
         // result<u32, s32> Err(-3): disc=1, payload -3.
-        let frame = frame_bytes(&[
-            (HOST_VT_I32, 1),
-            (HOST_VT_I32, (-3i32 as u32) as u64),
-        ]);
+        let frame = frame_bytes(&[(HOST_VT_I32, 1), (HOST_VT_I32, (-3i32 as u32) as u64)]);
         let mem = FakeGuestMemory::new_at(0x800);
         let decoded = decode_value_frame_typed(
             &frame,
@@ -1305,8 +1231,7 @@ mod tests {
             (HOST_VT_I64, 3),
         ]);
         let mem = FakeGuestMemory::new_at(0xc00);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Tuple(vec![
@@ -1328,8 +1253,7 @@ mod tests {
             (HOST_VT_I32, u64::from(ptr)),
             (HOST_VT_I32, 3),
         ]);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Tuple(vec![
@@ -1356,8 +1280,7 @@ mod tests {
         // Some(42): disc=1, payload=42.
         let frame = frame_bytes(&[(HOST_VT_I32, 1), (HOST_VT_I32, 42)]);
         let mem = FakeGuestMemory::new_at(0x900);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Variant {
@@ -1389,12 +1312,7 @@ mod tests {
             (HOST_VT_I32, 7),   // trailing u32
         ]);
         let mem = FakeGuestMemory::new_at(0xa00);
-        let decoded = decode_value_frame_typed(
-            &frame,
-            &[ty, WitType::U32],
-            &mem,
-        )
-        .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty, WitType::U32], &mem).unwrap();
         assert_eq!(
             decoded[0],
             Value::Variant {
@@ -1430,8 +1348,7 @@ mod tests {
             (HOST_VT_I32, u64::from(ptr)),
             (HOST_VT_I32, 5),
         ]);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Variant {
@@ -1448,9 +1365,7 @@ mod tests {
         let ty = WitType::Option(Box::new(WitType::U32));
         let orig = Value::Option(Some(Box::new(Value::U32(99))));
         let mem = FakeGuestMemory::new_at(0x1000);
-        let frame =
-            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
-                .unwrap();
+        let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
         let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(decoded, vec![orig]);
     }
@@ -1463,9 +1378,7 @@ mod tests {
         };
         let orig = Value::Result(Err(Some(Box::new(Value::S32(-42)))));
         let mem = FakeGuestMemory::new_at(0x1100);
-        let frame =
-            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
-                .unwrap();
+        let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
         let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(decoded, vec![orig]);
     }
@@ -1488,9 +1401,7 @@ mod tests {
             payload: Some(Box::new(Value::String("hi".to_string()))),
         };
         let mem = FakeGuestMemory::new_at(0x1200);
-        let frame =
-            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
-                .unwrap();
+        let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
         let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(decoded, vec![orig]);
     }
@@ -1501,14 +1412,8 @@ mod tests {
         let mem = FakeGuestMemory::new_at(0x1300);
         for label in ["a", "b", "c"] {
             let orig = Value::Enum(label.into());
-            let frame = encode_value_frame_typed(
-                &[orig.clone()],
-                &[ty.clone()],
-                &mem,
-            )
-            .unwrap();
-            let decoded =
-                decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
+            let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
+            let decoded = decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
             assert_eq!(decoded, vec![orig]);
         }
     }
@@ -1516,14 +1421,9 @@ mod tests {
     #[test]
     fn roundtrip_tuple_scalar_and_string() {
         let ty = WitType::Tuple(vec![WitType::U32, WitType::String]);
-        let orig = Value::Tuple(vec![
-            Value::U32(42),
-            Value::String("tup".into()),
-        ]);
+        let orig = Value::Tuple(vec![Value::U32(42), Value::String("tup".into())]);
         let mem = FakeGuestMemory::new_at(0x1400);
-        let frame =
-            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
-                .unwrap();
+        let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
         let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(decoded, vec![orig]);
     }
@@ -1546,9 +1446,7 @@ mod tests {
             ("msg".into(), Value::String("bad".into())),
         ]);
         let mem = FakeGuestMemory::new_at(0x1500);
-        let frame =
-            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
-                .unwrap();
+        let frame = encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem).unwrap();
         let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(decoded, vec![orig]);
     }
@@ -1591,13 +1489,9 @@ mod tests {
                 ty: WitType::S32,
             },
         ]);
-        let frame = frame_bytes(&[
-            (HOST_VT_I32, 10),
-            (HOST_VT_I32, (-2i32 as u32) as u64),
-        ]);
+        let frame = frame_bytes(&[(HOST_VT_I32, 10), (HOST_VT_I32, (-2i32 as u32) as u64)]);
         let mem = FakeGuestMemory::new_at(0xe00);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Record(vec![
@@ -1628,8 +1522,7 @@ mod tests {
             (HOST_VT_I32, u64::from(ptr)),
             (HOST_VT_I32, 2),
         ]);
-        let decoded =
-            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
         assert_eq!(
             decoded,
             vec![Value::Record(vec![
@@ -1643,10 +1536,7 @@ mod tests {
     fn flat_slot_count_matches_canonical_abi() {
         assert_eq!(flat_slot_count(&WitType::U32), 1);
         assert_eq!(flat_slot_count(&WitType::String), 2);
-        assert_eq!(
-            flat_slot_count(&WitType::Option(Box::new(WitType::U32))),
-            2
-        );
+        assert_eq!(flat_slot_count(&WitType::Option(Box::new(WitType::U32))), 2);
         assert_eq!(
             flat_slot_count(&WitType::Result {
                 ok: Some(Box::new(WitType::U32)),
@@ -1659,11 +1549,8 @@ mod tests {
     #[test]
     fn complex_type_still_errors_in_memory_aware_encode() {
         let mem = FakeGuestMemory::new_at(0x500);
-        let err = encode_value_frame_with_memory(
-            &[Value::List(vec![Value::S32(1)])],
-            &mem,
-        )
-        .expect_err("List not yet supported");
+        let err = encode_value_frame_with_memory(&[Value::List(vec![Value::S32(1)])], &mem)
+            .expect_err("List not yet supported");
         assert!(
             err.contains("not lowerable"),
             "expected 'not lowerable', got: {err}"
@@ -1702,11 +1589,8 @@ mod tests {
     fn encode_enum_unknown_label_errors_explicitly() {
         let ty = WitType::Enum(vec!["red".into(), "green".into(), "blue".into()]);
         let mem = FakeGuestMemory::new_at(0x200);
-        let err =
-            encode_value_frame_typed(&[Value::Enum("chartreuse".into())], &[ty], &mem)
-                .expect_err(
-                    "unknown enum label must not silently fall back to case_index=0",
-                );
+        let err = encode_value_frame_typed(&[Value::Enum("chartreuse".into())], &[ty], &mem)
+            .expect_err("unknown enum label must not silently fall back to case_index=0");
         assert!(
             err.contains("enum label 'chartreuse' not found"),
             "expected diagnostic; got: {err}",

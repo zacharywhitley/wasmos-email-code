@@ -15,7 +15,9 @@ use crate::registry::{signal as ctl, ControlSignal, Registry};
 use crate::supervisor::{rebind, should_escalate};
 use crate::ControlSlot;
 use girder_core::{ActorName, Budgets, CallError, IncarnationId, MonitorEvent, Termination};
-use girder_wasmtime::{classify_wasmos_failure, ActorLimits, GirderEngine, ImportedTvmActorInstance};
+use girder_wasmtime::{
+    classify_wasmos_failure, ActorLimits, GirderEngine, ImportedTvmActorInstance,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;

@@ -9,7 +9,7 @@
 //! it.
 
 pub mod live_instance;
-pub use live_instance::{check_live_instance, InstanceCapabilities};
+pub use live_instance::{InstanceCapabilities, check_live_instance};
 
 use wasmos_runtime_api::authority::{AuthorityGraph, GrantSource};
 
@@ -61,10 +61,7 @@ pub enum InvariantI13Verdict {
 /// the spec never asked for (ambient authority — the invariant's
 /// core concern) or the spec's grant path silently failed to
 /// record.
-pub fn check_invariant_i13(
-    graph: &AuthorityGraph,
-    held: &[HeldCapability],
-) -> InvariantI13Verdict {
+pub fn check_invariant_i13(graph: &AuthorityGraph, held: &[HeldCapability]) -> InvariantI13Verdict {
     let mut unjustified: Vec<String> = Vec::new();
     for cap in held {
         if !graph.contains(&cap.identity) {

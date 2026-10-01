@@ -121,9 +121,7 @@ pub fn forwarding_module(resolve: &Resolve, world: WorldId, mangling: ManglingAn
             WorldItem::Function(func) => {
                 let key = func_key(None, &func.name);
                 let import_sym = import_names.get(&key).map(|s| s.as_str());
-                push_forwarding_export(
-                    &mut wat, resolve, &sizes, None, func, mangling, import_sym,
-                );
+                push_forwarding_export(&mut wat, resolve, &sizes, None, func, mangling, import_sym);
             }
             WorldItem::Interface { id: iface, .. } => {
                 for (_, func) in resolve.interfaces[*iface].functions.iter() {
@@ -290,7 +288,9 @@ fn push_imported_type_intrinsics(
                 intrinsic: ResourceIntrinsic::ImportedDrop,
             },
         );
-        wat.push_str(&format!("(import {module:?} {name:?} (func (param i32)))\n"));
+        wat.push_str(&format!(
+            "(import {module:?} {name:?} (func (param i32)))\n"
+        ));
     }
 }
 
@@ -393,9 +393,8 @@ fn push_forwarding_export(
     // versus a plain i32 argument). Since our forwarding emits `i32`
     // uniformly, treat them as interchangeable when structurally
     // matching import against export sigs.
-    let types_compatible = |a: &WasmType, b: &WasmType| -> bool {
-        a == b || (is_ptr_ty(a) && is_ptr_ty(b))
-    };
+    let types_compatible =
+        |a: &WasmType, b: &WasmType| -> bool { a == b || (is_ptr_ty(a) && is_ptr_ty(b)) };
     let slice_compatible = |a: &[WasmType], b: &[WasmType]| -> bool {
         a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| types_compatible(x, y))
     };
@@ -410,10 +409,7 @@ fn push_forwarding_export(
         && is_ptr_ty(&sig.results[0])
         && import_sig.results.is_empty()
         && import_sig.params.len() == sig.params.len() + 1
-        && slice_compatible(
-            &import_sig.params[..sig.params.len()],
-            &sig.params[..],
-        )
+        && slice_compatible(&import_sig.params[..sig.params.len()], &sig.params[..])
         && import_sig.params.last().map(is_ptr_ty).unwrap_or(false);
 
     let mut body_emitted = false;

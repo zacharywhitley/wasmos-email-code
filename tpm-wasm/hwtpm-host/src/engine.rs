@@ -85,7 +85,9 @@ impl HwTpmEngine {
         let imports = DeviceHost::new(device).install_on(HostImports::new());
         let instance = runtime.instantiate(
             &component,
-            ExecutionContext::new().with_wasi(env).with_host_imports(imports),
+            ExecutionContext::new()
+                .with_wasi(env)
+                .with_host_imports(imports),
         )?;
         Ok(Self { runtime, instance })
     }
@@ -141,7 +143,9 @@ impl HwTpmEngine {
     /// Submit a raw TPM command; the guest forwards it to the DeviceHandler.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, HwTpmError> {
         let name = self.export(COMMANDS_IFACE, "process");
-        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        let r: Result<Bytes, u32> = self
+            .instance
+            .call_typed_export(&name, (command.to_vec(),))?;
         r.map(|b| b.to_vec()).map_err(HwTpmError::Tpm)
     }
 

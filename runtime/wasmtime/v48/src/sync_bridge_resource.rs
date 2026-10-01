@@ -213,9 +213,9 @@ fn install_host_call_impl<S: Send + 'static>(
         if !matches!(item.ty, ComponentItem::Resource(_)) {
             continue;
         }
-        let disc = *shared_discs.entry(item_name.to_string()).or_insert_with(|| {
-            NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed)
-        });
+        let disc = *shared_discs
+            .entry(item_name.to_string())
+            .or_insert_with(|| NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed));
         let ty = ResourceType::host_dynamic(disc);
 
         let dtor_handler = Arc::clone(&handler);

@@ -129,11 +129,7 @@ impl AuthorityGraph {
     /// signature.
     ///
     /// [`InstanceGrant`]: crate::context::InstanceGrant
-    pub fn record_delegated(
-        &mut self,
-        identity: impl Into<String>,
-        parent: impl Into<String>,
-    ) {
+    pub fn record_delegated(&mut self, identity: impl Into<String>, parent: impl Into<String>) {
         self.records.push(GrantRecord {
             identity: identity.into(),
             source: GrantSource::Delegated {
@@ -196,7 +192,9 @@ impl AuthorityGraph {
     pub fn delegations_under(&self, identity: &str) -> Vec<&GrantRecord> {
         self.records
             .iter()
-            .filter(|r| matches!(&r.source, GrantSource::Delegated { parent } if parent == identity))
+            .filter(
+                |r| matches!(&r.source, GrantSource::Delegated { parent } if parent == identity),
+            )
             .collect()
     }
 

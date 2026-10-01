@@ -13,8 +13,7 @@ use wasmos_runtime_api::preemption::{
     BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
 use wasmos_runtime_api::runtime::{
-    ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl,
-    ModuleInstanceImpl,
+    ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl, ModuleInstanceImpl,
 };
 use wasmos_runtime_api::{
     CoreValue, HttpRequest, HttpResponse, RuntimeError, RuntimeResult, Value,
@@ -25,8 +24,8 @@ use wasmtime_wasi::p2::bindings::Command;
 use wasmtime_wasi::p2::bindings::sync::Command as CommandSync;
 use wasmtime_wasi_http::WasiHttpView;
 use wasmtime_wasi_http::p2::bindings::Proxy;
-use wasmtime_wasi_http::p2::bindings::sync::Proxy as ProxySync;
 use wasmtime_wasi_http::p2::bindings::http::types::Scheme;
+use wasmtime_wasi_http::p2::bindings::sync::Proxy as ProxySync;
 use wasmtime_wasi_http::p2::body::HyperIncomingBody;
 
 use crate::error::{internal, internal_msg};
@@ -228,9 +227,7 @@ impl InstanceImpl for WasmtimeInstance {
         self.store.data().memory_limit_tripped
     }
 
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.store.data_mut().consumer_state.as_deref_mut()
     }
 
@@ -258,18 +255,12 @@ impl InstanceImpl for WasmtimeInstance {
         // panic in `wasmtime_wasi::runtime::in_tokio`.
         let call_result = if self.sync_dispatch {
             let command = self.command_sync.as_ref().ok_or_else(|| {
-                RuntimeError::MissingImport(MissingImportError::method(
-                    "wasi:cli/run@0.2.0",
-                    "run",
-                ))
+                RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))
             })?;
             command.wasi_cli_run().call_run(&mut self.store)
         } else {
             let command = self.command.as_ref().ok_or_else(|| {
-                RuntimeError::MissingImport(MissingImportError::method(
-                    "wasi:cli/run@0.2.0",
-                    "run",
-                ))
+                RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))
             })?;
             command.wasi_cli_run().call_run(&mut self.store).await
         };
@@ -385,9 +376,11 @@ impl InstanceImpl for WasmtimeInstance {
                 .proxy_sync
                 .as_ref()
                 .expect("checked above: sync_dispatch implies proxy_sync.is_some()");
-            let handle_result = proxy_sync
-                .wasi_http_incoming_handler()
-                .call_handle(&mut self.store, incoming, outparam);
+            let handle_result = proxy_sync.wasi_http_incoming_handler().call_handle(
+                &mut self.store,
+                incoming,
+                outparam,
+            );
 
             // By the time handle returned, the outparam sender either
             // fired (guest called `set-response-outparam`) or was
@@ -637,9 +630,7 @@ impl InstanceImpl for WasmtimeInstance {
                     "wasi:http body collect",
                 )
             })?;
-            drain_thread
-                .join()
-                .expect("drain thread panicked");
+            drain_thread.join().expect("drain thread panicked");
             (handle_result, collect_result)
         };
         if let Err(e) = handle_result {
@@ -899,8 +890,11 @@ pub(crate) async fn invoke_func(
     // Own vs Borrow at the resource-lowering site. For `borrow<T>` params
     // the store entry is preserved (keep-alive lower); for `own<T>` it's
     // consumed as before.
-    let param_types: Vec<wasmtime::component::Type> =
-        func.ty(store.as_context()).params().map(|(_, t)| t).collect();
+    let param_types: Vec<wasmtime::component::Type> = func
+        .ty(store.as_context())
+        .params()
+        .map(|(_, t)| t)
+        .collect();
     let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
     for (i, v) in args.iter().enumerate() {
         let target = param_types.get(i);
@@ -965,8 +959,11 @@ pub(crate) fn invoke_func_sync(
     mut store: impl wasmtime::AsContextMut<Data = AdapterHostState>,
     args: &[Value],
 ) -> RuntimeResult<Vec<Value>> {
-    let param_types: Vec<wasmtime::component::Type> =
-        func.ty(store.as_context()).params().map(|(_, t)| t).collect();
+    let param_types: Vec<wasmtime::component::Type> = func
+        .ty(store.as_context())
+        .params()
+        .map(|(_, t)| t)
+        .collect();
     let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
     for (i, v) in args.iter().enumerate() {
         let target = param_types.get(i);
@@ -1128,12 +1125,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         results.iter().map(wasmtime_val_to_core).collect()
     }
 
-    async fn read_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()> {
+    async fn read_memory(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()> {
         let mem = self.export_memory(name)?;
         let src = mem.data(&self.store);
         let start = offset as usize;
@@ -1150,12 +1142,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         Ok(())
     }
 
-    async fn write_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    async fn write_memory(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         let mem = self.export_memory(name)?;
         let dest = mem.data_mut(&mut self.store);
         let start = offset as usize;
@@ -1194,9 +1181,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         })))
     }
 
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         // Girder Stage 5 Path A (2026-09-24): consumer state now lives
         // on `ModuleStoreState` inside the Store's data (was on the
         // WasmtimeModuleInstance struct) so core-import handlers can
@@ -1214,13 +1199,11 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>> {
         let table = self.export_table(table_name)?;
-        let val = table
-            .get(&mut self.store, slot as u64)
-            .ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
-                ))
-            })?;
+        let val = table.get(&mut self.store, slot as u64).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
+            ))
+        })?;
         let func = val
             .unwrap_func()
             .ok_or_else(|| {
@@ -1245,7 +1228,6 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
             .map_err(|e| internal(e, Some("call_indirect")))?;
         results.iter().map(wasmtime_val_to_core).collect()
     }
-
 }
 
 impl WasmtimeModuleInstance {

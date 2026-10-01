@@ -182,9 +182,7 @@ pub(crate) extern "C" fn wamr_dispatch_trampoline(
         engine.call_cross_module_source(source_handle, &host_args)
     } else {
         if std::env::var("WASMOS_WAMR_XMOD_TRACE").is_ok() {
-            eprintln!(
-                "[wamr-cm dispatch] callback slot={slot} args={host_args:?}"
-            );
+            eprintln!("[wamr-cm dispatch] callback slot={slot} args={host_args:?}");
         }
         engine
             .callback_table

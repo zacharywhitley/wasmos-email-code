@@ -24,7 +24,7 @@ pub mod walker;
 
 pub use walker::{
     detect_reactor_exports, detect_wasi_reactor_start_shim, walk, Alias, AliasKind,
-    ComponentInstance_, ComponentInstanceKind, ComponentTree, CoreInstance, CoreInstanceKind,
+    ComponentInstanceKind, ComponentInstance_, ComponentTree, CoreInstance, CoreInstanceKind,
     CoreModule, Export, ExternKind, Import, OuterAliasSort, ReactorExports, WalkError,
 };
 

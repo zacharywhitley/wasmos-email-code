@@ -296,7 +296,11 @@ impl<B: AsyncProviderBackend> HostCall for ComposeDynlinkHostCall<B> {
                 }
             }
             other => {
-                tracing::warn!(iface = IFACE_NAME, method = other, "unknown compose:dynlink method");
+                tracing::warn!(
+                    iface = IFACE_NAME,
+                    method = other,
+                    "unknown compose:dynlink method"
+                );
                 Err(RuntimeError::msg(format!(
                     "compose:dynlink: unknown method {other:?}"
                 )))
@@ -328,7 +332,9 @@ impl<B: AsyncProviderBackend> HostCall for ComposeDynlinkHostCall<B> {
 
 fn extract_string(args: &[Value], idx: usize, label: &str) -> RuntimeResult<String> {
     let v = args.get(idx).ok_or_else(|| {
-        RuntimeError::msg(format!("compose:dynlink {label}: missing arg at index {idx}"))
+        RuntimeError::msg(format!(
+            "compose:dynlink {label}: missing arg at index {idx}"
+        ))
     })?;
     match v {
         Value::String(s) => Ok(s.clone().into()),
@@ -340,7 +346,9 @@ fn extract_string(args: &[Value], idx: usize, label: &str) -> RuntimeResult<Stri
 
 fn extract_bytes(args: &[Value], idx: usize, label: &str) -> RuntimeResult<Vec<u8>> {
     let v = args.get(idx).ok_or_else(|| {
-        RuntimeError::msg(format!("compose:dynlink {label}: missing arg at index {idx}"))
+        RuntimeError::msg(format!(
+            "compose:dynlink {label}: missing arg at index {idx}"
+        ))
     })?;
     match v {
         Value::Bytes(b) => Ok(b.to_vec()),

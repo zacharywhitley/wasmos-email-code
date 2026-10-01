@@ -140,8 +140,11 @@ fn guest_wat() -> String {
     )
 }
 
-async fn build_pair() -> (WasmtimeV48Runtime, wasmos_runtime_api::component::CompiledModule, wasmos_runtime_api::component::CompiledModule)
-{
+async fn build_pair() -> (
+    WasmtimeV48Runtime,
+    wasmos_runtime_api::component::CompiledModule,
+    wasmos_runtime_api::component::CompiledModule,
+) {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
     let peer_bytes = Bytes::from(wat::parse_str(&peer_wat()).unwrap());
     let guest_bytes = Bytes::from(wat::parse_str(&guest_wat()).unwrap());
@@ -275,7 +278,9 @@ async fn dylink_pair_carries_consumer_state_per_side() {
 
     // Re-fetch guest to confirm mutation persists (state is
     // owned by the instance, not a temporary).
-    let s = guest_inst.consumer_state_mut().expect("guest state still present");
+    let s = guest_inst
+        .consumer_state_mut()
+        .expect("guest state still present");
     let g = s.downcast_mut::<MyGuestState>().unwrap();
     assert_eq!(g.counter, 201);
 }
@@ -422,10 +427,7 @@ async fn dylink_pair_rejects_non_pic_module() {
         )
         .await
         .expect_err("must reject non-PIC module");
-    assert!(
-        err.to_string().contains("no raw bytes cached"),
-        "got {err}"
-    );
+    assert!(err.to_string().contains("no raw bytes cached"), "got {err}");
 }
 
 // ─── Stub core-import for the rejection test ─────────────────
@@ -571,10 +573,7 @@ async fn resolve_gots_wires_got_func_to_peer_export() {
         .expect("instantiate_dylink_pair");
 
     let out = guest_inst
-        .call_function(
-            "call_peer",
-            &[CoreValue::I32(3), CoreValue::I32(4)],
-        )
+        .call_function("call_peer", &[CoreValue::I32(3), CoreValue::I32(4)])
         .await
         .expect("call_peer must succeed after GOT resolution");
     assert_eq!(out, vec![CoreValue::I32(7)], "3 + 4 via peer_add");

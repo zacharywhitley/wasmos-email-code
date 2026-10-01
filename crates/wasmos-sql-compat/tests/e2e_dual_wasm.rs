@@ -35,9 +35,7 @@ use wasmos_sqlite::{SqliteConfig, SqliteService};
 
 fn guest_wasm_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(
-            "tests/e2e/dual-guest/target/wasm32-wasip2/release/wasmos_sql_compat_dual_guest.wasm",
-        )
+        .join("tests/e2e/dual-guest/target/wasm32-wasip2/release/wasmos_sql_compat_dual_guest.wasm")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -71,15 +69,13 @@ async fn dual_engine_wasm_guest_runs_end_to_end() {
     let router = Arc::new(SharedResultSetRouter::new());
     let sqlite_svc = SqliteService::with_router(
         Arc::new(
-            wasmos_sqlite::SqliteBackend::open(&SqliteConfig::in_memory())
-                .expect("sqlite open"),
+            wasmos_sqlite::SqliteBackend::open(&SqliteConfig::in_memory()).expect("sqlite open"),
         ),
         Arc::clone(&router),
     );
     let duckdb_svc = DuckdbService::with_router(
         Arc::new(
-            wasmos_duckdb::DuckdbBackend::open(&DuckdbConfig::in_memory())
-                .expect("duckdb open"),
+            wasmos_duckdb::DuckdbBackend::open(&DuckdbConfig::in_memory()).expect("duckdb open"),
         ),
         Arc::clone(&router),
     );
@@ -97,10 +93,7 @@ async fn dual_engine_wasm_guest_runs_end_to_end() {
         .await
         .expect("instantiate dual-engine guest");
 
-    let result = instance
-        .call_export("run", &[])
-        .await
-        .expect("call run");
+    let result = instance.call_export("run", &[]).await.expect("call run");
 
     // Expect Ok((5, 3)) — sqlite inserted 5 rows, duckdb 3.
     assert_eq!(result.len(), 1);
@@ -110,14 +103,8 @@ async fn dual_engine_wasm_guest_runs_end_to_end() {
                 assert_eq!(items.len(), 2);
                 match (&items[0], &items[1]) {
                     (Value::U64(sqlite), Value::U64(duckdb)) => {
-                        assert_eq!(
-                            *sqlite, 5,
-                            "sqlite row count: expected 5, got {sqlite}"
-                        );
-                        assert_eq!(
-                            *duckdb, 3,
-                            "duckdb row count: expected 3, got {duckdb}"
-                        );
+                        assert_eq!(*sqlite, 5, "sqlite row count: expected 5, got {sqlite}");
+                        assert_eq!(*duckdb, 3, "duckdb row count: expected 3, got {duckdb}");
                     }
                     other => panic!("expected (U64, U64), got {other:?}"),
                 }

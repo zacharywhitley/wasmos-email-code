@@ -163,9 +163,7 @@ impl RuntimeMemoryRegion<()> for WasmosMemoryRegion {
 
     fn snapshot(&self, _cx: &()) -> Result<Vec<u8>> {
         let len = self.memory.data_size_bytes();
-        self.memory
-            .read(0, len)
-            .map_err(|_| TvmError::OutOfBounds)
+        self.memory.read(0, len).map_err(|_| TvmError::OutOfBounds)
     }
 
     /// Wasmos SharedMemory has no direct "create-a-new-memory"
@@ -268,9 +266,8 @@ mod tests {
 
     #[test]
     fn wasmos_memory_region_restore_is_unsupported() {
-        let err =
-            <WasmosMemoryRegion as RuntimeMemoryRegion<()>>::restore(&mut (), vec![0u8; 16])
-                .unwrap_err();
+        let err = <WasmosMemoryRegion as RuntimeMemoryRegion<()>>::restore(&mut (), vec![0u8; 16])
+            .unwrap_err();
         assert!(matches!(err, TvmError::BackingStore(_)));
     }
 

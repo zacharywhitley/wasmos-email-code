@@ -280,8 +280,8 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
         WASMOS_MEMORY_VIEW,           // Phase 6.13 — zero-copy MemoryView on WasmtimeModuleInstance
-        WASMOS_CONSUMER_STATE,        // Phase 6.14 — consumer_state carrier on WasmtimeModuleInstance
-        WASMOS_FUEL,                  // v48 parity 2026-09-16 — Config::consume_fuel(true) in build_engine + Store::set_fuel on ExecutionLimits.fuel
+        WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on WasmtimeModuleInstance
+        WASMOS_FUEL, // v48 parity 2026-09-16 — Config::consume_fuel(true) in build_engine + Store::set_fuel on ExecutionLimits.fuel
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
@@ -1013,10 +1013,9 @@ impl Runtime for WasmtimeEdgeRuntime {
         // core-table import. Currently only FuncRef supported.
         for ((mod_name, table_name), desc) in context.core_table_imports.iter() {
             let (element, init) = match desc.element {
-                wasmos_runtime_api::TableElementType::FuncRef => (
-                    wasmtime::RefType::FUNCREF,
-                    wasmtime::Ref::Func(None),
-                ),
+                wasmos_runtime_api::TableElementType::FuncRef => {
+                    (wasmtime::RefType::FUNCREF, wasmtime::Ref::Func(None))
+                }
             };
             let table_ty = wasmtime::TableType::new(element, desc.min_slots, desc.max_slots);
             let t = wasmtime::Table::new(&mut store, table_ty, init)

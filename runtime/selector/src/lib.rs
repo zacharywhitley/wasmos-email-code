@@ -239,8 +239,7 @@ pub type SelectedSyncInstance = wasmos_runtime_wamr_cm::SyncInstance;
 /// does not implement cross-instance sync reentry (would return
 /// `CapabilityUnavailable` if it did).
 #[cfg(all(feature = "sync-facade", feature = "wasmtime-lts"))]
-pub type SelectedSyncCrossInstanceHandle =
-    wasmos_runtime_wasmtime_v48::SyncCrossInstanceHandle;
+pub type SelectedSyncCrossInstanceHandle = wasmos_runtime_wasmtime_v48::SyncCrossInstanceHandle;
 
 // ------------------------------------------------------------------
 // Bridge-module re-exports — the ADR-0029 §6.5 selector-migration

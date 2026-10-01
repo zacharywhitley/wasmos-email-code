@@ -58,25 +58,26 @@ fn fixture(env_var: &str) -> Option<PathBuf> {
 /// guest ran cleanly and the store observed the writes.
 #[tokio::test]
 async fn zerofs_composition_round_trips_through_v48() {
-    let Some(zerofs) = fixture("WASMOS_ZEROFS_GUEST_WASM") else { return };
-    let Some(consumer) = fixture("WASMOS_FS_CONSUMER_WASM") else { return };
+    let Some(zerofs) = fixture("WASMOS_ZEROFS_GUEST_WASM") else {
+        return;
+    };
+    let Some(consumer) = fixture("WASMOS_FS_CONSUMER_WASM") else {
+        return;
+    };
 
     let zerofs_bytes = std::fs::read(&zerofs).expect("read zerofs guest");
     let consumer_bytes = std::fs::read(&consumer).expect("read fs consumer");
 
-    let composed = compose_zerofs_with_consumer(&zerofs_bytes, &consumer_bytes)
-        .expect("compose");
-    assert!(
-        !composed.is_empty(),
-        "composed wasm should be non-empty"
-    );
+    let composed = compose_zerofs_with_consumer(&zerofs_bytes, &consumer_bytes).expect("compose");
+    assert!(!composed.is_empty(), "composed wasm should be non-empty");
 
     let (exit, store) = run_composed_component(composed)
         .await
         .expect("run composed component");
 
     assert_eq!(
-        exit, 0,
+        exit,
+        0,
         "guest should exit cleanly; store now has {} rows",
         store.len()
     );

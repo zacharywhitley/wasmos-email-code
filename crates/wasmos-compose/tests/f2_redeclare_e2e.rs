@@ -38,6 +38,133 @@ impl BlobProvider for BlobStore {
     }
 }
 
+/// Smaller shape isolation test — just the bridge as a leaf provider,
+/// no non-root consumer. Answers "can pass-4 lift both cv1's and
+/// bridge's v1 imports to the outer world when neither has bindings-
+/// as-consumer?"
+#[allow(unsafe_code)]
+#[test]
+fn f2_redeclare_bridge_with_root_only_and_leaf_provider() {
+    let wit_v1 = r#"
+package test:io-xv-root@0.2.6;
+interface streams {
+    resource input-stream {
+        read: func(len: u64) -> list<u8>;
+    }
+}
+"#;
+    let consumer_wit = r#"
+package test:consumer-root@0.1.0;
+world c {
+    import test:io-xv-root/streams@0.2.6;
+}
+"#;
+
+    let consumer_bytes = {
+        let mut resolve = Resolve::default();
+        resolve.push_str("v1.wit", wit_v1).unwrap();
+        let pkg = resolve.push_str("consumer.wit", consumer_wit).unwrap();
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .next()
+            .unwrap();
+        let mut module = dummy_module(
+            &resolve,
+            world_id,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        wit_component::embed_component_metadata(
+            &mut module,
+            &resolve,
+            world_id,
+            StringEncoding::UTF8,
+        )
+        .unwrap();
+        ComponentEncoder::default()
+            .validate(true)
+            .module(&module)
+            .unwrap()
+            .encode()
+            .unwrap()
+    };
+
+    let prior = std::env::var_os("WASMOS_COMPOSE_XVERSION_SHIM_MODE");
+    unsafe {
+        std::env::set_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE", "redeclare");
+    }
+    let bridge_bytes = synthesize_cross_version_adapter_blob(
+        &consumer_bytes,
+        "test:io-xv-root/streams@0.2.6",
+        "test:io-xv-root/streams@0.2.8",
+    );
+    unsafe {
+        match prior {
+            Some(v) => std::env::set_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE", v),
+            None => std::env::remove_var("WASMOS_COMPOSE_XVERSION_SHIM_MODE"),
+        }
+    }
+    let bridge_bytes = bridge_bytes.unwrap();
+
+    let root_digest = sha256(&consumer_bytes);
+    let bridge_digest = sha256(&bridge_bytes);
+
+    // Plan: root imports v1; bridge is an unbound leaf provider
+    // (its v2 export goes unused). Both root and bridge need their
+    // v1 import lifted to the outer world.
+    let plan = PlanV1 {
+        version: "1".into(),
+        root: ComponentId::from("root"),
+        components: vec![
+            ComponentSpec {
+                id: ComponentId::from("root"),
+                digest: PlanDigest::from(root_digest.clone()),
+                source: None,
+            },
+            ComponentSpec {
+                id: ComponentId::from("bridge"),
+                digest: PlanDigest::from(bridge_digest.clone()),
+                source: None,
+            },
+        ],
+        bindings: vec![],
+        secrets: vec![],
+        policy: Policy {
+            determinism: DeterminismMode::Strict,
+            capabilities: vec![],
+            tenant: None,
+            limits: ResourceLimits::default(),
+        },
+        linkage: LinkageMode::Static,
+        explicit_exports: vec![],
+    };
+
+    let store = BlobStore {
+        inner: HashMap::from([(root_digest, consumer_bytes), (bridge_digest, bridge_bytes)]),
+    };
+
+    match compose(&plan, &store) {
+        Ok(composed) => {
+            eprintln!(
+                "root-only-plus-leaf-provider composed: {} bytes",
+                composed.bytes.len()
+            );
+        }
+        Err(e) => {
+            let msg = format!("{e:?}");
+            eprintln!("compose failed:\n{msg}");
+            // If this shape STILL trips slice-2b, the limitation is
+            // deeper — pass-4 doesn't cover leaf providers with
+            // unsatisfied outer imports at all.
+            assert!(
+                msg.contains("cannot lift") || msg.contains("slice 2b"),
+                "unexpected failure shape: {msg}"
+            );
+        }
+    }
+}
+
 #[allow(unsafe_code)]
 #[test]
 fn f2_redeclare_mode_composes_version_skewed_consumers() {
@@ -243,8 +370,8 @@ world cv2 {
             // pass-4 needs to lift a bridge's own v1 import to the
             // outer wrapper world when the bridge is embedded via an
             // AdapterInsertion.
-            let is_pass4_lift_limitation = msg.contains("cannot lift these outer imports")
-                || msg.contains("slice 2b");
+            let is_pass4_lift_limitation =
+                msg.contains("cannot lift these outer imports") || msg.contains("slice 2b");
             assert!(
                 is_pass4_lift_limitation,
                 "expected either compose success or pass-4 outer-import-lift \

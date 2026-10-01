@@ -664,13 +664,15 @@ pub(crate) fn store_value_at_dyn(
             // Records lower in DECLARATION order but callers may
             // supply pairs in any order — walk declared fields and
             // look up matching value by name (2026-09-18 landing).
-            let positional_match = fields.iter().zip(field_values.iter()).all(
-                |(declared, (val_name, _))| {
-                    label_of(component, declared.name)
-                        .map(|dn| dn == val_name.as_str())
-                        .unwrap_or(false)
-                },
-            );
+            let positional_match =
+                fields
+                    .iter()
+                    .zip(field_values.iter())
+                    .all(|(declared, (val_name, _))| {
+                        label_of(component, declared.name)
+                            .map(|dn| dn == val_name.as_str())
+                            .unwrap_or(false)
+                    });
             let mut cursor = offset;
             if positional_match {
                 for (declared, (_val_name, val)) in fields.iter().zip(field_values.iter()) {

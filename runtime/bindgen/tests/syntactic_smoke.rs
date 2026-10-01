@@ -29,9 +29,7 @@ fn assert_generates_valid_rust(src: &str) {
             for (i, line) in emitted.lines().enumerate() {
                 numbered.push_str(&format!("{:4}: {line}\n", i + 1));
             }
-            panic!(
-                "emitter output is not valid Rust:\n\nERROR: {e}\n\nOUTPUT:\n{numbered}"
-            );
+            panic!("emitter output is not valid Rust:\n\nERROR: {e}\n\nOUTPUT:\n{numbered}");
         }
     }
 }

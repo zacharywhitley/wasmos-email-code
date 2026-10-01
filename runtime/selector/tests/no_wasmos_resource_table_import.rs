@@ -43,8 +43,7 @@ const FORBIDDEN_TOKEN: &str = "wasmos_runtime_api::ResourceTable";
 #[test]
 fn no_consumer_imports_wasmos_resource_table() {
     let repo_root = repo_root().expect("locate wasmos repo root");
-    let rust_files = list_git_tracked_rust_files(&repo_root)
-        .expect("list git-tracked .rs files");
+    let rust_files = list_git_tracked_rust_files(&repo_root).expect("list git-tracked .rs files");
 
     let mut violations: Vec<String> = Vec::new();
     for f in &rust_files {

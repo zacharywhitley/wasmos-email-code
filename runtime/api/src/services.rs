@@ -192,8 +192,7 @@ impl ServiceRegistry {
 
 impl std::fmt::Debug for ServiceRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<Vec<String>> =
-            self.services.iter().map(|s| s.interfaces()).collect();
+        let names: Vec<Vec<String>> = self.services.iter().map(|s| s.interfaces()).collect();
         f.debug_struct("ServiceRegistry")
             .field("count", &self.services.len())
             .field("interfaces_per_service", &names)

@@ -55,14 +55,35 @@ fn emit_js(ctx: &Ctx<'_>) -> Result<String> {
     writeln!(out, "// world: {}", ctx.world_ref().name)?;
     writeln!(out, "// role: typed-client (D-003)")?;
     writeln!(out)?;
-    writeln!(out, "// The generated code marshals through the wasm-cm value-frame codec.")?;
-    writeln!(out, "// Callers pass in a `LiveInstance` (from `@wasmos/sdk`) on every entry point.")?;
+    writeln!(
+        out,
+        "// The generated code marshals through the wasm-cm value-frame codec."
+    )?;
+    writeln!(
+        out,
+        "// Callers pass in a `LiveInstance` (from `@wasmos/sdk`) on every entry point."
+    )?;
     writeln!(out, "//")?;
-    writeln!(out, "// The codec is inlined below (byte-identical to `@wasmos/codec`)")?;
-    writeln!(out, "// so this generated module has zero runtime deps — importable in")?;
-    writeln!(out, "// Web Workers / bundler-less runtimes that can't resolve bare")?;
-    writeln!(out, "// specifiers. Same choice the runtime-guest emitter (--role")?;
-    writeln!(out, "// runtime-guest) already made; see docs/decisions.md#d-003.")?;
+    writeln!(
+        out,
+        "// The codec is inlined below (byte-identical to `@wasmos/codec`)"
+    )?;
+    writeln!(
+        out,
+        "// so this generated module has zero runtime deps — importable in"
+    )?;
+    writeln!(
+        out,
+        "// Web Workers / bundler-less runtimes that can't resolve bare"
+    )?;
+    writeln!(
+        out,
+        "// specifiers. Same choice the runtime-guest emitter (--role"
+    )?;
+    writeln!(
+        out,
+        "// runtime-guest) already made; see docs/decisions.md#d-003."
+    )?;
     writeln!(out)?;
 
     super::runtime_guest::emit_codec_runtime(&mut out)?;
@@ -190,7 +211,10 @@ function _makeStreamIterable(live, streamHandlePromise, decodeElem, dispose) {
 
 fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let mut emitted: HashSet<String> = HashSet::new();
-    writeln!(out, "// ---- per-type encoders / decoders ----------------------------------")?;
+    writeln!(
+        out,
+        "// ---- per-type encoders / decoders ----------------------------------"
+    )?;
     writeln!(out)?;
     for id in &ctx.type_closure {
         if !ctx.is_named(*id) {
@@ -216,14 +240,7 @@ fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 emit_option_alias_encdec(ctx, &slug, inner, out)?;
             }
             TypeDefKind::Result(r) => {
-                emit_result_alias_encdec(
-                    ctx,
-                    &slug,
-                    name,
-                    r.ok.as_ref(),
-                    r.err.as_ref(),
-                    out,
-                )?;
+                emit_result_alias_encdec(ctx, &slug, name, r.ok.as_ref(), r.err.as_ref(), out)?;
             }
             TypeDefKind::List(inner) => {
                 emit_list_alias_encdec(ctx, &slug, inner, out)?;
@@ -271,7 +288,11 @@ fn emit_record_encdec(
     writeln!(out, "function _encode_{slug}(x) {{")?;
     writeln!(out, "    return {{ tag: \"record\", fields: [")?;
     for f in fields {
-        let field_expr = encode_expr(ctx, &f.ty, &format!("x[{}]", js_string(&safe_ident(&f.name))))?;
+        let field_expr = encode_expr(
+            ctx,
+            &f.ty,
+            &format!("x[{}]", js_string(&safe_ident(&f.name))),
+        )?;
         writeln!(
             out,
             "        {{ name: {}, value: {} }},",
@@ -283,16 +304,15 @@ fn emit_record_encdec(
     writeln!(out, "}}")?;
     // Decode
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    const _f = _requireRecord(v, {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    const _f = _requireRecord(v, {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    return {{")?;
     for f in fields {
         let field_expr = decode_expr(ctx, &f.ty, &format!("_lookup(_f, {})", js_string(&f.name)))?;
-        writeln!(
-            out,
-            "        {}: {},",
-            safe_ident(&f.name),
-            field_expr
-        )?;
+        writeln!(out, "        {}: {},", safe_ident(&f.name), field_expr)?;
     }
     writeln!(out, "    }};")?;
     writeln!(out, "}}")?;
@@ -338,7 +358,11 @@ fn emit_variant_encdec(
     writeln!(out, "}}")?;
     // Decode: reify the arm from the case index.
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    const _v = _asVariant(v, {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    const _v = _asVariant(v, {});",
+        js_string(wit_name)
+    )?;
     writeln!(
         out,
         "    const _name = _cases_{slug}[_v.caseIndex] ?? _v.caseName;"
@@ -388,7 +412,10 @@ fn emit_enum_encdec(
         out,
         "    if (_i < 0) throw new RangeError(\"encode {wit_name}: unknown case \" + x);"
     )?;
-    writeln!(out, "    return {{ tag: \"enum\", caseIndex: _i, caseName: x }};")?;
+    writeln!(
+        out,
+        "    return {{ tag: \"enum\", caseIndex: _i, caseName: x }};"
+    )?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
     writeln!(out, "    const _e = _asEnum(v, {});", js_string(wit_name))?;
@@ -409,8 +436,14 @@ fn emit_option_alias_encdec(
 ) -> Result<()> {
     let enc_inner = encode_thunk(ctx, inner)?;
     let dec_inner = decode_thunk(ctx, inner)?;
-    writeln!(out, "function _encode_{slug}(x) {{ return _encOption(x, {enc_inner}); }}")?;
-    writeln!(out, "function _decode_{slug}(v) {{ return _asOption(v, {dec_inner}); }}")?;
+    writeln!(
+        out,
+        "function _encode_{slug}(x) {{ return _encOption(x, {enc_inner}); }}"
+    )?;
+    writeln!(
+        out,
+        "function _decode_{slug}(v) {{ return _asOption(v, {dec_inner}); }}"
+    )?;
     writeln!(out)?;
     Ok(())
 }
@@ -433,9 +466,15 @@ fn emit_result_alias_encdec(
         Some(t) => encode_expr(ctx, t, "x.val")?,
         None => "null".to_string(),
     };
-    writeln!(out, "    if (x.tag === \"ok\") return {{ tag: \"result\", ok: true, payload: {ok_payload} }};")?;
+    writeln!(
+        out,
+        "    if (x.tag === \"ok\") return {{ tag: \"result\", ok: true, payload: {ok_payload} }};"
+    )?;
     writeln!(out, "    if (x.tag === \"err\") return {{ tag: \"result\", ok: false, payload: {err_payload} }};")?;
-    writeln!(out, "    throw new RangeError(\"encode {wit_name}: unknown tag \" + (x && x.tag));")?;
+    writeln!(
+        out,
+        "    throw new RangeError(\"encode {wit_name}: unknown tag \" + (x && x.tag));"
+    )?;
     writeln!(out, "}}")?;
     // Decode
     writeln!(out, "function _decode_{slug}(v) {{")?;
@@ -466,26 +505,22 @@ fn emit_result_alias_encdec(
     Ok(())
 }
 
-fn emit_list_alias_encdec(
-    ctx: &Ctx<'_>,
-    slug: &str,
-    inner: &Type,
-    out: &mut String,
-) -> Result<()> {
+fn emit_list_alias_encdec(ctx: &Ctx<'_>, slug: &str, inner: &Type, out: &mut String) -> Result<()> {
     let enc_inner = encode_thunk(ctx, inner)?;
     let dec_inner = decode_thunk(ctx, inner)?;
-    writeln!(out, "function _encode_{slug}(x) {{ return _encList(x, {enc_inner}); }}")?;
-    writeln!(out, "function _decode_{slug}(v) {{ return _asList(v).map({dec_inner}); }}")?;
+    writeln!(
+        out,
+        "function _encode_{slug}(x) {{ return _encList(x, {enc_inner}); }}"
+    )?;
+    writeln!(
+        out,
+        "function _decode_{slug}(v) {{ return _asList(v).map({dec_inner}); }}"
+    )?;
     writeln!(out)?;
     Ok(())
 }
 
-fn emit_type_alias_encdec(
-    ctx: &Ctx<'_>,
-    slug: &str,
-    inner: &Type,
-    out: &mut String,
-) -> Result<()> {
+fn emit_type_alias_encdec(ctx: &Ctx<'_>, slug: &str, inner: &Type, out: &mut String) -> Result<()> {
     let enc_inner = encode_thunk(ctx, inner)?;
     let dec_inner = decode_thunk(ctx, inner)?;
     writeln!(out, "const _encode_{slug} = {enc_inner};")?;
@@ -513,9 +548,16 @@ fn emit_flags_alias_encdec(
     writeln!(out, "    return {{ tag: \"flags\", labels }};")?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"flags\", {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"flags\", {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    const out = {{}};")?;
-    writeln!(out, "    for (const name of _flag_names_{slug}) out[name] = false;")?;
+    writeln!(
+        out,
+        "    for (const name of _flag_names_{slug}) out[name] = false;"
+    )?;
     writeln!(out, "    for (const label of v.labels) out[label] = true;")?;
     writeln!(out, "    return out;")?;
     writeln!(out, "}}")?;
@@ -597,7 +639,10 @@ fn encode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
             for (i, ity) in t.types.iter().enumerate() {
                 items.push(encode_expr(ctx, ity, &format!("({val})[{i}]"))?);
             }
-            Ok(format!("{{ tag: \"tuple\", items: [{}] }}", items.join(", ")))
+            Ok(format!(
+                "{{ tag: \"tuple\", items: [{}] }}",
+                items.join(", ")
+            ))
         }
         TypeDefKind::Result(r) => {
             let ok_enc = match &r.ok {
@@ -733,7 +778,10 @@ fn emit_resource_classes(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             continue;
         }
         if !any {
-            writeln!(out, "// ---- resource classes -----------------------------------------------")?;
+            writeln!(
+                out,
+                "// ---- resource classes -----------------------------------------------"
+            )?;
             writeln!(out)?;
             any = true;
         }
@@ -742,11 +790,7 @@ fn emit_resource_classes(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn emit_resource_class(
-    ctx: &Ctx<'_>,
-    r: &ResourceInfo<'_>,
-    out: &mut String,
-) -> Result<()> {
+fn emit_resource_class(ctx: &Ctx<'_>, r: &ResourceInfo<'_>, out: &mut String) -> Result<()> {
     let class = &r.ts_class;
     let wit_res = &r.wit_name;
     writeln!(out, "export class {class} {{")?;
@@ -757,7 +801,10 @@ fn emit_resource_class(
     writeln!(out, "        this.#live = live;")?;
     writeln!(out, "        this.#handle = handle;")?;
     writeln!(out, "    }}")?;
-    writeln!(out, "    /** Raw guest-side handle (opaque; do not persist). */")?;
+    writeln!(
+        out,
+        "    /** Raw guest-side handle (opaque; do not persist). */"
+    )?;
     writeln!(out, "    get __handle() {{ return this.#handle; }}")?;
     writeln!(out, "    get __live() {{ return this.#live; }}")?;
     writeln!(out)?;
@@ -804,12 +851,11 @@ fn emit_resource_constructor_factory(
     let call_args = std::iter::once("live".to_string())
         .chain(param_names.iter().cloned())
         .collect::<Vec<_>>();
-    writeln!(out, "    /** Construct a fresh `{wit_res}` on the guest and wrap it. */")?;
     writeln!(
         out,
-        "    static async attach({}) {{",
-        call_args.join(", ")
+        "    /** Construct a fresh `{wit_res}` on the guest and wrap it. */"
     )?;
+    writeln!(out, "    static async attach({}) {{", call_args.join(", "))?;
     // Encode args.
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in ctor.params.iter().zip(param_names.iter()) {
@@ -823,7 +869,10 @@ fn emit_resource_constructor_factory(
         js_string(wit_res)
     )?;
     writeln!(out, "        const _vals = decodeFrame(_raw);")?;
-    writeln!(out, "        if (_vals.length !== 1 || _vals[0].tag !== \"own\") {{")?;
+    writeln!(
+        out,
+        "        if (_vals.length !== 1 || _vals[0].tag !== \"own\") {{"
+    )?;
     writeln!(
         out,
         "            throw new Error(\"typed-client {class}.attach: expected [own], got \" + JSON.stringify(_vals));"
@@ -873,9 +922,8 @@ fn emit_resource_method(
         writeln!(out, "            return _vs[0].handle;")?;
         writeln!(out, "        }});")?;
         // Element decoder.
-        let elem_ty = stream_elem_ty(ctx, m).ok_or_else(|| {
-            anyhow!("stream method {}.{} has no element type", r.wit_name, short)
-        })?;
+        let elem_ty = stream_elem_ty(ctx, m)
+            .ok_or_else(|| anyhow!("stream method {}.{} has no element type", r.wit_name, short))?;
         let dec_elem = decode_thunk(ctx, elem_ty)?;
         writeln!(
             out,
@@ -920,7 +968,11 @@ fn emit_resource_static(
     let call_args = std::iter::once("live".to_string())
         .chain(param_names.iter().cloned())
         .collect::<Vec<_>>();
-    writeln!(out, "    static async {js_name}({}) {{", call_args.join(", "))?;
+    writeln!(
+        out,
+        "    static async {js_name}({}) {{",
+        call_args.join(", ")
+    )?;
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in s.params.iter().zip(param_names.iter()) {
         let expr = encode_expr(ctx, &p.ty, jsname)?;
@@ -946,11 +998,7 @@ fn emit_resource_static(
 }
 
 /// Emit `const _args = encodeFrame([ borrow(self), <encoded rest> ]);`.
-fn emit_encode_args_borrow_self(
-    ctx: &Ctx<'_>,
-    f: &Function,
-    out: &mut String,
-) -> Result<()> {
+fn emit_encode_args_borrow_self(ctx: &Ctx<'_>, f: &Function, out: &mut String) -> Result<()> {
     let names = fn_param_names(f, 1);
     writeln!(out, "        const _args = encodeFrame([")?;
     writeln!(out, "            _encBorrow(this.#handle),")?;
@@ -996,7 +1044,10 @@ fn emit_decode_single_return(
             )?;
             writeln!(out, "        return new {cls}(this.#live, _v.handle);")?;
         }
-        ReturnShape::ResultOwn { ok_resource_id, err_ty } => {
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
             let cls = wrap_class_for(ctx, ok_resource_id, self_r)?;
             writeln!(
                 out,
@@ -1091,11 +1142,7 @@ fn resolve_resource_alias(ctx: &Ctx<'_>, mut id: TypeId) -> TypeId {
     id
 }
 
-fn wrap_class_for(
-    ctx: &Ctx<'_>,
-    rid: TypeId,
-    _self_r: &ResourceInfo<'_>,
-) -> Result<String> {
+fn wrap_class_for(ctx: &Ctx<'_>, rid: TypeId, _self_r: &ResourceInfo<'_>) -> Result<String> {
     ctx.resource_for(rid)
         .map(|r| r.ts_class.clone())
         .ok_or_else(|| anyhow!("typed-client: unknown resource id {:?}", rid))
@@ -1128,7 +1175,10 @@ fn emit_free_functions(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         // LiveInstance construction time. So a per-function
         // interface namespace isn't emitted at the call site.
         if !any {
-            writeln!(out, "// ---- free functions -------------------------------------------------")?;
+            writeln!(
+                out,
+                "// ---- free functions -------------------------------------------------"
+            )?;
             writeln!(out)?;
             any = true;
         }
@@ -1137,12 +1187,7 @@ fn emit_free_functions(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn emit_free_function(
-    ctx: &Ctx<'_>,
-    name: &str,
-    f: &Function,
-    out: &mut String,
-) -> Result<()> {
+fn emit_free_function(ctx: &Ctx<'_>, name: &str, f: &Function, out: &mut String) -> Result<()> {
     if matches!(
         f.kind,
         FunctionKind::Constructor(_)
@@ -1160,7 +1205,11 @@ fn emit_free_function(
     let call_args = std::iter::once("live".to_string())
         .chain(param_names.iter().cloned())
         .collect::<Vec<_>>();
-    writeln!(out, "export async function {js_name}({}) {{", call_args.join(", "))?;
+    writeln!(
+        out,
+        "export async function {js_name}({}) {{",
+        call_args.join(", ")
+    )?;
     writeln!(out, "    const _args = encodeFrame([")?;
     for (p, jsname) in f.params.iter().zip(param_names.iter()) {
         let expr = encode_expr(ctx, &p.ty, jsname)?;
@@ -1187,11 +1236,7 @@ fn emit_free_function(
 /// Free-function version of `emit_decode_single_return`. Same
 /// classification, but the `own` wrap uses `live` (not `this.#live`)
 /// and the JS class name is looked up by resource id directly.
-fn emit_decode_free_return(
-    ctx: &Ctx<'_>,
-    ty: &Type,
-    out: &mut String,
-) -> Result<()> {
+fn emit_decode_free_return(ctx: &Ctx<'_>, ty: &Type, out: &mut String) -> Result<()> {
     writeln!(out, "    const _vs = decodeFrame(_raw);")?;
     writeln!(
         out,
@@ -1213,7 +1258,10 @@ fn emit_decode_free_return(
             )?;
             writeln!(out, "    return new {cls}(live, _v.handle);")?;
         }
-        ReturnShape::ResultOwn { ok_resource_id, err_ty } => {
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
             let cls = ctx
                 .resource_for(ok_resource_id)
                 .map(|r| r.ts_class.clone())
@@ -1227,7 +1275,10 @@ fn emit_decode_free_return(
                 out,
                 "        if (!_v.payload || _v.payload.tag !== \"own\") throw new Error(\"expected own on ok arm\");"
             )?;
-            writeln!(out, "        return {{ tag: \"ok\", val: new {cls}(live, _v.payload.handle) }};")?;
+            writeln!(
+                out,
+                "        return {{ tag: \"ok\", val: new {cls}(live, _v.payload.handle) }};"
+            )?;
             writeln!(out, "    }}")?;
             match err_ty {
                 Some(t) => {
@@ -1280,12 +1331,7 @@ fn emit_ts_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             TypeDefKind::Record(r) => {
                 writeln!(out, "export interface {ts_name} {{")?;
                 for f in &r.fields {
-                    writeln!(
-                        out,
-                        "    {}: {};",
-                        safe_ident(&f.name),
-                        ts_type(ctx, &f.ty)
-                    )?;
+                    writeln!(out, "    {}: {};", safe_ident(&f.name), ts_type(ctx, &f.ty))?;
                 }
                 writeln!(out, "}}")?;
                 writeln!(out)?;
@@ -1308,15 +1354,18 @@ fn emit_ts_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 writeln!(out)?;
             }
             TypeDefKind::Option(ty) => {
-                writeln!(out, "export type {ts_name} = {} | undefined;", ts_type(ctx, ty))?;
+                writeln!(
+                    out,
+                    "export type {ts_name} = {} | undefined;",
+                    ts_type(ctx, ty)
+                )?;
                 writeln!(out)?;
             }
             TypeDefKind::Result(r) => {
-                let ok = r
-                    .ok
-                    .as_ref()
-                    .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
-                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let ok =
+                    r.ok.as_ref()
+                        .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
+                        .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
                 let err = r
                     .err
                     .as_ref()
@@ -1356,7 +1405,11 @@ fn emit_ts_resource_classes(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    readonly __live: LiveInstance;")?;
         if let Some(c) = r.constructor {
             let params = ts_params(ctx, c, 0);
-            writeln!(out, "    static attach(live: LiveInstance{}): Promise<{class}>;", prefix_params(&params))?;
+            writeln!(
+                out,
+                "    static attach(live: LiveInstance{}): Promise<{class}>;",
+                prefix_params(&params)
+            )?;
         }
         for m in &r.methods {
             let short = short_name(&m.name);
@@ -1364,9 +1417,19 @@ fn emit_ts_resource_classes(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let ret = ts_method_ret(ctx, m);
             let is_stream = returns_stream(ctx, m);
             if is_stream {
-                writeln!(out, "    {}({}): {ret};", safe_ident(&short), params.join(", "))?;
+                writeln!(
+                    out,
+                    "    {}({}): {ret};",
+                    safe_ident(&short),
+                    params.join(", ")
+                )?;
             } else {
-                writeln!(out, "    {}({}): Promise<{ret}>;", safe_ident(&short), params.join(", "))?;
+                writeln!(
+                    out,
+                    "    {}({}): Promise<{ret}>;",
+                    safe_ident(&short),
+                    params.join(", ")
+                )?;
             }
         }
         for s in &r.statics {
@@ -1441,7 +1504,9 @@ fn ts_method_ret(ctx: &Ctx<'_>, f: &Function) -> String {
     match &f.result {
         Some(ty) => {
             if returns_stream(ctx, f) {
-                let elem = stream_elem_ty(ctx, f).map(|t| ts_type(ctx, t)).unwrap_or_else(|| "void".into());
+                let elem = stream_elem_ty(ctx, f)
+                    .map(|t| ts_type(ctx, t))
+                    .unwrap_or_else(|| "void".into());
                 format!("AsyncIterable<{elem}>")
             } else {
                 ts_ret_wrap_own(ctx, ty)
@@ -1466,7 +1531,10 @@ fn ts_ret_wrap_own(ctx: &Ctx<'_>, ty: &Type) -> String {
             .resource_for(resource_id)
             .map(|r| r.ts_class.clone())
             .unwrap_or_else(|| "unknown".into()),
-        ReturnShape::ResultOwn { ok_resource_id, err_ty } => {
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
             let cls = ctx
                 .resource_for(ok_resource_id)
                 .map(|r| r.ts_class.clone())
@@ -1520,11 +1588,10 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
         TypeDefKind::List(ty) => format!("{}[]", ts_type(ctx, ty)),
         TypeDefKind::Type(ty) => ts_type(ctx, ty),
         TypeDefKind::Result(r) => {
-            let ok = r
-                .ok
-                .as_ref()
-                .map(|t| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, t)))
-                .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+            let ok =
+                r.ok.as_ref()
+                    .map(|t| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
             let err = r
                 .err
                 .as_ref()

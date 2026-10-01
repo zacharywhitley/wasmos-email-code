@@ -41,8 +41,7 @@ const RUNTIME_GUEST_BYTES: &[u8] = include_bytes!(
      wasmcm_runtime_guest.wasm"
 );
 
-const V48_BASELINE_SNAPSHOT: &str =
-    include_str!("fixtures/v48-conformance.snapshot");
+const V48_BASELINE_SNAPSHOT: &str = include_str!("fixtures/v48-conformance.snapshot");
 
 /// The core Slice 4b assertion: BrowserRuntime and
 /// wasmtime-v48 agree on every check they both actually run.
@@ -125,9 +124,8 @@ async fn smoke_snapshot_pipeline_runs_in_browser() {
         },
     );
 
-    let diff =
-        diff_against_snapshot(live, V48_BASELINE_SNAPSHOT, DiffMode::IntersectionOnly)
-            .expect("v48 baseline parses");
+    let diff = diff_against_snapshot(live, V48_BASELINE_SNAPSHOT, DiffMode::IntersectionOnly)
+        .expect("v48 baseline parses");
 
     // The IntersectionOnly diff treats every check the
     // browser DIDN'T run as agreement-by-inapplicability, so

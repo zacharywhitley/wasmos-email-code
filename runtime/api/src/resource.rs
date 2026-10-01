@@ -254,10 +254,7 @@ impl ResourceTable {
 
     /// Look up a handle's payload for mutation. Same errors as
     /// [`Self::get`].
-    pub fn get_mut<T: 'static>(
-        &mut self,
-        resource: &Resource<T>,
-    ) -> Result<&mut T, ResourceError> {
+    pub fn get_mut<T: 'static>(&mut self, resource: &Resource<T>) -> Result<&mut T, ResourceError> {
         let entry = self
             .entries
             .get_mut(&resource.handle())

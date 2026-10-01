@@ -130,9 +130,7 @@ fn async_imports_applies_to_implementer_role_too() {
     opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = emit(Role::Implementer, opts);
     assert!(
-        js.contains(
-            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
-        ),
+        js.contains(r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#),
         "expected implementer-role dispatch to be _suspend-wrapped too;\nemitted:\n{js}"
     );
 }
@@ -264,7 +262,11 @@ fn module_loads_on_host_without_jspi() {
 }
 
 fn which(bin: &str) -> Option<PathBuf> {
-    let out = Command::new("sh").arg("-c").arg(format!("command -v {bin}")).output().ok()?;
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("command -v {bin}"))
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

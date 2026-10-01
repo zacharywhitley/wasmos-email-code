@@ -30,8 +30,8 @@
 //!   skeleton.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
 use async_trait::async_trait;
@@ -48,8 +48,8 @@ use wasmcm_runtime_api::{ComponentRuntime, ImportBag};
 // internal Runtime layer accepts the wider `ImportedInstance` map
 // shape.
 use wasmcm_runtime::{
-    HostCallbackDispatch as WrHostCallbackDispatch,
-    HostProviderId as WrHostProviderId, ImportedInstance as WrImportedInstance,
+    HostCallbackDispatch as WrHostCallbackDispatch, HostProviderId as WrHostProviderId,
+    ImportedInstance as WrImportedInstance,
 };
 use wasmos_runtime_api::component::CompiledComponentImpl;
 use wasmos_runtime_api::error::{CapabilityError, CompilationError, MissingImportError};
@@ -100,12 +100,8 @@ impl SdkError {
     fn from_wasmcm(err: WasmcmRuntimeError) -> Self {
         match err {
             WasmcmRuntimeError::MissingExport(name) => SdkError::MissingExport(name),
-            WasmcmRuntimeError::UnsatisfiedImport { name } => {
-                SdkError::UnsatisfiedImport(name)
-            }
-            WasmcmRuntimeError::Unsupported(msg)
-                if msg.starts_with("component parse failed") =>
-            {
+            WasmcmRuntimeError::UnsatisfiedImport { name } => SdkError::UnsatisfiedImport(name),
+            WasmcmRuntimeError::Unsupported(msg) if msg.starts_with("component parse failed") => {
                 // The provider.rs:96-98 wrap point. Peel the prefix
                 // so the compilation-error message reads like a
                 // wasmtime-style Compilation error rather than an
@@ -125,9 +121,7 @@ impl SdkError {
     /// visibility.
     fn into_runtime_error(self) -> RuntimeError {
         match self {
-            SdkError::Compilation(msg) => {
-                RuntimeError::Compilation(CompilationError::new(msg))
-            }
+            SdkError::Compilation(msg) => RuntimeError::Compilation(CompilationError::new(msg)),
             // wasmcm's "MissingExport" and wasmos's "MissingImport"
             // aren't identical taxonomy-wise (one is guest-side, the
             // other host-side), but the conformance suite's
@@ -149,12 +143,8 @@ impl SdkError {
                 // host_engine_impl.rs). Recognise and re-map to
                 // `RuntimeError::WasiExit(code)` so consumers can
                 // pattern-match on the clean-exit taxonomy.
-                if let Some(tail) = msg
-                    .rsplit_once("wasmos-wamr-cm:wasi-exit:")
-                    .map(|(_, t)| t)
-                {
-                    let digits: String =
-                        tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Some(tail) = msg.rsplit_once("wasmos-wamr-cm:wasi-exit:").map(|(_, t)| t) {
+                    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
                     if let Ok(code) = digits.parse::<u32>() {
                         #[allow(clippy::cast_possible_wrap)]
                         return RuntimeError::WasiExit(code as i32);
@@ -374,18 +364,17 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 // build. If either side rejects the bytes, we classify
                 // the error variant so the caller can produce the
                 // correct RuntimeError shape.
-                let (ir_arc, import_names, import_methods) =
-                    match wasmcm_parser::parse(&bytes) {
-                        Ok(ir) => {
-                            let names = walk_imported_instance_names(&ir);
-                            let methods = walk_imported_interface_methods(&ir);
-                            (Arc::new(ir), names, methods)
-                        }
-                        Err(e) => {
-                            let _ = resp.send(Err(SdkError::Compilation(e.to_string())));
-                            continue;
-                        }
-                    };
+                let (ir_arc, import_names, import_methods) = match wasmcm_parser::parse(&bytes) {
+                    Ok(ir) => {
+                        let names = walk_imported_instance_names(&ir);
+                        let methods = walk_imported_interface_methods(&ir);
+                        (Arc::new(ir), names, methods)
+                    }
+                    Err(e) => {
+                        let _ = resp.send(Err(SdkError::Compilation(e.to_string())));
+                        continue;
+                    }
+                };
                 let out = runtime
                     .compile(&bytes)
                     .map(|handle| {
@@ -429,7 +418,10 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 // no WASI wiring (unchanged pre-Slice-2 behaviour).
                 if let Some(env_ref) = wasi_env.as_ref() {
                     let ctx = translate_wasi_env(env_ref);
-                    runtime.portable_runtime_mut().engine_mut().set_pending_wasi_ctx(ctx);
+                    runtime
+                        .portable_runtime_mut()
+                        .engine_mut()
+                        .set_pending_wasi_ctx(ctx);
                 }
                 // Route through the provider-trait empty-bag path
                 // ONLY when the component has NO imports at all —
@@ -451,8 +443,7 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 let has_component_imports = component_import_methods
                     .get(&component_id)
                     .is_some_and(|m| !m.is_empty());
-                let out: Result<Id, SdkError> = if host_imports.is_empty()
-                    && !has_component_imports
+                let out: Result<Id, SdkError> = if host_imports.is_empty() && !has_component_imports
                 {
                     // Empty-imports path — component has no imports
                     // AND caller supplied none.
@@ -464,8 +455,7 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                 .map(|handle| {
                                     let id = next_instance_id;
                                     next_instance_id += 1;
-                                    instances
-                                        .insert(id, InstanceEntry::ProviderHandle(handle));
+                                    instances.insert(id, InstanceEntry::ProviderHandle(handle));
                                     id
                                 })
                                 .map_err(SdkError::from_wasmcm)
@@ -489,9 +479,7 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                             // 1b: fresh minter slot per instance.
                             // Populated after `instantiate_with_imports`
                             // returns (see below).
-                            let minter_slot: MinterSlot = Arc::new(
-                                std::sync::Mutex::new(None),
-                            );
+                            let minter_slot: MinterSlot = Arc::new(std::sync::Mutex::new(None));
                             match build_wasmcm_import_map(
                                 &host_imports,
                                 methods,
@@ -534,48 +522,44 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                             // key. Matches
                                             // `default_wasi_import_for`'s
                                             // version-agnostic dispatch.
-                                            let mut type_idx_map:
-                                                std::collections::BTreeMap<
-                                                    (String, String),
-                                                    wasmcm_ir::TypeIdx,
-                                                > = std::collections::BTreeMap::new();
+                                            let mut type_idx_map: std::collections::BTreeMap<
+                                                (String, String),
+                                                wasmcm_ir::TypeIdx,
+                                            > = std::collections::BTreeMap::new();
                                             for (iface, res, ty) in inst.imported_resource_types() {
                                                 let (base_iface, _v) =
                                                     crate::wasi_native::split_wit_version(&iface);
-                                                type_idx_map.insert(
-                                                    (base_iface.to_string(), res),
-                                                    ty,
-                                                );
+                                                type_idx_map
+                                                    .insert((base_iface.to_string(), res), ty);
                                             }
                                             let id = next_instance_id;
                                             next_instance_id += 1;
-                                            let resource_ctx =
-                                                crate::host_ctx::ResourceCtx {
-                                                    minter: inst.host_resource_minter(),
-                                                    type_idx_map: Arc::new(type_idx_map),
-                                                    // Stable per-
-                                                    // instance store id
-                                                    // = instance id +
-                                                    // 1 (avoid 0 which
-                                                    // is the "unset"
-                                                    // sentinel a
-                                                    // future adapter
-                                                    // might collide
-                                                    // against). Any
-                                                    // Value::Resource
-                                                    // this ctx emits
-                                                    // carries this id;
-                                                    // resource_rep on
-                                                    // return-path
-                                                    // rejects
-                                                    // cross-store
-                                                    // handles.
-                                                    store_id: u64::from(id) + 1,
-                                                };
+                                            let resource_ctx = crate::host_ctx::ResourceCtx {
+                                                minter: inst.host_resource_minter(),
+                                                type_idx_map: Arc::new(type_idx_map),
+                                                // Stable per-
+                                                // instance store id
+                                                // = instance id +
+                                                // 1 (avoid 0 which
+                                                // is the "unset"
+                                                // sentinel a
+                                                // future adapter
+                                                // might collide
+                                                // against). Any
+                                                // Value::Resource
+                                                // this ctx emits
+                                                // carries this id;
+                                                // resource_rep on
+                                                // return-path
+                                                // rejects
+                                                // cross-store
+                                                // handles.
+                                                store_id: u64::from(id) + 1,
+                                            };
                                             *minter_slot
                                                 .lock()
-                                                .expect("minter_slot lock (install)")
-                                                = Some(resource_ctx);
+                                                .expect("minter_slot lock (install)") =
+                                                Some(resource_ctx);
                                             // Wrap the raw
                                             // RuntimeInstance in the
                                             // provider's
@@ -613,9 +597,7 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                         // Immutable-handle-based; safe to keep the
                         // pre-follow-on shape.
                         match runtime.get_export(handle, &export) {
-                            Ok(func) => runtime
-                                .call(&func, &args)
-                                .map_err(SdkError::from_wasmcm),
+                            Ok(func) => runtime.call(&func, &args).map_err(SdkError::from_wasmcm),
                             Err(e) => Err(SdkError::from_wasmcm(e)),
                         }
                     }
@@ -626,20 +608,15 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                         // (the shape RuntimeInstance uses; distinct
                         // from wasmcm-runtime-api's ComponentValue
                         // that the provider-trait layer expects).
-                        let canon_args_res: RuntimeResult<Vec<_>> = args
-                            .iter()
-                            .map(api_to_canonical)
-                            .collect();
+                        let canon_args_res: RuntimeResult<Vec<_>> =
+                            args.iter().map(api_to_canonical).collect();
                         match canon_args_res {
                             Ok(canon_args) => {
                                 let engine = runtime.portable_runtime_mut().engine_mut();
                                 match instance.call_export(engine, &export, &canon_args) {
                                     Ok(canon_results) => {
                                         let api_results: RuntimeResult<Vec<_>> =
-                                            canon_results
-                                                .iter()
-                                                .map(canonical_to_api)
-                                                .collect();
+                                            canon_results.iter().map(canonical_to_api).collect();
                                         api_results.map_err(|e| {
                                             SdkError::Other(format!(
                                                 "wamr-cm call_export result lift failed: {e}"
@@ -799,11 +776,7 @@ pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
     }
     if !env.env.is_empty() {
         // WasiCtxBuilder expects flat `KEY=VALUE` strings.
-        let pairs: Vec<String> = env
-            .env
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
+        let pairs: Vec<String> = env.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let pair_refs: Vec<&str> = pairs.iter().map(String::as_str).collect();
         builder = builder.set_env_vars(pair_refs);
     }
@@ -813,11 +786,7 @@ pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
             .iter()
             .map(|p| p.host_path.to_string_lossy().into_owned())
             .collect();
-        let guests: Vec<String> = env
-            .preopens
-            .iter()
-            .map(|p| p.guest_path.clone())
-            .collect();
+        let guests: Vec<String> = env.preopens.iter().map(|p| p.guest_path.clone()).collect();
         let host_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let guest_refs: Vec<&str> = guests.iter().map(String::as_str).collect();
         builder = builder.set_pre_open_path(host_refs, guest_refs);
@@ -854,8 +823,7 @@ pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
 /// RuntimeInstance whose minter/map go in the slot doesn't exist
 /// yet at closure-construction time — the slot bridges the
 /// chicken-and-egg).
-pub(crate) type MinterSlot =
-    Arc<std::sync::Mutex<Option<crate::host_ctx::ResourceCtx>>>;
+pub(crate) type MinterSlot = Arc<std::sync::Mutex<Option<crate::host_ctx::ResourceCtx>>>;
 
 fn build_wasmcm_import_map(
     host_imports: &[(String, Arc<dyn HostCall>)],
@@ -863,10 +831,8 @@ fn build_wasmcm_import_map(
     tokio_handle: tokio::runtime::Handle,
     minter_slot: MinterSlot,
 ) -> Result<std::collections::BTreeMap<String, WrImportedInstance<'static>>, SdkError> {
-    let host_by_name: std::collections::BTreeMap<&str, &Arc<dyn HostCall>> = host_imports
-        .iter()
-        .map(|(k, v)| (k.as_str(), v))
-        .collect();
+    let host_by_name: std::collections::BTreeMap<&str, &Arc<dyn HostCall>> =
+        host_imports.iter().map(|(k, v)| (k.as_str(), v)).collect();
     for iface in import_methods.keys() {
         if host_by_name.contains_key(iface.as_str()) {
             continue;
@@ -954,7 +920,9 @@ fn build_wasmcm_dispatch(
     // marshal module) plus the api↔canonical translator.
     use wasmcm_canonical::ComponentValue as CanonicalValue;
     Arc::new(
-        move |func_idx: u32, args: &[CanonicalValue]| -> Result<Vec<CanonicalValue>, WasmcmRuntimeError> {
+        move |func_idx: u32,
+              args: &[CanonicalValue]|
+              -> Result<Vec<CanonicalValue>, WasmcmRuntimeError> {
             let method = method_names.get(func_idx as usize).ok_or_else(|| {
                 WasmcmRuntimeError::Unsupported(format!(
                     "wamr-cm dispatch: func_idx {func_idx} out of range \
@@ -1147,8 +1115,7 @@ pub(crate) struct WamrCmInstance {
     /// wasmcm-runtime host-callback dispatch model's own
     /// `HostCallbackDispatch` signature question; deferred until
     /// a workload needs it inside a host callback specifically).
-    pub(crate) consumer_state:
-        Option<Box<dyn std::any::Any + Send + 'static>>,
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
@@ -1157,9 +1124,7 @@ impl InstanceImpl for WamrCmInstance {
         &self.name
     }
 
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         // Deref the Box so the returned reference targets the
         // consumer's actual T (post-downcast in
         // Instance::consumer_state_mut's typed wrapper), not the
@@ -1352,15 +1317,13 @@ pub(crate) async fn instantiate(
                 continue;
             }
             // Real native handler wins where we have one.
-            if let Some(handler) =
-                crate::wasi_native::default_wasi_import_for_with_all_tables(
-                    guest_iface,
-                    env_ref,
-                    Some(&fs_table),
-                    Some(&socket_table),
-                    Some(&http_table),
-                )
-            {
+            if let Some(handler) = crate::wasi_native::default_wasi_import_for_with_all_tables(
+                guest_iface,
+                env_ref,
+                Some(&fs_table),
+                Some(&socket_table),
+                Some(&http_table),
+            ) {
                 host_imports.push((guest_iface.clone(), handler));
                 continue;
             }
@@ -1523,10 +1486,12 @@ mod translate_wasi_env_tests {
         // the translation helper itself just marshals the strings).
         let env = WasiEnvironment::sandboxed()
             .with_preopen(wasmos_runtime_api::wasi::Preopen::read_only(
-                "/host/one", "/guest/one",
+                "/host/one",
+                "/guest/one",
             ))
             .with_preopen(wasmos_runtime_api::wasi::Preopen::read_write(
-                "/host/two", "/guest/two",
+                "/host/two",
+                "/guest/two",
             ));
         let ctx = translate_wasi_env(&env);
         let hosts = ctx.get_preopen_real_paths();
@@ -1587,10 +1552,8 @@ mod translate_wasi_env_tests {
         // "wasm_runtime_call_wasm: <message>". Ensure the SDK's
         // rsplit_once finds the tag even when nested inside a wider
         // trap message.
-        let e = SdkError::Other(
-            "trap: wasm_runtime_call_wasm: wasmos-wamr-cm:wasi-exit:7"
-                .to_string(),
-        );
+        let e =
+            SdkError::Other("trap: wasm_runtime_call_wasm: wasmos-wamr-cm:wasi-exit:7".to_string());
         match e.into_runtime_error() {
             RuntimeError::WasiExit(7) => {}
             other => panic!("expected WasiExit(7), got {other:?}"),

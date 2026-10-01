@@ -356,7 +356,11 @@ pub struct WireDatabaseError {
 
 impl From<AbstractDateValue> for WireDateValue {
     fn from(d: AbstractDateValue) -> Self {
-        Self { year: d.year, month: d.month, day: d.day }
+        Self {
+            year: d.year,
+            month: d.month,
+            day: d.day,
+        }
     }
 }
 
@@ -472,7 +476,11 @@ impl From<AbstractSchema> for WireSchema {
 impl From<AbstractColumnData> for WireColumnData {
     fn from(c: AbstractColumnData) -> Self {
         Self {
-            values: c.values.into_iter().map(|opt| opt.map(Into::into)).collect(),
+            values: c
+                .values
+                .into_iter()
+                .map(|opt| opt.map(Into::into))
+                .collect(),
         }
     }
 }
@@ -530,10 +538,7 @@ mod tests {
         let abstract_batch = AbstractBatch {
             row_count: 2,
             columns: vec![AbstractColumnData {
-                values: vec![
-                    Some(AbstractValue::S64(1)),
-                    Some(AbstractValue::S64(2)),
-                ],
+                values: vec![Some(AbstractValue::S64(1)), Some(AbstractValue::S64(2))],
             }],
         };
         let wire: WireBatch = abstract_batch.into();

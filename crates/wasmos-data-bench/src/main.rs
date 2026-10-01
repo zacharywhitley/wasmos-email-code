@@ -79,9 +79,7 @@ fn main() {
     let shapes = [Shape::AllI64, Shape::MixedScalar, Shape::WideString];
 
     println!("wasmos-data-bench — deferred-plan Item 5 (expanded matrix)");
-    println!(
-        "Baseline: direct rusqlite. Test: wasmos-sqlite streaming (post B.3.b)."
-    );
+    println!("Baseline: direct rusqlite. Test: wasmos-sqlite streaming (post B.3.b).");
     println!("Reports elapsed time on the read (SELECT + drain) window only.");
     println!();
 
@@ -98,10 +96,13 @@ fn main() {
         for &rows in &row_counts {
             let baseline_ns = measure_baseline(shape, rows);
             let wasmos_ns = measure_wasmos(shape, rows);
-            let overhead =
-                (wasmos_ns as f64 - baseline_ns as f64) / baseline_ns as f64 * 100.0;
+            let overhead = (wasmos_ns as f64 - baseline_ns as f64) / baseline_ns as f64 * 100.0;
             all_overheads.push((shape, rows, overhead, baseline_ns, wasmos_ns));
-            cells.push(format!("{:+6.1}% (base {:>5.1}ms)", overhead, baseline_ns as f64 / 1e6));
+            cells.push(format!(
+                "{:+6.1}% (base {:>5.1}ms)",
+                overhead,
+                baseline_ns as f64 / 1e6
+            ));
         }
         println!(
             "{:>14} │ {} │ {} │ {}",
@@ -116,7 +117,10 @@ fn main() {
     println!("=== Summary ===");
     let overhead_only: Vec<f64> = all_overheads.iter().map(|(_, _, o, _, _)| *o).collect();
     let min = overhead_only.iter().cloned().fold(f64::INFINITY, f64::min);
-    let max = overhead_only.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let max = overhead_only
+        .iter()
+        .cloned()
+        .fold(f64::NEG_INFINITY, f64::max);
     let avg = overhead_only.iter().sum::<f64>() / overhead_only.len() as f64;
     println!(
         "Overhead range: {:+.1}% ({}) … {:+.1}% ({})",
@@ -169,9 +173,7 @@ fn shape_eq(a: Shape, b: Shape) -> bool {
     )
 }
 
-fn cell_key<'a>(
-    all: &'a [(Shape, i64, f64, u128, u128)],
-) -> impl Fn(usize) -> String + 'a {
+fn cell_key<'a>(all: &'a [(Shape, i64, f64, u128, u128)]) -> impl Fn(usize) -> String + 'a {
     move |ix| {
         let (shape, rows, _, _, _) = all[ix];
         format!("{} × {}", shape.label(), rows)

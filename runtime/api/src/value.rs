@@ -391,9 +391,9 @@ impl<T> ::core::convert::TryFrom<Value> for crate::Resource<T> {
     type Error = crate::RuntimeError;
     fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
         match v {
-            Value::Resource {
-                handle_id, ..
-            } => Ok(crate::Resource::<T>::from_raw(handle_id as u32, true)),
+            Value::Resource { handle_id, .. } => {
+                Ok(crate::Resource::<T>::from_raw(handle_id as u32, true))
+            }
             other => Err(crate::RuntimeError::msg(format!(
                 "expected Value::Resource, got {other:?}"
             ))),
@@ -433,16 +433,12 @@ where
     fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
         match v {
             Value::Result(Ok(payload)) => {
-                let inner = payload
-                    .map(|b| *b)
-                    .unwrap_or(Value::Unit);
+                let inner = payload.map(|b| *b).unwrap_or(Value::Unit);
                 let t = T::try_from(inner)?;
                 Ok(Ok(t))
             }
             Value::Result(Err(payload)) => {
-                let inner = payload
-                    .map(|b| *b)
-                    .unwrap_or(Value::Unit);
+                let inner = payload.map(|b| *b).unwrap_or(Value::Unit);
                 let e = E::try_from(inner)?;
                 Ok(Err(e))
             }
@@ -568,10 +564,7 @@ where
     fn try_from(v: Value) -> ::core::result::Result<Self, Self::Error> {
         match v {
             Value::List(items) => items.into_iter().map(T::try_from).collect(),
-            Value::Bytes(bytes) => bytes
-                .iter()
-                .map(|b| T::try_from(Value::U8(*b)))
-                .collect(),
+            Value::Bytes(bytes) => bytes.iter().map(|b| T::try_from(Value::U8(*b))).collect(),
             other => Err(crate::RuntimeError::msg(format!(
                 "expected Value::List or Value::Bytes for Vec<T>, got {other:?}"
             ))),

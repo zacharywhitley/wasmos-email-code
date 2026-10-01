@@ -182,10 +182,7 @@ impl TvmBuilder {
     /// wasmtime-owned state here would defeat the abstraction.
     pub fn for_wasmos(self) -> wasmos_runtime_api::CoreImports {
         let host = crate::shared_host::SharedTvmHost::new();
-        crate::raw_linker_wasmos::add_raw_imports(
-            wasmos_runtime_api::CoreImports::new(),
-            host,
-        )
+        crate::raw_linker_wasmos::add_raw_imports(wasmos_runtime_api::CoreImports::new(), host)
     }
 
     /// ADR-0029 Phase 6.9 D2 Session 11 — wasmos-flavored
@@ -350,7 +347,10 @@ mod wasmos_builder_tests {
         drop(g);
         // A fresh lock sees the mutation — proves this is one shared
         // TvmHost, not per-composite clones.
-        assert_eq!(host.lock().default_allocator, tvm_core::AllocatorKind::Freelist);
+        assert_eq!(
+            host.lock().default_allocator,
+            tvm_core::AllocatorKind::Freelist
+        );
     }
 
     #[test]

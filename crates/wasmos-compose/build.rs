@@ -33,7 +33,8 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=wit");
 
-    let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").context("CARGO_MANIFEST_DIR")?);
+    let crate_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").context("CARGO_MANIFEST_DIR")?);
     let adapters_dir = crate_dir.join("wit").join("adapters");
     let deps_dir = crate_dir.join("wit").join("deps");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").context("OUT_DIR")?);
@@ -105,8 +106,9 @@ fn compile_adapter(wit_path: &std::path::Path, deps_dir: &std::path::Path) -> Re
         .with_context(|| format!("copy {} -> {}", wit_path.display(), tmp_adapter.display()))?;
     if deps_dir.is_dir() {
         let tmp_deps = tmp_root.join("deps");
-        copy_dir_all(deps_dir, &tmp_deps)
-            .with_context(|| format!("copy deps {} -> {}", deps_dir.display(), tmp_deps.display()))?;
+        copy_dir_all(deps_dir, &tmp_deps).with_context(|| {
+            format!("copy deps {} -> {}", deps_dir.display(), tmp_deps.display())
+        })?;
     }
 
     let (pkg_id, _) = resolve
@@ -122,13 +124,8 @@ fn compile_adapter(wit_path: &std::path::Path, deps_dir: &std::path::Path) -> Re
         world_id,
         ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
     );
-    wit_component::embed_component_metadata(
-        &mut module,
-        &resolve,
-        world_id,
-        StringEncoding::UTF8,
-    )
-    .with_context(|| format!("embed metadata for {}", wit_path.display()))?;
+    wit_component::embed_component_metadata(&mut module, &resolve, world_id, StringEncoding::UTF8)
+        .with_context(|| format!("embed metadata for {}", wit_path.display()))?;
 
     let mut encoder = ComponentEncoder::default().validate(true).module(&module)?;
     let bytes = encoder
@@ -184,7 +181,6 @@ fn tempdir(base: &str) -> Result<BuildTempDir> {
         .unwrap_or(0);
     let pid = std::process::id();
     let path = PathBuf::from(base).join(format!("adapter-scratch-{pid}-{nanos}"));
-    std::fs::create_dir_all(&path)
-        .with_context(|| format!("create_dir_all {}", path.display()))?;
+    std::fs::create_dir_all(&path).with_context(|| format!("create_dir_all {}", path.display()))?;
     Ok(BuildTempDir { path })
 }

@@ -91,13 +91,15 @@ pub(crate) fn store_value_at(
             // composed guest's WIT declaration ordering (same 32
             // fields, different sequence).  Fast-path pre-check
             // avoids the O(n²) scan when both sides already agree.
-            let positional_match = fields.iter().zip(field_values.iter()).all(
-                |(declared, (val_name, _))| {
-                    label_of(component, declared.name)
-                        .map(|dn| dn == val_name.as_str())
-                        .unwrap_or(false)
-                },
-            );
+            let positional_match =
+                fields
+                    .iter()
+                    .zip(field_values.iter())
+                    .all(|(declared, (val_name, _))| {
+                        label_of(component, declared.name)
+                            .map(|dn| dn == val_name.as_str())
+                            .unwrap_or(false)
+                    });
             let mut cursor = offset;
             if positional_match {
                 for (declared, (_val_name, val)) in fields.iter().zip(field_values.iter()) {

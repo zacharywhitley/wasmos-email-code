@@ -8,7 +8,7 @@
 //! `WitBridge` shape, not just records.
 
 use wasmos_runtime_api::{
-    impl_typed_host_for_wit_bridge, TypedHostArgs, TypedHostRet, Value, WitRecord, WitVariant,
+    TypedHostArgs, TypedHostRet, Value, WitRecord, WitVariant, impl_typed_host_for_wit_bridge,
 };
 
 #[derive(Clone, Debug, PartialEq, WitRecord)]

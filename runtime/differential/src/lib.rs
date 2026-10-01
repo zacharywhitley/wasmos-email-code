@@ -319,9 +319,7 @@ pub fn diff_against_snapshot(
 mod snapshot_diff_tests {
     use super::*;
     use wasmos_runtime_api::RuntimeCapabilities;
-    use wasmos_runtime_api::metadata::{
-        RuntimeApiVersion, RuntimeChannel, RuntimeMetadata,
-    };
+    use wasmos_runtime_api::metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 
     fn stub_metadata(adapter: &'static str) -> RuntimeMetadata {
         RuntimeMetadata {
@@ -345,8 +343,7 @@ mod snapshot_diff_tests {
         live.record("cat.a", Outcome::Passed);
         live.record("cat.b", Outcome::Passed);
 
-        let report =
-            diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
+        let report = diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
         assert!(report.is_equivalent(), "expected agreement: {report}");
         assert_eq!(report.agreements, 2);
     }
@@ -360,8 +357,7 @@ mod snapshot_diff_tests {
         let mut live = ConformanceReport::new(stub_metadata("browser"));
         live.record("cat.a", Outcome::Failed("regression".to_string()));
 
-        let report =
-            diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
+        let report = diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
         assert!(!report.is_equivalent());
         assert_eq!(report.disagreements.len(), 1);
         assert_eq!(report.disagreements[0].check, "cat.a");
@@ -378,8 +374,8 @@ mod snapshot_diff_tests {
         live.record("cat.a", Outcome::Passed);
         live.record("cat.b", Outcome::Skipped("no wasi in browser".to_string()));
 
-        let report = diff_against_snapshot(live, &snapshot, DiffMode::IntersectionOnly)
-            .expect("parse ok");
+        let report =
+            diff_against_snapshot(live, &snapshot, DiffMode::IntersectionOnly).expect("parse ok");
         assert!(report.is_equivalent(), "IntersectionOnly excused skip");
         assert_eq!(report.excluded, 1);
     }

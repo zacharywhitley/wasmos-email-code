@@ -103,7 +103,11 @@ pub fn apply_scan_request(
                             format!(
                                 "tabular-source: projection column {name:?} not in \
                                  source schema (columns: {:?})",
-                                source_schema.columns.iter().map(|c| &c.name).collect::<Vec<_>>()
+                                source_schema
+                                    .columns
+                                    .iter()
+                                    .map(|c| &c.name)
+                                    .collect::<Vec<_>>()
                             ),
                         )
                     })?;
@@ -128,7 +132,13 @@ pub fn apply_scan_request(
 
     if predicate_expr.is_none() {
         // Fast path — no predicate. Slice-copy per batch as before.
-        return apply_slice_path(source_schema, input, request, &projection_indices, projected_schema);
+        return apply_slice_path(
+            source_schema,
+            input,
+            request,
+            &projection_indices,
+            projected_schema,
+        );
     }
 
     // Slow path — predicate present. Row-by-row filter,
@@ -261,12 +271,22 @@ fn apply_row_path(
                 *r -= 1;
             }
             if current_rows as usize >= OUT_BATCH_SIZE {
-                flush_current(&mut out_batches, &mut current, &mut current_rows, projection_indices.len());
+                flush_current(
+                    &mut out_batches,
+                    &mut current,
+                    &mut current_rows,
+                    projection_indices.len(),
+                );
             }
         }
     }
     if current_rows > 0 {
-        flush_current(&mut out_batches, &mut current, &mut current_rows, projection_indices.len());
+        flush_current(
+            &mut out_batches,
+            &mut current,
+            &mut current_rows,
+            projection_indices.len(),
+        );
     }
     Ok((projected_schema, out_batches))
 }
@@ -315,10 +335,7 @@ mod tests {
             columns: rows
                 .iter()
                 .map(|c| ColumnData {
-                    values: c
-                        .iter()
-                        .map(|v| v.map(DataValue::S64))
-                        .collect(),
+                    values: c.iter().map(|v| v.map(DataValue::S64)).collect(),
                 })
                 .collect(),
         }
@@ -329,7 +346,10 @@ mod tests {
         let schema = Schema {
             columns: vec![s("a"), s("b")],
         };
-        let b = batch(&[&[Some(1), Some(2), Some(3)], &[Some(10), Some(20), Some(30)]]);
+        let b = batch(&[
+            &[Some(1), Some(2), Some(3)],
+            &[Some(10), Some(20), Some(30)],
+        ]);
         let (out_schema, out_batches) =
             apply_scan_request(&schema, vec![b], &ScanRequest::default()).unwrap();
         assert_eq!(out_schema.columns.len(), 2);
@@ -353,7 +373,11 @@ mod tests {
         };
         let (schema_out, batches) = apply_scan_request(&schema, vec![b], &req).unwrap();
         assert_eq!(
-            schema_out.columns.iter().map(|c| &c.name).collect::<Vec<_>>(),
+            schema_out
+                .columns
+                .iter()
+                .map(|c| &c.name)
+                .collect::<Vec<_>>(),
             vec!["c", "a"]
         );
         // First column of output = source "c" column.
@@ -369,7 +393,9 @@ mod tests {
 
     #[test]
     fn unknown_projection_column_errors() {
-        let schema = Schema { columns: vec![s("a")] };
+        let schema = Schema {
+            columns: vec![s("a")],
+        };
         let req = ScanRequest {
             projection: Some(vec!["z".into()]),
             ..Default::default()
@@ -381,7 +407,9 @@ mod tests {
 
     #[test]
     fn offset_skips_rows_across_batches() {
-        let schema = Schema { columns: vec![s("n")] };
+        let schema = Schema {
+            columns: vec![s("n")],
+        };
         let b1 = batch(&[&[Some(1), Some(2), Some(3)]]);
         let b2 = batch(&[&[Some(4), Some(5), Some(6)]]);
         let req = ScanRequest {
@@ -403,7 +431,9 @@ mod tests {
 
     #[test]
     fn limit_caps_total_rows() {
-        let schema = Schema { columns: vec![s("n")] };
+        let schema = Schema {
+            columns: vec![s("n")],
+        };
         let b1 = batch(&[&[Some(1), Some(2), Some(3)]]);
         let b2 = batch(&[&[Some(4), Some(5), Some(6)]]);
         let req = ScanRequest {
@@ -417,8 +447,19 @@ mod tests {
 
     #[test]
     fn offset_plus_limit_combined() {
-        let schema = Schema { columns: vec![s("n")] };
-        let b = batch(&[&[Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)]]);
+        let schema = Schema {
+            columns: vec![s("n")],
+        };
+        let b = batch(&[&[
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(7),
+            Some(8),
+        ]]);
         let req = ScanRequest {
             offset: Some(2),
             limit: Some(3),
@@ -439,7 +480,9 @@ mod tests {
 
     #[test]
     fn empty_projection_gives_zero_column_batches() {
-        let schema = Schema { columns: vec![s("a")] };
+        let schema = Schema {
+            columns: vec![s("a")],
+        };
         let b = batch(&[&[Some(1), Some(2)]]);
         let req = ScanRequest {
             projection: Some(vec![]),

@@ -249,10 +249,7 @@ impl WasmtimeV48Runtime {
     /// `config.required_capabilities` names any capability this
     /// adapter does not declare — same early-fail shape as
     /// [`Self::new`].
-    pub fn from_engine(
-        engine: wasmtime::Engine,
-        config: RuntimeConfig,
-    ) -> RuntimeResult<Self> {
+    pub fn from_engine(engine: wasmtime::Engine, config: RuntimeConfig) -> RuntimeResult<Self> {
         let capabilities = default_capabilities(&config);
 
         // ADR section 13 — fail before instantiation on capability
@@ -338,7 +335,6 @@ impl WasmtimeV48Runtime {
 fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     build_engine_with_tuning(config, &WasmtimeV48Tuning::default())
 }
-
 
 /// Adapter-native variant of [`build_engine`] that also applies
 /// wasmtime-specific tuning knobs after every portable knob has been
@@ -595,7 +591,7 @@ fn default_capabilities(config: &RuntimeConfig) -> RuntimeCapabilities {
         WASI_HTTP, // Phase 8a — add_only_http_to_linker_async wired
         // WasmOS-owned semantic capabilities — each is genuinely
         // implemented as of the phase named in its adjacent comment:
-        WASMOS_ASYNC,                 // Phase 2b — `add_to_linker_async`, `call_async`
+        WASMOS_ASYNC,                  // Phase 2b — `add_to_linker_async`, `call_async`
         WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
         WASMOS_FUEL, // 2026-09-16 — Config::consume_fuel(true) in build_engine + Store::set_fuel on ExecutionLimits.fuel
@@ -606,40 +602,40 @@ fn default_capabilities(config: &RuntimeConfig) -> RuntimeCapabilities {
         WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
         WASMOS_DYLINK_PAIR, // Phase 6.21 — instantiate_dylink_pair compound primitive (see dylink_pair.rs)
-                                       //
-                                       // Deliberately NOT declared (Phase 7 capability-honesty
-                                       // cleanup, ADR §12):
-                                       //
-                                       // - WASI_P3           — edge adapter's job when wasmtime-wasi
-                                       //                       exposes stable p3 bindings.
-                                       // - WASM_MULTI_MEMORY — not verified across the inventory yet.
-                                       // - WASI_HTTP: was here through Phase 7; Phase 8a landed the
-                                       //   wasmtime-wasi-http dep + add_only_http_to_linker_async
-                                       //   wiring + WasiHttpView impl on AdapterHostState. Now
-                                       //   declared in the enabled list above.
-                                       // - WASMOS_FUEL       — declared 2026-09-16 (webmachine-execd
-                                       //                       is the first consumer via
-                                       //                       CapabilityProfile.cpus). engine built
-                                       //                       with consume_fuel(true) in build_engine.
-                                       // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
-                                       //   landed try_load_from_cache + write_to_cache using
-                                       //   CompileOptions::cache_hint. Now declared in the enabled
-                                       //   list above.
-                                       // - WASMOS_POOLING_ALLOCATOR: was here through Phase 7;
-                                       //   Phase 8d landed a portable AllocationStrategy enum in
-                                       //   the api crate + Config::allocation_strategy mapping in
-                                       //   build_engine. Now declared in the enabled list above.
-                                       // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
-                                       //   landed a portable ProfilingStrategy enum in the api
-                                       //   crate + Config::profiler mapping in build_engine. Now
-                                       //   declared in the enabled list above.
-                                       // - WASMOS_SHARED_MEMORY: was here through Phase 8d; Phase 8e
-                                       //   landed portable SharedMemoryDescriptor + SharedMemory
-                                       //   opaque handle in the api crate + Runtime::create_shared_memory
-                                       //   implementation below (SharedMemory::new(&engine,
-                                       //   MemoryType::shared(...))). Requires the `threads` feature
-                                       //   on wasmtime — added in Cargo.toml. Now declared in the
-                                       //   enabled list above.
+                            //
+                            // Deliberately NOT declared (Phase 7 capability-honesty
+                            // cleanup, ADR §12):
+                            //
+                            // - WASI_P3           — edge adapter's job when wasmtime-wasi
+                            //                       exposes stable p3 bindings.
+                            // - WASM_MULTI_MEMORY — not verified across the inventory yet.
+                            // - WASI_HTTP: was here through Phase 7; Phase 8a landed the
+                            //   wasmtime-wasi-http dep + add_only_http_to_linker_async
+                            //   wiring + WasiHttpView impl on AdapterHostState. Now
+                            //   declared in the enabled list above.
+                            // - WASMOS_FUEL       — declared 2026-09-16 (webmachine-execd
+                            //                       is the first consumer via
+                            //                       CapabilityProfile.cpus). engine built
+                            //                       with consume_fuel(true) in build_engine.
+                            // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
+                            //   landed try_load_from_cache + write_to_cache using
+                            //   CompileOptions::cache_hint. Now declared in the enabled
+                            //   list above.
+                            // - WASMOS_POOLING_ALLOCATOR: was here through Phase 7;
+                            //   Phase 8d landed a portable AllocationStrategy enum in
+                            //   the api crate + Config::allocation_strategy mapping in
+                            //   build_engine. Now declared in the enabled list above.
+                            // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
+                            //   landed a portable ProfilingStrategy enum in the api
+                            //   crate + Config::profiler mapping in build_engine. Now
+                            //   declared in the enabled list above.
+                            // - WASMOS_SHARED_MEMORY: was here through Phase 8d; Phase 8e
+                            //   landed portable SharedMemoryDescriptor + SharedMemory
+                            //   opaque handle in the api crate + Runtime::create_shared_memory
+                            //   implementation below (SharedMemory::new(&engine,
+                            //   MemoryType::shared(...))). Requires the `threads` feature
+                            //   on wasmtime — added in Cargo.toml. Now declared in the
+                            //   enabled list above.
     ];
 
     // Phase 6.22 — host-callback reentry is opt-in via
@@ -905,9 +901,7 @@ impl Runtime for WasmtimeV48Runtime {
         let bytes = serialized.into_bytes();
         let module = unsafe {
             wasmtime::Module::deserialize(&self.engine, &bytes)
-                .map_err(|e| RuntimeError::msg(format!(
-                    "wasmtime Module::deserialize: {e}"
-                )))?
+                .map_err(|e| RuntimeError::msg(format!("wasmtime Module::deserialize: {e}")))?
         };
         let handle: Arc<dyn wasmos_runtime_api::component::CompiledModuleImpl> =
             Arc::new(WasmtimeCompiledModule {
@@ -996,11 +990,7 @@ impl Runtime for WasmtimeV48Runtime {
         // per-instance linker-registration work and gives a
         // clean MissingImport diagnostic if the guest accidentally
         // imports wasi:http anyway.
-        let http_enabled = context
-            .wasi
-            .as_ref()
-            .map(|w| w.enable_http)
-            .unwrap_or(true);
+        let http_enabled = context.wasi.as_ref().map(|w| w.enable_http).unwrap_or(true);
         if http_enabled {
             if self.sync_dispatch {
                 wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker)
@@ -1301,11 +1291,8 @@ impl Runtime for WasmtimeV48Runtime {
         // the sync `sync::Command` shape instead; `call_wasi_command`
         // routes through it. Same for the http Proxy binding below.
         let (command, command_sync) = if self.sync_dispatch {
-            let sync = wasmtime_wasi::p2::bindings::sync::Command::new(
-                &mut store,
-                &raw_instance,
-            )
-            .ok();
+            let sync =
+                wasmtime_wasi::p2::bindings::sync::Command::new(&mut store, &raw_instance).ok();
             (None, sync)
         } else {
             let async_variant =
@@ -1319,11 +1306,8 @@ impl Runtime for WasmtimeV48Runtime {
         // guests get `None`, and call_wasi_http_incoming_handler
         // surfaces MissingImport cleanly.
         let (proxy, proxy_sync) = if self.sync_dispatch {
-            let sync = wasmtime_wasi_http::p2::bindings::sync::Proxy::new(
-                &mut store,
-                &raw_instance,
-            )
-            .ok();
+            let sync =
+                wasmtime_wasi_http::p2::bindings::sync::Proxy::new(&mut store, &raw_instance).ok();
             (None, sync)
         } else {
             let async_variant =
@@ -1435,9 +1419,7 @@ impl Runtime for WasmtimeV48Runtime {
                     wasmos_runtime_api::EpochDecision::YieldAndUpdate(delta) => {
                         Ok(wasmtime::UpdateDeadline::Yield(delta))
                     }
-                    wasmos_runtime_api::EpochDecision::Trap(msg) => {
-                        Err(wasmtime::Error::msg(msg))
-                    }
+                    wasmos_runtime_api::EpochDecision::Trap(msg) => Err(wasmtime::Error::msg(msg)),
                 }
             });
         } else {
@@ -1463,8 +1445,7 @@ impl Runtime for WasmtimeV48Runtime {
                 .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
         }
 
-        let mut linker =
-            wasmtime::Linker::<crate::instance::ModuleStoreState>::new(&self.engine);
+        let mut linker = wasmtime::Linker::<crate::instance::ModuleStoreState>::new(&self.engine);
 
         // Phase 6.5.a — install every registered core import as a
         // func_new_async on the linker. We walk the caller's
@@ -1501,7 +1482,10 @@ impl Runtime for WasmtimeV48Runtime {
                         // reach into guest-exported memory. Caller is
                         // moved into the async block so its lifetime
                         // covers the .await.
-                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
+                        move |mut caller: wasmtime::Caller<
+                            '_,
+                            crate::instance::ModuleStoreState,
+                        >,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]| {
                             let handler = std::sync::Arc::clone(&handler);
@@ -1527,7 +1511,9 @@ impl Runtime for WasmtimeV48Runtime {
                                 // so its borrow lifetime matches the
                                 // future's lifetime.
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(
+                                        &mut caller,
+                                    );
                                 let mut ctx =
                                     ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                                 let out = handler.call(&mut ctx, args).await.map_err(|e| {
@@ -1571,7 +1557,10 @@ impl Runtime for WasmtimeV48Runtime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
+                        move |mut caller: wasmtime::Caller<
+                            '_,
+                            crate::instance::ModuleStoreState,
+                        >,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]| {
                             let static_import = static_import.clone();
@@ -1592,7 +1581,9 @@ impl Runtime for WasmtimeV48Runtime {
                             Box::new(async move {
                                 let args = lifted?;
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(
+                                        &mut caller,
+                                    );
                                 let mut ctx =
                                     ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                                 // Fn-ptr dispatch — no vtable walk.
@@ -1640,7 +1631,10 @@ impl Runtime for WasmtimeV48Runtime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
+                        move |mut caller: wasmtime::Caller<
+                            '_,
+                            crate::instance::ModuleStoreState,
+                        >,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]|
                               -> Result<(), wasmtime::Error> {
@@ -1655,7 +1649,9 @@ impl Runtime for WasmtimeV48Runtime {
                                     ))
                                 })?;
                             let mut adapter_ctx =
-                                crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
+                                crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(
+                                    &mut caller,
+                                );
                             let mut ctx =
                                 wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                             let out = typed.call(&mut ctx, args).map_err(|e| {
@@ -1735,9 +1731,7 @@ impl Runtime for WasmtimeV48Runtime {
                 wasmtime::GlobalType::new(val_ty, mutability),
                 val,
             )
-            .map_err(|e| {
-                internal(e, Some("core_global_imports: wasmtime::Global::new"))
-            })?;
+            .map_err(|e| internal(e, Some("core_global_imports: wasmtime::Global::new")))?;
             linker
                 .define(&store, mod_name, global_name, g)
                 .map_err(instantiation)?;
@@ -1749,19 +1743,13 @@ impl Runtime for WasmtimeV48Runtime {
         // then defines it as a named import.
         for ((mod_name, table_name), desc) in context.core_table_imports.iter() {
             let (element, init) = match desc.element {
-                wasmos_runtime_api::TableElementType::FuncRef => (
-                    wasmtime::RefType::FUNCREF,
-                    wasmtime::Ref::Func(None),
-                ),
+                wasmos_runtime_api::TableElementType::FuncRef => {
+                    (wasmtime::RefType::FUNCREF, wasmtime::Ref::Func(None))
+                }
             };
-            let table_ty = wasmtime::TableType::new(
-                element,
-                desc.min_slots,
-                desc.max_slots,
-            );
-            let t = wasmtime::Table::new(&mut store, table_ty, init).map_err(|e| {
-                internal(e, Some("core_table_imports: wasmtime::Table::new"))
-            })?;
+            let table_ty = wasmtime::TableType::new(element, desc.min_slots, desc.max_slots);
+            let t = wasmtime::Table::new(&mut store, table_ty, init)
+                .map_err(|e| internal(e, Some("core_table_imports: wasmtime::Table::new")))?;
             linker
                 .define(&store, mod_name, table_name, t)
                 .map_err(instantiation)?;
@@ -2157,10 +2145,7 @@ async fn instantiate_dylink_pair_impl(
     // returns a fully-sandboxed default so libc's `_initialize`
     // chain (environ / random / clock metadata) still completes.
     let wasi = crate::host_state::build_wasi_p1_ctx(peer_context.wasi.as_ref())?;
-    let mut store = wasmtime::Store::new(
-        engine,
-        crate::dylink_pair::DylinkPairState { wasi },
-    );
+    let mut store = wasmtime::Store::new(engine, crate::dylink_pair::DylinkPairState { wasi });
     // Match instantiate_module: seed epoch + fuel to sentinels so
     // a caller that hasn't opted into deadline/fuel accounting
     // still gets a live store. Fuel seeding is skipped when the
@@ -2184,22 +2169,18 @@ async fn instantiate_dylink_pair_impl(
     // shared memory via `ExecutionContext::shared_memory_imports`
     // on the peer before invoking this primitive; the linker's
     // duplicate-define check will surface any incompatibility.
-    let pair_mem_ty = wasmtime::MemoryType::new(
-        layout.mem_pages_initial,
-        Some(layout.mem_pages_max),
-    );
-    let shared_mem = wasmtime::Memory::new(&mut store, pair_mem_ty).map_err(|e| {
-        internal(e, Some("dylink_pair: wasmtime::Memory::new"))
-    })?;
+    let pair_mem_ty =
+        wasmtime::MemoryType::new(layout.mem_pages_initial, Some(layout.mem_pages_max));
+    let shared_mem = wasmtime::Memory::new(&mut store, pair_mem_ty)
+        .map_err(|e| internal(e, Some("dylink_pair: wasmtime::Memory::new")))?;
 
     let shared_table_ty = wasmtime::TableType::new(
         wasmtime::RefType::FUNCREF,
         layout.table_initial,
         Some(layout.table_max),
     );
-    let shared_table =
-        wasmtime::Table::new(&mut store, shared_table_ty, wasmtime::Ref::Func(None))
-            .map_err(|e| internal(e, Some("dylink_pair: wasmtime::Table::new")))?;
+    let shared_table = wasmtime::Table::new(&mut store, shared_table_ty, wasmtime::Ref::Func(None))
+        .map_err(|e| internal(e, Some("dylink_pair: wasmtime::Table::new")))?;
 
     // ── 6. Instantiate the peer. Standard PIC imports auto-wired
     //       here; caller-supplied descriptor imports (globals,
@@ -2262,9 +2243,7 @@ async fn instantiate_dylink_pair_impl(
         &guest_instance,
         &guest_gots,
     )
-    .map_err(|e| {
-        RuntimeError::msg(format!("instantiate_dylink_pair: resolve_gots: {e}"))
-    })?;
+    .map_err(|e| RuntimeError::msg(format!("instantiate_dylink_pair: resolve_gots: {e}")))?;
 
     // ── 8. Wasi-sdk PIC runtime-linker sequence per side, in the
     //       order libc.so's ctors expect:
@@ -2315,9 +2294,7 @@ async fn instantiate_dylink_pair_impl(
                 let params: [wasmtime::Val; 0] = [];
                 let mut results: [wasmtime::Val; 0] = [];
                 if let Err(e) = f.call_async(&mut store, &params, &mut results).await {
-                    eprintln!(
-                        "[wasmos dylink_pair] {label} {entry} trapped (non-fatal): {e}"
-                    );
+                    eprintln!("[wasmos dylink_pair] {label} {entry} trapped (non-fatal): {e}");
                 }
                 // First matching entry per side is enough — the
                 // wasi-sdk emitter picks one convention or the
@@ -2421,12 +2398,10 @@ fn instantiate_pic_side(
     peer_exports: Option<&wasmtime::Instance>,
 ) -> Result<(wasmtime::Instance, GotBindings), wasmtime::Error> {
     use crate::dylink_pair::{
-        PIC_MEMORY_BASE, PIC_MEMORY_IMPORT, PIC_STACK_POINTER, PIC_TABLE_BASE,
-        PIC_TABLE_IMPORT,
+        PIC_MEMORY_BASE, PIC_MEMORY_IMPORT, PIC_STACK_POINTER, PIC_TABLE_BASE, PIC_TABLE_IMPORT,
     };
 
-    let mut linker =
-        wasmtime::Linker::<crate::dylink_pair::DylinkPairState>::new(engine);
+    let mut linker = wasmtime::Linker::<crate::dylink_pair::DylinkPairState>::new(engine);
 
     // WASI-p1 host functions. Wasi-sdk libc.so's `_initialize`
     // chain calls into `wasi_snapshot_preview1::environ_sizes_get`
@@ -2543,22 +2518,42 @@ fn instantiate_pic_side(
     }
 
     // ── Standard PIC imports ─────────────────────────────────
-    linker.define(&*store, PIC_MEMORY_IMPORT.0, PIC_MEMORY_IMPORT.1, shared_mem)?;
-    linker.define(&*store, PIC_TABLE_IMPORT.0, PIC_TABLE_IMPORT.1, *shared_table)?;
+    linker.define(
+        &*store,
+        PIC_MEMORY_IMPORT.0,
+        PIC_MEMORY_IMPORT.1,
+        shared_mem,
+    )?;
+    linker.define(
+        &*store,
+        PIC_TABLE_IMPORT.0,
+        PIC_TABLE_IMPORT.1,
+        *shared_table,
+    )?;
 
     let mem_base_global = wasmtime::Global::new(
         &mut *store,
         wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
         wasmtime::Val::I32(mem_base as i32),
     )?;
-    linker.define(&*store, PIC_MEMORY_BASE.0, PIC_MEMORY_BASE.1, mem_base_global)?;
+    linker.define(
+        &*store,
+        PIC_MEMORY_BASE.0,
+        PIC_MEMORY_BASE.1,
+        mem_base_global,
+    )?;
 
     let table_base_global = wasmtime::Global::new(
         &mut *store,
         wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
         wasmtime::Val::I32(table_base as i32),
     )?;
-    linker.define(&*store, PIC_TABLE_BASE.0, PIC_TABLE_BASE.1, table_base_global)?;
+    linker.define(
+        &*store,
+        PIC_TABLE_BASE.0,
+        PIC_TABLE_BASE.1,
+        table_base_global,
+    )?;
 
     // Stack pointer starts at the TOP of shared memory (guests
     // decrement to allocate). Mutable — the guest owns it after
@@ -2711,8 +2706,7 @@ fn resolve_gots(
     for bindings in [peer_bindings, guest_bindings] {
         for (name, global) in bindings.funcs.iter() {
             if let Some(wasmtime::Extern::Func(func)) = find_export(name) {
-                let slot = shared_table
-                    .grow(&mut *store, 1, wasmtime::Ref::Func(Some(func)))?;
+                let slot = shared_table.grow(&mut *store, 1, wasmtime::Ref::Func(Some(func)))?;
                 global.set(&mut *store, wasmtime::Val::I32(slot as i32))?;
             }
             // else: no exporter — leave at zero (null funcref

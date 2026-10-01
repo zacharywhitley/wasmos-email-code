@@ -153,10 +153,9 @@ impl core::fmt::Display for HierarchyError {
             HierarchyError::ParentNotPresent { parent } => {
                 write!(f, "resource-hierarchy: parent {parent} not registered")
             }
-            HierarchyError::DuplicateChild { child } => write!(
-                f,
-                "resource-hierarchy: child {child} already registered"
-            ),
+            HierarchyError::DuplicateChild { child } => {
+                write!(f, "resource-hierarchy: child {child} already registered")
+            }
             HierarchyError::NotPresent { key } => write!(
                 f,
                 "resource-hierarchy: resource {key} not present in hierarchy"
@@ -192,11 +191,7 @@ impl ResourceHierarchy {
 
     /// Register a resource as a root under the instance.
     /// Returns the key for chaining.
-    pub fn register_root(
-        &mut self,
-        child: ResourceKey,
-        label: Option<&str>,
-    ) -> ResourceKey {
+    pub fn register_root(&mut self, child: ResourceKey, label: Option<&str>) -> ResourceKey {
         self.record(None, child, label).expect(
             "register_root cannot fail — no parent constraint; \
              a duplicate key is a Bug caller wants to see",
@@ -237,10 +232,7 @@ impl ResourceHierarchy {
     /// The immediate children of `key`, in insertion order.
     /// Empty vec if `key` is a leaf.
     pub fn children_of(&self, key: ResourceKey) -> &[ResourceKey] {
-        self.children_of
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.children_of.get(&key).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The instance-level roots.
@@ -372,12 +364,7 @@ impl ResourceHierarchy {
         self.edges.retain(|e| e.child != key);
     }
 
-    fn render_node(
-        &self,
-        key: ResourceKey,
-        depth: usize,
-        out: &mut alloc::string::String,
-    ) {
+    fn render_node(&self, key: ResourceKey, depth: usize, out: &mut alloc::string::String) {
         use core::fmt::Write;
         let indent = "  ".repeat(depth);
         let label = self

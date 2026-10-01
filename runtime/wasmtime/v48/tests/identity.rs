@@ -15,7 +15,10 @@ async fn identity_populates_all_dimensions() {
     let identity = runtime.identity();
 
     assert_eq!(identity.adapter, "wasmos-runtime-wasmtime-v48");
-    assert!(!identity.adapter_version.is_empty(), "adapter version filled");
+    assert!(
+        !identity.adapter_version.is_empty(),
+        "adapter version filled"
+    );
     assert_eq!(identity.backend_version, "48.0.1");
     assert_ne!(
         identity.config_hash,

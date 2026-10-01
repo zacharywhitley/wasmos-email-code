@@ -532,12 +532,9 @@ impl EmitHandler {
             .bindings
             .iter()
             .filter_map(|b| {
-                b.rename.as_deref().map(|target| {
-                    (
-                        (b.provider_id.as_str(), b.export_name.as_str()),
-                        target,
-                    )
-                })
+                b.rename
+                    .as_deref()
+                    .map(|target| ((b.provider_id.as_str(), b.export_name.as_str()), target))
             })
             .collect();
 

@@ -246,8 +246,8 @@ fn composed_async_record_pod_round_trip() {
             return;
         }
     };
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
+    let wasm_path =
+        manifest_dir().join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 46-composed-async-record-pod-runtime .wasm missing at {} \
@@ -286,8 +286,7 @@ fn composed_async_record_pod_round_trip() {
     let mjs = tmp_dir.join("46-runtime.mjs");
     std::fs::write(&mjs, &js).expect("write emitted .mjs");
 
-    let driver = manifest_dir()
-        .join("tests/roundtrip/run-composed-async-record-pod.mjs");
+    let driver = manifest_dir().join("tests/roundtrip/run-composed-async-record-pod.mjs");
     if !driver.exists() {
         eprintln!("skip: driver script missing at {}", driver.display());
         return;
@@ -317,8 +316,8 @@ fn composed_async_record_pod_round_trip() {
 /// pass and C6g/C6i's elemDesc arms.
 #[test]
 fn composed_async_record_pod_transpile_ok() {
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
+    let wasm_path =
+        manifest_dir().join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 46-composed-async-record-pod-runtime .wasm missing at {} \
@@ -374,8 +373,8 @@ fn composed_async_record_12_round_trip() {
             return;
         }
     };
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/47-composed-async-record-12-runtime.wasm");
+    let wasm_path =
+        manifest_dir().join("tests/fixtures/wasm/47-composed-async-record-12-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 47-composed-async-record-12-runtime .wasm missing at {} \
@@ -419,8 +418,7 @@ fn composed_async_record_12_round_trip() {
     let mjs = tmp_dir.join("47-runtime.mjs");
     std::fs::write(&mjs, &js).expect("write emitted .mjs");
 
-    let driver = manifest_dir()
-        .join("tests/roundtrip/run-composed-async-record-12.mjs");
+    let driver = manifest_dir().join("tests/roundtrip/run-composed-async-record-12.mjs");
     if !driver.exists() {
         eprintln!("skip: driver script missing at {}", driver.display());
         return;
@@ -451,8 +449,8 @@ fn composed_async_record_12_round_trip() {
 /// where C6i dynamic-scratch diverges from the `?? 8` fallback.
 #[test]
 fn composed_async_record_12_transpile_ok() {
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/47-composed-async-record-12-runtime.wasm");
+    let wasm_path =
+        manifest_dir().join("tests/fixtures/wasm/47-composed-async-record-12-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 47-composed-async-record-12-runtime .wasm missing at {} \
@@ -516,8 +514,8 @@ fn composed_async_string_round_trip() {
             return;
         }
     };
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/48-composed-async-string-runtime.wasm");
+    let wasm_path =
+        manifest_dir().join("tests/fixtures/wasm/48-composed-async-string-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 48-composed-async-string-runtime .wasm missing at {} \
@@ -555,8 +553,7 @@ fn composed_async_string_round_trip() {
     let mjs = tmp_dir.join("48-runtime.mjs");
     std::fs::write(&mjs, &js).expect("write emitted .mjs");
 
-    let driver = manifest_dir()
-        .join("tests/roundtrip/run-composed-async-string.mjs");
+    let driver = manifest_dir().join("tests/roundtrip/run-composed-async-string.mjs");
     if !driver.exists() {
         eprintln!("skip: driver script missing at {}", driver.display());
         return;
@@ -602,8 +599,7 @@ fn error_context_runtime_message_fidelity() {
             return;
         }
     };
-    let wasm_path = manifest_dir()
-        .join("tests/fixtures/wasm/4A-error-context-runtime.wasm");
+    let wasm_path = manifest_dir().join("tests/fixtures/wasm/4A-error-context-runtime.wasm");
     if !wasm_path.exists() {
         eprintln!(
             "skip: fixture 4A-error-context-runtime .wasm missing at {} \
@@ -643,8 +639,7 @@ fn error_context_runtime_message_fidelity() {
     let mjs = tmp_dir.join("4A-error-context-runtime.mjs");
     std::fs::write(&mjs, &js).expect("write emitted .mjs");
 
-    let driver = manifest_dir()
-        .join("tests/roundtrip/run-error-context-runtime.mjs");
+    let driver = manifest_dir().join("tests/roundtrip/run-error-context-runtime.mjs");
     if !driver.exists() {
         eprintln!("skip: driver script missing at {}", driver.display());
         return;
@@ -707,7 +702,8 @@ fn composed_async_list_handle_string_round_trip() {
         );
         return;
     }
-    let bytes = std::fs::read(&wasm_path).expect("read 49-composed-async-list-handle-string-runtime.wasm");
+    let bytes =
+        std::fs::read(&wasm_path).expect("read 49-composed-async-list-handle-string-runtime.wasm");
     let js = transpile_component_with_options(&bytes, EmitOptions::default())
         .expect("transpile 49-composed-async-list-handle-string-runtime");
 
@@ -743,8 +739,8 @@ fn composed_async_list_handle_string_round_trip() {
     let mjs = tmp_dir.join("49-composed-async-list-handle-string-runtime.mjs");
     std::fs::write(&mjs, &js).expect("write emitted .mjs");
 
-    let driver = manifest_dir()
-        .join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
+    let driver =
+        manifest_dir().join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
     if !driver.exists() {
         eprintln!("skip: driver script missing at {}", driver.display());
         return;

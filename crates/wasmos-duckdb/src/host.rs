@@ -36,8 +36,7 @@ use async_trait::async_trait;
 use duckdb::Connection;
 use wasmos_data::result_set_router::{ResultSetBackend, SharedResultSetRouter};
 use wasmos_data::{
-    Batch, Column, ColumnData, DataType, DatabaseError, ErrorCategory, Schema,
-    Value as DataValue,
+    Batch, Column, ColumnData, DataType, DatabaseError, ErrorCategory, Schema, Value as DataValue,
 };
 use wasmos_runtime_api::{
     HostCall, HostCallContext, RuntimeError, RuntimeResult, Value, WitBridge,
@@ -198,10 +197,7 @@ impl ResultSetBackend for DuckdbResultSetStore {
     fn result_set_schema(&self, rep: u32) -> Option<Schema> {
         self.get(rep).map(|e| e.schema.clone())
     }
-    fn result_set_next_batch(
-        &self,
-        rep: u32,
-    ) -> Option<Result<Option<Batch>, DatabaseError>> {
+    fn result_set_next_batch(&self, rep: u32) -> Option<Result<Option<Batch>, DatabaseError>> {
         let rs = self.get(rep)?;
         Some(pop_next_batch(&rs))
     }
@@ -568,8 +564,7 @@ impl DuckdbHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -797,8 +792,7 @@ impl DuckdbHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, stmt.conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -857,8 +851,7 @@ impl DuckdbHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, txn.conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -1015,9 +1008,9 @@ impl DuckdbHost {
             StreamMessage::Batch(batch) => {
                 let mut guard = rs.receiver.lock().map_err(|_| lock_poisoned())?;
                 *guard = Some(receiver);
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(Some(
-                    Box::new(batch.to_value()),
-                ))))))])
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(
+                    Some(Box::new(batch.to_value())),
+                )))))])
             }
             StreamMessage::End => {
                 let mut e = rs.exhausted.lock().map_err(|_| lock_poisoned())?;
@@ -1304,9 +1297,7 @@ impl HostCall for DuckdbHost {
             "[method]connection.query" => self.call_connection_query(ctx, args),
             "[method]connection.prepare" => self.call_connection_prepare(ctx, args),
             "[method]connection.begin" => self.call_connection_begin(ctx, args),
-            "[method]connection.create-appender" => {
-                self.call_connection_create_appender(ctx, args)
-            }
+            "[method]connection.create-appender" => self.call_connection_create_appender(ctx, args),
             "[method]statement.parameter-count" => self.call_statement_parameter_count(ctx, args),
             "[method]statement.schema" => self.call_statement_schema(ctx, args),
             "[method]statement.execute" => self.call_statement_execute(ctx, args),
@@ -1404,9 +1395,7 @@ fn unknown_rep(kind: &str, rep: u32) -> DatabaseError {
 
 fn require_arg<'a>(args: &'a [Value], idx: usize, label: &str) -> RuntimeResult<&'a Value> {
     args.get(idx).ok_or_else(|| {
-        RuntimeError::msg(format!(
-            "wasmos-duckdb {label}: missing arg at index {idx}"
-        ))
+        RuntimeError::msg(format!("wasmos-duckdb {label}: missing arg at index {idx}"))
     })
 }
 
@@ -1428,11 +1417,7 @@ fn extract_enum(args: &[Value], idx: usize, label: &str) -> RuntimeResult<String
     }
 }
 
-fn extract_parameters(
-    args: &[Value],
-    idx: usize,
-    label: &str,
-) -> RuntimeResult<Vec<DataValue>> {
+fn extract_parameters(args: &[Value], idx: usize, label: &str) -> RuntimeResult<Vec<DataValue>> {
     match require_arg(args, idx, label)? {
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
@@ -1466,9 +1451,7 @@ fn require_active(txn: &TransactionEntry, label: &str) -> Option<DatabaseError> 
     } else {
         Some(DatabaseError::new(
             ErrorCategory::InvalidState,
-            format!(
-                "wasmos-duckdb {label}: transaction is not active (state = {state:?})"
-            ),
+            format!("wasmos-duckdb {label}: transaction is not active (state = {state:?})"),
         ))
     }
 }
@@ -1481,8 +1464,10 @@ fn execute_on(
     params: &[DataValue],
 ) -> Result<InternalExecutionResult, DatabaseError> {
     let params_owned = values_to_duckdb_params(params)?;
-    let params_refs: Vec<&dyn duckdb::ToSql> =
-        params_owned.iter().map(|p| p as &dyn duckdb::ToSql).collect();
+    let params_refs: Vec<&dyn duckdb::ToSql> = params_owned
+        .iter()
+        .map(|p| p as &dyn duckdb::ToSql)
+        .collect();
     let rows_affected = conn
         .execute(sql, params_refs.as_slice())
         .map_err(duckdb_to_database_error)?;
@@ -1518,8 +1503,10 @@ fn spawn_streaming_query(
         })?;
         let mut probe_stmt = guard.prepare(&sql).map_err(duckdb_to_database_error)?;
         let probe_params = values_to_duckdb_params(&params)?;
-        let probe_refs: Vec<&dyn duckdb::ToSql> =
-            probe_params.iter().map(|p| p as &dyn duckdb::ToSql).collect();
+        let probe_refs: Vec<&dyn duckdb::ToSql> = probe_params
+            .iter()
+            .map(|p| p as &dyn duckdb::ToSql)
+            .collect();
         let rows = probe_stmt
             .query(probe_refs.as_slice())
             .map_err(duckdb_to_database_error)?;
@@ -1573,8 +1560,10 @@ fn spawn_streaming_query(
                 return;
             }
         };
-        let params_refs: Vec<&dyn duckdb::ToSql> =
-            params_owned.iter().map(|p| p as &dyn duckdb::ToSql).collect();
+        let params_refs: Vec<&dyn duckdb::ToSql> = params_owned
+            .iter()
+            .map(|p| p as &dyn duckdb::ToSql)
+            .collect();
         let mut rows = match stmt.query(params_refs.as_slice()) {
             Ok(r) => r,
             Err(e) => {
@@ -1597,9 +1586,7 @@ fn spawn_streaming_query(
                         let vref = match row.get_ref(ix) {
                             Ok(v) => v,
                             Err(e) => {
-                                let _ = tx.send(StreamMessage::Error(
-                                    duckdb_to_database_error(e),
-                                ));
+                                let _ = tx.send(StreamMessage::Error(duckdb_to_database_error(e)));
                                 return;
                             }
                         };
@@ -1709,11 +1696,14 @@ mod tests {
                 )));
             };
             let s = self.state.lock().unwrap();
-            s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "stub resource_rep: no rep for ({store_id}, {handle_id})"
-                ))
-            })
+            s.reps
+                .get(&(*store_id, *handle_id))
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "stub resource_rep: no rep for ({store_id}, {handle_id})"
+                    ))
+                })
         }
     }
 
@@ -1745,10 +1735,7 @@ mod tests {
         }
     }
 
-    async fn open_and_connect(
-        host: &DuckdbHost,
-        state: &Arc<Mutex<StubCtxState>>,
-    ) -> Value {
+    async fn open_and_connect(host: &DuckdbHost, state: &Arc<Mutex<StubCtxState>>) -> Value {
         let db = ok_resource(call(host, state, "open", vec![]).await.unwrap());
         ok_resource(
             call(host, state, "[method]database.connect", vec![db])
@@ -1808,8 +1795,10 @@ mod tests {
         match ins {
             Value::Result(Ok(Some(payload))) => match *payload {
                 Value::Record(fields) => {
-                    let rows =
-                        fields.iter().find(|(k, _)| k == "rows-affected").map(|(_, v)| v.clone());
+                    let rows = fields
+                        .iter()
+                        .find(|(k, _)| k == "rows-affected")
+                        .map(|(_, v)| v.clone());
                     assert!(matches!(rows, Some(Value::U64(1))));
                 }
                 other => panic!("record, got {other:?}"),
@@ -1862,10 +1851,14 @@ mod tests {
             .await
             .unwrap(),
         );
-        let first =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs.clone()])
-                .await
-                .unwrap();
+        let first = call(
+            &host,
+            &state,
+            "[method]result-set.next-batch",
+            vec![rs.clone()],
+        )
+        .await
+        .unwrap();
         match first {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(batch_val)) => {
@@ -1977,8 +1970,9 @@ mod tests {
             .await
             .unwrap(),
         );
-        let batch_val =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs]).await.unwrap();
+        let batch_val = call(&host, &state, "[method]result-set.next-batch", vec![rs])
+            .await
+            .unwrap();
         let n = match batch_val {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {
@@ -2044,8 +2038,9 @@ mod tests {
             .unwrap();
             assert!(matches!(out, Value::Result(Ok(None))));
         }
-        let flush =
-            call(&host, &state, "[method]appender.flush", vec![app.clone()]).await.unwrap();
+        let flush = call(&host, &state, "[method]appender.flush", vec![app.clone()])
+            .await
+            .unwrap();
         assert!(matches!(flush, Value::Result(Ok(None))));
 
         // Arity mismatch → InvalidParameter.
@@ -2053,10 +2048,7 @@ mod tests {
             &host,
             &state,
             "[method]appender.append-row",
-            vec![
-                app.clone(),
-                Value::List(vec![DataValue::S32(3).to_value()]),
-            ],
+            vec![app.clone(), Value::List(vec![DataValue::S32(3).to_value()])],
         )
         .await
         .unwrap();
@@ -2069,8 +2061,9 @@ mod tests {
         }
 
         // Close → subsequent append fails with InvalidState.
-        let closed =
-            call(&host, &state, "[method]appender.close", vec![app.clone()]).await.unwrap();
+        let closed = call(&host, &state, "[method]appender.close", vec![app.clone()])
+            .await
+            .unwrap();
         assert!(matches!(closed, Value::Result(Ok(None))));
         let after_close = call(
             &host,
@@ -2109,8 +2102,9 @@ mod tests {
             .await
             .unwrap(),
         );
-        let batch_val =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs]).await.unwrap();
+        let batch_val = call(&host, &state, "[method]result-set.next-batch", vec![rs])
+            .await
+            .unwrap();
         let n = match batch_val {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {
@@ -2133,8 +2127,8 @@ mod tests {
         let backend = DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap();
         let svc = crate::DuckdbService::new(Arc::new(backend));
         let registry = ServiceRegistry::new().register(svc);
-        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
-            .with_host_imports(HostImports::new());
+        let mut ctx =
+            wasmos_runtime_api::ExecutionContext::new().with_host_imports(HostImports::new());
         registry.bind_all(&mut ctx).unwrap();
         assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
         assert!(ctx.host_imports.get(RESULT_SET_INTERFACE_NAME).is_some());
@@ -2189,15 +2183,20 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(matches!(out, Value::Result(Ok(None))), "row {i} failed: {out:?}");
+            assert!(
+                matches!(out, Value::Result(Ok(None))),
+                "row {i} failed: {out:?}"
+            );
         }
         // Explicit flush + close so the rows are visible on the
         // following SELECT.
-        let flush =
-            call(&host, &state, "[method]appender.flush", vec![app.clone()]).await.unwrap();
+        let flush = call(&host, &state, "[method]appender.flush", vec![app.clone()])
+            .await
+            .unwrap();
         assert!(matches!(flush, Value::Result(Ok(None))));
-        let closed =
-            call(&host, &state, "[method]appender.close", vec![app]).await.unwrap();
+        let closed = call(&host, &state, "[method]appender.close", vec![app])
+            .await
+            .unwrap();
         assert!(matches!(closed, Value::Result(Ok(None))));
 
         // Verify count via a second connection (the appender's own
@@ -2216,8 +2215,9 @@ mod tests {
             .await
             .unwrap(),
         );
-        let batch_val =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs]).await.unwrap();
+        let batch_val = call(&host, &state, "[method]result-set.next-batch", vec![rs])
+            .await
+            .unwrap();
         let n = match batch_val {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {

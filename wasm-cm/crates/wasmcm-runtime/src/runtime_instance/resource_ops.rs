@@ -400,9 +400,7 @@ impl RuntimeInstance {
     /// in wire order and both aliases resolve to the same underlying
     /// [`crate::resource_slot::ResourceSlot::Imported`] key.
     #[must_use]
-    pub fn imported_resource_types(
-        &self,
-    ) -> Vec<(String, String, TypeIdx)> {
+    pub fn imported_resource_types(&self) -> Vec<(String, String, TypeIdx)> {
         use crate::resource_slot::{resolve_resource_slot, ResourceSlot};
         let mut out: Vec<(String, String, TypeIdx)> = Vec::new();
         let mut seen: alloc::collections::BTreeSet<(u32, u32)> =
@@ -428,11 +426,7 @@ impl RuntimeInstance {
             let Some(name_str) = self.component.strings.get(source_name) else {
                 continue;
             };
-            out.push((
-                imp.name.name.to_string(),
-                name_str.to_string(),
-                ty_idx,
-            ));
+            out.push((imp.name.name.to_string(), name_str.to_string(), ty_idx));
         }
         out
     }

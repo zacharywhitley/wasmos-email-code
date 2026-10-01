@@ -1690,8 +1690,8 @@ impl GirderEngine {
         if let Some(m) = self.wasmos_modules.lock().unwrap().get(path) {
             return Ok(m.clone());
         }
-        let bytes = std::fs::read(path)
-            .map_err(|e| wasmtime::Error::msg(format!("read {path}: {e}")))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| wasmtime::Error::msg(format!("read {path}: {e}")))?;
         // Transparently transcode .wat → .wasm (matches the retired
         // load_module's `wat` feature behaviour).
         let wasm_bytes: bytes::Bytes = if path.ends_with(".wat") {
@@ -1736,10 +1736,8 @@ impl GirderEngine {
         // uniformity but the v48 adapter's body is synchronous
         // internally (`wasmtime::SharedMemory::new` + wrap). `block_on`
         // completes on first poll; no tokio runtime needed.
-        let mem = futures::executor::block_on(
-            self.wasmos_runtime.create_shared_memory(descriptor),
-        )
-        .map_err(|e| wasmtime::Error::msg(format!("create_shared_memory: {e}")))?;
+        let mem = futures::executor::block_on(self.wasmos_runtime.create_shared_memory(descriptor))
+            .map_err(|e| wasmtime::Error::msg(format!("create_shared_memory: {e}")))?;
         mem.write(0, data)
             .map_err(|e| wasmtime::Error::msg(format!("shared_memory write: {e}")))?;
         Ok(SharedRegion {
@@ -1815,7 +1813,9 @@ impl wasmos_runtime_api::EpochCallback for SirTurnFairnessCallback {
         }
         hs.turn_slices += 1;
         if hs.turn_slices <= hs.max_turn_slices {
-            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(
+                EPOCH_SLICE,
+            ))
         } else {
             Ok(wasmos_runtime_api::EpochDecision::Trap(
                 "per-turn deadline exceeded".to_string(),
@@ -1974,7 +1974,9 @@ impl wasmos_runtime_api::EpochCallback for RawTvmFairnessCallback {
             })?;
         st.turn_slices += 1;
         if st.turn_slices <= st.max_turn_slices {
-            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(
+                EPOCH_SLICE,
+            ))
         } else {
             Ok(wasmos_runtime_api::EpochDecision::Trap(
                 "girder: per-turn deadline exceeded".to_string(),
@@ -2041,7 +2043,10 @@ impl RawTvmActorInstance {
         if limits.max_memory_bytes > 0 {
             ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
         }
-        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
+        let mut instance = engine
+            .wasmos_runtime
+            .instantiate_module(module, ctx)
+            .await?;
         let handle = instance
             .get_typed_function::<(i64, i64), i64>("handle")
             .await?;
@@ -2129,7 +2134,9 @@ impl wasmos_runtime_api::EpochCallback for SharedRawTvmFairnessCallback {
             })?;
         st.turn_slices += 1;
         if st.turn_slices <= st.max_turn_slices {
-            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(
+                EPOCH_SLICE,
+            ))
         } else {
             Ok(wasmos_runtime_api::EpochDecision::Trap(
                 "girder: per-turn deadline exceeded".to_string(),
@@ -2182,13 +2189,12 @@ impl SharedRawTvmActorInstance {
         if limits.max_memory_bytes > 0 {
             ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
         }
-        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
-        let wr = instance
-            .get_typed_function::<(i64, i64), i64>("wr")
+        let mut instance = engine
+            .wasmos_runtime
+            .instantiate_module(module, ctx)
             .await?;
-        let rd = instance
-            .get_typed_function::<(i64, i64), i64>("rd")
-            .await?;
+        let wr = instance.get_typed_function::<(i64, i64), i64>("wr").await?;
+        let rd = instance.get_typed_function::<(i64, i64), i64>("rd").await?;
         Ok(Self { instance, wr, rd })
     }
 
@@ -2204,7 +2210,11 @@ impl SharedRawTvmActorInstance {
 
     /// Fill + alloc + write `n` bytes into shared region `region_id`;
     /// returns the packed handle (or a negative sentinel).
-    pub async fn write(&mut self, region_id: u16, n: u64) -> wasmos_runtime_api::RuntimeResult<i64> {
+    pub async fn write(
+        &mut self,
+        region_id: u16,
+        n: u64,
+    ) -> wasmos_runtime_api::RuntimeResult<i64> {
         self.reset_slices();
         self.wr
             .call(&mut self.instance, (region_id as i64, n as i64))
@@ -2215,9 +2225,7 @@ impl SharedRawTvmActorInstance {
     /// negative sentinel). Visible cross-actor via the shared substrate.
     pub async fn read(&mut self, packed: i64, n: u64) -> wasmos_runtime_api::RuntimeResult<i64> {
         self.reset_slices();
-        self.rd
-            .call(&mut self.instance, (packed, n as i64))
-            .await
+        self.rd.call(&mut self.instance, (packed, n as i64)).await
     }
 
     pub fn mem_tripped(&self) -> bool {
@@ -2289,9 +2297,9 @@ impl ImportedTvmActorInstance {
             AllocatorKind::Bump,
             PlacementPolicy::for_kind(RegionKind::HotHeap),
         );
-        let h = region.alloc(dataset.len() as u32).map_err(|e| {
-            wasmos_runtime_api::RuntimeError::msg(format!("tvm alloc: {e:?}"))
-        })?;
+        let h = region
+            .alloc(dataset.len() as u32)
+            .map_err(|e| wasmos_runtime_api::RuntimeError::msg(format!("tvm alloc: {e:?}")))?;
         region.write(h, dataset).map_err(|e| {
             wasmos_runtime_api::RuntimeError::msg(format!("tvm host-fill write: {e:?}"))
         })?;
@@ -2307,7 +2315,10 @@ impl ImportedTvmActorInstance {
             ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
         }
 
-        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
+        let mut instance = engine
+            .wasmos_runtime
+            .instantiate_module(module, ctx)
+            .await?;
         let handle = instance
             .get_typed_function::<(i64, i64), i64>("handle")
             .await?;
@@ -2321,7 +2332,11 @@ impl ImportedTvmActorInstance {
 
     /// One turn (SIR S1 ABI): XOR-reduce `count` u64s at `offset` bytes into
     /// the host-filled region, read in place (zero-copy) — no per-actor copy.
-    pub async fn handle(&mut self, offset: u64, count: u64) -> wasmos_runtime_api::RuntimeResult<u64> {
+    pub async fn handle(
+        &mut self,
+        offset: u64,
+        count: u64,
+    ) -> wasmos_runtime_api::RuntimeResult<u64> {
         if let Some(hs) = self
             .instance
             .consumer_state_mut()
@@ -2330,7 +2345,10 @@ impl ImportedTvmActorInstance {
             hs.turn_slices = 0;
         }
         let off = self.base_off + offset as i64;
-        let r = self.handle.call(&mut self.instance, (off, count as i64)).await?;
+        let r = self
+            .handle
+            .call(&mut self.instance, (off, count as i64))
+            .await?;
         Ok(r as u64)
     }
 

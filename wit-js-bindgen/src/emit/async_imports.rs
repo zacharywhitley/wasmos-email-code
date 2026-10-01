@@ -83,9 +83,8 @@ impl AsyncImports {
     /// is a documentary aid for the banner, not a fully-resolved
     /// allow-list.
     pub fn banner_entries(&self) -> Vec<String> {
-        let mut out = Vec::with_capacity(
-            self.exact.len() + self.wildcard_iface.len() + self.world_fns.len(),
-        );
+        let mut out =
+            Vec::with_capacity(self.exact.len() + self.wildcard_iface.len() + self.world_fns.len());
         for (ns, fname) in &self.exact {
             out.push(format!("{ns}.{fname}"));
         }

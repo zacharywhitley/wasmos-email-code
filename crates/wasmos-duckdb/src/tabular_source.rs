@@ -108,10 +108,7 @@ pub fn install(conn: &Connection, registry: &TabularSourceRegistry) -> Result<()
 /// The `qualified_name` must be a valid DuckDB table identifier —
 /// `providers` or `analytics.events`. Names containing quotes /
 /// backslashes reject at DuckDB's own catalog layer.
-pub fn create_view_alias(
-    conn: &Connection,
-    qualified_name: &str,
-) -> Result<(), DatabaseError> {
+pub fn create_view_alias(conn: &Connection, qualified_name: &str) -> Result<(), DatabaseError> {
     // Escape single quotes in the arg — duckdb-rs's execute doesn't
     // parameterise CREATE VIEW body strings.
     let escaped = qualified_name.replace('\'', "''");
@@ -122,9 +119,7 @@ pub fn create_view_alias(
     conn.execute_batch(&sql).map_err(|e| {
         DatabaseError::new(
             ErrorCategory::Engine,
-            format!(
-                "wasmos-duckdb tabular-source view create for {qualified_name:?}: {e}"
-            ),
+            format!("wasmos-duckdb tabular-source view create for {qualified_name:?}: {e}"),
         )
     })
 }
@@ -219,21 +214,14 @@ impl VTab for WasmosSourceVTab {
         // them as ScanRequest.projection so the source can skip
         // materialising unwanted columns.
         let raw_ids = init.get_column_indices();
-        let projected_columns: Vec<usize> =
-            raw_ids.iter().map(|&i| i as usize).collect();
+        let projected_columns: Vec<usize> = raw_ids.iter().map(|&i| i as usize).collect();
         let projection_names: Option<Vec<String>> = if projected_columns.is_empty() {
             None
         } else {
             Some(
                 projected_columns
                     .iter()
-                    .filter_map(|&ix| {
-                        bind_data
-                            .schema
-                            .columns
-                            .get(ix)
-                            .map(|c| c.name.clone())
-                    })
+                    .filter_map(|&ix| bind_data.schema.columns.get(ix).map(|c| c.name.clone()))
                     .collect(),
             )
         };
@@ -241,7 +229,10 @@ impl VTab for WasmosSourceVTab {
             projection: projection_names,
             ..ScanRequest::default()
         };
-        let batches = bind_data.source.scan(&scan_request).map_err(|e| e.to_string())?;
+        let batches = bind_data
+            .source
+            .scan(&scan_request)
+            .map_err(|e| e.to_string())?;
         Ok(WasmosSourceInitData {
             remaining: Mutex::new(BatchCursor::new(batches)),
             projected_columns,
@@ -296,8 +287,7 @@ impl VTab for WasmosSourceVTab {
                 break;
             };
             let batch_row_count = batch.row_count as usize;
-            let take =
-                (batch_row_count - cursor.row_offset).min(capacity - rows_written);
+            let take = (batch_row_count - cursor.row_offset).min(capacity - rows_written);
             if take == 0 {
                 break;
             }
@@ -353,8 +343,11 @@ fn data_type_to_duckdb(dt: DataType) -> Result<LogicalTypeHandle, DatabaseError>
         DataType::F64 => LogicalTypeId::Double,
         DataType::String | DataType::Uuid => LogicalTypeId::Varchar,
         DataType::Bytes => LogicalTypeId::Blob,
-        DataType::Decimal | DataType::Date | DataType::Time
-        | DataType::Timestamp | DataType::TimestampTz => {
+        DataType::Decimal
+        | DataType::Date
+        | DataType::Time
+        | DataType::Timestamp
+        | DataType::TimestampTz => {
             return Err(DatabaseError::new(
                 ErrorCategory::Unsupported,
                 format!(
@@ -418,9 +411,7 @@ fn write_cell(
             other => {
                 return Err(DatabaseError::new(
                     ErrorCategory::InvalidState,
-                    format!(
-                        "wasmos-duckdb tabular-source: expected String, got {other:?}"
-                    ),
+                    format!("wasmos-duckdb tabular-source: expected String, got {other:?}"),
                 ));
             }
         },
@@ -609,10 +600,7 @@ mod tests {
                         for b in &self.batches {
                             projected.push(Batch {
                                 row_count: b.row_count,
-                                columns: indices
-                                    .iter()
-                                    .map(|&i| b.columns[i].clone())
-                                    .collect(),
+                                columns: indices.iter().map(|&i| b.columns[i].clone()).collect(),
                             });
                         }
                         Ok(projected)
@@ -742,9 +730,6 @@ mod tests {
         while let Some(row) = rows.next().unwrap() {
             out.push((row.get(0).unwrap(), row.get(1).unwrap()));
         }
-        assert_eq!(
-            out,
-            vec![("alpha".into(), 0.5), ("gamma".into(), 0.8)]
-        );
+        assert_eq!(out, vec![("alpha".into(), 0.5), ("gamma".into(), 0.8)]);
     }
 }

@@ -280,7 +280,13 @@ fn main() -> Result<()> {
             async_imports,
             async_fallback,
             async_abi,
-        }) => run_transpile(&component, &out, &async_imports, &async_fallback, &async_abi),
+        }) => run_transpile(
+            &component,
+            &out,
+            &async_imports,
+            &async_fallback,
+            &async_abi,
+        ),
         Some(Command::PrepareAsyncify {
             input,
             output,
@@ -323,8 +329,12 @@ fn run_prepare_asyncify(
     opts.auto_alias_wasi = false;
     let out_bytes = prepare_component_asyncify(&bytes, async_imports, &opts)
         .with_context(|| format!("prepare-asyncify failed for: {}", input.display()))?;
-    fs::write(output, &out_bytes)
-        .with_context(|| format!("failed to write prepare-asyncify output: {}", output.display()))?;
+    fs::write(output, &out_bytes).with_context(|| {
+        format!(
+            "failed to write prepare-asyncify output: {}",
+            output.display()
+        )
+    })?;
     eprintln!("wrote {}", output.display());
     Ok(())
 }
@@ -340,10 +350,9 @@ fn run_transpile(
         .with_context(|| format!("failed to read component: {}", component.display()))?;
     let async_imports = AsyncImports::from_specs(async_imports.iter())
         .context("failed to parse --async-imports")?;
-    let async_fallback = AsyncFallback::parse(async_fallback)
-        .context("failed to parse --async-fallback")?;
-    let async_abi = AsyncAbi::parse(async_abi)
-        .context("failed to parse --async-abi")?;
+    let async_fallback =
+        AsyncFallback::parse(async_fallback).context("failed to parse --async-fallback")?;
+    let async_abi = AsyncAbi::parse(async_abi).context("failed to parse --async-abi")?;
     // PR 4 — the transpile verb is Dual's home turf; it owns the
     // core-wasm bytes and can inline both blobs. The fallback-
     // unimplemented warning fires only for Asyncify without the
@@ -397,10 +406,9 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
 
     let async_imports = AsyncImports::from_specs(args.async_imports.iter())
         .context("failed to parse --async-imports")?;
-    let mut async_fallback = AsyncFallback::parse(&args.async_fallback)
-        .context("failed to parse --async-fallback")?;
-    let async_abi = AsyncAbi::parse(&args.async_abi)
-        .context("failed to parse --async-abi")?;
+    let mut async_fallback =
+        AsyncFallback::parse(&args.async_fallback).context("failed to parse --async-fallback")?;
+    let async_abi = AsyncAbi::parse(&args.async_abi).context("failed to parse --async-abi")?;
 
     // PR 4 — role-gate `--async-fallback=dual`. Dual's two-blob emit
     // is a transpile-role capability (transpile owns the core-wasm

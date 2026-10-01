@@ -101,8 +101,7 @@ impl HostCall for WasiCliEnvironmentHost {
         }
         match method {
             "get-arguments" => {
-                let list: Vec<Value> =
-                    self.args.iter().map(|s| Value::String(s.clone())).collect();
+                let list: Vec<Value> = self.args.iter().map(|s| Value::String(s.clone())).collect();
                 Ok(vec![Value::List(list)])
             }
             "get-environment" => {
@@ -110,10 +109,7 @@ impl HostCall for WasiCliEnvironmentHost {
                     .env
                     .iter()
                     .map(|(k, v)| {
-                        Value::Tuple(vec![
-                            Value::String(k.clone()),
-                            Value::String(v.clone()),
-                        ])
+                        Value::Tuple(vec![Value::String(k.clone()), Value::String(v.clone())])
                     })
                     .collect();
                 Ok(vec![Value::List(pairs)])
@@ -239,10 +235,7 @@ impl WasiClocksWallClockHost {
     fn datetime_from_duration(d: std::time::Duration) -> Value {
         Value::Record(vec![
             ("seconds".into(), Value::U64(d.as_secs())),
-            (
-                "nanoseconds".into(),
-                Value::U32(d.subsec_nanos()),
-            ),
+            ("nanoseconds".into(), Value::U32(d.subsec_nanos())),
         ])
     }
 }
@@ -420,9 +413,7 @@ impl HostCall for WasiRandomHost {
                     }
                 };
                 let len_usize = usize::try_from(len).map_err(|_| {
-                    RuntimeError::msg(format!(
-                        "{method}: requested len={len} exceeds usize"
-                    ))
+                    RuntimeError::msg(format!("{method}: requested len={len} exceeds usize"))
                 })?;
                 let mut buf = vec![0u8; len_usize];
                 fill_random_bytes(&mut buf)?;
@@ -658,10 +649,8 @@ impl StdinChannel {
     pub(crate) fn try_pop(&self, max: usize) -> (Vec<u8>, bool) {
         let mut state = self.inner.lock().unwrap();
         let take = state.buffer.len().min(max);
-        let bytes: Vec<u8> =
-            (0..take).filter_map(|_| state.buffer.pop_front()).collect();
-        let closed_and_drained =
-            state.closed && state.buffer.is_empty() && bytes.is_empty();
+        let bytes: Vec<u8> = (0..take).filter_map(|_| state.buffer.pop_front()).collect();
+        let closed_and_drained = state.closed && state.buffer.is_empty() && bytes.is_empty();
         (bytes, closed_and_drained)
     }
 
@@ -673,10 +662,8 @@ impl StdinChannel {
             state = self.cond.wait(state).unwrap();
         }
         let take = state.buffer.len().min(max);
-        let bytes: Vec<u8> =
-            (0..take).filter_map(|_| state.buffer.pop_front()).collect();
-        let closed_and_drained =
-            state.closed && state.buffer.is_empty() && bytes.is_empty();
+        let bytes: Vec<u8> = (0..take).filter_map(|_| state.buffer.pop_front()).collect();
+        let closed_and_drained = state.closed && state.buffer.is_empty() && bytes.is_empty();
         (bytes, closed_and_drained)
     }
 }
@@ -685,8 +672,7 @@ impl StdinChannel {
 /// First call spawns the reader thread; subsequent calls hand
 /// back Arc clones of the existing instance.
 pub(crate) fn stdin_channel() -> std::sync::Arc<StdinChannel> {
-    static CHANNEL: std::sync::OnceLock<std::sync::Arc<StdinChannel>> =
-        std::sync::OnceLock::new();
+    static CHANNEL: std::sync::OnceLock<std::sync::Arc<StdinChannel>> = std::sync::OnceLock::new();
     CHANNEL.get_or_init(StdinChannel::spawn).clone()
 }
 
@@ -1064,12 +1050,7 @@ impl WasiIoStreamsHost {
     /// without a background-thread bridge); non-blocking read on the
     /// same sink stays `Ok(empty)` because Rust's stdlib has no
     /// non-blocking stdin API. Slice-8-extension (2026-09-27).
-    fn dispatch_read(
-        &self,
-        sink: &StdioSink,
-        max_bytes: usize,
-        blocking: bool,
-    ) -> (Vec<u8>, bool) {
+    fn dispatch_read(&self, sink: &StdioSink, max_bytes: usize, blocking: bool) -> (Vec<u8>, bool) {
         match sink {
             StdioSink::InputStdinPipe(pipe) => match pipe.try_pop(max_bytes) {
                 Ok(bytes) if bytes.is_empty() => (Vec::new(), true), // closed + drained
@@ -1085,9 +1066,7 @@ impl WasiIoStreamsHost {
             StdioSink::InheritStdin if blocking => {
                 stdin_channel().blocking_pop(max_bytes.min(64 * 1024))
             }
-            StdioSink::InheritStdin => {
-                stdin_channel().try_pop(max_bytes.min(64 * 1024))
-            }
+            StdioSink::InheritStdin => stdin_channel().try_pop(max_bytes.min(64 * 1024)),
             // Slice 24 (2026-09-27) — read from live TcpStream.
             // For non-blocking read, set a very short read timeout
             // so a slow peer doesn't stall the guest; for blocking
@@ -1102,8 +1081,7 @@ impl WasiIoStreamsHost {
                 if blocking {
                     let _ = guard.set_read_timeout(None);
                 } else {
-                    let _ = guard
-                        .set_read_timeout(Some(std::time::Duration::from_millis(1)));
+                    let _ = guard.set_read_timeout(Some(std::time::Duration::from_millis(1)));
                 }
                 let cap = max_bytes.min(64 * 1024);
                 let mut buf = vec![0u8; cap];
@@ -1175,11 +1153,9 @@ impl HostCall for WasiIoStreamsHost {
         let (resource, bare) = Self::split_method(method);
         match (resource, bare) {
             // output-stream.check-write() -> result<u64, stream-error>
-            ("output-stream", "check-write") | ("", "check-write") => {
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
-                    OUTPUT_STREAM_CHECK_WRITE_CEILING,
-                )))))])
-            }
+            ("output-stream", "check-write") | ("", "check-write") => Ok(vec![Value::Result(Ok(
+                Some(Box::new(Value::U64(OUTPUT_STREAM_CHECK_WRITE_CEILING))),
+            ))]),
             // output-stream.write(bytes: list<u8>) -> result<_, stream-error>
             ("output-stream", "write")
             | ("output-stream", "blocking-write-and-flush")
@@ -1360,9 +1336,7 @@ impl HostCall for WasiIoStreamsHost {
             // pollable as ready). A future slice can grow the
             // pollable resource with real readiness semantics
             // (e.g., check if the underlying pipe has bytes).
-            ("input-stream", "subscribe")
-            | ("output-stream", "subscribe")
-            | ("", "subscribe") => {
+            ("input-stream", "subscribe") | ("output-stream", "subscribe") | ("", "subscribe") => {
                 let stream_rep = match args.first() {
                     Some(handle) => match ctx.resource_rep(handle) {
                         Ok(rep) => rep,
@@ -1391,8 +1365,7 @@ impl HostCall for WasiIoStreamsHost {
             // and writes to self's dispatch_write, returning the
             // byte count. Zero-byte splice when either sink can't
             // participate — safe default.
-            ("output-stream", "splice")
-            | ("", "splice") => {
+            ("output-stream", "splice") | ("", "splice") => {
                 let max_bytes = match args.get(2) {
                     Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
                     _ => {
@@ -1431,8 +1404,7 @@ impl HostCall for WasiIoStreamsHost {
             // Since dispatch_read is non-async, treat as splice
             // with blocking=true only where dispatch_read can
             // honour it (InheritStdin blocking-read).
-            ("output-stream", "blocking-splice")
-            | ("", "blocking-splice") => {
+            ("output-stream", "blocking-splice") | ("", "blocking-splice") => {
                 let max_bytes = match args.get(2) {
                     Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
                     _ => {
@@ -1985,10 +1957,7 @@ impl FsTable {
 
     /// Slice 27 (2026-09-27) — register a file-backed stream and
     /// return its rep in the [`FS_STREAM_REP_BASE`] range.
-    pub(crate) fn insert_file_stream(
-        &self,
-        file: Arc<Mutex<std::fs::File>>,
-    ) -> u32 {
+    pub(crate) fn insert_file_stream(&self, file: Arc<Mutex<std::fs::File>>) -> u32 {
         let mut inner = self.inner.lock().unwrap();
         if inner.next_fs_stream_rep == 0 {
             inner.next_fs_stream_rep = FS_STREAM_REP_BASE;
@@ -2002,12 +1971,7 @@ impl FsTable {
     /// Slice 27 — look up the file backing for an fs-stream rep.
     #[must_use]
     pub fn get_file_stream(&self, rep: u32) -> Option<Arc<Mutex<std::fs::File>>> {
-        self.inner
-            .lock()
-            .unwrap()
-            .file_streams
-            .get(&rep)
-            .cloned()
+        self.inner.lock().unwrap().file_streams.get(&rep).cloned()
     }
 
     /// Verify a canonical path is under some preopen root.
@@ -2138,11 +2102,8 @@ impl HostCall for WasiFilesystemPreopensHost {
                 for (i, guest_path) in self.guest_paths.iter().enumerate() {
                     #[allow(clippy::cast_possible_truncation)]
                     let rep = i as u32;
-                    let descriptor = ctx.new_host_resource(
-                        "wasi:filesystem/types",
-                        "descriptor",
-                        rep,
-                    )?;
+                    let descriptor =
+                        ctx.new_host_resource("wasi:filesystem/types", "descriptor", rep)?;
                     entries.push(Value::Tuple(vec![
                         descriptor,
                         Value::String(guest_path.clone()),
@@ -2344,18 +2305,9 @@ impl WasiFilesystemTypesHost {
             ),
             ("link-count".into(), Value::U64(1)),
             ("size".into(), Value::U64(meta.len())),
-            (
-                "data-access-timestamp".into(),
-                Value::Option(None),
-            ),
-            (
-                "data-modification-timestamp".into(),
-                Value::Option(None),
-            ),
-            (
-                "status-change-timestamp".into(),
-                Value::Option(None),
-            ),
+            ("data-access-timestamp".into(), Value::Option(None)),
+            ("data-modification-timestamp".into(), Value::Option(None)),
+            ("status-change-timestamp".into(), Value::Option(None)),
         ])
     }
 
@@ -2406,11 +2358,7 @@ impl WasiFilesystemTypesHost {
     /// the join and rejects if the canonical form isn't under a
     /// preopen. For paths that don't yet exist (create-new), the
     /// canonical parent is checked instead.
-    fn resolve_child(
-        &self,
-        parent: &DescriptorEntry,
-        sub: &str,
-    ) -> Result<PathBuf, &'static str> {
+    fn resolve_child(&self, parent: &DescriptorEntry, sub: &str) -> Result<PathBuf, &'static str> {
         let joined = parent.host_path.join(sub);
         // If the joined path exists, canonicalize it directly.
         // Otherwise canonicalize the parent and append the last
@@ -2545,7 +2493,10 @@ impl HostCall for WasiFilesystemTypesHost {
                     Err(code) => return Ok(vec![Self::err_code(code)]),
                 };
                 Ok(vec![Self::ok(Value::Record(vec![
-                    ("lower".into(), Value::U64(child.to_string_lossy().len() as u64)),
+                    (
+                        "lower".into(),
+                        Value::U64(child.to_string_lossy().len() as u64),
+                    ),
                     ("upper".into(), Value::U64(0)),
                 ]))])
             }
@@ -2572,9 +2523,7 @@ impl HostCall for WasiFilesystemTypesHost {
                 use std::io::{Read, Seek, SeekFrom};
                 let mut file = match File::open(&entry.host_path) {
                     Ok(f) => f,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 if let Err(err) = file.seek(SeekFrom::Start(offset)) {
                     return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
@@ -2583,9 +2532,7 @@ impl HostCall for WasiFilesystemTypesHost {
                 let mut buf = vec![0u8; cap];
                 let n = match file.read(&mut buf) {
                     Ok(n) => n,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 buf.truncate(n);
                 let eof = n == 0 || (n as u64) < length;
@@ -2613,7 +2560,7 @@ impl HostCall for WasiFilesystemTypesHost {
                     _ => {
                         return Err(RuntimeError::msg(
                             "wasi:filesystem/types: descriptor.write expected bytes buffer",
-                        ))
+                        ));
                     }
                 };
                 let offset = Self::arg_u64(&args, 2, "offset")?;
@@ -2626,21 +2573,16 @@ impl HostCall for WasiFilesystemTypesHost {
                 }
                 use std::fs::OpenOptions;
                 use std::io::{Seek, SeekFrom, Write};
-                let mut file =
-                    match OpenOptions::new().write(true).open(&entry.host_path) {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                        }
-                    };
+                let mut file = match OpenOptions::new().write(true).open(&entry.host_path) {
+                    Ok(f) => f,
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
+                };
                 if let Err(err) = file.seek(SeekFrom::Start(offset)) {
                     return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
                 }
                 let n = match file.write(&buffer) {
                     Ok(n) => n,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 Ok(vec![Self::ok(Value::U64(n as u64))])
             }
@@ -2677,11 +2619,8 @@ impl HostCall for WasiFilesystemTypesHost {
                 };
                 let _ = is_dir;
                 let new_rep = self.fs_table.insert_descriptor(child_entry);
-                let handle = ctx.new_host_resource(
-                    "wasi:filesystem/types",
-                    "descriptor",
-                    new_rep,
-                )?;
+                let handle =
+                    ctx.new_host_resource("wasi:filesystem/types", "descriptor", new_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
 
@@ -2694,9 +2633,7 @@ impl HostCall for WasiFilesystemTypesHost {
                 };
                 let iter = match std::fs::read_dir(&entry.host_path) {
                     Ok(it) => it,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 let mut entries: Vec<(String, String)> = Vec::new();
                 for dirent in iter.flatten() {
@@ -2708,10 +2645,9 @@ impl HostCall for WasiFilesystemTypesHost {
                         .to_string();
                     entries.push((name, kind));
                 }
-                let stream_rep = self.fs_table.insert_dir_stream(DirEntryStream {
-                    entries,
-                    cursor: 0,
-                });
+                let stream_rep = self
+                    .fs_table
+                    .insert_dir_stream(DirEntryStream { entries, cursor: 0 });
                 let handle = ctx.new_host_resource(
                     "wasi:filesystem/types",
                     "directory-entry-stream",
@@ -2727,14 +2663,12 @@ impl HostCall for WasiFilesystemTypesHost {
             ("directory-entry-stream", "read-directory-entry") => {
                 let rep = Self::arg_rep(ctx, &args)?;
                 match self.fs_table.dir_stream_next(rep) {
-                    Ok(Some((name, ty))) => {
-                        Ok(vec![Self::ok(Value::Option(Some(Box::new(
-                            Value::Record(vec![
-                                ("type".into(), Value::Enum(ty)),
-                                ("name".into(), Value::String(name)),
-                            ]),
-                        ))))])
-                    }
+                    Ok(Some((name, ty))) => Ok(vec![Self::ok(Value::Option(Some(Box::new(
+                        Value::Record(vec![
+                            ("type".into(), Value::Enum(ty)),
+                            ("name".into(), Value::String(name)),
+                        ]),
+                    ))))]),
                     Ok(None) => Ok(vec![Self::ok(Value::Option(None))]),
                     Err(_) => Ok(vec![Self::err_code("bad-descriptor")]),
                 }
@@ -2762,20 +2696,14 @@ impl HostCall for WasiFilesystemTypesHost {
                 use std::io::{Seek, SeekFrom};
                 let mut file = match File::open(&entry.host_path) {
                     Ok(f) => f,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 if let Err(err) = file.seek(SeekFrom::Start(offset)) {
                     return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
                 }
-                let stream_rep =
-                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
-                let handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "input-stream",
-                    stream_rep,
-                )?;
+                let stream_rep = self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle =
+                    ctx.new_host_resource("wasi:io/streams", "input-stream", stream_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             // write-via-stream(offset: filesize) -> result<output-stream, error-code>
@@ -2800,20 +2728,14 @@ impl HostCall for WasiFilesystemTypesHost {
                     .open(&entry.host_path)
                 {
                     Ok(f) => f,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
                 if let Err(err) = file.seek(SeekFrom::Start(offset)) {
                     return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
                 }
-                let stream_rep =
-                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
-                let handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "output-stream",
-                    stream_rep,
-                )?;
+                let stream_rep = self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle =
+                    ctx.new_host_resource("wasi:io/streams", "output-stream", stream_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             // append-via-stream() -> result<output-stream, error-code>
@@ -2835,17 +2757,11 @@ impl HostCall for WasiFilesystemTypesHost {
                     .open(&entry.host_path)
                 {
                     Ok(f) => f,
-                    Err(err) => {
-                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
-                    }
+                    Err(err) => return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
                 };
-                let stream_rep =
-                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
-                let handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "output-stream",
-                    stream_rep,
-                )?;
+                let stream_rep = self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle =
+                    ctx.new_host_resource("wasi:io/streams", "output-stream", stream_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
 
@@ -2855,9 +2771,7 @@ impl HostCall for WasiFilesystemTypesHost {
             // at, is-same-object) return Err(not-permitted).
             // Well-behaved guests degrade cleanly.
             ("descriptor", _) => Ok(vec![Self::err_code("not-permitted")]),
-            ("directory-entry-stream", _) => {
-                Ok(vec![Self::err_code("not-permitted")])
-            }
+            ("directory-entry-stream", _) => Ok(vec![Self::err_code("not-permitted")]),
             _ => Err(RuntimeError::msg(format!(
                 "wasi:filesystem/types: unknown method '{method}'"
             ))),
@@ -3151,10 +3065,7 @@ impl SocketTable {
     /// Slice 24 (2026-09-27) — mint a fresh stream rep (input
     /// or output) backed by the given TcpStream. Reps start at
     /// [`TCP_STREAM_REP_BASE`] and monotonically increase.
-    pub(crate) fn new_stream_backing(
-        &self,
-        stream: Arc<Mutex<std::net::TcpStream>>,
-    ) -> u32 {
+    pub(crate) fn new_stream_backing(&self, stream: Arc<Mutex<std::net::TcpStream>>) -> u32 {
         let mut inner = self.inner.lock().unwrap();
         if inner.next_stream_rep == 0 {
             inner.next_stream_rep = TCP_STREAM_REP_BASE;
@@ -3168,10 +3079,7 @@ impl SocketTable {
     /// Slice 24 — look up the TcpStream backing for a stream rep,
     /// if any.
     #[must_use]
-    pub fn get_tcp_stream(
-        &self,
-        stream_rep: u32,
-    ) -> Option<Arc<Mutex<std::net::TcpStream>>> {
+    pub fn get_tcp_stream(&self, stream_rep: u32) -> Option<Arc<Mutex<std::net::TcpStream>>> {
         self.inner
             .lock()
             .unwrap()
@@ -3219,10 +3127,7 @@ impl SocketTable {
 /// Best-effort — each setsockopt failure stays silent because
 /// the SocketOptions state is authoritative for the guest's
 /// getter view; setsockopt is a hint to the OS.
-fn apply_options_to_tcp_stream(
-    stream: &std::net::TcpStream,
-    opts: &SocketOptions,
-) {
+fn apply_options_to_tcp_stream(stream: &std::net::TcpStream, opts: &SocketOptions) {
     let sock = socket2::SockRef::from(stream);
     let _ = sock.set_keepalive(opts.keep_alive_enabled);
     if opts.receive_buffer_size > 0 {
@@ -3242,10 +3147,7 @@ fn apply_options_to_tcp_stream(
 /// TcpListener. Listener sockets accept the same keep-alive
 /// + buffer-size options; the OS propagates them to
 /// accept()ed children where applicable.
-fn apply_options_to_tcp_listener(
-    listener: &std::net::TcpListener,
-    opts: &SocketOptions,
-) {
+fn apply_options_to_tcp_listener(listener: &std::net::TcpListener, opts: &SocketOptions) {
     let sock = socket2::SockRef::from(listener);
     if opts.receive_buffer_size > 0 {
         let _ = sock.set_recv_buffer_size(opts.receive_buffer_size as usize);
@@ -3429,9 +3331,9 @@ impl HostCall for WasiSocketsTcpCreateSocketHost {
         match method {
             "create-tcp-socket" => {
                 if !self.network_permitted {
-                    return Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum("access-denied".to_string()),
-                    ))))]);
+                    return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        "access-denied".to_string(),
+                    )))))]);
                 }
                 let family_v6 = arg_address_family(&args, 0).unwrap_or(false);
                 let rep = self.socket_table.insert(SocketEntry {
@@ -3440,8 +3342,7 @@ impl HostCall for WasiSocketsTcpCreateSocketHost {
                     state: SocketState::Unbound,
                     options: SocketOptions::default(),
                 });
-                let handle =
-                    ctx.new_host_resource("wasi:sockets/tcp", "tcp-socket", rep)?;
+                let handle = ctx.new_host_resource("wasi:sockets/tcp", "tcp-socket", rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             other => Err(RuntimeError::msg(format!(
@@ -3486,9 +3387,9 @@ impl HostCall for WasiSocketsUdpCreateSocketHost {
         match method {
             "create-udp-socket" => {
                 if !self.network_permitted {
-                    return Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum("access-denied".to_string()),
-                    ))))]);
+                    return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        "access-denied".to_string(),
+                    )))))]);
                 }
                 let family_v6 = arg_address_family(&args, 0).unwrap_or(false);
                 let rep = self.socket_table.insert(SocketEntry {
@@ -3497,8 +3398,7 @@ impl HostCall for WasiSocketsUdpCreateSocketHost {
                     state: SocketState::Unbound,
                     options: SocketOptions::default(),
                 });
-                let handle =
-                    ctx.new_host_resource("wasi:sockets/udp", "udp-socket", rep)?;
+                let handle = ctx.new_host_resource("wasi:sockets/udp", "udp-socket", rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             other => Err(RuntimeError::msg(format!(
@@ -3539,11 +3439,9 @@ impl HostCall for WasiSocketsIpNameLookupHost {
             None => ("", method),
         };
         match (resource, bare) {
-            ("", "resolve-addresses") => {
-                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
-                    "access-denied".to_string(),
-                )))))])
-            }
+            ("", "resolve-addresses") => Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                "access-denied".to_string(),
+            )))))]),
             // Slice 15 (2026-09-27) — resolve-address-stream
             // resource methods. Unreachable in the default
             // sandboxed path (resolve-addresses denies), but a
@@ -3554,14 +3452,14 @@ impl HostCall for WasiSocketsIpNameLookupHost {
             //   → Ok(None) — end of address list, guest stops
             //   iterating.
             ("resolve-address-stream", "resolve-next-address") => {
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(
-                    None,
-                )))))])
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(None)))))])
             }
             // subscribe(): pollable — mint a pollable via ctx.
-            ("resolve-address-stream", "subscribe") => Ok(vec![
-                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
-            ]),
+            ("resolve-address-stream", "subscribe") => Ok(vec![ctx.new_host_resource(
+                "wasi:io/poll",
+                "pollable",
+                0,
+            )?]),
             (r, b) => Err(RuntimeError::msg(format!(
                 "wasi:sockets/ip-name-lookup: unknown method '{r}.{b}'"
             ))),
@@ -3622,9 +3520,11 @@ impl HostCall for WasiSocketsTcpHost {
         };
         match (resource, bare) {
             // subscribe() → pollable.
-            ("tcp-socket", "subscribe") => Ok(vec![
-                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
-            ]),
+            ("tcp-socket", "subscribe") => Ok(vec![ctx.new_host_resource(
+                "wasi:io/poll",
+                "pollable",
+                0,
+            )?]),
             // address-family(): ip-address-family
             ("tcp-socket", "address-family") => {
                 let rep = arg_rep_or_err(ctx)?;
@@ -3646,9 +3546,9 @@ impl HostCall for WasiSocketsTcpHost {
                 let addr = match args.get(2).and_then(decode_ip_socket_address) {
                     Some(a) => a,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-argument".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-argument".to_string(),
+                        )))))]);
                     }
                 };
                 // Real bind: attempt std::net::TcpListener::bind
@@ -3664,20 +3564,16 @@ impl HostCall for WasiSocketsTcpHost {
                             .set_state(rep, SocketState::Bound { real });
                         Ok(vec![Value::Result(Ok(None))])
                     }
-                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum(match err.kind() {
-                            std::io::ErrorKind::AddrInUse => {
-                                "address-in-use".to_string()
-                            }
+                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        match err.kind() {
+                            std::io::ErrorKind::AddrInUse => "address-in-use".to_string(),
                             std::io::ErrorKind::AddrNotAvailable => {
                                 "address-not-bindable".to_string()
                             }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "access-denied".to_string()
-                            }
+                            std::io::ErrorKind::PermissionDenied => "access-denied".to_string(),
                             _ => "invalid-argument".to_string(),
-                        }),
-                    ))))]),
+                        },
+                    )))))]),
                 }
             }
             // finish-bind(): result<_, error-code> — Slice 21 does
@@ -3691,9 +3587,7 @@ impl HostCall for WasiSocketsTcpHost {
                         SocketState::Bound { .. }
                         | SocketState::Connected { .. }
                         | SocketState::Listening { .. }
-                        | SocketState::UdpReady { .. } => {
-                            Ok(vec![Value::Result(Ok(None))])
-                        }
+                        | SocketState::UdpReady { .. } => Ok(vec![Value::Result(Ok(None))]),
                         SocketState::Unbound => Ok(vec![err_invalid_state()]),
                     },
                     None => Ok(vec![err_invalid_state()]),
@@ -3705,10 +3599,9 @@ impl HostCall for WasiSocketsTcpHost {
                 let addr = self.socket_table.get(rep).and_then(|e| match e.state {
                     SocketState::Bound { real } => Some(real),
                     SocketState::Listening { local, .. } => Some(local),
-                    SocketState::Connected { ref stream, .. } => stream
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.local_addr().ok()),
+                    SocketState::Connected { ref stream, .. } => {
+                        stream.lock().ok().and_then(|g| g.local_addr().ok())
+                    }
                     SocketState::UdpReady { local, .. } => Some(local),
                     SocketState::Unbound => None,
                 });
@@ -3725,11 +3618,9 @@ impl HostCall for WasiSocketsTcpHost {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get(rep) {
                     Some(entry) => match entry.state {
-                        SocketState::Connected { remote, .. } => {
-                            Ok(vec![Value::Result(Ok(Some(Box::new(
-                                encode_ip_socket_address(remote),
-                            ))))])
-                        }
+                        SocketState::Connected { remote, .. } => Ok(vec![Value::Result(Ok(Some(
+                            Box::new(encode_ip_socket_address(remote)),
+                        )))]),
                         _ => Ok(vec![err_invalid_state()]),
                     },
                     None => Ok(vec![err_invalid_state()]),
@@ -3754,17 +3645,16 @@ impl HostCall for WasiSocketsTcpHost {
                 let addr = match args.get(2).and_then(decode_ip_socket_address) {
                     Some(a) => a,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-argument".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-argument".to_string(),
+                        )))))]);
                     }
                 };
                 match std::net::TcpStream::connect(addr) {
                     Ok(stream) => {
                         // Non-blocking read timeout so the streams
                         // layer can honour non-blocking reads.
-                        let _ = stream
-                            .set_read_timeout(Some(std::time::Duration::from_millis(1)));
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
                         let shared = Arc::new(Mutex::new(stream));
                         self.socket_table.set_state(
                             rep,
@@ -3775,23 +3665,19 @@ impl HostCall for WasiSocketsTcpHost {
                         );
                         Ok(vec![Value::Result(Ok(None))])
                     }
-                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum(match err.kind() {
+                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        match err.kind() {
                             std::io::ErrorKind::ConnectionRefused => {
                                 "connection-refused".to_string()
                             }
-                            std::io::ErrorKind::TimedOut => {
-                                "timeout".to_string()
-                            }
+                            std::io::ErrorKind::TimedOut => "timeout".to_string(),
                             std::io::ErrorKind::AddrNotAvailable => {
                                 "remote-unreachable".to_string()
                             }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "access-denied".to_string()
-                            }
+                            std::io::ErrorKind::PermissionDenied => "access-denied".to_string(),
                             _ => "invalid-argument".to_string(),
-                        }),
-                    ))))]),
+                        },
+                    )))))]),
                 }
             }
             // finish-connect(): result<tuple<input-stream, output-stream>, error-code>
@@ -3805,19 +3691,12 @@ impl HostCall for WasiSocketsTcpHost {
                 };
                 let in_rep = self.socket_table.new_stream_backing(stream.clone());
                 let out_rep = self.socket_table.new_stream_backing(stream);
-                let in_handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "input-stream",
-                    in_rep,
-                )?;
-                let out_handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "output-stream",
-                    out_rep,
-                )?;
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(
-                    vec![in_handle, out_handle],
-                )))))])
+                let in_handle = ctx.new_host_resource("wasi:io/streams", "input-stream", in_rep)?;
+                let out_handle =
+                    ctx.new_host_resource("wasi:io/streams", "output-stream", out_rep)?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(vec![
+                    in_handle, out_handle,
+                ])))))])
             }
             // start-listen(): result<_, error-code> — must be
             // called from Bound. Slice 24 (2026-09-27).
@@ -3846,17 +3725,13 @@ impl HostCall for WasiSocketsTcpHost {
                         );
                         Ok(vec![Value::Result(Ok(None))])
                     }
-                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum(match err.kind() {
-                            std::io::ErrorKind::AddrInUse => {
-                                "address-in-use".to_string()
-                            }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "access-denied".to_string()
-                            }
+                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        match err.kind() {
+                            std::io::ErrorKind::AddrInUse => "address-in-use".to_string(),
+                            std::io::ErrorKind::PermissionDenied => "access-denied".to_string(),
                             _ => "invalid-argument".to_string(),
-                        }),
-                    ))))]),
+                        },
+                    )))))]),
                 }
             }
             // finish-listen(): result<_, error-code>. Slice 24 —
@@ -3864,9 +3739,7 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "finish-listen") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get(rep).map(|e| e.state) {
-                    Some(SocketState::Listening { .. }) => {
-                        Ok(vec![Value::Result(Ok(None))])
-                    }
+                    Some(SocketState::Listening { .. }) => Ok(vec![Value::Result(Ok(None))]),
                     _ => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -3889,13 +3762,12 @@ impl HostCall for WasiSocketsTcpHost {
                 let (stream, peer) = match accept_result {
                     Some((s, p)) => (s, p),
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("would-block".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "would-block".to_string(),
+                        )))))]);
                     }
                 };
-                let _ = stream
-                    .set_read_timeout(Some(std::time::Duration::from_millis(1)));
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1)));
                 let shared = Arc::new(Mutex::new(stream));
                 let new_socket_rep = self.socket_table.insert(SocketEntry {
                     kind: SocketKind::Tcp,
@@ -3908,24 +3780,16 @@ impl HostCall for WasiSocketsTcpHost {
                 });
                 let in_rep = self.socket_table.new_stream_backing(shared.clone());
                 let out_rep = self.socket_table.new_stream_backing(shared);
-                let socket_handle = ctx.new_host_resource(
-                    "wasi:sockets/tcp",
-                    "tcp-socket",
-                    new_socket_rep,
-                )?;
-                let in_handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "input-stream",
-                    in_rep,
-                )?;
-                let out_handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "output-stream",
-                    out_rep,
-                )?;
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(
-                    vec![socket_handle, in_handle, out_handle],
-                )))))])
+                let socket_handle =
+                    ctx.new_host_resource("wasi:sockets/tcp", "tcp-socket", new_socket_rep)?;
+                let in_handle = ctx.new_host_resource("wasi:io/streams", "input-stream", in_rep)?;
+                let out_handle =
+                    ctx.new_host_resource("wasi:io/streams", "output-stream", out_rep)?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(vec![
+                    socket_handle,
+                    in_handle,
+                    out_handle,
+                ])))))])
             }
             // ---- Slice 25 scalar options ----
             //
@@ -3937,9 +3801,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "keep-alive-enabled") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::Bool(o.keep_alive_enabled),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::Bool(
+                        o.keep_alive_enabled,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -3959,9 +3823,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "keep-alive-idle-time") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U64(o.keep_alive_idle_ns),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
+                        o.keep_alive_idle_ns,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -3984,9 +3848,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "keep-alive-interval") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U64(o.keep_alive_interval_ns),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
+                        o.keep_alive_interval_ns,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -4009,9 +3873,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "keep-alive-count") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U32(o.keep_alive_count),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U32(
+                        o.keep_alive_count,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -4034,9 +3898,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "hop-limit") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U8(o.hop_limit),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U8(
+                        o.hop_limit,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -4075,9 +3939,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "receive-buffer-size") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U64(o.receive_buffer_size),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
+                        o.receive_buffer_size,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -4100,9 +3964,9 @@ impl HostCall for WasiSocketsTcpHost {
             ("tcp-socket", "send-buffer-size") => {
                 let rep = arg_rep_or_err(ctx)?;
                 match self.socket_table.get_options(rep) {
-                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
-                        Value::U64(o.send_buffer_size),
-                    ))))]),
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
+                        o.send_buffer_size,
+                    )))))]),
                     None => Ok(vec![err_invalid_state()]),
                 }
             }
@@ -4212,9 +4076,11 @@ impl HostCall for WasiSocketsUdpHost {
         match (resource, bare) {
             ("udp-socket", "subscribe")
             | ("incoming-datagram-stream", "subscribe")
-            | ("outgoing-datagram-stream", "subscribe") => Ok(vec![
-                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
-            ]),
+            | ("outgoing-datagram-stream", "subscribe") => Ok(vec![ctx.new_host_resource(
+                "wasi:io/poll",
+                "pollable",
+                0,
+            )?]),
             // address-family(): ip-address-family
             ("udp-socket", "address-family") => {
                 let first = args.first().ok_or_else(|| {
@@ -4239,9 +4105,9 @@ impl HostCall for WasiSocketsUdpHost {
                 let addr = match args.get(2).and_then(decode_ip_socket_address) {
                     Some(a) => a,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-argument".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-argument".to_string(),
+                        )))))]);
                     }
                 };
                 match std::net::UdpSocket::bind(addr) {
@@ -4251,9 +4117,7 @@ impl HostCall for WasiSocketsUdpHost {
                         // read timeout so recv_from doesn't stall
                         // the guest; the guest can drive its own
                         // poll loop.
-                        let _ = sock.set_read_timeout(Some(
-                            std::time::Duration::from_millis(1),
-                        ));
+                        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(1)));
                         let shared = Arc::new(Mutex::new(sock));
                         self.socket_table.set_state(
                             rep,
@@ -4265,20 +4129,16 @@ impl HostCall for WasiSocketsUdpHost {
                         );
                         Ok(vec![Value::Result(Ok(None))])
                     }
-                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(
-                        Value::Enum(match err.kind() {
-                            std::io::ErrorKind::AddrInUse => {
-                                "address-in-use".to_string()
-                            }
+                    Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                        match err.kind() {
+                            std::io::ErrorKind::AddrInUse => "address-in-use".to_string(),
                             std::io::ErrorKind::AddrNotAvailable => {
                                 "address-not-bindable".to_string()
                             }
-                            std::io::ErrorKind::PermissionDenied => {
-                                "access-denied".to_string()
-                            }
+                            std::io::ErrorKind::PermissionDenied => "access-denied".to_string(),
                             _ => "invalid-argument".to_string(),
-                        }),
-                    ))))]),
+                        },
+                    )))))]),
                 }
             }
             ("udp-socket", "finish-bind") => {
@@ -4339,22 +4199,19 @@ impl HostCall for WasiSocketsUdpHost {
                 let addr = match args.get(2).and_then(decode_ip_socket_address) {
                     Some(a) => a,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-argument".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-argument".to_string(),
+                        )))))]);
                     }
                 };
-                let (socket, local) =
-                    match self.socket_table.get(rep).map(|e| e.state) {
-                        Some(SocketState::UdpReady { socket, local, .. }) => {
-                            (socket, local)
-                        }
-                        _ => {
-                            return Ok(vec![Value::Result(Err(Some(Box::new(
-                                Value::Enum("invalid-state".to_string()),
-                            ))))])
-                        }
-                    };
+                let (socket, local) = match self.socket_table.get(rep).map(|e| e.state) {
+                    Some(SocketState::UdpReady { socket, local, .. }) => (socket, local),
+                    _ => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
+                    }
+                };
                 if let Err(err) = socket.lock().map(|g| g.connect(addr)) {
                     let _ = err;
                     return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
@@ -4380,7 +4237,10 @@ impl HostCall for WasiSocketsUdpHost {
                 let rep = ctx.resource_rep(first)?;
                 let ok = matches!(
                     self.socket_table.get(rep).map(|e| e.state),
-                    Some(SocketState::UdpReady { remote: Some(_), .. })
+                    Some(SocketState::UdpReady {
+                        remote: Some(_),
+                        ..
+                    })
                 );
                 if ok {
                     Ok(vec![Value::Result(Ok(None))])
@@ -4403,7 +4263,7 @@ impl HostCall for WasiSocketsUdpHost {
                     _ => {
                         return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
                             "invalid-state".to_string(),
-                        )))))])
+                        )))))]);
                     }
                 };
                 Ok(vec![Value::Result(Ok(Some(Box::new(
@@ -4419,43 +4279,33 @@ impl HostCall for WasiSocketsUdpHost {
             // same UdpSocket, filtered / addressed via the given
             // remote (or unfiltered when None).
             ("udp-socket", "stream") => {
-                let first = args.first().ok_or_else(|| {
-                    RuntimeError::msg("wasi:sockets/udp: stream missing self")
-                })?;
+                let first = args
+                    .first()
+                    .ok_or_else(|| RuntimeError::msg("wasi:sockets/udp: stream missing self"))?;
                 let rep = ctx.resource_rep(first)?;
                 let socket = match self.socket_table.get(rep).map(|e| e.state) {
                     Some(SocketState::UdpReady { socket, .. }) => socket,
                     _ => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-state".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
                     }
                 };
                 let remote = match args.get(1) {
-                    Some(Value::Option(Some(inner))) => {
-                        decode_ip_socket_address(inner.as_ref())
-                    }
+                    Some(Value::Option(Some(inner))) => decode_ip_socket_address(inner.as_ref()),
                     _ => None,
                 };
                 let in_rep = self
                     .socket_table
                     .new_udp_stream_backing(socket.clone(), remote);
-                let out_rep = self
-                    .socket_table
-                    .new_udp_stream_backing(socket, remote);
-                let in_handle = ctx.new_host_resource(
-                    "wasi:sockets/udp",
-                    "incoming-datagram-stream",
-                    in_rep,
-                )?;
-                let out_handle = ctx.new_host_resource(
-                    "wasi:sockets/udp",
-                    "outgoing-datagram-stream",
-                    out_rep,
-                )?;
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(
-                    vec![in_handle, out_handle],
-                )))))])
+                let out_rep = self.socket_table.new_udp_stream_backing(socket, remote);
+                let in_handle =
+                    ctx.new_host_resource("wasi:sockets/udp", "incoming-datagram-stream", in_rep)?;
+                let out_handle =
+                    ctx.new_host_resource("wasi:sockets/udp", "outgoing-datagram-stream", out_rep)?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(vec![
+                    in_handle, out_handle,
+                ])))))])
             }
             // outgoing-datagram-stream.send(datagrams: list<outgoing-datagram>) ->
             //   result<u64, error-code>
@@ -4464,33 +4314,33 @@ impl HostCall for WasiSocketsUdpHost {
             // through the list, calls socket.send_to for each;
             // returns the count that made it through.
             ("outgoing-datagram-stream", "send") => {
-                let first = args.first().ok_or_else(|| {
-                    RuntimeError::msg("wasi:sockets/udp: send missing self")
-                })?;
+                let first = args
+                    .first()
+                    .ok_or_else(|| RuntimeError::msg("wasi:sockets/udp: send missing self"))?;
                 let rep = ctx.resource_rep(first)?;
                 let backing = match self.socket_table.get_udp_stream(rep) {
                     Some(b) => b,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-state".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
                     }
                 };
                 let datagrams = match args.get(1) {
                     Some(Value::List(items)) => items,
                     _ => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-argument".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-argument".to_string(),
+                        )))))]);
                     }
                 };
                 let mut sent = 0u64;
                 let socket = match backing.socket.lock() {
                     Ok(g) => g,
                     Err(_) => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-state".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
                     }
                 };
                 for dg in datagrams {
@@ -4515,15 +4365,12 @@ impl HostCall for WasiSocketsUdpHost {
                             _ => None,
                         })
                         .unwrap_or_default();
-                    let dg_remote = record
-                        .iter()
-                        .find(|(n, _)| n == "remote-address")
-                        .and_then(|(_, v)| match v {
-                            Value::Option(Some(inner)) => {
-                                decode_ip_socket_address(inner.as_ref())
-                            }
+                    let dg_remote = record.iter().find(|(n, _)| n == "remote-address").and_then(
+                        |(_, v)| match v {
+                            Value::Option(Some(inner)) => decode_ip_socket_address(inner.as_ref()),
                             _ => None,
-                        });
+                        },
+                    );
                     let target = dg_remote.or(backing.remote);
                     let ok = match target {
                         Some(addr) => socket.send_to(&data, addr).is_ok(),
@@ -4541,16 +4388,16 @@ impl HostCall for WasiSocketsUdpHost {
             // return whatever landed. Datagram record shape:
             //   { data: list<u8>, remote-address: ip-socket-address }.
             ("incoming-datagram-stream", "receive") => {
-                let first = args.first().ok_or_else(|| {
-                    RuntimeError::msg("wasi:sockets/udp: receive missing self")
-                })?;
+                let first = args
+                    .first()
+                    .ok_or_else(|| RuntimeError::msg("wasi:sockets/udp: receive missing self"))?;
                 let rep = ctx.resource_rep(first)?;
                 let backing = match self.socket_table.get_udp_stream(rep) {
                     Some(b) => b,
                     None => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-state".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
                     }
                 };
                 let max_results = match args.get(1) {
@@ -4560,9 +4407,9 @@ impl HostCall for WasiSocketsUdpHost {
                 let socket = match backing.socket.lock() {
                     Ok(g) => g,
                     Err(_) => {
-                        return Ok(vec![Value::Result(Err(Some(Box::new(
-                            Value::Enum("invalid-state".to_string()),
-                        ))))])
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                            "invalid-state".to_string(),
+                        )))))]);
                     }
                 };
                 let mut out: Vec<Value> = Vec::new();
@@ -4580,10 +4427,7 @@ impl HostCall for WasiSocketsUdpHost {
                                     "data".into(),
                                     Value::Bytes(Bytes::copy_from_slice(&buf[..n])),
                                 ),
-                                (
-                                    "remote-address".into(),
-                                    encode_ip_socket_address(from),
-                                ),
+                                ("remote-address".into(), encode_ip_socket_address(from)),
                             ]));
                         }
                         Err(err)
@@ -4781,9 +4625,7 @@ fn format_http_request(
         }
     }
     if !wrote_content_length && !body.is_empty() {
-        out.extend_from_slice(
-            format!("Content-Length: {}\r\n", body.len()).as_bytes(),
-        );
+        out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
     }
     if !wrote_connection {
         out.extend_from_slice(b"Connection: close\r\n");
@@ -4798,16 +4640,15 @@ fn format_http_request(
 /// malformed. Superseded by Slice 30's reqwest-based dispatch;
 /// kept for future callers.
 #[allow(dead_code)]
-fn parse_http_response(
-    raw: &[u8],
-) -> Option<(u16, FieldsState, Vec<u8>)> {
+fn parse_http_response(raw: &[u8]) -> Option<(u16, FieldsState, Vec<u8>)> {
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = &raw[..sep];
     let body = raw[sep + 4..].to_vec();
     let mut lines = head.split(|&b| b == b'\n');
     let status_line = lines.next()?;
-    let status_line =
-        std::str::from_utf8(status_line).ok()?.trim_end_matches('\r');
+    let status_line = std::str::from_utf8(status_line)
+        .ok()?
+        .trim_end_matches('\r');
     let mut parts = status_line.splitn(3, ' ');
     let _version = parts.next()?;
     let status_str = parts.next()?;
@@ -4856,9 +4697,7 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                 };
                 let authority = match req.authority.as_deref() {
                     Some(a) => a,
-                    None => {
-                        return Ok(vec![Self::err_variant("HTTP-request-URI-invalid")])
-                    }
+                    None => return Ok(vec![Self::err_variant("HTTP-request-URI-invalid")]),
                 };
                 let path = req.path_with_query.clone().unwrap_or_else(|| "/".into());
                 // Slice 30 (2026-09-27) — reqwest blocking client
@@ -4879,8 +4718,7 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                     })
                     .unwrap_or_else(|| "http".to_string());
                 let url = format!("{scheme}://{authority}{path}");
-                let headers =
-                    http_table.get_fields(req.headers_rep).unwrap_or_default();
+                let headers = http_table.get_fields(req.headers_rep).unwrap_or_default();
                 let body_bytes = req
                     .body_rep
                     .and_then(|br| {
@@ -4904,13 +4742,10 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                     .build()
                 {
                     Ok(c) => c,
-                    Err(_) => {
-                        return Ok(vec![Self::err_variant("internal-error")])
-                    }
+                    Err(_) => return Ok(vec![Self::err_variant("internal-error")]),
                 };
-                let method =
-                    reqwest::Method::from_bytes(method_bytes.as_bytes())
-                        .unwrap_or(reqwest::Method::GET);
+                let method = reqwest::Method::from_bytes(method_bytes.as_bytes())
+                    .unwrap_or(reqwest::Method::GET);
                 let mut builder = client.request(method, &url);
                 for (name, values) in &headers.map {
                     if name.eq_ignore_ascii_case("host") {
@@ -4943,29 +4778,22 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                 let status = resp.status().as_u16();
                 let mut resp_headers = FieldsState::default();
                 for (name, value) in resp.headers().iter() {
-                    resp_headers.append(
-                        name.as_str().to_string(),
-                        value.as_bytes().to_vec(),
-                    );
+                    resp_headers.append(name.as_str().to_string(), value.as_bytes().to_vec());
                 }
                 let resp_body = match resp.bytes().await {
                     Ok(b) => b.to_vec(),
                     Err(_) => Vec::new(),
                 };
                 let headers_rep = http_table.new_fields();
-                http_table
-                    .with_fields_mut(headers_rep, |fs| *fs = resp_headers.clone());
-                let response_rep = http_table.new_incoming_response(
-                    IncomingResponseState {
-                        status,
-                        headers: resp_headers,
-                        body: resp_body,
-                        headers_rep,
-                    },
-                );
-                let future_rep = http_table.new_future_response(
-                    FutureResponseState::Ready { response_rep },
-                );
+                http_table.with_fields_mut(headers_rep, |fs| *fs = resp_headers.clone());
+                let response_rep = http_table.new_incoming_response(IncomingResponseState {
+                    status,
+                    headers: resp_headers,
+                    body: resp_body,
+                    headers_rep,
+                });
+                let future_rep =
+                    http_table.new_future_response(FutureResponseState::Ready { response_rep });
                 let handle = ctx.new_host_resource(
                     "wasi:http/types",
                     "future-incoming-response",
@@ -5095,7 +4923,11 @@ impl FieldsState {
     }
 
     fn set(&mut self, name: String, values: Vec<Vec<u8>>) {
-        if let Some(entry) = self.map.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+        if let Some(entry) = self
+            .map
+            .iter_mut()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
             entry.1 = values;
         } else {
             self.map.push((name, values));
@@ -5107,7 +4939,11 @@ impl FieldsState {
     }
 
     fn append(&mut self, name: String, value: Vec<u8>) {
-        if let Some(entry) = self.map.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+        if let Some(entry) = self
+            .map
+            .iter_mut()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
             entry.1.push(value);
         } else {
             self.map.push((name, vec![value]));
@@ -5274,8 +5110,7 @@ impl HttpTable {
             inner.next_incoming_body_rep = HTTP_TABLE_REP_BASE;
         }
         if inner.next_incoming_body_stream_rep == 0 {
-            inner.next_incoming_body_stream_rep =
-                HTTP_INCOMING_BODY_STREAM_REP_BASE;
+            inner.next_incoming_body_stream_rep = HTTP_INCOMING_BODY_STREAM_REP_BASE;
         }
     }
 
@@ -5285,8 +5120,7 @@ impl HttpTable {
         let mut inner = self.inner.lock().unwrap();
         Self::init_reps(&mut inner);
         let rep = inner.next_incoming_body_rep;
-        inner.next_incoming_body_rep =
-            inner.next_incoming_body_rep.saturating_add(1);
+        inner.next_incoming_body_rep = inner.next_incoming_body_rep.saturating_add(1);
         inner.incoming_bodies.insert(
             rep,
             IncomingBodyState {
@@ -5310,13 +5144,10 @@ impl HttpTable {
         entry.stream_taken = true;
         let bytes = Arc::new(entry.bytes.clone());
         let stream_rep = inner.next_incoming_body_stream_rep;
-        inner.next_incoming_body_stream_rep = inner
-            .next_incoming_body_stream_rep
-            .saturating_add(1);
-        inner.incoming_body_streams.insert(
-            stream_rep,
-            IncomingBodyStreamBacking { bytes, position: 0 },
-        );
+        inner.next_incoming_body_stream_rep = inner.next_incoming_body_stream_rep.saturating_add(1);
+        inner
+            .incoming_body_streams
+            .insert(stream_rep, IncomingBodyStreamBacking { bytes, position: 0 });
         Some(stream_rep)
     }
 
@@ -5375,10 +5206,7 @@ impl HttpTable {
     /// Slice 28 — take the future-incoming-response value at
     /// rep, transitioning it to Consumed. Returns the previous
     /// state (never Consumed), or None if unknown.
-    pub(crate) fn take_future_response(
-        &self,
-        rep: u32,
-    ) -> Option<FutureResponseState> {
+    pub(crate) fn take_future_response(&self, rep: u32) -> Option<FutureResponseState> {
         let mut inner = self.inner.lock().unwrap();
         let entry = inner.future_responses.get_mut(&rep)?;
         let prev = std::mem::replace(entry, FutureResponseState::Consumed);
@@ -5568,9 +5396,9 @@ impl WasiHttpTypesHost {
 
     /// Extract the Resource-rep from args[0] via ctx.
     fn self_rep(ctx: &mut HostCallContext<'_>, args: &[Value]) -> RuntimeResult<u32> {
-        let first = args.first().ok_or_else(|| {
-            RuntimeError::msg("wasi:http/types: method missing self argument")
-        })?;
+        let first = args
+            .first()
+            .ok_or_else(|| RuntimeError::msg("wasi:http/types: method missing self argument"))?;
         ctx.resource_rep(first)
     }
 }
@@ -5620,21 +5448,22 @@ impl HostCall for WasiHttpTypesHost {
                         }
                     });
                 }
-                let handle = ctx.new_host_resource(
-                    "wasi:http/types",
-                    "fields",
-                    rep,
-                )?;
+                let handle = ctx.new_host_resource("wasi:http/types", "fields", rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             // [method]fields.get(name) -> list<field-value>
             ("method", "fields", "get") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let name = args.get(1).and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                }).unwrap_or_default();
-                let values = self.table.get_fields(rep)
+                let name = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let values = self
+                    .table
+                    .get_fields(rep)
                     .map(|fs| fs.get(&name))
                     .unwrap_or_default();
                 let list = values
@@ -5646,11 +5475,16 @@ impl HostCall for WasiHttpTypesHost {
             // [method]fields.has(name) -> bool
             ("method", "fields", "has") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let name = args.get(1).and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                }).unwrap_or_default();
-                let has = self.table.get_fields(rep)
+                let name = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let has = self
+                    .table
+                    .get_fields(rep)
                     .map(|fs| fs.has(&name))
                     .unwrap_or(false);
                 Ok(vec![Value::Bool(has)])
@@ -5658,10 +5492,13 @@ impl HostCall for WasiHttpTypesHost {
             // [method]fields.set(name, list<value>) -> result<_, header-error>
             ("method", "fields", "set") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let name = args.get(1).and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                }).unwrap_or_default();
+                let name = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let values = match args.get(2) {
                     Some(Value::List(items)) => items
                         .iter()
@@ -5673,34 +5510,38 @@ impl HostCall for WasiHttpTypesHost {
                         .collect(),
                     _ => Vec::new(),
                 };
-                self.table
-                    .with_fields_mut(rep, |fs| fs.set(name, values));
+                self.table.with_fields_mut(rep, |fs| fs.set(name, values));
                 Ok(vec![Value::Result(Ok(None))])
             }
             // [method]fields.delete(name) -> result<_, header-error>
             ("method", "fields", "delete") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let name = args.get(1).and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                }).unwrap_or_default();
+                let name = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 self.table.with_fields_mut(rep, |fs| fs.delete(&name));
                 Ok(vec![Value::Result(Ok(None))])
             }
             // [method]fields.append(name, value) -> result<_, header-error>
             ("method", "fields", "append") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let name = args.get(1).and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                }).unwrap_or_default();
+                let name = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let value = match args.get(2) {
                     Some(Value::Bytes(b)) => b.to_vec(),
                     Some(Value::String(s)) => s.as_bytes().to_vec(),
                     _ => Vec::new(),
                 };
-                self.table
-                    .with_fields_mut(rep, |fs| fs.append(name, value));
+                self.table.with_fields_mut(rep, |fs| fs.append(name, value));
                 Ok(vec![Value::Result(Ok(None))])
             }
             // [method]fields.entries() -> list<tuple<name, value>>
@@ -5760,12 +5601,9 @@ impl HostCall for WasiHttpTypesHost {
                     return Ok(vec![Self::err_internal_error()]);
                 }
                 let body_rep = self.table.new_body();
-                self.table.with_request_mut(rep, |r| r.body_rep = Some(body_rep));
-                let handle = ctx.new_host_resource(
-                    "wasi:http/types",
-                    "outgoing-body",
-                    body_rep,
-                )?;
+                self.table
+                    .with_request_mut(rep, |r| r.body_rep = Some(body_rep));
+                let handle = ctx.new_host_resource("wasi:http/types", "outgoing-body", body_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
             // [method]outgoing-request.method() -> method
@@ -5784,7 +5622,11 @@ impl HostCall for WasiHttpTypesHost {
             // [method]outgoing-request.set-method(method) -> result<_, _>
             ("method", "outgoing-request", "set-method") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                if let Some(Value::Variant { discriminant, payload }) = args.get(1) {
+                if let Some(Value::Variant {
+                    discriminant,
+                    payload,
+                }) = args.get(1)
+                {
                     let m = if discriminant == "other" {
                         match payload.as_deref() {
                             Some(Value::String(s)) => s.clone(),
@@ -5800,10 +5642,7 @@ impl HostCall for WasiHttpTypesHost {
             // [method]outgoing-request.path-with-query() -> option<string>
             ("method", "outgoing-request", "path-with-query") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let pq = self
-                    .table
-                    .get_request(rep)
-                    .and_then(|r| r.path_with_query);
+                let pq = self.table.get_request(rep).and_then(|r| r.path_with_query);
                 Ok(vec![Value::Option(pq.map(|s| Box::new(Value::String(s))))])
             }
             // [method]outgoing-request.set-path-with-query(option<string>) -> result<_, _>
@@ -5817,7 +5656,8 @@ impl HostCall for WasiHttpTypesHost {
                     Some(Value::Option(None)) => None,
                     _ => None,
                 };
-                self.table.with_request_mut(rep, |r| r.path_with_query = val);
+                self.table
+                    .with_request_mut(rep, |r| r.path_with_query = val);
                 Ok(vec![Value::Result(Ok(None))])
             }
             // [method]outgoing-request.scheme() -> option<scheme>
@@ -5836,9 +5676,7 @@ impl HostCall for WasiHttpTypesHost {
                 let rep = Self::self_rep(ctx, &args)?;
                 let val = match args.get(1) {
                     Some(Value::Option(Some(inner))) => match inner.as_ref() {
-                        Value::Variant { discriminant, .. } => {
-                            Some(discriminant.clone())
-                        }
+                        Value::Variant { discriminant, .. } => Some(discriminant.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -5868,8 +5706,11 @@ impl HostCall for WasiHttpTypesHost {
             // [method]outgoing-request.headers() -> headers
             ("method", "outgoing-request", "headers") => {
                 let rep = Self::self_rep(ctx, &args)?;
-                let headers_rep =
-                    self.table.get_request(rep).map(|r| r.headers_rep).unwrap_or(0);
+                let headers_rep = self
+                    .table
+                    .get_request(rep)
+                    .map(|r| r.headers_rep)
+                    .unwrap_or(0);
                 Ok(vec![ctx.new_host_resource(
                     "wasi:http/types",
                     "fields",
@@ -5888,11 +5729,8 @@ impl HostCall for WasiHttpTypesHost {
             ("method", "outgoing-body", "write") => {
                 let body_rep = Self::self_rep(ctx, &args)?;
                 let stream_rep = self.table.new_body_stream(body_rep);
-                let handle = ctx.new_host_resource(
-                    "wasi:io/streams",
-                    "output-stream",
-                    stream_rep,
-                )?;
+                let handle =
+                    ctx.new_host_resource("wasi:io/streams", "output-stream", stream_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
 
@@ -5903,9 +5741,7 @@ impl HostCall for WasiHttpTypesHost {
             // for the sandbox default we don't ship trailers.
             ("static", "outgoing-body", "finish") => {
                 let body_rep = ctx.resource_rep(args.first().ok_or_else(|| {
-                    RuntimeError::msg(
-                        "wasi:http/types: outgoing-body.finish missing self",
-                    )
+                    RuntimeError::msg("wasi:http/types: outgoing-body.finish missing self")
                 })?)?;
                 let _ = self.table.finish_body(body_rep);
                 Ok(vec![Value::Result(Ok(None))])
@@ -5931,10 +5767,8 @@ impl HostCall for WasiHttpTypesHost {
                             "incoming-response",
                             response_rep,
                         )?;
-                        let inner =
-                            Value::Result(Ok(Some(Box::new(handle))));
-                        let middle =
-                            Value::Result(Ok(Some(Box::new(inner))));
+                        let inner = Value::Result(Ok(Some(Box::new(handle))));
+                        let middle = Value::Result(Ok(Some(Box::new(inner))));
                         Ok(vec![Value::Option(Some(Box::new(middle)))])
                     }
                     FutureResponseState::Failed(disc) => {
@@ -5942,10 +5776,8 @@ impl HostCall for WasiHttpTypesHost {
                             discriminant: disc,
                             payload: None,
                         };
-                        let inner =
-                            Value::Result(Err(Some(Box::new(err))));
-                        let middle =
-                            Value::Result(Ok(Some(Box::new(inner))));
+                        let inner = Value::Result(Err(Some(Box::new(err))));
+                        let middle = Value::Result(Ok(Some(Box::new(inner))));
                         Ok(vec![Value::Option(Some(Box::new(middle)))])
                     }
                     FutureResponseState::Consumed => Ok(vec![Value::Option(None)]),
@@ -5991,11 +5823,7 @@ impl HostCall for WasiHttpTypesHost {
                     .map(|r| r.body)
                     .unwrap_or_default();
                 let body_rep = self.table.new_incoming_body(bytes);
-                let handle = ctx.new_host_resource(
-                    "wasi:http/types",
-                    "incoming-body",
-                    body_rep,
-                )?;
+                let handle = ctx.new_host_resource("wasi:http/types", "incoming-body", body_rep)?;
                 Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
             }
 
@@ -6005,16 +5833,12 @@ impl HostCall for WasiHttpTypesHost {
             // (single-shot). WIT spells this as `[method]` in
             // some emit-shapes and `[static]` in others; match
             // both. Once taken, further calls return Err.
-            ("method", "incoming-body", "stream")
-            | ("static", "incoming-body", "stream") => {
+            ("method", "incoming-body", "stream") | ("static", "incoming-body", "stream") => {
                 let body_rep = Self::self_rep(ctx, &args)?;
                 match self.table.take_incoming_body_stream(body_rep) {
                     Some(stream_rep) => {
-                        let handle = ctx.new_host_resource(
-                            "wasi:io/streams",
-                            "input-stream",
-                            stream_rep,
-                        )?;
+                        let handle =
+                            ctx.new_host_resource("wasi:io/streams", "input-stream", stream_rep)?;
                         Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
                     }
                     None => Ok(vec![Value::Result(Err(None))]),
@@ -6031,15 +5855,11 @@ impl HostCall for WasiHttpTypesHost {
             // FutureResponseState from `Response::trailers()`.
             ("static", "incoming-body", "finish") => {
                 let empty_fields = self.table.new_fields();
-                let future_rep =
-                    self.table.new_future_response(FutureResponseState::Ready {
-                        response_rep: empty_fields,
-                    });
-                let handle = ctx.new_host_resource(
-                    "wasi:http/types",
-                    "future-trailers",
-                    future_rep,
-                )?;
+                let future_rep = self.table.new_future_response(FutureResponseState::Ready {
+                    response_rep: empty_fields,
+                });
+                let handle =
+                    ctx.new_host_resource("wasi:http/types", "future-trailers", future_rep)?;
                 Ok(vec![handle])
             }
 
@@ -6082,9 +5902,7 @@ impl HostCall for WasiHttpTypesHost {
             // more of the surface than fields + outgoing-request
             // still see well-shaped Err values.
             ("constructor", _, _) => Ok(vec![Self::err_internal_error()]),
-            ("method", _, _) | ("static", _, _) => {
-                Ok(vec![Self::err_internal_error()])
-            }
+            ("method", _, _) | ("static", _, _) => Ok(vec![Self::err_internal_error()]),
             // Free functions on the interface (currently none in
             // the 0.2.x WIT). Route defensively.
             (_, _, other) => Err(RuntimeError::msg(format!(
@@ -6218,17 +6036,11 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(
             WasiSocketsTcpCreateSocketHost::interface_name(),
-            wasi_sockets_tcp_create_socket_with_table(
-                env.allow_network,
-                socket_table.clone(),
-            ),
+            wasi_sockets_tcp_create_socket_with_table(env.allow_network, socket_table.clone()),
         )
         .register(
             WasiSocketsUdpCreateSocketHost::interface_name(),
-            wasi_sockets_udp_create_socket_with_table(
-                env.allow_network,
-                socket_table.clone(),
-            ),
+            wasi_sockets_udp_create_socket_with_table(env.allow_network, socket_table.clone()),
         )
         .register(
             WasiSocketsIpNameLookupHost::interface_name(),
@@ -6244,10 +6056,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(
             WasiHttpOutgoingHandlerHost::interface_name(),
-            wasi_http_outgoing_handler_with_state(
-                env.allow_network,
-                http_table.clone(),
-            ),
+            wasi_http_outgoing_handler_with_state(env.allow_network, http_table.clone()),
         )
         .register(
             WasiHttpTypesHost::interface_name(),
@@ -6294,10 +6103,7 @@ pub(crate) fn split_wit_version(iface: &str) -> (&str, Option<&str>) {
 /// preview2 interfaces themselves. Matches wasmtime-wasi's
 /// `add_to_linker_async` posture.
 #[must_use]
-pub fn default_wasi_import_for(
-    iface: &str,
-    env: &WasiEnvironment,
-) -> Option<Arc<dyn HostCall>> {
+pub fn default_wasi_import_for(iface: &str, env: &WasiEnvironment) -> Option<Arc<dyn HostCall>> {
     // Slice-17 note: this two-arg variant is retained for callers
     // that don't share state between filesystem/preopens and
     // filesystem/types. Prefer `default_wasi_import_for_with_table`
@@ -6380,17 +6186,11 @@ pub fn default_wasi_import_for_with_all_tables(
         }),
         "wasi:sockets/instance-network" => Some(wasi_sockets_instance_network()),
         "wasi:sockets/tcp-create-socket" => Some(match socket_table {
-            Some(t) => wasi_sockets_tcp_create_socket_with_table(
-                env.allow_network,
-                t.clone(),
-            ),
+            Some(t) => wasi_sockets_tcp_create_socket_with_table(env.allow_network, t.clone()),
             None => wasi_sockets_tcp_create_socket(),
         }),
         "wasi:sockets/udp-create-socket" => Some(match socket_table {
-            Some(t) => wasi_sockets_udp_create_socket_with_table(
-                env.allow_network,
-                t.clone(),
-            ),
+            Some(t) => wasi_sockets_udp_create_socket_with_table(env.allow_network, t.clone()),
             None => wasi_sockets_udp_create_socket(),
         }),
         "wasi:sockets/ip-name-lookup" => Some(wasi_sockets_ip_name_lookup()),
@@ -6403,10 +6203,7 @@ pub fn default_wasi_import_for_with_all_tables(
             None => wasi_sockets_udp(),
         }),
         "wasi:http/outgoing-handler" => Some(match http_table {
-            Some(t) => wasi_http_outgoing_handler_with_state(
-                env.allow_network,
-                t.clone(),
-            ),
+            Some(t) => wasi_http_outgoing_handler_with_state(env.allow_network, t.clone()),
             None => wasi_http_outgoing_handler(),
         }),
         "wasi:http/types" => Some(match http_table {
@@ -6532,7 +6329,9 @@ mod tests {
             _resource_name: &str,
             _rep: u32,
         ) -> RuntimeResult<Value> {
-            Err(RuntimeError::msg("NoopCtx: new_host_resource unimplemented"))
+            Err(RuntimeError::msg(
+                "NoopCtx: new_host_resource unimplemented",
+            ))
         }
         fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
             Err(RuntimeError::msg("NoopCtx: resource_rep unimplemented"))
@@ -6552,7 +6351,9 @@ mod tests {
             _resource_name: &str,
             _rep: u32,
         ) -> RuntimeResult<Value> {
-            Err(RuntimeError::msg("ScriptedResourceCtx: new_host_resource unused"))
+            Err(RuntimeError::msg(
+                "ScriptedResourceCtx: new_host_resource unused",
+            ))
         }
         fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
             Ok(self.canned_rep)
@@ -6584,8 +6385,7 @@ mod tests {
             resource_name: &str,
             rep: u32,
         ) -> RuntimeResult<Value> {
-            *self.last.borrow_mut() =
-                Some((interface.to_string(), resource_name.to_string(), rep));
+            *self.last.borrow_mut() = Some((interface.to_string(), resource_name.to_string(), rep));
             Ok(self.canned.clone())
         }
         fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
@@ -6603,10 +6403,8 @@ mod tests {
 
     #[test]
     fn get_arguments_returns_list_of_strings() {
-        let env = WasiEnvironment::sandboxed().with_args(vec![
-            "prog".to_string(),
-            "--flag".to_string(),
-        ]);
+        let env =
+            WasiEnvironment::sandboxed().with_args(vec!["prog".to_string(), "--flag".to_string()]);
         let host = WasiCliEnvironmentHost::from_wasi_env(&env);
         let result = call_sync(&host, "get-arguments", vec![]).expect("call");
         assert_eq!(result.len(), 1);
@@ -6709,11 +6507,7 @@ mod tests {
     #[test]
     fn exit_ok_result_yields_wasi_exit_zero() {
         let host = WasiCliExitHost;
-        let result = call_generic(
-            &host,
-            "exit",
-            vec![Value::Result(Ok(None))],
-        );
+        let result = call_generic(&host, "exit", vec![Value::Result(Ok(None))]);
         let err = result.expect_err("exit must always error");
         assert!(
             matches!(err, RuntimeError::WasiExit(0)),
@@ -6724,11 +6518,7 @@ mod tests {
     #[test]
     fn exit_err_result_yields_wasi_exit_one() {
         let host = WasiCliExitHost;
-        let result = call_generic(
-            &host,
-            "exit",
-            vec![Value::Result(Err(None))],
-        );
+        let result = call_generic(&host, "exit", vec![Value::Result(Err(None))]);
         let err = result.expect_err("exit must always error");
         assert!(
             matches!(err, RuntimeError::WasiExit(1)),
@@ -6805,12 +6595,8 @@ mod tests {
     #[test]
     fn random_get_random_bytes_fills_requested_length() {
         let host = WasiRandomHost;
-        let result = call_generic(
-            &host,
-            "get-random-bytes",
-            vec![Value::U64(32)],
-        )
-        .expect("get-random-bytes");
+        let result = call_generic(&host, "get-random-bytes", vec![Value::U64(32)])
+            .expect("get-random-bytes");
         match &result[0] {
             Value::Bytes(b) => assert_eq!(b.len(), 32, "requested 32, got {}", b.len()),
             other => panic!("expected Bytes, got {other:?}"),
@@ -6827,12 +6613,7 @@ mod tests {
     #[test]
     fn random_zero_length_returns_empty_bytes() {
         let host = WasiRandomHost;
-        let result = call_generic(
-            &host,
-            "get-random-bytes",
-            vec![Value::U64(0)],
-        )
-        .expect("empty");
+        let result = call_generic(&host, "get-random-bytes", vec![Value::U64(0)]).expect("empty");
         match &result[0] {
             Value::Bytes(b) => assert!(b.is_empty()),
             other => panic!("expected empty Bytes, got {other:?}"),
@@ -6892,16 +6673,24 @@ mod tests {
         // Zero args.
         assert!(call_with_scripted_rep(&host, 0, "to-debug-string", vec![]).is_err());
         // Two args.
-        assert!(call_with_scripted_rep(
-            &host,
-            0,
-            "to-debug-string",
-            vec![
-                Value::Resource { store_id: 1, handle_id: 0 },
-                Value::Resource { store_id: 1, handle_id: 0 },
-            ],
-        )
-        .is_err());
+        assert!(
+            call_with_scripted_rep(
+                &host,
+                0,
+                "to-debug-string",
+                vec![
+                    Value::Resource {
+                        store_id: 1,
+                        handle_id: 0
+                    },
+                    Value::Resource {
+                        store_id: 1,
+                        handle_id: 0
+                    },
+                ],
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -6911,7 +6700,10 @@ mod tests {
             &host,
             0,
             "not-a-real-method",
-            vec![Value::Resource { store_id: 1, handle_id: 0 }],
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
         )
         .expect_err("unknown method must fail");
         assert!(err.to_string().contains("unknown method"));
@@ -7294,8 +7086,7 @@ mod tests {
             store_id: 1,
             handle_id: 0x11,
         };
-        let (result, last) =
-            call_with_minting_ctx(&host, canned.clone(), "get-stdin", vec![]);
+        let (result, last) = call_with_minting_ctx(&host, canned.clone(), "get-stdin", vec![]);
         let out = result.expect("get-stdin");
         assert_eq!(out[0], canned);
         let (iface, res, rep) = last.expect("ctx recorded a call");
@@ -7311,8 +7102,7 @@ mod tests {
             store_id: 1,
             handle_id: 0x22,
         };
-        let (result, last) =
-            call_with_minting_ctx(&host, canned.clone(), "get-stdout", vec![]);
+        let (result, last) = call_with_minting_ctx(&host, canned.clone(), "get-stdout", vec![]);
         let out = result.expect("get-stdout");
         assert_eq!(out[0], canned);
         let (iface, res, rep) = last.expect("ctx recorded a call");
@@ -7328,8 +7118,7 @@ mod tests {
             store_id: 1,
             handle_id: 0x33,
         };
-        let (result, last) =
-            call_with_minting_ctx(&host, canned.clone(), "get-stderr", vec![]);
+        let (result, last) = call_with_minting_ctx(&host, canned.clone(), "get-stderr", vec![]);
         let out = result.expect("get-stderr");
         assert_eq!(out[0], canned);
         let (iface, res, rep) = last.expect("ctx recorded a call");
@@ -7365,8 +7154,7 @@ mod tests {
     #[test]
     fn terminal_stdin_returns_none_option() {
         let host = WasiCliTerminalStdinHost;
-        let result =
-            call_generic(&host, "get-terminal-stdin", vec![]).expect("get-terminal-stdin");
+        let result = call_generic(&host, "get-terminal-stdin", vec![]).expect("get-terminal-stdin");
         assert!(matches!(&result[0], Value::Option(None)));
     }
 
@@ -7407,8 +7195,7 @@ mod tests {
     #[test]
     fn filesystem_preopens_returns_empty_list() {
         let host = WasiFilesystemPreopensHost::default();
-        let result =
-            call_generic(&host, "get-directories", vec![]).expect("get-directories");
+        let result = call_generic(&host, "get-directories", vec![]).expect("get-directories");
         match &result[0] {
             Value::List(items) => assert!(items.is_empty()),
             other => panic!("expected List, got {other:?}"),
@@ -7427,8 +7214,7 @@ mod tests {
     #[test]
     fn io_poll_empty_input_returns_empty_ready_list() {
         let host = WasiIoPollHost;
-        let result =
-            call_generic(&host, "poll", vec![Value::List(Vec::new())]).expect("poll");
+        let result = call_generic(&host, "poll", vec![Value::List(Vec::new())]).expect("poll");
         match &result[0] {
             Value::List(items) => assert!(items.is_empty()),
             other => panic!("expected List, got {other:?}"),
@@ -7472,8 +7258,8 @@ mod tests {
     #[test]
     fn io_poll_rejects_non_list_arg() {
         let host = WasiIoPollHost;
-        let err = call_generic(&host, "poll", vec![Value::U32(3)])
-            .expect_err("non-list arg must fail");
+        let err =
+            call_generic(&host, "poll", vec![Value::U32(3)]).expect_err("non-list arg must fail");
         assert!(err.to_string().contains("expected list"));
     }
 
@@ -7511,7 +7297,8 @@ mod tests {
         }
         fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
             match value {
-                Value::Resource { handle_id, .. } => {
+                Value::Resource { handle_id, .. } =>
+                {
                     #[allow(clippy::cast_possible_truncation)]
                     Ok((*handle_id & 0xFFFF_FFFF) as u32)
                 }
@@ -7545,10 +7332,7 @@ mod tests {
     fn seeded_fs_table() -> (FsTable, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let env = WasiEnvironment::sandboxed().with_preopen(
-            wasmos_runtime_api::wasi::Preopen::read_write(
-                dir.path().to_path_buf(),
-                "/mnt",
-            ),
+            wasmos_runtime_api::wasi::Preopen::read_write(dir.path().to_path_buf(), "/mnt"),
         );
         (FsTable::from_wasi_env(&env), dir)
     }
@@ -7983,8 +7767,7 @@ mod tests {
     #[test]
     fn sockets_tcp_address_family_reads_back_from_table() {
         let table = SocketTable::default();
-        let host_create =
-            WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
+        let host_create = WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
         let create_result = call_with_fs_ctx(
             &host_create,
             "create-tcp-socket",
@@ -8021,8 +7804,7 @@ mod tests {
     #[test]
     fn sockets_tcp_start_bind_and_local_address_roundtrip() {
         let table = SocketTable::default();
-        let host_create =
-            WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
+        let host_create = WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
         let create_result = call_with_fs_ctx(
             &host_create,
             "create-tcp-socket",
@@ -8376,9 +8158,7 @@ mod tests {
         // Other Slice-1/2 bases.
         assert!(default_wasi_import_for("wasi:cli/exit@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:clocks/wall-clock@0.2.6", &env).is_some());
-        assert!(
-            default_wasi_import_for("wasi:clocks/monotonic-clock@0.2.6", &env).is_some()
-        );
+        assert!(default_wasi_import_for("wasi:clocks/monotonic-clock@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:random/random@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:random/insecure@0.2.6", &env).is_some());
         // Slice 2 — wasi:io/error.
@@ -8431,9 +8211,7 @@ mod tests {
     fn default_wasi_import_for_http_outgoing_handler_wired() {
         // Slice 13 (2026-09-27).
         let env = WasiEnvironment::sandboxed();
-        assert!(
-            default_wasi_import_for("wasi:http/outgoing-handler@0.2.6", &env).is_some()
-        );
+        assert!(default_wasi_import_for("wasi:http/outgoing-handler@0.2.6", &env).is_some());
     }
 
     #[test]
@@ -8512,18 +8290,14 @@ mod tests {
     #[test]
     fn random_insecure_methods_route_through_same_impl() {
         let host = WasiRandomHost;
-        let result = call_generic(
-            &host,
-            "get-insecure-random-bytes",
-            vec![Value::U64(8)],
-        )
-        .expect("insecure bytes");
+        let result = call_generic(&host, "get-insecure-random-bytes", vec![Value::U64(8)])
+            .expect("insecure bytes");
         match &result[0] {
             Value::Bytes(b) => assert_eq!(b.len(), 8),
             _ => panic!("expected Bytes"),
         }
-        let u64_result = call_generic(&host, "get-insecure-random-u64", vec![])
-            .expect("insecure u64");
+        let u64_result =
+            call_generic(&host, "get-insecure-random-u64", vec![]).expect("insecure u64");
         assert!(matches!(u64_result[0], Value::U64(_)));
     }
 
@@ -8574,8 +8348,8 @@ mod tests {
     /// Helper: mint a fresh fields resource via constructor,
     /// return its rep.
     fn http_new_fields(host: &WasiHttpTypesHost) -> u32 {
-        let out = call_with_fs_ctx(host, "[constructor]fields", vec![])
-            .expect("[constructor]fields");
+        let out =
+            call_with_fs_ctx(host, "[constructor]fields", vec![]).expect("[constructor]fields");
         match &out[0] {
             Value::Resource { handle_id, .. } => {
                 #[allow(clippy::cast_possible_truncation)]
@@ -9031,8 +8805,7 @@ mod tests {
 
         // Guest side: create-tcp-socket → start-connect → finish-connect.
         let table = SocketTable::default();
-        let host_create =
-            WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
+        let host_create = WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
         let create_result = call_with_fs_ctx(
             &host_create,
             "create-tcp-socket",
@@ -9121,8 +8894,7 @@ mod tests {
         assert!(in_rep >= TCP_STREAM_REP_BASE);
         assert!(out_rep >= TCP_STREAM_REP_BASE);
         // Write 5 bytes via the output-stream.
-        let streams_host =
-            WasiIoStreamsHost::default().with_socket_table(table.clone());
+        let streams_host = WasiIoStreamsHost::default().with_socket_table(table.clone());
         let write_result = call_with_fs_ctx(
             &streams_host,
             "[method]output-stream.write",
@@ -9162,8 +8934,7 @@ mod tests {
     #[test]
     fn sockets_tcp_start_listen_and_is_listening_reflects_state() {
         let table = SocketTable::default();
-        let host_create =
-            WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
+        let host_create = WasiSocketsTcpCreateSocketHost::with_table(true, table.clone());
         let create_result = call_with_fs_ctx(
             &host_create,
             "create-tcp-socket",
@@ -9384,10 +9155,7 @@ mod tests {
                 }
             }
             let body = b"OK Slice28";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             conn.write_all(resp.as_bytes()).unwrap();
             conn.write_all(body).unwrap();
         });
@@ -9446,8 +9214,7 @@ mod tests {
         )
         .expect("set-scheme");
         // Handler with allow_network=true.
-        let handler_host =
-            WasiHttpOutgoingHandlerHost::with_state(true, table.clone());
+        let handler_host = WasiHttpOutgoingHandlerHost::with_state(true, table.clone());
         let handle_result = call_with_fs_ctx(
             &handler_host,
             "handle",
@@ -9558,8 +9325,7 @@ mod tests {
             _ => panic!("stream failed"),
         };
         // Read the body bytes.
-        let streams_host =
-            WasiIoStreamsHost::default().with_http_table(table.clone());
+        let streams_host = WasiIoStreamsHost::default().with_http_table(table.clone());
         let read_result = call_with_fs_ctx(
             &streams_host,
             "[method]input-stream.blocking-read",
@@ -9585,8 +9351,7 @@ mod tests {
     #[test]
     fn sockets_udp_start_connect_and_remote_address_roundtrip() {
         let table = SocketTable::default();
-        let host_create =
-            WasiSocketsUdpCreateSocketHost::with_table(true, table.clone());
+        let host_create = WasiSocketsUdpCreateSocketHost::with_table(true, table.clone());
         let create_result = call_with_fs_ctx(
             &host_create,
             "create-udp-socket",
@@ -9702,10 +9467,7 @@ mod tests {
                     assert_eq!(discriminant, "ipv4");
                     match inner.as_ref() {
                         Value::Record(fs) => {
-                            let port = fs
-                                .iter()
-                                .find(|(n, _)| n == "port")
-                                .map(|(_, v)| v.clone());
+                            let port = fs.iter().find(|(n, _)| n == "port").map(|(_, v)| v.clone());
                             assert_eq!(port, Some(Value::U16(53)));
                         }
                         other => panic!("expected Record, got {other:?}"),

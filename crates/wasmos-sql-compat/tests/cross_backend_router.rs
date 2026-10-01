@@ -37,12 +37,7 @@ struct StubCtx {
     state: Arc<Mutex<StubCtxState>>,
 }
 impl HostCallCtxImpl for StubCtx {
-    fn new_host_resource(
-        &mut self,
-        _iface: &str,
-        _res: &str,
-        rep: u32,
-    ) -> RuntimeResult<Value> {
+    fn new_host_resource(&mut self, _iface: &str, _res: &str, rep: u32) -> RuntimeResult<Value> {
         let mut s = self.state.lock().unwrap();
         let handle_id = s.next_handle;
         s.next_handle += 1;
@@ -111,14 +106,16 @@ async fn shared_router_dispatches_across_sqlite_and_duckdb() {
     let duckdb_backend =
         Arc::new(DuckdbBackend::open(&DuckdbConfig::in_memory()).expect("duckdb open"));
 
-    let sqlite_host: Arc<dyn HostCall> = Arc::new(wasmos_sqlite::host::SqliteHost::new_with_router(
-        Arc::clone(&sqlite_backend),
-        Arc::clone(&router),
-    ));
-    let duckdb_host: Arc<dyn HostCall> = Arc::new(wasmos_duckdb::host::DuckdbHost::new_with_router(
-        Arc::clone(&duckdb_backend),
-        Arc::clone(&router),
-    ));
+    let sqlite_host: Arc<dyn HostCall> =
+        Arc::new(wasmos_sqlite::host::SqliteHost::new_with_router(
+            Arc::clone(&sqlite_backend),
+            Arc::clone(&router),
+        ));
+    let duckdb_host: Arc<dyn HostCall> =
+        Arc::new(wasmos_duckdb::host::DuckdbHost::new_with_router(
+            Arc::clone(&duckdb_backend),
+            Arc::clone(&router),
+        ));
     let router_handler: Arc<dyn HostCall> = Arc::clone(&router) as Arc<dyn HostCall>;
 
     let state = Arc::new(Mutex::new(StubCtxState::default()));
@@ -126,7 +123,13 @@ async fn shared_router_dispatches_across_sqlite_and_duckdb() {
     // ── SQLite side: open db, connect, create + insert, query ──
     let sqlite_db = ok_resource(call(&*sqlite_host, &state, "open", vec![]).await);
     let sqlite_conn = ok_resource(
-        call(&*sqlite_host, &state, "[method]database.connect", vec![sqlite_db]).await,
+        call(
+            &*sqlite_host,
+            &state,
+            "[method]database.connect",
+            vec![sqlite_db],
+        )
+        .await,
     );
     let _ = call(
         &*sqlite_host,
@@ -134,9 +137,7 @@ async fn shared_router_dispatches_across_sqlite_and_duckdb() {
         "[method]connection.execute",
         vec![
             sqlite_conn.clone(),
-            Value::String(
-                "CREATE TABLE lite (sqlite_col INTEGER PRIMARY KEY, name TEXT)".into(),
-            ),
+            Value::String("CREATE TABLE lite (sqlite_col INTEGER PRIMARY KEY, name TEXT)".into()),
             Value::List(vec![]),
         ],
     )
@@ -174,7 +175,13 @@ async fn shared_router_dispatches_across_sqlite_and_duckdb() {
     // ── DuckDB side: same, distinct column names ──
     let duckdb_db = ok_resource(call(&*duckdb_host, &state, "open", vec![]).await);
     let duckdb_conn = ok_resource(
-        call(&*duckdb_host, &state, "[method]database.connect", vec![duckdb_db]).await,
+        call(
+            &*duckdb_host,
+            &state,
+            "[method]database.connect",
+            vec![duckdb_db],
+        )
+        .await,
     );
     let _ = call(
         &*duckdb_host,
@@ -306,7 +313,11 @@ async fn shared_router_dispatches_across_sqlite_and_duckdb() {
 
     // Router-owned rep count is >= 2 (one from each host — the
     // exact numbering depends on the router's shared counter).
-    assert!(router.len() >= 2, "expected two live reps in router, got {}", router.len());
+    assert!(
+        router.len() >= 2,
+        "expected two live reps in router, got {}",
+        router.len()
+    );
 
     // Drop notification through the router — each host's store
     // sees the drop for its own rep.

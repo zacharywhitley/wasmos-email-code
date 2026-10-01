@@ -111,9 +111,9 @@ fn read_extern_array(obj: &Object, key: &str) -> Result<Vec<ExternEntry>, String
     let mut out = Vec::with_capacity(arr.length() as usize);
     for i in 0..arr.length() {
         let entry_val = arr.get(i);
-        let entry_obj: &Object = entry_val.dyn_ref::<Object>().ok_or_else(|| {
-            format!("introspection: '{key}'[{i}] is not an object")
-        })?;
+        let entry_obj: &Object = entry_val
+            .dyn_ref::<Object>()
+            .ok_or_else(|| format!("introspection: '{key}'[{i}] is not an object"))?;
         out.push(ExternEntry {
             name: read_string(entry_obj, "name")?,
             kind: read_string(entry_obj, "kind")?,

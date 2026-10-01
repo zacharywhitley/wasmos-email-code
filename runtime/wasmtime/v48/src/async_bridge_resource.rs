@@ -55,9 +55,7 @@ use wasmtime::component::{
 };
 
 use crate::error::instantiation;
-use crate::sync_bridge_resource::{
-    BRIDGE_STORE_ID, lift_val_for_export, lower_value_for_export,
-};
+use crate::sync_bridge_resource::{BRIDGE_STORE_ID, lift_val_for_export, lower_value_for_export};
 
 /// Per-invocation counter for host-dynamic resource discriminants.
 /// Distinct from the sync bridge's counter — a discriminant only needs
@@ -146,9 +144,9 @@ fn install_host_call_impl<S: Send + 'static>(
         if !matches!(item.ty, ComponentItem::Resource(_)) {
             continue;
         }
-        let disc = *shared_discs.entry(item_name.to_string()).or_insert_with(|| {
-            NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed)
-        });
+        let disc = *shared_discs
+            .entry(item_name.to_string())
+            .or_insert_with(|| NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed));
         let ty = ResourceType::host_dynamic(disc);
 
         let dtor_handler = Arc::clone(&handler);
@@ -158,9 +156,8 @@ fn install_host_call_impl<S: Send + 'static>(
                 let dtor_handler = Arc::clone(&dtor_handler);
                 let dtor_resource_name = dtor_resource_name.clone();
                 Box::new(async move {
-                    let mut stub = BridgeCtx::new(Some(
-                        store.data_mut() as &mut (dyn std::any::Any + Send)
-                    ));
+                    let mut stub =
+                        BridgeCtx::new(Some(store.data_mut() as &mut (dyn std::any::Any + Send)));
                     let mut ctx = HostCallContext::new(&mut stub);
                     dtor_handler
                         .on_resource_drop(&mut ctx, &dtor_resource_name, rep)

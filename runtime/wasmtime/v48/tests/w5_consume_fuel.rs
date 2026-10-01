@@ -29,10 +29,8 @@ async fn fueled_runtime_constructs() {
 
 #[tokio::test]
 async fn trusted_tier_runtime_constructs() {
-    let runtime = WasmtimeV48Runtime::new(
-        RuntimeConfig::default().with_consume_fuel(false),
-    )
-    .unwrap();
+    let runtime =
+        WasmtimeV48Runtime::new(RuntimeConfig::default().with_consume_fuel(false)).unwrap();
     let _ = runtime.metadata();
 }
 
@@ -42,12 +40,10 @@ async fn consume_fuel_flip_changes_identity() {
         .unwrap()
         .identity()
         .config_hash;
-    let trusted = WasmtimeV48Runtime::new(
-        RuntimeConfig::default().with_consume_fuel(false),
-    )
-    .unwrap()
-    .identity()
-    .config_hash;
+    let trusted = WasmtimeV48Runtime::new(RuntimeConfig::default().with_consume_fuel(false))
+        .unwrap()
+        .identity()
+        .config_hash;
     assert_ne!(
         fueled, trusted,
         "flipping consume_fuel must produce a distinct identity — a \

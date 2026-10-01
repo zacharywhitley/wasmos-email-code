@@ -268,10 +268,10 @@ impl SqliteBackend {
         // is null, keep the provisional String (SQLite's default
         // affinity for undeclared columns).
         for (ix, col_data) in columns_data.iter().enumerate() {
-            if let Some(first_typed) = col_data.iter().find_map(|v| {
-                v.as_ref()
-                    .and_then(|inner| DataType::of(inner))
-            }) {
+            if let Some(first_typed) = col_data
+                .iter()
+                .find_map(|v| v.as_ref().and_then(|inner| DataType::of(inner)))
+            {
                 columns_meta[ix].data_type = first_typed;
             }
         }
@@ -388,10 +388,8 @@ impl Service for SqliteService {
         let router = self.router.clone().unwrap_or_else(|| {
             Arc::new(wasmos_data::result_set_router::SharedResultSetRouter::new())
         });
-        let sqlite_host = host::SqliteHost::new_with_router(
-            Arc::clone(&self.backend),
-            router.clone(),
-        );
+        let sqlite_host =
+            host::SqliteHost::new_with_router(Arc::clone(&self.backend), router.clone());
         let host_arc: Arc<dyn HostCall> = Arc::new(sqlite_host);
         let router_handler: Arc<dyn HostCall> = router;
         let existing = std::mem::take(&mut ctx.host_imports);
@@ -625,7 +623,8 @@ mod tests {
     #[test]
     fn query_empty_table_returns_empty_batch() {
         let b = open_mem();
-        b.execute("CREATE TABLE t (id INTEGER, name TEXT)", &[]).unwrap();
+        b.execute("CREATE TABLE t (id INTEGER, name TEXT)", &[])
+            .unwrap();
         let q = b.query("SELECT id, name FROM t", &[]).unwrap();
         assert_eq!(q.row_count(), 0);
         assert_eq!(q.column_count(), 2);
@@ -690,7 +689,8 @@ mod tests {
     #[test]
     fn null_bind_and_read_roundtrip() {
         let b = open_mem();
-        b.execute("CREATE TABLE t (a INTEGER, b TEXT)", &[]).unwrap();
+        b.execute("CREATE TABLE t (a INTEGER, b TEXT)", &[])
+            .unwrap();
         b.execute(
             "INSERT INTO t (a, b) VALUES (?1, ?2)",
             &[Value::Null, Value::String("only b".into())],
@@ -754,8 +754,11 @@ mod tests {
         let b = open_mem();
         b.execute("CREATE TABLE t (b BLOB)", &[]).unwrap();
         let payload = vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0xff];
-        b.execute("INSERT INTO t (b) VALUES (?1)", &[Value::Bytes(payload.clone())])
-            .unwrap();
+        b.execute(
+            "INSERT INTO t (b) VALUES (?1)",
+            &[Value::Bytes(payload.clone())],
+        )
+        .unwrap();
         let q = b.query("SELECT b FROM t", &[]).unwrap();
         assert_eq!(q.batch.columns[0].values, vec![Some(Value::Bytes(payload))]);
     }
@@ -787,11 +790,8 @@ mod tests {
             &[],
         )
         .unwrap();
-        b.execute(
-            "INSERT INTO t (email) VALUES ('a')",
-            &[],
-        )
-        .unwrap();
+        b.execute("INSERT INTO t (email) VALUES ('a')", &[])
+            .unwrap();
         let err = b
             .execute("INSERT INTO t (email) VALUES ('a')", &[])
             .expect_err("uniq");
@@ -830,11 +830,10 @@ mod tests {
         // Slice B: bind installs the SqliteHost handler under both
         // the sqlite session and the shared result-set iface.
         assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
-        assert!(
-            ctx.host_imports
-                .get("wasmos:data/result-set@1.0.0")
-                .is_some()
-        );
+        assert!(ctx
+            .host_imports
+            .get("wasmos:data/result-set@1.0.0")
+            .is_some());
     }
 
     // ─── Data-type inference from result columns ────────────

@@ -283,9 +283,7 @@ pub(crate) use arg_resolve::resolve_component_arg_source;
 // `ImportedResourceDropObserver` are truly `pub` at crate root (both
 // are surface types callers name); the rest is `pub(crate)`.
 pub(crate) use instance_state::InstanceResources;
-pub use instance_state::{
-    HostResourceMinter, ImportedResourceDropObserver, PendingPostReturn,
-};
+pub use instance_state::{HostResourceMinter, ImportedResourceDropObserver, PendingPostReturn};
 // nested_instance re-exports — all `pub(crate)`.
 pub(crate) use nested_instance::{
     feature_label, project_through_instance_chain, resolve_instance_ordinal_to_nested_idx,

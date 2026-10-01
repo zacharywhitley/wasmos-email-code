@@ -39,7 +39,9 @@ fn find_fixture(name: &str) -> Option<PathBuf> {
     }
     let home = std::env::var("HOME").ok()?;
     let probes = [
-        PathBuf::from(&home).join("git/cognition/web/public/adopt").join(name),
+        PathBuf::from(&home)
+            .join("git/cognition/web/public/adopt")
+            .join(name),
         PathBuf::from(&home)
             .join("git/cognition/target/wasm32-wasip1/release")
             .join(name),
@@ -162,7 +164,10 @@ fn inflect_adopt() {
 fn rejects_too_short_input() {
     let err = walk_component(&[0, 1, 2]).expect_err("expected TooShort");
     let msg = err.to_string();
-    assert!(msg.contains("preamble is 8 bytes"), "unexpected error: {msg}");
+    assert!(
+        msg.contains("preamble is 8 bytes"),
+        "unexpected error: {msg}"
+    );
 }
 
 /// Walking a plain core module (not a component) must produce

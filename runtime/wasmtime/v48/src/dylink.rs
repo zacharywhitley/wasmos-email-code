@@ -221,11 +221,12 @@ pub fn parse_dylink_body(body: &[u8]) -> Result<DylinkMetadata, DylinkParseError
     let mut meta = DylinkMetadata::default();
 
     while cursor.remaining() > 0 {
-        let id = cursor.read_u8().map_err(|_| DylinkParseError::VarintTruncated { id: 0 })?;
+        let id = cursor
+            .read_u8()
+            .map_err(|_| DylinkParseError::VarintTruncated { id: 0 })?;
         let size = cursor
             .read_varu32()
-            .map_err(|_| DylinkParseError::VarintTruncated { id })?
-            as usize;
+            .map_err(|_| DylinkParseError::VarintTruncated { id })? as usize;
         if size > cursor.remaining() {
             return Err(DylinkParseError::SubsectionTruncated {
                 id,
@@ -239,35 +240,53 @@ pub fn parse_dylink_body(body: &[u8]) -> Result<DylinkMetadata, DylinkParseError
         match id {
             WASM_DYLINK_MEM_INFO => {
                 meta.mem_info = DylinkMemInfo {
-                    mem_size: sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?,
-                    mem_align: sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?,
-                    table_size: sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?,
-                    table_align: sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?,
+                    mem_size: sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?,
+                    mem_align: sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?,
+                    table_size: sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?,
+                    table_align: sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?,
                 };
             }
             WASM_DYLINK_NEEDED => {
-                let count = sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?;
+                let count = sub
+                    .read_varu32()
+                    .map_err(|_| DylinkParseError::VarintTruncated { id })?;
                 meta.needed.reserve(count as usize);
                 for _ in 0..count {
                     meta.needed.push(sub.read_name(id)?);
                 }
             }
             WASM_DYLINK_EXPORT_INFO => {
-                let count = sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?;
+                let count = sub
+                    .read_varu32()
+                    .map_err(|_| DylinkParseError::VarintTruncated { id })?;
                 meta.export_info.reserve(count as usize);
                 for _ in 0..count {
                     let name = sub.read_name(id)?;
-                    let flags = sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?;
+                    let flags = sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?;
                     meta.export_info.push(DylinkExport { name, flags });
                 }
             }
             WASM_DYLINK_IMPORT_INFO => {
-                let count = sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?;
+                let count = sub
+                    .read_varu32()
+                    .map_err(|_| DylinkParseError::VarintTruncated { id })?;
                 meta.import_info.reserve(count as usize);
                 for _ in 0..count {
                     let module = sub.read_name(id)?;
                     let name = sub.read_name(id)?;
-                    let flags = sub.read_varu32().map_err(|_| DylinkParseError::VarintTruncated { id })?;
+                    let flags = sub
+                        .read_varu32()
+                        .map_err(|_| DylinkParseError::VarintTruncated { id })?;
                     meta.import_info.push(DylinkImport {
                         module,
                         name,
@@ -356,8 +375,7 @@ impl<'a> Cursor<'a> {
             });
         }
         let bytes = self.take(len);
-        String::from_utf8(bytes.to_vec())
-            .map_err(|_| DylinkParseError::NameNotUtf8 { id: sub_id })
+        String::from_utf8(bytes.to_vec()).map_err(|_| DylinkParseError::NameNotUtf8 { id: sub_id })
     }
 }
 
@@ -424,7 +442,10 @@ mod tests {
         body.extend_from_slice(&payload);
 
         let meta = parse_dylink_body(&body).unwrap();
-        assert_eq!(meta.needed, vec!["libc.so".to_string(), "libm.so".to_string()]);
+        assert_eq!(
+            meta.needed,
+            vec!["libc.so".to_string(), "libm.so".to_string()]
+        );
     }
 
     #[test]
@@ -516,7 +537,10 @@ mod tests {
         let err = parse_dylink_body(&body).unwrap_err();
         assert!(matches!(
             err,
-            DylinkParseError::SubsectionTruncated { id: WASM_DYLINK_MEM_INFO, .. }
+            DylinkParseError::SubsectionTruncated {
+                id: WASM_DYLINK_MEM_INFO,
+                ..
+            }
         ));
     }
 
@@ -532,7 +556,12 @@ mod tests {
         body.extend_from_slice(&payload);
 
         let err = parse_dylink_body(&body).unwrap_err();
-        assert!(matches!(err, DylinkParseError::NameNotUtf8 { id: WASM_DYLINK_NEEDED }));
+        assert!(matches!(
+            err,
+            DylinkParseError::NameNotUtf8 {
+                id: WASM_DYLINK_NEEDED
+            }
+        ));
     }
 
     #[test]
@@ -595,7 +624,9 @@ mod tests {
         let wat_src = format!("(module (@custom \"dylink.0\" {escaped}))");
         let bytes = wat::parse_str(&wat_src).unwrap();
 
-        let meta = parse_module_dylink(&bytes).unwrap().expect("should find section");
+        let meta = parse_module_dylink(&bytes)
+            .unwrap()
+            .expect("should find section");
         assert_eq!(meta.mem_info.mem_size, 256);
         assert_eq!(meta.mem_info.mem_align, 4);
         assert_eq!(meta.mem_info.table_size, 2);

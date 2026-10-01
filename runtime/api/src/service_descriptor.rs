@@ -180,10 +180,7 @@ impl DescriptorRegistry {
     /// Register a service descriptor. Errs on duplicate
     /// identity — the registry is a set on `identity`, not a
     /// bag.
-    pub fn register(
-        &mut self,
-        descriptor: ServiceDescriptor,
-    ) -> Result<(), RegistryError> {
+    pub fn register(&mut self, descriptor: ServiceDescriptor) -> Result<(), RegistryError> {
         if self
             .descriptors
             .iter()
@@ -240,10 +237,7 @@ impl DescriptorRegistry {
     /// [`RecursiveResolveError::UnsatisfiedTransitive`]
     /// naming the missing interface + the descriptor that
     /// needed it.
-    pub fn resolve_recursive(
-        &self,
-        import: &str,
-    ) -> Result<Vec<String>, RecursiveResolveError> {
+    pub fn resolve_recursive(&self, import: &str) -> Result<Vec<String>, RecursiveResolveError> {
         let mut chain = Vec::new();
         self.resolve_step(import, &mut chain)?;
         Ok(chain)
@@ -254,11 +248,11 @@ impl DescriptorRegistry {
         import: &str,
         chain: &mut Vec<String>,
     ) -> Result<(), RecursiveResolveError> {
-        let provider = self.find_provider(import).ok_or_else(|| {
-            RecursiveResolveError::NoProvider {
-                interface: import.to_string(),
-            }
-        })?;
+        let provider =
+            self.find_provider(import)
+                .ok_or_else(|| RecursiveResolveError::NoProvider {
+                    interface: import.to_string(),
+                })?;
         if chain.contains(&provider.identity) {
             return Err(RecursiveResolveError::Cycle {
                 identity: provider.identity.clone(),
@@ -322,14 +316,16 @@ impl core::fmt::Display for RecursiveResolveError {
                 f,
                 "no service in the registry provides interface {interface:?}"
             ),
-            RecursiveResolveError::UnsatisfiedTransitive { interface, needed_by } => write!(
+            RecursiveResolveError::UnsatisfiedTransitive {
+                interface,
+                needed_by,
+            } => write!(
                 f,
                 "descriptor {needed_by:?} requires interface {interface:?} but no service provides it"
             ),
-            RecursiveResolveError::Cycle { identity } => write!(
-                f,
-                "cycle in service registry at identity {identity:?}"
-            ),
+            RecursiveResolveError::Cycle { identity } => {
+                write!(f, "cycle in service registry at identity {identity:?}")
+            }
         }
     }
 }
@@ -356,11 +352,7 @@ mod tests {
 
     #[test]
     fn leaf_constructor_produces_a_minimal_descriptor() {
-        let d = ServiceDescriptor::leaf(
-            "wasmos:noop",
-            "1.0.0",
-            ["wasmos:noop/iface@1"],
-        );
+        let d = ServiceDescriptor::leaf("wasmos:noop", "1.0.0", ["wasmos:noop/iface@1"]);
         assert_eq!(d.identity, "wasmos:noop");
         assert_eq!(d.provides.len(), 1);
         assert!(d.requires.is_empty());
@@ -369,12 +361,8 @@ mod tests {
     #[test]
     fn find_provider_matches_declared_provides() {
         let mut reg = DescriptorRegistry::new();
-        reg.register(service(
-            "wasmos-sqlite",
-            &["wasmos:sqlite/database@1"],
-            &[],
-        ))
-        .unwrap();
+        reg.register(service("wasmos-sqlite", &["wasmos:sqlite/database@1"], &[]))
+            .unwrap();
         assert!(reg.find_provider("wasmos:sqlite/database@1").is_some());
         assert!(reg.find_provider("wasmos:http/client@1").is_none());
     }

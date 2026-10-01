@@ -139,12 +139,10 @@ impl WitType {
                     && err.as_deref().map_or(true, WitType::is_fully_known)
             }
             WitType::Tuple(items) => items.iter().all(WitType::is_fully_known),
-            WitType::Variant(cases) => cases.iter().all(|c| {
-                c.payload.as_deref().map_or(true, WitType::is_fully_known)
-            }),
-            WitType::Record(fields) => {
-                fields.iter().all(|f| f.ty.is_fully_known())
-            }
+            WitType::Variant(cases) => cases
+                .iter()
+                .all(|c| c.payload.as_deref().map_or(true, WitType::is_fully_known)),
+            WitType::Record(fields) => fields.iter().all(|f| f.ty.is_fully_known()),
             _ => true,
         }
     }
@@ -157,10 +155,7 @@ impl ParsedFuncSig {
     #[must_use]
     pub fn is_fully_known(&self) -> bool {
         self.params.iter().all(WitType::is_fully_known)
-            && self
-                .result
-                .as_ref()
-                .map_or(true, WitType::is_fully_known)
+            && self.result.as_ref().map_or(true, WitType::is_fully_known)
     }
 }
 
@@ -205,11 +200,7 @@ fn strip_async_marker(s: &str) -> &str {
 /// implicit leading (already-stripped) opener. Returns
 /// `(inside, tail)` splitting at that paren. Handles nested
 /// `open`s recursively.
-fn split_at_matching_close(
-    s: &str,
-    open: char,
-    close: char,
-) -> Option<(&str, &str)> {
+fn split_at_matching_close(s: &str, open: char, close: char) -> Option<(&str, &str)> {
     let mut depth: i32 = 1;
     for (i, ch) in s.char_indices() {
         if ch == open {
@@ -270,11 +261,7 @@ fn split_top_level(s: &str, delim: char) -> Vec<String> {
                 depth_brace -= 1;
                 buf.push(ch);
             }
-            c if c == delim
-                && depth_angle == 0
-                && depth_paren == 0
-                && depth_brace == 0 =>
-            {
+            c if c == delim && depth_angle == 0 && depth_paren == 0 && depth_brace == 0 => {
                 out.push(buf.trim().to_string());
                 buf.clear();
             }
@@ -325,8 +312,10 @@ fn parse_type(s: &str) -> Option<WitType> {
         });
     }
     if let Some(inner) = s.strip_prefix("tuple<").and_then(|r| r.strip_suffix('>')) {
-        let items: Option<Vec<WitType>> =
-            split_top_level(inner, ',').into_iter().map(|t| parse_type(&t)).collect();
+        let items: Option<Vec<WitType>> = split_top_level(inner, ',')
+            .into_iter()
+            .map(|t| parse_type(&t))
+            .collect();
         return items.map(WitType::Tuple);
     }
     // Path B Option 1 piece 5 — variant + enum inline syntax.
@@ -334,18 +323,21 @@ fn parse_type(s: &str) -> Option<WitType> {
     // `enum { a, b, c }`. Case order is significant — the
     // canonical-ABI discriminant is the position within the
     // brace-delimited list.
-    if let Some(inner) =
-        s.strip_prefix("variant").and_then(|r| trim_braces(r.trim_start()))
+    if let Some(inner) = s
+        .strip_prefix("variant")
+        .and_then(|r| trim_braces(r.trim_start()))
     {
         return parse_variant_body(inner);
     }
-    if let Some(inner) =
-        s.strip_prefix("enum").and_then(|r| trim_braces(r.trim_start()))
+    if let Some(inner) = s
+        .strip_prefix("enum")
+        .and_then(|r| trim_braces(r.trim_start()))
     {
         return parse_enum_body(inner);
     }
-    if let Some(inner) =
-        s.strip_prefix("record").and_then(|r| trim_braces(r.trim_start()))
+    if let Some(inner) = s
+        .strip_prefix("record")
+        .and_then(|r| trim_braces(r.trim_start()))
     {
         return parse_record_body(inner);
     }
@@ -439,7 +431,10 @@ fn parse_result_body(inner: &str) -> Option<WitType> {
             } else {
                 Some(Box::new(parse_type(err)?))
             };
-            Some(WitType::Result { ok: ok_ty, err: err_ty })
+            Some(WitType::Result {
+                ok: ok_ty,
+                err: err_ty,
+            })
         }
         _ => None,
     }
@@ -487,22 +482,13 @@ mod tests {
     fn list_of_prim() {
         let sig = parse("func(a: list<u8>) -> list<string>").unwrap();
         assert_eq!(sig.params, vec![WitType::List(Box::new(WitType::U8))]);
-        assert_eq!(
-            sig.result,
-            Some(WitType::List(Box::new(WitType::String)))
-        );
+        assert_eq!(sig.result, Some(WitType::List(Box::new(WitType::String))));
     }
 
     #[test]
     fn option_and_result() {
-        let sig = parse(
-            "func(a: option<u32>) -> result<string, u8>",
-        )
-        .unwrap();
-        assert_eq!(
-            sig.params,
-            vec![WitType::Option(Box::new(WitType::U32))]
-        );
+        let sig = parse("func(a: option<u32>) -> result<string, u8>").unwrap();
+        assert_eq!(sig.params, vec![WitType::Option(Box::new(WitType::U32))]);
         assert_eq!(
             sig.result,
             Some(WitType::Result {
@@ -573,10 +559,7 @@ mod tests {
 
     #[test]
     fn variant_no_payloads_parses() {
-        let sig = parse(
-            "func(a: variant { one, two, three }) -> u32",
-        )
-        .unwrap();
+        let sig = parse("func(a: variant { one, two, three }) -> u32").unwrap();
         match &sig.params[0] {
             WitType::Variant(cases) => {
                 assert_eq!(cases.len(), 3);
@@ -592,10 +575,7 @@ mod tests {
 
     #[test]
     fn variant_with_payloads_parses() {
-        let sig = parse(
-            "func(a: variant { none, some(u32), err(string) }) -> u32",
-        )
-        .unwrap();
+        let sig = parse("func(a: variant { none, some(u32), err(string) }) -> u32").unwrap();
         match &sig.params[0] {
             WitType::Variant(cases) => {
                 assert_eq!(cases.len(), 3);
@@ -604,10 +584,7 @@ mod tests {
                 assert_eq!(cases[1].name, "some");
                 assert_eq!(*cases[1].payload.as_deref().unwrap(), WitType::U32);
                 assert_eq!(cases[2].name, "err");
-                assert_eq!(
-                    *cases[2].payload.as_deref().unwrap(),
-                    WitType::String
-                );
+                assert_eq!(*cases[2].payload.as_deref().unwrap(), WitType::String);
             }
             other => panic!("expected Variant, got {other:?}"),
         }
@@ -615,8 +592,7 @@ mod tests {
 
     #[test]
     fn variant_case_index_lookup() {
-        let sig =
-            parse("func(a: variant { alpha, beta, gamma }) -> u32").unwrap();
+        let sig = parse("func(a: variant { alpha, beta, gamma }) -> u32").unwrap();
         let ty = &sig.params[0];
         assert_eq!(ty.variant_case_index("alpha"), Some(0));
         assert_eq!(ty.variant_case_index("beta"), Some(1));
@@ -649,8 +625,7 @@ mod tests {
 
     #[test]
     fn record_parses() {
-        let sig =
-            parse("func(a: record { x: u32, y: string }) -> u32").unwrap();
+        let sig = parse("func(a: record { x: u32, y: string }) -> u32").unwrap();
         match &sig.params[0] {
             WitType::Record(fields) => {
                 assert_eq!(fields.len(), 2);
@@ -666,10 +641,7 @@ mod tests {
 
     #[test]
     fn nested_record_in_option() {
-        let sig = parse(
-            "func() -> option<record { code: s32, msg: string }>",
-        )
-        .unwrap();
+        let sig = parse("func() -> option<record { code: s32, msg: string }>").unwrap();
         match sig.result {
             Some(WitType::Option(inner)) => match *inner {
                 WitType::Record(fields) => assert_eq!(fields.len(), 2),

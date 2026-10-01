@@ -83,8 +83,8 @@ const WHITELIST: &[&str] = &[
 #[test]
 fn no_consumer_names_both_select_and_adapter() {
     let repo_root = repo_root().expect("locate wasmos repo root");
-    let manifests = list_git_tracked_manifests(&repo_root)
-        .expect("list git-tracked Cargo.toml files");
+    let manifests =
+        list_git_tracked_manifests(&repo_root).expect("list git-tracked Cargo.toml files");
 
     let mut violations: Vec<String> = Vec::new();
     for manifest in &manifests {

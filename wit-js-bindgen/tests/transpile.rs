@@ -44,14 +44,15 @@ fn fixture(name: &str) -> PathBuf {
     // CARGO_MANIFEST_DIR is set for `cargo test` so tests can find
     // repo-relative fixtures deterministically.
     let manifest = env!("CARGO_MANIFEST_DIR");
-    PathBuf::from(manifest).join("tests/fixtures/wasm").join(name)
+    PathBuf::from(manifest)
+        .join("tests/fixtures/wasm")
+        .join(name)
 }
 
 fn transpile_fixture(name: &str) -> String {
     let path = fixture(name);
     let bytes = fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    transpile_component(&bytes)
-        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()))
+    transpile_component(&bytes).unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()))
 }
 
 fn write_scratch(name: &str, contents: &str) -> PathBuf {
@@ -194,7 +195,9 @@ fn shape_imported_resource_table_registration() {
     // powers JS-side identity + method-dispatch trampolines. It
     // must be emitted exactly once — a duplicate would cause the
     // resource insert to silently target the wrong table.
-    let flat_count = src.matches("const _ht_local_demo_counter__session = _makeHandleTable();").count();
+    let flat_count = src
+        .matches("const _ht_local_demo_counter__session = _makeHandleTable();")
+        .count();
     assert_eq!(
         flat_count, 1,
         "expected exactly one flat _ht_ table declaration, saw {flat_count}"
@@ -499,7 +502,9 @@ fn shape_inline_resource_table_emitted() {
     );
     // Drop closure invokes the destructor (the fixture declares one).
     assert!(
-        src.contains("_bag[\"drop\"] = ((h) => { const _e = _rscTableRemove(_rt_inline_root__t0, h);"),
+        src.contains(
+            "_bag[\"drop\"] = ((h) => { const _e = _rscTableRemove(_rt_inline_root__t0, h);"
+        ),
         "expected inline resource.drop closure with dtor invocation over the scope-local table"
     );
     // Guardrail: the imported-resource host trampoline shape MUST NOT
@@ -549,7 +554,10 @@ fn cognition_adopt_fixture(name: &str) -> Option<PathBuf> {
             env!("CARGO_MANIFEST_DIR")
         ),
     ];
-    candidates.into_iter().map(PathBuf::from).find(|p| p.exists())
+    candidates
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
 }
 
 #[test]
@@ -636,9 +644,7 @@ fn shape_cross_scope_string_trampoline_emitted() {
     // plug (c0) memory. Look for the trampoline header comment as
     // the load-bearing shape assertion.
     assert!(
-        src.contains(
-            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#greet"
-        ),
+        src.contains("// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#greet"),
         "expected inner cross-scope trampoline for socket->plug greet call"
     );
     // The top-level welcome export must ALSO trampoline (root JS
@@ -713,9 +719,7 @@ fn shape_cross_scope_list_u32_trampoline_emitted() {
     // destination pointer pair to the callee.
     let src = transpile_fixture("94-nested-list-boundary.wasm");
     assert!(
-        src.contains(
-            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#sum"
-        ),
+        src.contains("// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#sum"),
         "expected inner list<u32> trampoline for socket->plug sum call"
     );
     // The load-bearing memcpy path — `_copyBytes` is the
@@ -1103,9 +1107,7 @@ fn round_trip_sig_typed_variant_result_boundary() {
 fn shape_sig_typed_variant_general_trampoline_emitted() {
     let src = transpile_fixture("9C-nested-variant-boundary.wasm");
     assert!(
-        src.contains(
-            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#dispatch"
-        ),
+        src.contains("// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#dispatch"),
         "expected sig-typed cross-scope trampoline for internal iface-a#dispatch"
     );
     // variant { tick, ping(u32), reset }:
@@ -1187,9 +1189,7 @@ fn round_trip_sig_typed_variant_general_boundary() {
 fn shape_sig_typed_record_aggregate_trampoline_emitted() {
     let src = transpile_fixture("9D-nested-result-record-boundary.wasm");
     assert!(
-        src.contains(
-            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#stat"
-        ),
+        src.contains("// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#stat"),
         "expected sig-typed cross-scope trampoline for internal iface-a#stat"
     );
     // Phase 2ℓ.7 load-bearing shape: exact 48-byte memcpy for the
@@ -1482,16 +1482,12 @@ fn round_trip_v7_rep_as_handle_boundary() {
 fn shape_v8_list_return_cross_scope_trampoline_emits_disc_dispatch() {
     let src = transpile_fixture("9I-list-return-cross-scope-boundary.wasm");
     assert!(
-        src.contains(
-            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#read"
-        ),
+        src.contains("// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#read"),
         "expected sig-typed cross-scope trampoline for iface-a#read"
     );
     // V8 load-bearing shape: the comment + disc-based dispatch.
     assert!(
-        src.contains(
-            "Phase 2ℓ.12 (V8) result<list<POD>, E> — disc-based dispatch"
-        ),
+        src.contains("Phase 2ℓ.12 (V8) result<list<POD>, E> — disc-based dispatch"),
         "expected Phase 2ℓ.12 V8 comment for result<list<u8>, err-code>"
     );
     assert!(
@@ -1699,10 +1695,7 @@ fn adopt_wasi_nn_ort_tester_reaches_observable_output() {
     let src = transpile_component(&bytes)
         .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
     let mjs = write_scratch("wasi-nn-ort-smoke.adopt.mjs", &src);
-    let driver_path = format!(
-        "{}/runtime/wasi-node.mjs",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let driver_path = format!("{}/runtime/wasi-node.mjs", env!("CARGO_MANIFEST_DIR"));
     let driver = format!(
         r#"
         import {{ instantiate }} from "{url}";
@@ -1786,8 +1779,14 @@ fn adopt_inflect_instantiates() {
 /// machines without the fixtures.
 fn ort_mobilenet_fixture() -> Option<(PathBuf, PathBuf)> {
     let roots = [
-        format!("{}/../onnxruntime-wasm/tests/fixtures", env!("CARGO_MANIFEST_DIR")),
-        format!("{}/../cognition-models/mobilenetv2-onnx", env!("CARGO_MANIFEST_DIR")),
+        format!(
+            "{}/../onnxruntime-wasm/tests/fixtures",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        format!(
+            "{}/../cognition-models/mobilenetv2-onnx",
+            env!("CARGO_MANIFEST_DIR")
+        ),
     ];
     for root in &roots {
         let m = PathBuf::from(format!("{root}/mobilenetv2.onnx"));
@@ -1807,9 +1806,18 @@ fn onnxruntime_node_module() -> Option<String> {
     let candidates = [
         // Cross-repo candidates. Prefer inflect-tts (which pins the
         // Node lane) since it's the canonical install location.
-        format!("{}/../inflect-tts/inference-nodejs/node_modules/onnxruntime-node", env!("CARGO_MANIFEST_DIR")),
-        format!("{}/../cognition/web/node_modules/onnxruntime-node", env!("CARGO_MANIFEST_DIR")),
-        format!("{}/node_modules/onnxruntime-node", env!("CARGO_MANIFEST_DIR")),
+        format!(
+            "{}/../inflect-tts/inference-nodejs/node_modules/onnxruntime-node",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        format!(
+            "{}/../cognition/web/node_modules/onnxruntime-node",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        format!(
+            "{}/node_modules/onnxruntime-node",
+            env!("CARGO_MANIFEST_DIR")
+        ),
     ];
     for c in candidates {
         let p = PathBuf::from(&c);
@@ -1884,14 +1892,8 @@ fn adopt_wasi_nn_ort_real_ort_load_round_trip() {
     let src = transpile_component(&bytes)
         .unwrap_or_else(|e| panic!("transpile {}: {e:#}", inflect_path.display()));
     let mjs = write_scratch("inflect.real-ort.adopt.mjs", &src);
-    let onnx_driver_path = format!(
-        "{}/runtime/wasi-node-onnx.mjs",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let wasi_driver_path = format!(
-        "{}/runtime/wasi-node.mjs",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let onnx_driver_path = format!("{}/runtime/wasi-node-onnx.mjs", env!("CARGO_MANIFEST_DIR"));
+    let wasi_driver_path = format!("{}/runtime/wasi-node.mjs", env!("CARGO_MANIFEST_DIR"));
     let driver = format!(
         r#"
         import {{ instantiate }} from "{url}";
@@ -2083,8 +2085,8 @@ fn transpile_facade_driver_invoke_passes_arguments_as_second_arg() {
 fn shape_transpile_without_async_imports_omits_suspending_wrap() {
     let path = fixture("99-jspi-async-import.wasm");
     let bytes = fs::read(&path).expect("read 99 fixture");
-    let js = transpile_component(&bytes)
-        .unwrap_or_else(|e| panic!("transpile 99 (no jspi): {e:#}"));
+    let js =
+        transpile_component(&bytes).unwrap_or_else(|e| panic!("transpile 99 (no jspi): {e:#}"));
     assert!(
         !js.contains("] = _suspend(async"),
         "no dispatch-site _suspend wrap should appear without --async-imports"
@@ -2124,9 +2126,7 @@ fn jspi_round_trip_transpile_pipeline_via_promising() {
         return;
     }
     if !node_has_jspi() {
-        eprintln!(
-            "skipping: this Node lacks WebAssembly.Suspending / .promising (needs Node 26+)"
-        );
+        eprintln!("skipping: this Node lacks WebAssembly.Suspending / .promising (needs Node 26+)");
         return;
     }
     let path = fixture("99-jspi-async-import.wasm");
@@ -2207,10 +2207,7 @@ fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
     };
     let bytes = fs::read(&path).expect("read inflect fixture");
     let mut opts = EmitOptions::default();
-    opts.async_imports = AsyncImports::from_specs([
-            "host:onnx-runtime/runtime@0.1.0",
-        ])
-        .unwrap();
+    opts.async_imports = AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"]).unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile inflect: {e:#}"));
     // PR 1: soft banner replaces the hard load-time throw.
@@ -2234,16 +2231,14 @@ fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
     assert!(
         js.contains(
             r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = _drivers["#
-        )
-            && js.contains(r#"].suspend(async (...args) => {"#),
+        ) && js.contains(r#"].suspend(async (...args) => {"#),
         "expected [method]session.run wrapped in _drivers[<i>].suspend(...)"
     );
     // The wildcard match should also wrap the other methods.
     assert!(
         js.contains(
             r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = _drivers["#
-        )
-            && js.contains(r#"].suspend(async (...args) => {"#),
+        ) && js.contains(r#"].suspend(async (...args) => {"#),
         "expected [static]session.load wrapped under interface wildcard \
          in _drivers[<i>].suspend(...) form"
     );
@@ -2404,9 +2399,7 @@ fn shape_reactor_init_promising_wrap_under_jspi() {
 ///     but we want to see it).
 #[test]
 fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
-    let Some(path) =
-        cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.hostboundary.wasm")
-    else {
+    let Some(path) = cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.hostboundary.wasm") else {
         eprintln!(
             "skipping: wasi-nn-ort-smoke.adopt.hostboundary.wasm not \
              present locally (compose with scripts/compose-adopt-ort-hostboundary.sh)"
@@ -2415,8 +2408,7 @@ fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
     };
     let bytes = fs::read(&path).expect("read hostboundary adopt fixture");
     let mut opts = EmitOptions::default();
-    opts.async_imports = AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"])
-            .unwrap();
+    opts.async_imports = AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"]).unwrap();
     let src = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile hostboundary adopt: {e:#}"));
 

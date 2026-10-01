@@ -107,10 +107,11 @@ fn guest_calls_host_round_trip() -> anyhow::Result<()> {
 
     let mut store = Store::new(&engine, TvmHost::new());
     // Session 15b: async engine requires instantiate_async + call_async.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     let (instance, sum) = rt.block_on(async {
-        let instance =
-            TvmGuestDemo::instantiate_async(&mut store, &component, &linker).await?;
+        let instance = TvmGuestDemo::instantiate_async(&mut store, &component, &linker).await?;
         let sum = instance.call_run_test(&mut store).await?;
         anyhow::Ok((instance, sum))
     })?;

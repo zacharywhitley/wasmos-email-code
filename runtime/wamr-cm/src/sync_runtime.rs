@@ -49,9 +49,8 @@ use std::sync::Arc;
 use tokio::runtime::Runtime as TokioRuntime;
 
 use wasmos_runtime_api::{
-    CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, Instance,
-    RuntimeConfig, RuntimeError, RuntimeMetadata, RuntimeResult, Value,
-    runtime::Runtime,
+    CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, Instance, RuntimeConfig,
+    RuntimeError, RuntimeMetadata, RuntimeResult, Value, runtime::Runtime,
 };
 
 use crate::WamrCmRuntime;
@@ -69,9 +68,8 @@ fn build_private_tokio_runtime(caller: &'static str) -> RuntimeResult<TokioRunti
             *slot_ref = Some(TokioRuntime::new());
         });
     });
-    slot.expect("std::thread::scope joined").map_err(|e| {
-        RuntimeError::msg(format!("{caller}: build private tokio runtime: {e}"))
-    })
+    slot.expect("std::thread::scope joined")
+        .map_err(|e| RuntimeError::msg(format!("{caller}: build private tokio runtime: {e}")))
 }
 
 /// Block on `fut` using `tokio_rt`, isolating from any outer tokio
@@ -82,9 +80,7 @@ where
     F::Output: Send,
 {
     match tokio::runtime::Handle::try_current() {
-        Ok(handle)
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-        {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| tokio_rt.block_on(fut))
         }
         Ok(_) => block_on_via_scoped_thread(tokio_rt, fut),

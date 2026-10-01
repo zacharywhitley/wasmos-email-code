@@ -108,7 +108,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use wasmparser::{CanonicalFunction, CanonicalOption, Parser, Payload};
 use wit_parser::{Resolve, WorldId};
 
-use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
+use crate::component::{
+    detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree,
+};
 use crate::emit::js::{
     emit_export_body, emit_export_body_wrapped, emit_import_body, emit_import_body_mem,
     emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
@@ -116,8 +118,8 @@ use crate::emit::js::{
     suspending_wrap, SuspendSite,
 };
 use crate::emit::{AsyncFallback, Ctx, EmitOptions};
-use wit_parser::Function;
 use crate::marshal::{JS_P3_SCHEDULER, JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
+use wit_parser::Function;
 
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
@@ -147,8 +149,7 @@ pub fn emit_with_options(
     options: EmitOptions,
 ) -> Result<String> {
     #[cfg_attr(not(feature = "asyncify"), allow(unused_mut))]
-    let mut tree = walk(component_bytes)
-        .map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut tree = walk(component_bytes).map_err(|e| anyhow!("component walker: {e}"))?;
     let mut wiring = extract_wiring(component_bytes)
         .context("failed to extract cross-module wiring from component")?;
 
@@ -258,12 +259,8 @@ pub fn emit_with_options(
 
         #[cfg(feature = "asyncify")]
         {
-            let async_names = onlylist_from_wiring(
-                &tree,
-                &wiring,
-                &ctx.options.async_imports,
-            )
-            .context("failed to derive Asyncify onlylist from Wiring")?;
+            let async_names = onlylist_from_wiring(&tree, &wiring, &ctx.options.async_imports)
+                .context("failed to derive Asyncify onlylist from Wiring")?;
 
             // Skip Binaryen entirely when the derivation produced an
             // empty list — Asyncify with no imports would instrument
@@ -278,11 +275,13 @@ pub fn emit_with_options(
                         &async_names,
                         &ctx.options,
                     )
-                    .with_context(|| format!(
-                        "asyncify transform failed for core module at \
+                    .with_context(|| {
+                        format!(
+                            "asyncify transform failed for core module at \
                          scope {:?} slot {}",
-                        m.component_path, m.index_in_component
-                    ))?;
+                            m.component_path, m.index_in_component
+                        )
+                    })?;
                 }
             }
         }
@@ -310,7 +309,10 @@ pub fn emit_with_options(
         wiring.scopes.len()
     )?;
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "// async-imports: supplied (imports wrapped in `_suspend(...)`)")?;
+        writeln!(
+            out,
+            "// async-imports: supplied (imports wrapped in `_suspend(...)`)"
+        )?;
         writeln!(
             out,
             "// async-fallback: {}",
@@ -527,8 +529,7 @@ struct Wiring {
     /// allow-list derivation opts in the wire when ANY entry
     /// matches. Empty sets are filtered at insertion time (so a
     /// map hit implies at least one candidate).
-    core_import_provenance:
-        HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>>,
+    core_import_provenance: HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>>,
     /// Walk-correctness #3 — monotone counter feeding `activation_id`
     /// on every `Instance::Instantiate` and every
     /// `ComponentInstance::Instantiate` observed by [`extract_wiring`].
@@ -701,7 +702,12 @@ pub(crate) enum WitPrimType {
     /// existing pattern-match site uses `..` so the field is additive
     /// with zero cascade. See docs/design-async-phase-c6e-walker-endpoint-widening.md
     /// Deviation §1 for why we chose the field over a new ScalarFloat variant.
-    Scalar { slots: u32, byte_size: u32, byte_align: u32, float: bool },
+    Scalar {
+        slots: u32,
+        byte_size: u32,
+        byte_align: u32,
+        float: bool,
+    },
     /// UTF-8 string — flat (ptr, len) at the boundary.
     String,
     /// list<T> for a POD element type — flat (ptr, len) plus per-
@@ -709,7 +715,10 @@ pub(crate) enum WitPrimType {
     ListPod { elem_size: u32, elem_align: u32 },
     /// Resource handle (own/borrow) — single u32 slot. Needs table
     /// translation via `_translateHandle`.
-    Handle { borrow: bool, resource_scope_idx: u32 },
+    Handle {
+        borrow: bool,
+        resource_scope_idx: u32,
+    },
     /// Phase 2j — compound record/tuple where every field is a
     /// POD scalar (u8/u16/u32/u64/f32/f64/bool/char/enum). The
     /// canonical-ABI encoding is a contiguous byte layout of `size`
@@ -827,7 +836,11 @@ pub(crate) enum WitPrimType {
     /// `arm_layout` can report the exact byte layout AND the case-count,
     /// letting later phases add per-arm inner-enum validation on
     /// `result<enum, enum>` returns (the descriptor.get-type shape).
-    Enum { size: u32, align: u32, num_cases: u32 },
+    Enum {
+        size: u32,
+        align: u32,
+        num_cases: u32,
+    },
     /// Phase 2ℓ.12 (V8) — `result<list<POD>, E>` return shape. The Ok
     /// arm carries a list<POD> whose backing bytes cross the memory
     /// scope boundary (the shim allocated them in its own realloc,
@@ -934,7 +947,11 @@ fn outer_ret_area_layout(prim: &WitPrimType) -> (u32, u32) {
         | WitPrimType::ListOfHandleStringTuple { .. }
         | WitPrimType::ListOfErrorContext => (8, 4),
         WitPrimType::ErrorContext => (4, 4),
-        WitPrimType::Scalar { byte_size, byte_align, .. } => (*byte_size, *byte_align),
+        WitPrimType::Scalar {
+            byte_size,
+            byte_align,
+            ..
+        } => (*byte_size, *byte_align),
         WitPrimType::Handle { .. } => (4, 4),
         // Aggregate / Endpoint fall through to the historic 8/4 narrowed
         // fallback the arm bodies already assume. Endpoint's indirect-
@@ -1229,7 +1246,9 @@ enum CompInstanceProv {
     Instantiate(ComponentInstantiationRec),
     /// A `ComponentInstance::FromExports` — a synthetic bag of items
     /// from other instances. `entries` maps name → (sort, index).
-    FromExports { entries: Vec<CompInstFromExportsEntry> },
+    FromExports {
+        entries: Vec<CompInstFromExportsEntry>,
+    },
     /// A `ComponentAlias::InstanceExport { kind=Instance, .. }` —
     /// the instance is aliased from another component-instance's
     /// exports at the same scope. The (comp_inst_idx, name) pair
@@ -1369,35 +1388,63 @@ enum AsyncIntrinsicKind {
     TaskReturn,
     TaskCancel,
     SubtaskDrop,
-    SubtaskCancel { async_: bool },
+    SubtaskCancel {
+        async_: bool,
+    },
     BackpressureInc,
     BackpressureDec,
-    ContextGet { ty: u8, slot: u32 },
-    ContextSet { ty: u8, slot: u32 },
-    ThreadYield { cancellable: bool },
+    ContextGet {
+        ty: u8,
+        slot: u32,
+    },
+    ContextSet {
+        ty: u8,
+        slot: u32,
+    },
+    ThreadYield {
+        cancellable: bool,
+    },
     WaitableSetNew,
     WaitableSetDrop,
     WaitableJoin,
-    WaitableSetWait { cancellable: bool, memory_core_index: u32 },
-    WaitableSetPoll { cancellable: bool, memory_core_index: u32 },
+    WaitableSetWait {
+        cancellable: bool,
+        memory_core_index: u32,
+    },
+    WaitableSetPoll {
+        cancellable: bool,
+        memory_core_index: u32,
+    },
     /// Phase C C6d — carries the wasmparser payload component-type
     /// index recovered at record time so the emit-side dispatcher at
     /// `emit_async_intrinsic_dispatch` (transpile.rs L6229) can build
     /// the elemDesc via `resolve_future_stream_payload_prim`. Prior
     /// C6b unit variant discarded `ty` at map_async_intrinsic time.
-    FutureNew { ty_idx: u32 },
+    FutureNew {
+        ty_idx: u32,
+    },
     FutureRead,
     FutureWrite,
-    FutureCancelRead { async_: bool },
-    FutureCancelWrite { async_: bool },
+    FutureCancelRead {
+        async_: bool,
+    },
+    FutureCancelWrite {
+        async_: bool,
+    },
     FutureDropReadable,
     FutureDropWritable,
     /// Phase C C6d — see FutureNew.
-    StreamNew { ty_idx: u32 },
+    StreamNew {
+        ty_idx: u32,
+    },
     StreamRead,
     StreamWrite,
-    StreamCancelRead { async_: bool },
-    StreamCancelWrite { async_: bool },
+    StreamCancelRead {
+        async_: bool,
+    },
+    StreamCancelWrite {
+        async_: bool,
+    },
     StreamDropReadable,
     StreamDropWritable,
     ErrorContextNew,
@@ -1556,10 +1603,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                             // in different scopes never collide.
                             let activation_id = w.next_activation_id;
                             w.next_activation_id = w.next_activation_id.saturating_add(1);
-                            let scope = w
-                                .scopes
-                                .get_mut(&path)
-                                .expect("scope inserted above");
+                            let scope = w.scopes.get_mut(&path).expect("scope inserted above");
                             scope.core_instances.push(CoreInstanceWiring::Instantiate {
                                 module_index,
                                 args: arg_vec,
@@ -1575,11 +1619,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
-                            let scope = w
-                                .scopes
-                                .get_mut(&path)
-                                .expect("scope inserted above");
-                            scope.core_instances.push(CoreInstanceWiring::FromExports { entries });
+                            let scope = w.scopes.get_mut(&path).expect("scope inserted above");
+                            scope
+                                .core_instances
+                                .push(CoreInstanceWiring::FromExports { entries });
                         }
                     }
                 }
@@ -1605,7 +1648,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                 .comp_func_provenance
                                 .push(CompFuncProv::Lift { core_func_index });
                         }
-                        CanonicalFunction::Lower { func_index, options } => {
+                        CanonicalFunction::Lower {
+                            func_index,
+                            options,
+                        } => {
                             scope.canon_functions.push(CanonFunctionWiring::Lower {
                                 options: read_canon_options(&options),
                             });
@@ -1674,23 +1720,21 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                         | CanonicalFunction::ErrorContextNew { .. }
                         | CanonicalFunction::ErrorContextDebugMessage { .. }
                         | CanonicalFunction::ErrorContextDrop) => {
-                            let core_func_index =
-                                scope.core_func_provenance.len() as u32;
-                            let (kind, options) =
-                                map_async_intrinsic(entry);
-                            scope.core_func_provenance.push(
-                                CoreFuncProv::AsyncIntrinsic {
+                            let core_func_index = scope.core_func_provenance.len() as u32;
+                            let (kind, options) = map_async_intrinsic(entry);
+                            scope
+                                .core_func_provenance
+                                .push(CoreFuncProv::AsyncIntrinsic {
                                     kind: kind.clone(),
                                     options: options.clone(),
-                                },
-                            );
-                            scope.canon_functions.push(
-                                CanonFunctionWiring::AsyncIntrinsic {
+                                });
+                            scope
+                                .canon_functions
+                                .push(CanonFunctionWiring::AsyncIntrinsic {
                                     kind,
                                     core_func_index,
                                     options,
-                                },
-                            );
+                                });
                         }
                         _ => {
                             scope.canon_functions.push(CanonFunctionWiring::Other);
@@ -1855,9 +1899,9 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                     .scopes
                     .entry(path.clone())
                     .or_insert_with(ScopeWiring::default);
-                let ctr = import_counter_stack.last_mut().ok_or_else(|| {
-                    anyhow!("import counter stack empty (path={path:?})")
-                })?;
+                let ctr = import_counter_stack
+                    .last_mut()
+                    .ok_or_else(|| anyhow!("import counter stack empty (path={path:?})"))?;
                 for entry in reader {
                     let entry = entry.context("component import section")?;
                     match entry.ty {
@@ -1867,10 +1911,12 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                 .push(CompFuncProv::Import { import_index: *ctr });
                         }
                         wasmparser::ComponentTypeRef::Instance(_) => {
-                            scope.comp_instance_provenance.push(CompInstanceProv::Import {
-                                name: entry.name.name.to_string(),
-                                import_index: *ctr,
-                            });
+                            scope
+                                .comp_instance_provenance
+                                .push(CompInstanceProv::Import {
+                                    name: entry.name.name.to_string(),
+                                    import_index: *ctr,
+                                });
                         }
                         wasmparser::ComponentTypeRef::Type(_) => {
                             scope.comp_type_provenance.push(CompTypeProv::Import {
@@ -1897,10 +1943,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                             // Resolve the nested-component-path from
                             // the scope's nested_component_paths list.
                             let nested_path = {
-                                let scope = w
-                                    .scopes
-                                    .get(&path)
-                                    .expect("scope inserted above");
+                                let scope = w.scopes.get(&path).expect("scope inserted above");
                                 scope
                                     .nested_component_paths
                                     .get(component_index as usize)
@@ -1929,17 +1972,14 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                             // different arg bags.
                             let activation_id = w.next_activation_id;
                             w.next_activation_id = w.next_activation_id.saturating_add(1);
-                            let scope = w
-                                .scopes
-                                .get_mut(&path)
-                                .expect("scope inserted above");
-                            scope.comp_instance_provenance.push(
-                                CompInstanceProv::Instantiate(ComponentInstantiationRec {
+                            let scope = w.scopes.get_mut(&path).expect("scope inserted above");
+                            scope
+                                .comp_instance_provenance
+                                .push(CompInstanceProv::Instantiate(ComponentInstantiationRec {
                                     nested_path,
                                     args: arg_vec,
                                     activation_id,
-                                }),
-                            );
+                                }));
                         }
                         wasmparser::ComponentInstance::FromExports(exports) => {
                             let mut entries = Vec::with_capacity(exports.len());
@@ -1950,10 +1990,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
-                            let scope = w
-                                .scopes
-                                .get_mut(&path)
-                                .expect("scope inserted above");
+                            let scope = w.scopes.get_mut(&path).expect("scope inserted above");
                             scope
                                 .comp_instance_provenance
                                 .push(CompInstanceProv::FromExports { entries });
@@ -1983,11 +2020,11 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                     // through the source item.
                     match kind {
                         ExtractedExternSort::Instance => {
-                            scope.comp_instance_provenance.push(
-                                CompInstanceProv::ExportBinding {
+                            scope
+                                .comp_instance_provenance
+                                .push(CompInstanceProv::ExportBinding {
                                     source_comp_inst_index: entry.index,
-                                },
-                            );
+                                });
                         }
                         ExtractedExternSort::Func => {
                             // Exported funcs likewise shadow their
@@ -2080,10 +2117,9 @@ fn populate_activations_of(w: &mut Wiring) {
 /// comment when it can't lift/lower a boundary safely.
 fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> {
     use wasmparser::{
-        ComponentAlias, ComponentDefinedType, ComponentExternalKind,
-        ComponentOuterAliasKind, ComponentType as CT,
-        InstanceTypeDeclaration as CITD, ComponentTypeRef,
-        ComponentValType, PrimitiveValType,
+        ComponentAlias, ComponentDefinedType, ComponentExternalKind, ComponentOuterAliasKind,
+        ComponentType as CT, ComponentTypeRef, ComponentValType, InstanceTypeDeclaration as CITD,
+        PrimitiveValType,
     };
 
     // Per-scope map of type-idx → resolved defined-type. Populated
@@ -2098,29 +2134,46 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         // primitive.
         #[allow(unreachable_patterns)]
         match p {
-            PrimitiveValType::Bool
-            | PrimitiveValType::S8
-            | PrimitiveValType::U8 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
+            PrimitiveValType::Bool | PrimitiveValType::S8 | PrimitiveValType::U8 => {
+                WitPrimType::Scalar {
+                    slots: 1,
+                    byte_size: 1,
+                    byte_align: 1,
+                    float: false,
+                }
             }
-            PrimitiveValType::S16 | PrimitiveValType::U16 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
+            PrimitiveValType::S16 | PrimitiveValType::U16 => WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 2,
+                byte_align: 2,
+                float: false,
+            },
+            PrimitiveValType::S32 | PrimitiveValType::U32 | PrimitiveValType::Char => {
+                WitPrimType::Scalar {
+                    slots: 1,
+                    byte_size: 4,
+                    byte_align: 4,
+                    float: false,
+                }
             }
-            PrimitiveValType::S32
-            | PrimitiveValType::U32
-            | PrimitiveValType::Char => {
-                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
-            }
-            PrimitiveValType::F32 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
-            }
-            PrimitiveValType::S64
-            | PrimitiveValType::U64 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
-            }
-            PrimitiveValType::F64 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
-            }
+            PrimitiveValType::F32 => WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: true,
+            },
+            PrimitiveValType::S64 | PrimitiveValType::U64 => WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 8,
+                byte_align: 8,
+                float: false,
+            },
+            PrimitiveValType::F64 => WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 8,
+                byte_align: 8,
+                float: true,
+            },
             PrimitiveValType::String => WitPrimType::String,
             // Phase C C6h — error-context resolves at the walker's
             // wasmparser-typed entry point so `future<error-context>` /
@@ -2159,36 +2212,32 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         match vt {
             ComponentValType::Primitive(p) => {
                 let (sz, al) = prim_size_align(p);
-                if sz > 0 { Some((sz, al)) } else { None }
+                if sz > 0 {
+                    Some((sz, al))
+                } else {
+                    None
+                }
             }
             ComponentValType::Type(idx) => match defined.get(idx) {
-                Some(WitPrimType::Scalar { byte_size, byte_align, .. }) => {
-                    Some((*byte_size, *byte_align))
-                }
-                Some(WitPrimType::RecordPod { size, align, .. }) => {
-                    Some((*size, *align))
-                }
-                Some(WitPrimType::Variant { size, align, .. }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::Scalar {
+                    byte_size,
+                    byte_align,
+                    ..
+                }) => Some((*byte_size, *byte_align)),
+                Some(WitPrimType::RecordPod { size, align, .. }) => Some((*size, *align)),
+                Some(WitPrimType::Variant { size, align, .. }) => Some((*size, *align)),
                 // Phase 2ℓ.7 — records with non-POD fields whose canonical
                 // byte layout resolves (option/nested-variant/enum/flags
                 // inside, but no strings or unresolvable lists).
-                Some(WitPrimType::RecordAggregate { size, align }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::RecordAggregate { size, align }) => Some((*size, *align)),
                 // Phase 2ℓ.7 — flags. Bucketed byte size per canonical
                 // ABI (1 / 2 / 4 / N*4). Memcpy-safe.
-                Some(WitPrimType::Flags { size, align }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::Flags { size, align }) => Some((*size, *align)),
                 // Phase 2ℓ.9 — standalone enum arm. Byte layout is the
                 // discriminant width (1/2/4). num_cases is intentionally
                 // discarded here — arm_layout's contract is byte
                 // extent, not validation metadata.
-                Some(WitPrimType::Enum { size, align, .. }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::Enum { size, align, .. }) => Some((*size, *align)),
                 Some(WitPrimType::Handle { .. }) => {
                     // Handle is a single u32 slot on wasm32.
                     Some((4, 4))
@@ -2207,8 +2256,12 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         for a in arms {
             match a {
                 Some((sz, al)) => {
-                    if *al > payload_align { payload_align = *al; }
-                    if *sz > payload_size { payload_size = *sz; }
+                    if *al > payload_align {
+                        payload_align = *al;
+                    }
+                    if *sz > payload_size {
+                        payload_size = *sz;
+                    }
                 }
                 None => {
                     // A None here means the arm HAS a payload but its
@@ -2231,17 +2284,13 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     /// aggregates return (0, 1) as a sentinel.
     fn prim_size_align(p: &PrimitiveValType) -> (u32, u32) {
         match p {
-            PrimitiveValType::Bool
-            | PrimitiveValType::S8
-            | PrimitiveValType::U8 => (1, 1),
+            PrimitiveValType::Bool | PrimitiveValType::S8 | PrimitiveValType::U8 => (1, 1),
             PrimitiveValType::S16 | PrimitiveValType::U16 => (2, 2),
             PrimitiveValType::S32
             | PrimitiveValType::U32
             | PrimitiveValType::F32
             | PrimitiveValType::Char => (4, 4),
-            PrimitiveValType::S64
-            | PrimitiveValType::U64
-            | PrimitiveValType::F64 => (8, 8),
+            PrimitiveValType::S64 | PrimitiveValType::U64 | PrimitiveValType::F64 => (8, 8),
             _ => (0, 1),
         }
     }
@@ -2281,9 +2330,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     /// is padded up to the record's max alignment.
     ///
     /// Returns `None` if any field is non-POD.
-    fn record_pod_layout(
-        fields: &[(u32, u32)],
-    ) -> (u32, u32, u32) {
+    fn record_pod_layout(fields: &[(u32, u32)]) -> (u32, u32, u32) {
         let mut off: u32 = 0;
         let mut max_align: u32 = 1;
         for (sz, al) in fields {
@@ -2333,10 +2380,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     /// (String, List) — those would require per-field marshaling
     /// through `_lift_<slug>` / `_lower_<slug>` helpers that the
     /// sig-typed path doesn't emit.
-    fn field_layout(
-        vt: &ComponentValType,
-        defined: &DefinedMap,
-    ) -> Option<(u32, u32)> {
+    fn field_layout(vt: &ComponentValType, defined: &DefinedMap) -> Option<(u32, u32)> {
         match vt {
             ComponentValType::Primitive(p) => {
                 let (sz, al) = prim_size_align(p);
@@ -2349,28 +2393,20 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 }
             }
             ComponentValType::Type(idx) => match defined.get(idx) {
-                Some(WitPrimType::Scalar { byte_size, byte_align, .. }) => {
-                    Some((*byte_size, *byte_align))
-                }
-                Some(WitPrimType::RecordPod { size, align, .. }) => {
-                    Some((*size, *align))
-                }
-                Some(WitPrimType::Variant { size, align, .. }) => {
-                    Some((*size, *align))
-                }
-                Some(WitPrimType::RecordAggregate { size, align }) => {
-                    Some((*size, *align))
-                }
-                Some(WitPrimType::Flags { size, align }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::Scalar {
+                    byte_size,
+                    byte_align,
+                    ..
+                }) => Some((*byte_size, *byte_align)),
+                Some(WitPrimType::RecordPod { size, align, .. }) => Some((*size, *align)),
+                Some(WitPrimType::Variant { size, align, .. }) => Some((*size, *align)),
+                Some(WitPrimType::RecordAggregate { size, align }) => Some((*size, *align)),
+                Some(WitPrimType::Flags { size, align }) => Some((*size, *align)),
                 // Phase 2ℓ.9 — standalone enum field. Memcpy-safe
                 // (single-byte or bucketed-2/4-byte discriminant, no
                 // pointers). Case-count is discarded — field_layout
                 // only reports byte extent.
-                Some(WitPrimType::Enum { size, align, .. }) => {
-                    Some((*size, *align))
-                }
+                Some(WitPrimType::Enum { size, align, .. }) => Some((*size, *align)),
                 Some(WitPrimType::Handle { .. }) => Some((4, 4)),
                 // ListPod / String / ListOfHandleStringTuple /
                 // ListOfString / ListOfStringStringTuple / Aggregate:
@@ -2409,10 +2445,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     /// a ComponentValType). Requires the `defined` map to have already
     /// resolved any referenced Defined types to prims. Returns None if
     /// any field is non-POD (string / list / nested aggregate).
-    fn try_record_pod(
-        field_tys: &[ComponentValType],
-        defined: &DefinedMap,
-    ) -> Option<WitPrimType> {
+    fn try_record_pod(field_tys: &[ComponentValType], defined: &DefinedMap) -> Option<WitPrimType> {
         let mut fields: Vec<(u32, u32)> = Vec::with_capacity(field_tys.len());
         for vt in field_tys {
             let (sz, al) = match vt {
@@ -2430,9 +2463,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             // matches the ceiling.
                             return None;
                         }
-                        Some(WitPrimType::RecordPod { size, align, .. }) => {
-                            (*size, *align)
-                        }
+                        Some(WitPrimType::RecordPod { size, align, .. }) => (*size, *align),
                         _ => return None,
                     }
                 }
@@ -2472,9 +2503,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             return None;
         }
         let resolve = |vt: &ComponentValType| match vt {
-            ComponentValType::Primitive(PrimitiveValType::String) => {
-                Some(WitPrimType::String)
-            }
+            ComponentValType::Primitive(PrimitiveValType::String) => Some(WitPrimType::String),
             ComponentValType::Type(idx) => defined.get(idx).cloned(),
             _ => None,
         };
@@ -2482,21 +2511,24 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         let b = resolve(&tys[1])?;
         match (&a, &b) {
             (
-                WitPrimType::Handle { borrow, resource_scope_idx },
+                WitPrimType::Handle {
+                    borrow,
+                    resource_scope_idx,
+                },
                 WitPrimType::String,
             ) => Some((*borrow, true, *resource_scope_idx)),
             (
                 WitPrimType::String,
-                WitPrimType::Handle { borrow, resource_scope_idx },
+                WitPrimType::Handle {
+                    borrow,
+                    resource_scope_idx,
+                },
             ) => Some((*borrow, false, *resource_scope_idx)),
             _ => None,
         }
     }
 
-    fn defined_to_prim(
-        dt: &ComponentDefinedType<'_>,
-        defined: &DefinedMap,
-    ) -> WitPrimType {
+    fn defined_to_prim(dt: &ComponentDefinedType<'_>, defined: &DefinedMap) -> WitPrimType {
         match dt {
             ComponentDefinedType::Primitive(p) => prim_to_wit(p),
             ComponentDefinedType::List(inner) => match inner {
@@ -2527,9 +2559,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     // Phase 2j — list<record-of-pod> collapses to a
                     // per-element ListPod with the record's size + align.
                     // list<tuple<...>> follows the same path.
-                    if let Some(WitPrimType::RecordPod { size, align, .. }) =
-                        defined.get(idx)
-                    {
+                    if let Some(WitPrimType::RecordPod { size, align, .. }) = defined.get(idx) {
                         return WitPrimType::ListPod {
                             elem_size: *size,
                             elem_align: *align,
@@ -2596,10 +2626,8 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             // still emits an exact-size memcpy instead of the historic
             // 8-byte Aggregate over-write.
             ComponentDefinedType::Record(fields) => {
-                let tys: Vec<ComponentValType> = fields
-                    .iter()
-                    .map(|(_name, vt)| vt.clone())
-                    .collect();
+                let tys: Vec<ComponentValType> =
+                    fields.iter().map(|(_name, vt)| vt.clone()).collect();
                 if let Some(pod) = try_record_pod(&tys, defined) {
                     return pod;
                 }
@@ -2624,9 +2652,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 // a list) still degrades to Aggregate because the
                 // trampoline body currently only handles the list-
                 // wrapped form.
-                if let Some((borrow, first, scope_idx)) =
-                    detect_handle_string_tuple(&ts, defined)
-                {
+                if let Some((borrow, first, scope_idx)) = detect_handle_string_tuple(&ts, defined) {
                     return WitPrimType::ListOfHandleStringTuple {
                         handle_borrow: borrow,
                         handle_resource_scope_idx: scope_idx,
@@ -2638,8 +2664,14 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 // `list<tuple<string, string>>`. Marker: wrapping
                 // list<...> picks it up below.
                 if ts.len() == 2
-                    && matches!(&ts[0], ComponentValType::Primitive(PrimitiveValType::String))
-                    && matches!(&ts[1], ComponentValType::Primitive(PrimitiveValType::String))
+                    && matches!(
+                        &ts[0],
+                        ComponentValType::Primitive(PrimitiveValType::String)
+                    )
+                    && matches!(
+                        &ts[1],
+                        ComponentValType::Primitive(PrimitiveValType::String)
+                    )
                 {
                     return WitPrimType::ListOfStringStringTuple;
                 }
@@ -2729,9 +2761,10 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 // blocking-read return shape.
                 let ok_is_list_pod = ok.as_ref().and_then(|vt| match vt {
                     ComponentValType::Type(idx) => match defined.get(idx) {
-                        Some(WitPrimType::ListPod { elem_size, elem_align }) => {
-                            Some((*elem_size, *elem_align))
-                        }
+                        Some(WitPrimType::ListPod {
+                            elem_size,
+                            elem_align,
+                        }) => Some((*elem_size, *elem_align)),
                         _ => None,
                     },
                     _ => None,
@@ -2754,8 +2787,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     let payload_align = list_header_align.max(err_align.max(1));
                     let payload_size = 8u32.max(err_size);
                     let disc_size = 1u32;
-                    let payload_off =
-                        (disc_size + payload_align - 1) & !(payload_align - 1);
+                    let payload_off = (disc_size + payload_align - 1) & !(payload_align - 1);
                     let overall_align = disc_size.max(payload_align);
                     let unaligned = payload_off + payload_size;
                     let total = (unaligned + overall_align - 1) & !(overall_align - 1);
@@ -2852,10 +2884,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         decls: &[CITD<'d>],
         outer_scopes: &[&DefinedMap],
         outer_funcs: &[&HashMap<u32, WitSig>],
-    ) -> (
-        HashMap<String, WitPrimType>,
-        HashMap<String, WitSig>,
-    ) {
+    ) -> (HashMap<String, WitPrimType>, HashMap<String, WitSig>) {
         let mut inner_defined: DefinedMap = HashMap::new();
         let mut inner_funcs: HashMap<u32, WitSig> = HashMap::new();
         let mut type_exports: HashMap<String, WitPrimType> = HashMap::new();
@@ -2867,8 +2896,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     match ct {
                         CT::Defined(dt) => {
                             let snapshot = inner_defined.clone();
-                            inner_defined
-                                .insert(inner_ti, defined_to_prim(dt, &snapshot));
+                            inner_defined.insert(inner_ti, defined_to_prim(dt, &snapshot));
                         }
                         CT::Func(ft) => {
                             let params: Vec<WitPrimType> = ft
@@ -2880,8 +2908,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                 .result
                                 .as_ref()
                                 .map(|vt| valtype_to_prim(vt, &inner_defined));
-                            inner_funcs
-                                .insert(inner_ti, WitSig { params, result });
+                            inner_funcs.insert(inner_ti, WitSig { params, result });
                         }
                         _ => {}
                     }
@@ -2940,18 +2967,12 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             // space slot (Phase 2j empirical verification).
                         }
                         ComponentTypeRef::Type(bounds) => {
-                            if let wasmparser::TypeBounds::Eq(src_idx) = bounds
-                            {
-                                if let Some(p) =
-                                    inner_defined.get(src_idx).cloned()
-                                {
+                            if let wasmparser::TypeBounds::Eq(src_idx) = bounds {
+                                if let Some(p) = inner_defined.get(src_idx).cloned() {
                                     inner_defined.insert(inner_ti, p.clone());
-                                    type_exports
-                                        .insert(name.name.to_string(), p);
+                                    type_exports.insert(name.name.to_string(), p);
                                 }
-                                if let Some(fsig) =
-                                    inner_funcs.get(src_idx).cloned()
-                                {
+                                if let Some(fsig) = inner_funcs.get(src_idx).cloned() {
                                     inner_funcs.insert(inner_ti, fsig);
                                 }
                             }
@@ -2975,8 +2996,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
 
     // Per-scope stacks — one entry per active nesting depth.
     let mut func_stack: Vec<HashMap<u32, WitSig>> = vec![HashMap::new()];
-    let mut instance_stack: Vec<HashMap<u32, Vec<CITD<'_>>>> =
-        vec![HashMap::new()];
+    let mut instance_stack: Vec<HashMap<u32, Vec<CITD<'_>>>> = vec![HashMap::new()];
     let mut defined_stack: Vec<DefinedMap> = vec![HashMap::new()];
     // Component-type index counter per scope.
     let mut type_index_stack: Vec<u32> = vec![0];
@@ -3087,10 +3107,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                 .iter()
                                 .map(|(_, vt)| valtype_to_prim(vt, &defined))
                                 .collect();
-                            let result = ft
-                                .result
-                                .as_ref()
-                                .map(|vt| valtype_to_prim(vt, &defined));
+                            let result = ft.result.as_ref().map(|vt| valtype_to_prim(vt, &defined));
                             func_stack
                                 .last_mut()
                                 .unwrap()
@@ -3142,7 +3159,9 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     // (Phase 2ℓ.6 landing doc §4's load-bearing trap).
                     match entry {
                         ComponentAlias::InstanceExport {
-                            kind, instance_index, name,
+                            kind,
+                            instance_index,
+                            name,
                         } if matches!(kind, ComponentExternalKind::Type) => {
                             let cur = *type_index_stack.last().unwrap();
                             if let Some(exports) = imported_inst_exports_stack
@@ -3151,17 +3170,14 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                 .get(&instance_index)
                             {
                                 if let Some(p) = exports.get(name).cloned() {
-                                    defined_stack
-                                        .last_mut()
-                                        .unwrap()
-                                        .insert(cur, p);
+                                    defined_stack.last_mut().unwrap().insert(cur, p);
                                 }
                             }
                             *type_index_stack.last_mut().unwrap() += 1;
                         }
-                        ComponentAlias::Outer {
-                            kind, count, index,
-                        } if matches!(kind, ComponentOuterAliasKind::Type) => {
+                        ComponentAlias::Outer { kind, count, index }
+                            if matches!(kind, ComponentOuterAliasKind::Type) =>
+                        {
                             let cur = *type_index_stack.last().unwrap();
                             // `count` = number of scopes to walk up
                             // from the current one. `defined_stack.len()
@@ -3174,10 +3190,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                     .get(target_depth as usize)
                                     .and_then(|m| m.get(&index).cloned())
                                 {
-                                    defined_stack
-                                        .last_mut()
-                                        .unwrap()
-                                        .insert(cur, p);
+                                    defined_stack.last_mut().unwrap().insert(cur, p);
                                 }
                             }
                             *type_index_stack.last_mut().unwrap() += 1;
@@ -3213,9 +3226,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     if let ComponentTypeRef::Type(bounds) = entry.ty {
                         let cur = *type_index_stack.last().unwrap();
                         if let wasmparser::TypeBounds::Eq(src_idx) = bounds {
-                            if let Some(p) =
-                                defined_stack.last().unwrap().get(&src_idx).cloned()
-                            {
+                            if let Some(p) = defined_stack.last().unwrap().get(&src_idx).cloned() {
                                 defined_stack.last_mut().unwrap().insert(cur, p);
                             }
                         }
@@ -3252,8 +3263,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             // outward-to-inward order. Instance-type
                             // decls with `alias outer 1 N` reference
                             // the direct enclosing scope's type space.
-                            let outer_scopes: Vec<&DefinedMap> =
-                                defined_stack.iter().collect();
+                            let outer_scopes: Vec<&DefinedMap> = defined_stack.iter().collect();
                             let outer_funcs_ref: Vec<&HashMap<u32, WitSig>> =
                                 func_stack.iter().collect();
                             let (type_exports, func_exports) =
@@ -3328,9 +3338,7 @@ fn valtype_to_u8(v: wasmparser::ValType) -> u8 {
 /// variants (Lift/Lower/Resource*/thread.*/…). Consumed by C6b's
 /// `CoreFuncProv::AsyncIntrinsic` recording site (`resolve_core_func_ref`),
 /// which delegates to `emit_async_intrinsic_dispatch` at emit time.
-fn map_async_intrinsic(
-    entry: CanonicalFunction,
-) -> (AsyncIntrinsicKind, CanonOptions) {
+fn map_async_intrinsic(entry: CanonicalFunction) -> (AsyncIntrinsicKind, CanonOptions) {
     use AsyncIntrinsicKind as K;
     match entry {
         CanonicalFunction::BackpressureInc => (K::BackpressureInc, CanonOptions::default()),
@@ -3361,14 +3369,20 @@ fn map_async_intrinsic(
             (K::ThreadYield { cancellable }, CanonOptions::default())
         }
         CanonicalFunction::WaitableSetNew => (K::WaitableSetNew, CanonOptions::default()),
-        CanonicalFunction::WaitableSetWait { cancellable, memory } => (
+        CanonicalFunction::WaitableSetWait {
+            cancellable,
+            memory,
+        } => (
             K::WaitableSetWait {
                 cancellable,
                 memory_core_index: memory,
             },
             CanonOptions::default(),
         ),
-        CanonicalFunction::WaitableSetPoll { cancellable, memory } => (
+        CanonicalFunction::WaitableSetPoll {
+            cancellable,
+            memory,
+        } => (
             K::WaitableSetPoll {
                 cancellable,
                 memory_core_index: memory,
@@ -3431,9 +3445,9 @@ fn map_async_intrinsic(
         // handled by dedicated arms above the delegating call site.
         // Reaching here means the caller filter drifted from this
         // helper: fail loud so C3+ maintenance keeps them in lockstep.
-        other => unreachable!(
-            "map_async_intrinsic reached with non-async-intrinsic variant: {other:?}"
-        ),
+        other => {
+            unreachable!("map_async_intrinsic reached with non-async-intrinsic variant: {other:?}")
+        }
     }
 }
 
@@ -3552,7 +3566,6 @@ fn plan_emission(w: &mut Wiring) -> Result<()> {
     w.emission_order = order;
     w.total_ci = counter;
 
-
     // Phase 2f: allocate ordinals for every inline-defined resource
     // type across all scopes. Walk scopes in the same deterministic
     // order (deep-first + lex) so the ordinal stays stable across
@@ -3634,10 +3647,12 @@ fn topological_reorder_emission(
     for (scope_path, local_idx) in &wiring.emission_order {
         let g_self = wiring.global_ci(scope_path, *local_idx)?;
         let deps = compute_ci_predecessors(ctx, tree, wiring, scope_path, *local_idx)
-            .with_context(|| format!(
-                "computing predecessors for scope {:?} local core-instance {}",
-                scope_path, local_idx
-            ))?;
+            .with_context(|| {
+                format!(
+                    "computing predecessors for scope {:?} local core-instance {}",
+                    scope_path, local_idx
+                )
+            })?;
         preds.insert(g_self, deps);
     }
 
@@ -3651,8 +3666,12 @@ fn topological_reorder_emission(
     for (g_self, ps) in &preds {
         let mut seen = std::collections::HashSet::new();
         for p in ps {
-            if p == g_self { continue; }
-            if !seen.insert(*p) { continue; }
+            if p == g_self {
+                continue;
+            }
+            if !seen.insert(*p) {
+                continue;
+            }
             *in_degree.entry(*g_self).or_insert(0) += 1;
             succs.entry(*p).or_default().push(*g_self);
         }
@@ -3776,9 +3795,7 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
                 )
             })?;
         let CoreInstanceWiring::Instantiate {
-            module_index,
-            args,
-            ..
+            module_index, args, ..
         } = ci
         else {
             // FromExports bags don't have instantiate-triggered starts.
@@ -3890,7 +3907,9 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
                         local_idx
                     )
                 })?;
-            *slot = CoreInstanceWiring::FromExports { entries: Vec::new() };
+            *slot = CoreInstanceWiring::FromExports {
+                entries: Vec::new(),
+            };
         }
     }
 
@@ -3898,17 +3917,15 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
 }
 
 fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Result<()> {
-    use wasmparser::{Payload, Parser, TypeRef};
+    use wasmparser::{Parser, Payload, TypeRef};
     // Per-scope: resources seen with new / drop / rep intrinsics.
     // Populated across every core module in the scope. Cross-module
     // union is correct: wit-component may split the resource intrinsic
     // imports across a main module + a shim module in the same
     // component scope; we only conclude "no [resource-rep]" if no
     // module in the scope imports it.
-    let mut per_scope: HashMap<
-        Vec<u32>,
-        (HashSet<String>, HashSet<String>, HashSet<String>),
-    > = HashMap::new();
+    let mut per_scope: HashMap<Vec<u32>, (HashSet<String>, HashSet<String>, HashSet<String>)> =
+        HashMap::new();
 
     for m in &tree.core_modules {
         for payload in Parser::new(0).parse_all(&m.bytes) {
@@ -3934,9 +3951,7 @@ fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Res
                 }
                 let (new_set, drop_set, rep_set) = per_scope
                     .entry(m.component_path.clone())
-                    .or_insert_with(|| {
-                        (HashSet::new(), HashSet::new(), HashSet::new())
-                    });
+                    .or_insert_with(|| (HashSet::new(), HashSet::new(), HashSet::new()));
                 if let Some(rest) = imp.name.strip_prefix("[resource-new]") {
                     new_set.insert(rest.to_string());
                 } else if let Some(rest) = imp.name.strip_prefix("[resource-drop]") {
@@ -3952,9 +3967,9 @@ fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Res
         // A resource is rep-as-handle iff `[resource-new]X` and
         // `[resource-drop]X` are both imported but `[resource-rep]X` is
         // NOT. We flag the scope if ANY resource matches.
-        let any_rep_as_handle = new_set.iter().any(|name| {
-            drop_set.contains(name) && !rep_set.contains(name)
-        });
+        let any_rep_as_handle = new_set
+            .iter()
+            .any(|name| drop_set.contains(name) && !rep_set.contains(name));
         if any_rep_as_handle {
             wiring.rep_as_handle_scopes.insert(scope_path);
         }
@@ -4011,10 +4026,7 @@ fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Res
 //     Instantiate uniquely names one owning source-instance.
 // ============================================================
 
-fn populate_core_import_provenance(
-    tree: &ComponentTree,
-    wiring: &mut Wiring,
-) -> Result<()> {
+fn populate_core_import_provenance(tree: &ComponentTree, wiring: &mut Wiring) -> Result<()> {
     // O(1) lookup from (scope_path, core-module-slot) to module
     // bytes — mirrors `detect_deferred_starts`'s pre-pass.
     let mut module_by_slot: HashMap<(Vec<u32>, u32), &crate::component::CoreModule> =
@@ -4056,18 +4068,10 @@ fn populate_core_import_provenance(
             // returning `Some(_)` always implies at least one
             // candidate.
             let hits = resolve_core_import_walk(
-                tree,
-                wiring,
-                scope_path,
-                *local_idx,
-                &imp_mod,
-                &imp_field,
+                tree, wiring, scope_path, *local_idx, &imp_mod, &imp_field,
             );
             if !hits.is_empty() {
-                out.insert(
-                    (scope_path.clone(), *local_idx, imp_mod, imp_field),
-                    hits,
-                );
+                out.insert((scope_path.clone(), *local_idx, imp_mod, imp_field), hits);
             }
         }
     }
@@ -4399,15 +4403,11 @@ fn resolve_core_import_walk(
     // when the strict match misses, mirroring the fuzzy discipline
     // that `lookup_wit_func_by_boundary_name` already uses in the
     // trampoline path.
-    let Some(arg) = args
-        .iter()
-        .find(|a| a.name == imp_mod)
-        .or_else(|| {
-            let imp_bare = imp_mod.split('@').next().unwrap_or(imp_mod);
-            args.iter()
-                .find(|a| a.name.split('@').next().unwrap_or(&a.name) == imp_bare)
-        })
-    else {
+    let Some(arg) = args.iter().find(|a| a.name == imp_mod).or_else(|| {
+        let imp_bare = imp_mod.split('@').next().unwrap_or(imp_mod);
+        args.iter()
+            .find(|a| a.name.split('@').next().unwrap_or(&a.name) == imp_bare)
+    }) else {
         return out;
     };
     let source_local = arg.core_instance_index;
@@ -4523,9 +4523,11 @@ fn resolve_comp_func_to_wit(
     };
     match prov {
         CompFuncProv::Import { import_index } => {
-            let Some(import) = tree.imports.iter().find(|i| {
-                i.component_path == scope_path && i.index_in_component == *import_index
-            }) else {
+            let Some(import) = tree
+                .imports
+                .iter()
+                .find(|i| i.component_path == scope_path && i.index_in_component == *import_index)
+            else {
                 return out;
             };
             if !matches!(import.kind, crate::component::ExternKind::Func) {
@@ -4550,7 +4552,12 @@ fn resolve_comp_func_to_wit(
                 if !matches!(arg.sort, ExtractedExternSort::Func) {
                     continue;
                 }
-                out.extend(resolve_comp_func_to_wit(tree, wiring, &outer_scope, arg.index));
+                out.extend(resolve_comp_func_to_wit(
+                    tree,
+                    wiring,
+                    &outer_scope,
+                    arg.index,
+                ));
             }
             out
         }
@@ -4615,7 +4622,9 @@ fn boundary_sig_lookup_keys(
     bare_dst_ref_name: &str,
 ) -> Vec<String> {
     let mut out: Vec<String> = vec![bare_dst_ref_name.to_string()];
-    let Some(scope) = wiring.scopes.get(scope_path) else { return out };
+    let Some(scope) = wiring.scopes.get(scope_path) else {
+        return out;
+    };
     // Chase alias chains within the current scope until we hit a
     // Lower. Bounded — every Alias's source is a prior-defined
     // core-instance in the same scope, per resolve_core_func_to_wit.
@@ -4626,13 +4635,17 @@ fn boundary_sig_lookup_keys(
             return out;
         };
         match cfp {
-            CoreFuncProv::Lower { component_func_index } => {
+            CoreFuncProv::Lower {
+                component_func_index,
+            } => {
                 lower_comp_func_idx = *component_func_index;
                 break;
             }
-            CoreFuncProv::Alias { instance_index, export_name } => {
-                let Some(src_ci) = scope.core_instances.get(*instance_index as usize)
-                else {
+            CoreFuncProv::Alias {
+                instance_index,
+                export_name,
+            } => {
+                let Some(src_ci) = scope.core_instances.get(*instance_index as usize) else {
                     return out;
                 };
                 match src_ci {
@@ -4655,8 +4668,7 @@ fn boundary_sig_lookup_keys(
         }
     }
     // Lower's component_func_index → inspect CompFuncProv at same scope.
-    let Some(cprov) = scope.comp_func_provenance.get(lower_comp_func_idx as usize)
-    else {
+    let Some(cprov) = scope.comp_func_provenance.get(lower_comp_func_idx as usize) else {
         return out;
     };
     if let CompFuncProv::AliasedFromInstance {
@@ -4786,12 +4798,9 @@ fn resolve_export_of_instance_to_wit(
                 return out;
             };
             match entry.sort {
-                ExtractedExternSort::Func => resolve_comp_func_to_wit(
-                    tree,
-                    wiring,
-                    scope_path,
-                    entry.index,
-                ),
+                ExtractedExternSort::Func => {
+                    resolve_comp_func_to_wit(tree, wiring, scope_path, entry.index)
+                }
                 _ => out,
             }
         }
@@ -4964,8 +4973,12 @@ fn onlylist_from_wiring(
     let mut out: BTreeSet<String> = BTreeSet::new();
     let order = wiring.emission_order.clone();
     for (scope_path, local_idx) in &order {
-        let Some(scope) = wiring.scopes.get(scope_path) else { continue };
-        let Some(ci) = scope.core_instances.get(*local_idx as usize) else { continue };
+        let Some(scope) = wiring.scopes.get(scope_path) else {
+            continue;
+        };
+        let Some(ci) = scope.core_instances.get(*local_idx as usize) else {
+            continue;
+        };
         let CoreInstanceWiring::Instantiate { module_index, .. } = ci else {
             continue;
         };
@@ -4985,12 +4998,7 @@ fn onlylist_from_wiring(
             // return >1 candidate here; single-activation fixtures
             // return exactly one (byte-identical to pre-Step-7 output).
             let hits = resolve_core_import_walk(
-                tree,
-                wiring,
-                scope_path,
-                *local_idx,
-                &imp_mod,
-                &imp_field,
+                tree, wiring, scope_path, *local_idx, &imp_mod, &imp_field,
             );
             // Debug-only guard against the empty-set-inserted-into-map
             // regression: an empty candidate set means the walker
@@ -5036,10 +5044,8 @@ pub fn onlylist_from_wiring_public(
     component_bytes: &[u8],
     matcher: &crate::emit::async_imports::AsyncImports,
 ) -> Result<Vec<String>> {
-    let tree = walk(component_bytes)
-        .map_err(|e| anyhow!("component walker: {e}"))?;
-    let mut wiring = extract_wiring(component_bytes)
-        .context("failed to extract wiring")?;
+    let tree = walk(component_bytes).map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes).context("failed to extract wiring")?;
     detect_deferred_starts(&tree, &mut wiring)
         .context("failed to detect deferred start invocations")?;
     populate_core_import_provenance(&tree, &mut wiring)
@@ -5073,10 +5079,8 @@ pub fn wiring_reverse_lookup_for_test(
     imp_mod: &str,
     imp_field: &str,
 ) -> Result<Vec<(String, String)>> {
-    let tree = walk(component_bytes)
-        .map_err(|e| anyhow!("component walker: {e}"))?;
-    let mut wiring = extract_wiring(component_bytes)
-        .context("failed to extract wiring")?;
+    let tree = walk(component_bytes).map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes).context("failed to extract wiring")?;
     detect_deferred_starts(&tree, &mut wiring)
         .context("failed to detect deferred start invocations")?;
     populate_core_import_provenance(&tree, &mut wiring)
@@ -5099,14 +5103,9 @@ pub fn wiring_reverse_lookup_for_test(
 ///
 /// **Unstable — test-only.** Not part of the semver surface.
 #[doc(hidden)]
-pub fn asyncify_allowlist_for_test(
-    component_bytes: &[u8],
-    specs: &[&str],
-) -> Result<Vec<String>> {
-    let tree = walk(component_bytes)
-        .map_err(|e| anyhow!("component walker: {e}"))?;
-    let mut wiring = extract_wiring(component_bytes)
-        .context("failed to extract wiring")?;
+pub fn asyncify_allowlist_for_test(component_bytes: &[u8], specs: &[&str]) -> Result<Vec<String>> {
+    let tree = walk(component_bytes).map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes).context("failed to extract wiring")?;
     detect_deferred_starts(&tree, &mut wiring)
         .context("failed to detect deferred start invocations")?;
     populate_core_import_provenance(&tree, &mut wiring)
@@ -5209,9 +5208,10 @@ fn compute_ci_predecessors(
                     "global" => resolve_core_global_ref(wiring, scope_path, e.index)?,
                     other => {
                         return Err(anyhow!(
-                            "compute_ci_predecessors: from-exports sort {:?} unsupported at scope {:?}",
-                            other, scope_path
-                        ))
+                        "compute_ci_predecessors: from-exports sort {:?} unsupported at scope {:?}",
+                        other,
+                        scope_path
+                    ))
                     }
                 };
                 for g in extract_instance_indices(&expr) {
@@ -5342,8 +5342,7 @@ fn emit_cross_scope_func_ref(
                 if !sig_needs_trampoline(sig) {
                     return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
                 }
-                let dst_rep_as_handle =
-                    wiring.rep_as_handle_scopes.contains(&dst_scope);
+                let dst_rep_as_handle = wiring.rep_as_handle_scopes.contains(&dst_scope);
                 return match emit_cross_scope_trampoline_from_sig(
                     wiring,
                     current_scope,
@@ -5429,10 +5428,7 @@ fn sig_needs_trampoline(sig: &WitSig) -> bool {
     // adding the dedicated `Enum` primitive doesn't force a fresh
     // trampoline on formerly-scalar boundaries.
     fn is_flat_passthrough(p: &WitPrimType) -> bool {
-        matches!(
-            p,
-            WitPrimType::Scalar { .. } | WitPrimType::Enum { .. }
-        )
+        matches!(p, WitPrimType::Scalar { .. } | WitPrimType::Enum { .. })
     }
     if sig.params.iter().any(|p| !is_flat_passthrough(p)) {
         return true;
@@ -5445,11 +5441,7 @@ fn sig_needs_trampoline(sig: &WitSig) -> bool {
     false
 }
 
-fn maybe_wrap_cross_scope_func(
-    expr: &str,
-    current_scope: &[u32],
-    wiring: &Wiring,
-) -> String {
+fn maybe_wrap_cross_scope_func(expr: &str, current_scope: &[u32], wiring: &Wiring) -> String {
     let refs = extract_instance_indices(expr);
     if refs.is_empty() {
         return expr.to_string();
@@ -5459,11 +5451,9 @@ fn maybe_wrap_cross_scope_func(
         .iter()
         .map(|((sp, _), g)| (*g, sp))
         .collect();
-    let cross = refs.iter().any(|g| {
-        match global_to_scope.get(g) {
-            Some(sp) => sp.as_slice() != current_scope,
-            None => false,
-        }
+    let cross = refs.iter().any(|g| match global_to_scope.get(g) {
+        Some(sp) => sp.as_slice() != current_scope,
+        None => false,
     });
     if cross {
         format!("((_fn) => (..._a) => _fn(..._a))({expr})")
@@ -5588,16 +5578,28 @@ fn reject_unsupported_for_transpile(ctx: &Ctx<'_>) -> Result<()> {
 // ============================================================
 
 fn emit_base64_decoder(out: &mut String) -> Result<()> {
-    writeln!(out, "// Base64 → Uint8Array. Kept inline (no Node/browser assumption).")?;
+    writeln!(
+        out,
+        "// Base64 → Uint8Array. Kept inline (no Node/browser assumption)."
+    )?;
     writeln!(out, "function _b64ToU8(b64) {{")?;
     writeln!(out, "    if (typeof atob === \"function\") {{")?;
     writeln!(out, "        const bin = atob(b64);")?;
     writeln!(out, "        const out = new Uint8Array(bin.length);")?;
-    writeln!(out, "        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);")?;
+    writeln!(
+        out,
+        "        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);"
+    )?;
     writeln!(out, "        return out;")?;
     writeln!(out, "    }}")?;
-    writeln!(out, "    // Node fallback: Buffer is a Uint8Array subclass.")?;
-    writeln!(out, "    return new Uint8Array(Buffer.from(b64, \"base64\"));")?;
+    writeln!(
+        out,
+        "    // Node fallback: Buffer is a Uint8Array subclass."
+    )?;
+    writeln!(
+        out,
+        "    return new Uint8Array(Buffer.from(b64, \"base64\"));"
+    )?;
     writeln!(out, "}}")?;
     writeln!(out)?;
     Ok(())
@@ -5635,11 +5637,14 @@ fn emit_module_byte_blobs(
             pristine_by_slot
                 .and_then(|p| p.get(&key))
                 .map(Vec::as_slice)
-                .ok_or_else(|| anyhow!(
-                    "transpile: Dual mode missing pristine bytes for scope {:?} slot {} \
+                .ok_or_else(|| {
+                    anyhow!(
+                        "transpile: Dual mode missing pristine bytes for scope {:?} slot {} \
                      (pristine_by_slot must be populated before Asyncify transform runs)",
-                    m.component_path, m.index_in_component
-                ))?
+                        m.component_path,
+                        m.index_in_component
+                    )
+                })?
         } else {
             &m.bytes
         };
@@ -5711,8 +5716,14 @@ fn emit_resource_tables_module_scope(ctx: &Ctx<'_>, out: &mut String) -> Result<
     if imported_resources.is_empty() {
         return Ok(());
     }
-    writeln!(out, "// Per-imported-resource packed tables (Phase 2d primitive).")?;
-    writeln!(out, "// The flat `_ht_<slug>` companions are emitted by `emit_type_helpers`.")?;
+    writeln!(
+        out,
+        "// Per-imported-resource packed tables (Phase 2d primitive)."
+    )?;
+    writeln!(
+        out,
+        "// The flat `_ht_<slug>` companions are emitted by `emit_type_helpers`."
+    )?;
     for (scope_index, r) in imported_resources.iter().enumerate() {
         writeln!(
             out,
@@ -5843,10 +5854,7 @@ fn emit_transpile_instantiate(
             let (cell, cell_guard) = if g == primary_global_idx {
                 ("_implDriver".to_string(), "_implDriver".to_string())
             } else {
-                (
-                    format!("_implDrivers[{g}]"),
-                    format!("_implDrivers[{g}]"),
-                )
+                (format!("_implDrivers[{g}]"), format!("_implDrivers[{g}]"))
             };
             writeln!(out, "    _drivers[{g}] = {{")?;
             writeln!(out, "        suspend: (asyncFn) => {{")?;
@@ -5889,10 +5897,7 @@ fn emit_transpile_instantiate(
         // `_implDriver` at call time, so post-bind the 24 existing
         // test-assertion pins targeting `_driver.suspend(` /
         // `_driver.invoke(` continue to match byte-invariantly.
-        writeln!(
-            out,
-            "    const _driver = _drivers[{primary_global_idx}];"
-        )?;
+        writeln!(out, "    const _driver = _drivers[{primary_global_idx}];")?;
     }
 
     writeln!(out, "    const _wasmImports = {{}};")?;
@@ -5935,16 +5940,16 @@ fn emit_transpile_instantiate(
     // Just Works via `_wasmImports[<ns>][<name>]` sharing.
     if !ctx.options.async_imports.is_empty() {
         for ((namespace, name), consumers) in &wit_import_consumers {
-            if consumers.len() > 1
-                && ctx.options.async_imports.matches(namespace, name)
-            {
+            if consumers.len() > 1 && ctx.options.async_imports.matches(namespace, name) {
                 bail!(
                     "transpile: multi-consumer WIT import `{}#{}` (consumed by {} core-instances) \
                      with `--async-imports` enabled is not supported. Per-consumer wrapper \
                      duplication (Option B) or Legacy `_suspend(...)` fallback (Option C) is \
                      required — batch 64 sub-scout §4 documents the maintainer decision. See \
                      docs/design-async-phase-b-pr4-subscout-multi-consumer.md.",
-                    namespace, name, consumers.len()
+                    namespace,
+                    name,
+                    consumers.len()
                 );
             }
         }
@@ -5960,7 +5965,11 @@ fn emit_transpile_instantiate(
     for (name, f) in &ctx.import_funcs {
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
-        let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+        let prefix = if f.kind.is_async() || jspi {
+            "async "
+        } else {
+            ""
+        };
         // Batch 66 — resolve via the batch-65 inverse map. Byte-
         // identical to `SuspendSite::LocalDriver` for now (same emit
         // text); the resolved `ci_idx` gets consumed by batch 67.
@@ -5989,7 +5998,11 @@ fn emit_transpile_instantiate(
                 js_string(fname)
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
-            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let prefix = if f.kind.is_async() || jspi {
+                "async "
+            } else {
+                ""
+            };
             // Batch 66 — same batch-65-map lookup as the $root
             // freestanding-import wrap site above.
             let site = resolve_wit_suspend_site(
@@ -6033,20 +6046,17 @@ fn emit_transpile_instantiate(
                         &g.ns,
                         r,
                     );
-                    emit_imported_resource_binds(
-                        ctx,
-                        r,
-                        "imports",
-                        site,
-                        out,
-                    )?;
+                    emit_imported_resource_binds(ctx, r, "imports", site, out)?;
                 }
             }
         }
     }
 
     writeln!(out)?;
-    writeln!(out, "    // Compile every core module (all base64-embedded above).")?;
+    writeln!(
+        out,
+        "    // Compile every core module (all base64-embedded above)."
+    )?;
     // Emit compile calls in emission order — one per (scope, module-index)
     // that actually gets instantiated. Sorted-by-scope to match
     // emit_module_byte_blobs order.
@@ -6135,10 +6145,17 @@ fn emit_transpile_instantiate(
     // (non-primary consumer, `_drivers[<ci_idx>]`) at wrap-site emit.
     // The `memory_export_name` / `realloc_export_name` locals are
     // shadowed here from the hoisted `let`.
-    let _ = (primary_global_idx, &memory_export_name, &realloc_export_name);
+    let _ = (
+        primary_global_idx,
+        &memory_export_name,
+        &realloc_export_name,
+    );
 
     writeln!(out)?;
-    writeln!(out, "    // Primary core instance (supplies _memory + _realloc).")?;
+    writeln!(
+        out,
+        "    // Primary core instance (supplies _memory + _realloc)."
+    )?;
     writeln!(
         out,
         "    _instance = {{ exports: Object.assign(Object.create(null), _instances[{primary_global_idx}]) }};"
@@ -6153,10 +6170,7 @@ fn emit_transpile_instantiate(
         // No memory used — safest not to reference undefined. Some
         // downstream lift/lower helpers still touch `_memory` for
         // primitives-only fixtures; keep a defensive fallback.
-        writeln!(
-            out,
-            "    _memory = _instance.exports.memory;"
-        )?;
+        writeln!(out, "    _memory = _instance.exports.memory;")?;
     }
     if let Some(realloc_name) = realloc_export_name {
         writeln!(
@@ -6354,14 +6368,8 @@ fn emit_transpile_instantiate(
     // destinations).
     for (name, f) in &ctx.export_funcs {
         if let Some(expr) = resolve_top_level_freestanding_export(ctx, tree, wiring, name)? {
-            let wrapped = maybe_wrap_top_level_export(
-                ctx,
-                wiring,
-                &scope_primaries,
-                name,
-                f,
-                &expr,
-            );
+            let wrapped =
+                maybe_wrap_top_level_export(ctx, wiring, &scope_primaries, name, f, &expr);
             writeln!(
                 out,
                 "    _instance.exports[{key}] = {wrapped};",
@@ -6372,8 +6380,7 @@ fn emit_transpile_instantiate(
     for g in &ctx.export_ifaces {
         for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
-            if let Some(expr) =
-                resolve_top_level_interface_export(ctx, tree, wiring, &g.ns, fname)?
+            if let Some(expr) = resolve_top_level_interface_export(ctx, tree, wiring, &g.ns, fname)?
             {
                 let wrapped = maybe_wrap_top_level_export(
                     ctx,
@@ -6651,15 +6658,9 @@ enum ImportRefKind<'a> {
     /// Imported resource constructor: `[constructor]<name>`.
     ResourceCtor(&'a crate::emit::ResourceInfo<'a>),
     /// Imported resource instance method: `[method]<class>.<short>`.
-    ResourceMethod(
-        &'a crate::emit::ResourceInfo<'a>,
-        &'a Function,
-    ),
+    ResourceMethod(&'a crate::emit::ResourceInfo<'a>, &'a Function),
     /// Imported resource static: `[static]<class>.<short>`.
-    ResourceStatic(
-        &'a crate::emit::ResourceInfo<'a>,
-        &'a Function,
-    ),
+    ResourceStatic(&'a crate::emit::ResourceInfo<'a>, &'a Function),
     /// Imported resource dtor: `[resource-drop]<name>`. No memory
     /// crossing — the bag can install the root wrapper reference as-is.
     ResourceDrop(&'a crate::emit::ResourceInfo<'a>),
@@ -6668,11 +6669,7 @@ enum ImportRefKind<'a> {
 /// Resolve a `_wasmImports[ns][name]` pattern to what kind of WIT-level
 /// import it refers to. Returns None for a synthesized name that
 /// doesn't match anything in `ctx` (e.g., `--auto-alias-wasi` alias).
-fn resolve_import_ref<'a>(
-    ctx: &'a Ctx<'_>,
-    ns: &str,
-    name: &str,
-) -> Option<ImportRefKind<'a>> {
+fn resolve_import_ref<'a>(ctx: &'a Ctx<'_>, ns: &str, name: &str) -> Option<ImportRefKind<'a>> {
     // Freestanding func: $root world imports, or a member of an
     // interface group.
     if ns == "$root" {
@@ -6793,7 +6790,11 @@ fn emit_scoped_bag_wrapper(
     match kind {
         ImportRefKind::Func(f) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let prefix = if f.kind.is_async() || jspi {
+                "async "
+            } else {
+                ""
+            };
             // Batch 66 (PR 4 Phase B+D) — resolve via the batch-65
             // inverse map. Unreachable under the current single-
             // instance-only fixture corpus (the multi-instance bail at
@@ -6802,7 +6803,13 @@ fn emit_scoped_bag_wrapper(
             // byte-identity holds regardless (both `LocalDriver` and
             // `PerInstanceDriver` render `_driver.suspend(...)` in
             // batch 66).
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
+            let site = resolve_wit_suspend_site(
+                wiring,
+                wit_import_consumers,
+                primary_global_idx,
+                ns,
+                name,
+            );
             let (open, close) = suspending_wrap(jspi, site);
             let src_lookup = if ns == "$root" {
                 format!("imports[{}]", js_string(name))
@@ -6837,7 +6844,13 @@ fn emit_scoped_bag_wrapper(
             // `name` is already the canonical `[constructor]<wit_name>`
             // core-name (see `resolve_import_ref`), so it lines up
             // directly with the batch-65 map's `(ns, fn_name)` key.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
+            let site = resolve_wit_suspend_site(
+                wiring,
+                wit_import_consumers,
+                primary_global_idx,
+                ns,
+                name,
+            );
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6852,7 +6865,13 @@ fn emit_scoped_bag_wrapper(
             // Batch 66 — same batch-65-map lookup as the Func arm.
             // `name` is `[method]<wit_name>.<short>` and matches the
             // batch-65 map's key directly.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
+            let site = resolve_wit_suspend_site(
+                wiring,
+                wit_import_consumers,
+                primary_global_idx,
+                ns,
+                name,
+            );
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6877,7 +6896,13 @@ fn emit_scoped_bag_wrapper(
             let jspi = ctx.options.async_imports.matches(ns, name);
             // Batch 66 — same batch-65-map lookup as the Func arm.
             // `name` is `[static]<wit_name>.<short>`.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
+            let site = resolve_wit_suspend_site(
+                wiring,
+                wit_import_consumers,
+                primary_global_idx,
+                ns,
+                name,
+            );
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6937,7 +6962,9 @@ fn emit_one_core_instance(
     out: &mut String,
 ) -> Result<()> {
     match inst {
-        CoreInstanceWiring::Instantiate { module_index, args, .. } => {
+        CoreInstanceWiring::Instantiate {
+            module_index, args, ..
+        } => {
             writeln!(out)?;
             writeln!(
                 out,
@@ -6961,10 +6988,7 @@ fn emit_one_core_instance(
                 "        const _linked = await WebAssembly.instantiate(_mods.get({}), _imports);",
                 js_string(&key)
             )?;
-            writeln!(
-                out,
-                "        _instances[{global_idx}] = _linked.exports;"
-            )?;
+            writeln!(out, "        _instances[{global_idx}] = _linked.exports;")?;
             writeln!(out, "    }}")?;
         }
         CoreInstanceWiring::FromExports { entries } => {
@@ -6985,9 +7009,7 @@ fn emit_one_core_instance(
                         // closure (Phase 2g scalar shim) or emit a
                         // full lift+lower trampoline (Phase 2h
                         // non-scalar). See `emit_cross_scope_func_ref`.
-                        let raw = resolve_core_func_ref(
-                            ctx, tree, wiring, scope_path, e.index,
-                        )?;
+                        let raw = resolve_core_func_ref(ctx, tree, wiring, scope_path, e.index)?;
                         // C6m §Q7 — pre-compute the boundary_sigs
                         // lookup keys. The bag entry's resolved
                         // expression looks like `_instances[G][fname]`
@@ -6998,12 +7020,9 @@ fn emit_one_core_instance(
                         // keyed under `"{ns}#{fname}"` need the walk
                         // through `resolve_comp_func_to_wit` to
                         // recover their extractor-side namespace.
-                        let candidate_keys = if let Some((_, bare)) =
-                            extract_simple_alias_ref(&raw)
+                        let candidate_keys = if let Some((_, bare)) = extract_simple_alias_ref(&raw)
                         {
-                            boundary_sig_lookup_keys(
-                                tree, wiring, scope_path, e.index, &bare,
-                            )
+                            boundary_sig_lookup_keys(tree, wiring, scope_path, e.index, &bare)
                         } else {
                             Vec::new()
                         };
@@ -7062,10 +7081,7 @@ fn emit_one_core_instance(
                     name = js_string(&e.name),
                 )?;
             }
-            writeln!(
-                out,
-                "        _instances[{global_idx}] = _bag;"
-            )?;
+            writeln!(out, "        _instances[{global_idx}] = _bag;")?;
             writeln!(out, "    }}")?;
         }
     }
@@ -7108,10 +7124,10 @@ fn resolve_core_func_ref(
         }
         CoreFuncProv::Lower {
             component_func_index,
+        } => resolve_component_func_lower(ctx, tree, wiring, scope_path, *component_func_index),
+        CoreFuncProv::ResourceDrop {
+            resource_type_index,
         } => {
-            resolve_component_func_lower(ctx, tree, wiring, scope_path, *component_func_index)
-        }
-        CoreFuncProv::ResourceDrop { resource_type_index } => {
             // Phase 2f: dispatch on the resolved kind — Inline
             // (defined-in-scope, guest-owned) drops emit a scope-
             // local closure over `_rt_inline_...`; Imported drops
@@ -7123,9 +7139,8 @@ fn resolve_core_func_ref(
                     origin_type_index,
                 } => {
                     let ident = inline_resource_ident(&origin_scope, origin_type_index);
-                    let dtor_call = inline_dtor_call_expr(
-                        ctx, tree, wiring, &origin_scope, origin_type_index,
-                    )?;
+                    let dtor_call =
+                        inline_dtor_call_expr(ctx, tree, wiring, &origin_scope, origin_type_index)?;
                     Ok(format!(
                         "((h) => {{ const _e = _rscTableRemove({ident}, h); {dtor_call} }})"
                     ))
@@ -7137,38 +7152,38 @@ fn resolve_core_func_ref(
                 )),
             }
         }
-        CoreFuncProv::ResourceNew { resource_type_index } => {
-            match resolve_resource_type_kind(wiring, scope_path, *resource_type_index)? {
-                ResolvedResource::Inline {
-                    origin_scope,
-                    origin_type_index,
-                } => {
-                    let ident = inline_resource_ident(&origin_scope, origin_type_index);
-                    Ok(format!("((rep) => _rscTableCreateOwn({ident}, rep))"))
-                }
-                ResolvedResource::Imported { .. } => Err(anyhow!(
-                    "transpile: `resource.new` on imported resource type {resource_type_index} \
+        CoreFuncProv::ResourceNew {
+            resource_type_index,
+        } => match resolve_resource_type_kind(wiring, scope_path, *resource_type_index)? {
+            ResolvedResource::Inline {
+                origin_scope,
+                origin_type_index,
+            } => {
+                let ident = inline_resource_ident(&origin_scope, origin_type_index);
+                Ok(format!("((rep) => _rscTableCreateOwn({ident}, rep))"))
+            }
+            ResolvedResource::Imported { .. } => Err(anyhow!(
+                "transpile: `resource.new` on imported resource type {resource_type_index} \
                      in scope {:?} not supported — imported resources are host-owned",
-                    scope_path
-                )),
+                scope_path
+            )),
+        },
+        CoreFuncProv::ResourceRep {
+            resource_type_index,
+        } => match resolve_resource_type_kind(wiring, scope_path, *resource_type_index)? {
+            ResolvedResource::Inline {
+                origin_scope,
+                origin_type_index,
+            } => {
+                let ident = inline_resource_ident(&origin_scope, origin_type_index);
+                Ok(format!("((h) => _rscTableGet({ident}, h).rep)"))
             }
-        }
-        CoreFuncProv::ResourceRep { resource_type_index } => {
-            match resolve_resource_type_kind(wiring, scope_path, *resource_type_index)? {
-                ResolvedResource::Inline {
-                    origin_scope,
-                    origin_type_index,
-                } => {
-                    let ident = inline_resource_ident(&origin_scope, origin_type_index);
-                    Ok(format!("((h) => _rscTableGet({ident}, h).rep)"))
-                }
-                ResolvedResource::Imported { .. } => Err(anyhow!(
-                    "transpile: `resource.rep` on imported resource type {resource_type_index} \
+            ResolvedResource::Imported { .. } => Err(anyhow!(
+                "transpile: `resource.rep` on imported resource type {resource_type_index} \
                      in scope {:?} not supported — imported resources have no exposed rep",
-                    scope_path
-                )),
-            }
-        }
+                scope_path
+            )),
+        },
         CoreFuncProv::AsyncIntrinsic { kind, options } => {
             // Batch 61 Phase B — refuse Gc-flagged async intrinsics
             // (TaskReturn / Stream{Read,Write} / Future{Read,Write} /
@@ -7225,13 +7240,8 @@ fn resolve_core_func_ref(
 /// module; the tests reach in through this pub(crate) function.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> String {
-    emit_async_intrinsic_dispatch(
-        &AsyncIntrinsicKind::TaskReturn,
-        g,
-        &Wiring::default(),
-        &[],
-    )
-    .expect("test shim: TaskReturn never fails at emit time (no payload resolver)")
+    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::TaskReturn, g, &Wiring::default(), &[])
+        .expect("test shim: TaskReturn never fails at emit time (no payload resolver)")
 }
 
 /// Phase C C6d test-only shim — drive the FutureNew dispatcher with a
@@ -7241,9 +7251,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> Stri
 /// prim directly to `emit_future_or_stream_new_dispatch`.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(g: u32) -> String {
-    let sched = format!(
-        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
-    );
+    let sched = format!("(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)");
     emit_future_or_stream_new_dispatch(
         &sched,
         /*is_stream*/ false,
@@ -7260,9 +7268,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(g: u3
 /// StreamNew with a u8 payload.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(g: u32) -> String {
-    let sched = format!(
-        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
-    );
+    let sched = format!("(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)");
     emit_future_or_stream_new_dispatch(
         &sched,
         /*is_stream*/ true,
@@ -7300,12 +7306,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_future_new_unresolved_for_test(
         .future_stream_payload_prims
         .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
     wiring.scopes.insert(Vec::new(), scope);
-    emit_async_intrinsic_dispatch(
-        &AsyncIntrinsicKind::FutureNew { ty_idx },
-        g,
-        &wiring,
-        &[],
-    )
+    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::FutureNew { ty_idx }, g, &wiring, &[])
 }
 
 /// Phase C C6e fixup — StreamNew mirror of the walker-miss shim.
@@ -7320,12 +7321,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
         .future_stream_payload_prims
         .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
     wiring.scopes.insert(Vec::new(), scope);
-    emit_async_intrinsic_dispatch(
-        &AsyncIntrinsicKind::StreamNew { ty_idx },
-        g,
-        &wiring,
-        &[],
-    )
+    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::StreamNew { ty_idx }, g, &wiring, &[])
 }
 
 /// Phase C C6e — resolve the payload prim for a `future<T>` / `stream<T>`
@@ -7738,9 +7734,7 @@ fn emit_async_intrinsic_dispatch(
     scope_path: &[u32],
 ) -> Result<String> {
     use AsyncIntrinsicKind as K;
-    let sched = format!(
-        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
-    );
+    let sched = format!("(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)");
     Ok(match kind {
         K::TaskReturn => format!("(...args) => {sched}.taskReturn(...args)"),
         K::TaskCancel => format!("() => {sched}.taskCancel()"),
@@ -7787,11 +7781,13 @@ fn emit_async_intrinsic_dispatch(
         K::FutureNew { ty_idx } | K::StreamNew { ty_idx } => {
             let is_stream = matches!(kind, K::StreamNew { .. });
             match resolve_future_stream_payload_prim(wiring, scope_path, *ty_idx) {
-                Some(payload) => {
-                    emit_future_or_stream_new_dispatch(&sched, is_stream, &payload)
-                }
+                Some(payload) => emit_future_or_stream_new_dispatch(&sched, is_stream, &payload),
                 None => {
-                    let variant = if is_stream { "stream.new" } else { "future.new" };
+                    let variant = if is_stream {
+                        "stream.new"
+                    } else {
+                        "future.new"
+                    };
                     return Err(anyhow!(
                         "transpile: canon {variant} in scope {scope_path:?} references \
                          payload type index {ty_idx} that was not resolved by \
@@ -7901,10 +7897,7 @@ fn resolve_component_func_value(
                 let import = tree
                     .imports
                     .iter()
-                    .find(|i| {
-                        i.component_path.is_empty()
-                            && i.index_in_component == *import_index
-                    })
+                    .find(|i| i.component_path.is_empty() && i.index_in_component == *import_index)
                     .ok_or_else(|| {
                         anyhow!(
                             "transpile: canon-lower references top-level import {import_index} \
@@ -8168,7 +8161,11 @@ fn resolve_export_of_instance(
                 errs.len(),
                 inner.component_exports.len(),
                 sample.join(", "),
-                if errs.is_empty() { String::from("<no Instance-typed exports>") } else { errs.join("; ") }
+                if errs.is_empty() {
+                    String::from("<no Instance-typed exports>")
+                } else {
+                    errs.join("; ")
+                }
             ))
         }
         CompInstanceProv::FromExports { entries } => {
@@ -8327,14 +8324,7 @@ fn resolve_instance_indirection(
                 component_instance_index,
                 &name,
             )?;
-            resolve_instance_indirection(
-                _ctx,
-                _tree,
-                wiring,
-                &inner_scope,
-                inner_idx,
-                export_name,
-            )
+            resolve_instance_indirection(_ctx, _tree, wiring, &inner_scope, inner_idx, export_name)
         }
         _ => Err(anyhow!(
             "transpile: instance-indirection through {:?} (comp-inst {comp_instance_idx}) \
@@ -8400,12 +8390,7 @@ fn resolve_resource_type_kind(
             //       the nested's type export, recurse on THAT scope's
             //       type provenance. Reaches DefinedInline for real
             //       adopts.
-            resolve_typed_export_of_instance(
-                wiring,
-                scope_path,
-                component_instance_index,
-                &name,
-            )
+            resolve_typed_export_of_instance(wiring, scope_path, component_instance_index, &name)
         }
         CompTypeProv::OuterAlias { count, index } => {
             let outer = outer_scope_at_count(scope_path, count)?;
@@ -8496,14 +8481,18 @@ fn resolve_typed_export_of_instance(
                 });
             }
             let (outer_path, outer_rec) = find_activating_instantiate(wiring, scope_path)?;
-            let arg = outer_rec.args.iter().find(|a| a.name == ns).ok_or_else(|| {
-                anyhow!(
-                    "transpile: nested scope {:?} type-imports through instance {ns:?} \
+            let arg = outer_rec
+                .args
+                .iter()
+                .find(|a| a.name == ns)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "transpile: nested scope {:?} type-imports through instance {ns:?} \
                      but outer scope {:?} instantiate has no matching arg",
-                    scope_path,
-                    outer_path
-                )
-            })?;
+                        scope_path,
+                        outer_path
+                    )
+                })?;
             match arg.sort {
                 ExtractedExternSort::Instance => {
                     resolve_typed_export_of_instance(wiring, &outer_path, arg.index, type_name)
@@ -8560,12 +8549,9 @@ fn resolve_typed_export_of_instance(
         }
         CompInstanceProv::ExportBinding {
             source_comp_inst_index,
-        } => resolve_typed_export_of_instance(
-            wiring,
-            scope_path,
-            source_comp_inst_index,
-            type_name,
-        ),
+        } => {
+            resolve_typed_export_of_instance(wiring, scope_path, source_comp_inst_index, type_name)
+        }
         CompInstanceProv::FromExports { .. } | CompInstanceProv::Other => Err(anyhow!(
             "transpile: type-export lookup {type_name:?} through comp-inst {comp_instance_idx} \
              in scope {:?} — unsupported provenance",
@@ -8925,11 +8911,7 @@ fn detect_primary(
         let scope = wiring.scope(scope_path)?;
         // Find a canon-lift with a memory option.
         for cf in &scope.canon_functions {
-            if let CanonFunctionWiring::Lift {
-                options,
-                ..
-            } = cf
-            {
+            if let CanonFunctionWiring::Lift { options, .. } = cf {
                 if options.is_gc_lane {
                     bail!(
                         "Gc canonical-option (WASM GC-aware ABI variant) is \
@@ -8959,13 +8941,9 @@ fn detect_primary(
                     } = mem_prov
                     {
                         let g = wiring.global_ci(scope_path, *instance_index)?;
-                        let realloc_name = options
-                            .realloc_core_index
-                            .and_then(|f_idx| {
-                                resolve_realloc_export_name(scope, f_idx)
-                                    .ok()
-                                    .flatten()
-                            });
+                        let realloc_name = options.realloc_core_index.and_then(|f_idx| {
+                            resolve_realloc_export_name(scope, f_idx).ok().flatten()
+                        });
                         let _ = tree;
                         return Ok((g, Some(export_name.clone()), realloc_name));
                     }
@@ -8983,7 +8961,8 @@ fn detect_primary(
     // aliases, not real wasm exports, so they cannot be the primary.
     for (scope_path, local_idx) in wiring.emission_order.iter().rev() {
         let scope = wiring.scope(scope_path)?;
-        if let Some(CoreInstanceWiring::Instantiate { .. }) = scope.core_instances.get(*local_idx as usize)
+        if let Some(CoreInstanceWiring::Instantiate { .. }) =
+            scope.core_instances.get(*local_idx as usize)
         {
             let g = wiring.global_ci(scope_path, *local_idx)?;
             return Ok((g, None, None));
@@ -9075,10 +9054,7 @@ fn resolve_realloc_export_name(scope: &ScopeWiring, core_func_idx: u32) -> Resul
 /// this sibling helper additionally surfaces the source instance index
 /// so `ScopePrimary` can emit `_scopeRealloc[k]` sourcing realloc from
 /// the correct instance (not the memory-host, which lacks cabi_realloc).
-fn resolve_realloc_alias(
-    scope: &ScopeWiring,
-    core_func_idx: u32,
-) -> Option<(u32, String)> {
+fn resolve_realloc_alias(scope: &ScopeWiring, core_func_idx: u32) -> Option<(u32, String)> {
     let prov = scope.core_func_provenance.get(core_func_idx as usize)?;
     match prov {
         CoreFuncProv::Alias {
@@ -9142,9 +9118,7 @@ struct ScopePrimary {
 /// for that scope's cross-scope trampolines. Consumed by
 /// [`emit_scope_primary_registry`] and by cross-scope trampoline
 /// emission at the from-exports boundary.
-fn detect_scope_primaries(
-    wiring: &Wiring,
-) -> Result<HashMap<Vec<u32>, ScopePrimary>> {
+fn detect_scope_primaries(wiring: &Wiring) -> Result<HashMap<Vec<u32>, ScopePrimary>> {
     let mut out: HashMap<Vec<u32>, ScopePrimary> = HashMap::new();
     let mut scope_keys: Vec<Vec<u32>> = wiring.scopes.keys().cloned().collect();
     scope_keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
@@ -9396,11 +9370,7 @@ fn emit_root_scope_alias(out: &mut String) -> Result<()> {
 /// Emits nothing when `wiring.deferred_starts` is empty (the common
 /// case for command-style adopts with no reactor entry points and no
 /// wasm-component-ld shim).
-fn emit_deferred_starts(
-    ctx: &Ctx<'_>,
-    wiring: &Wiring,
-    out: &mut String,
-) -> Result<()> {
+fn emit_deferred_starts(ctx: &Ctx<'_>, wiring: &Wiring, out: &mut String) -> Result<()> {
     if wiring.deferred_starts.is_empty() {
         return Ok(());
     }
@@ -9735,24 +9705,42 @@ fn emit_cross_scope_trampoline(
 fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
     use wit_parser::{Handle, Type, TypeDefKind};
     match ty {
-        Type::Bool | Type::S8 | Type::U8 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
-        }
-        Type::S16 | Type::U16 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
-        }
-        Type::S32 | Type::U32 | Type::Char => {
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
-        }
-        Type::F32 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
-        }
-        Type::S64 | Type::U64 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
-        }
-        Type::F64 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
-        }
+        Type::Bool | Type::S8 | Type::U8 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 1,
+            byte_align: 1,
+            float: false,
+        },
+        Type::S16 | Type::U16 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 2,
+            byte_align: 2,
+            float: false,
+        },
+        Type::S32 | Type::U32 | Type::Char => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: false,
+        },
+        Type::F32 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: true,
+        },
+        Type::S64 | Type::U64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: false,
+        },
+        Type::F64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: true,
+        },
         Type::String => WitPrimType::String,
         // Phase C C6h — error-context reaches the factory's real
         // WitPrimType::ErrorContext arm on the sig-typed extractor
@@ -9811,11 +9799,21 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
                 TypeDefKind::Enum(e) => {
                     // Enum byte layout follows disc_bytes bucketing.
                     let n = e.cases.len();
-                    let (bs, ba) = if n <= 1 { (1u32, 1u32) }
-                        else if n - 1 <= u8::MAX as usize { (1, 1) }
-                        else if n - 1 <= u16::MAX as usize { (2, 2) }
-                        else { (4, 4) };
-                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba, float: false }
+                    let (bs, ba) = if n <= 1 {
+                        (1u32, 1u32)
+                    } else if n - 1 <= u8::MAX as usize {
+                        (1, 1)
+                    } else if n - 1 <= u16::MAX as usize {
+                        (2, 2)
+                    } else {
+                        (4, 4)
+                    };
+                    WitPrimType::Scalar {
+                        slots: 1,
+                        byte_size: bs,
+                        byte_align: ba,
+                        float: false,
+                    }
                 }
                 _ => WitPrimType::Aggregate,
             }
@@ -9883,9 +9881,7 @@ fn resolve_scope_primary_global_ci(wiring: &Wiring, scope_path: &[u32]) -> Optio
         }
     }
     for local_idx in (0..scope.core_instances.len()).rev() {
-        if let Some(CoreInstanceWiring::Instantiate { .. }) =
-            scope.core_instances.get(local_idx)
-        {
+        if let Some(CoreInstanceWiring::Instantiate { .. }) = scope.core_instances.get(local_idx) {
             if let Ok(g) = wiring.global_ci(scope_path, local_idx as u32) {
                 return Some(g);
             }
@@ -9994,7 +9990,10 @@ fn emit_cross_scope_trampoline_body(
                 translated_arg_names.push(format!("{dst_ptr}[1]"));
                 src_cursor += 2;
             }
-            WitPrimType::ListPod { elem_size, elem_align } => {
+            WitPrimType::ListPod {
+                elem_size,
+                elem_align,
+            } => {
                 let ptr_name = format!("_a{}", src_cursor);
                 let len_name = format!("_a{}", src_cursor + 1);
                 let bytes_var = format!("_bytes{idx}");
@@ -10015,7 +10014,10 @@ fn emit_cross_scope_trampoline_body(
                 translated_arg_names.push(format!("({len_name}) | 0"));
                 src_cursor += 2;
             }
-            WitPrimType::Handle { borrow, resource_scope_idx } => {
+            WitPrimType::Handle {
+                borrow,
+                resource_scope_idx,
+            } => {
                 let handle_slot = format!("_a{}", src_cursor);
                 let dst_handle = format!("_dstH{idx}");
                 if dst_rep_as_handle {
@@ -10053,7 +10055,11 @@ fn emit_cross_scope_trampoline_body(
                 translated_arg_names.push(dst_handle);
                 src_cursor += 1;
             }
-            WitPrimType::RecordPod { size, align, flat_slots } => {
+            WitPrimType::RecordPod {
+                size,
+                align,
+                flat_slots,
+            } => {
                 // Phase 2j — compound POD record. Two sub-cases per
                 // the canonical ABI (`MAX_FLAT_PARAMS == 16`):
                 //   - flat_slots <= 16 → passed FLAT (per-field slot
@@ -10065,8 +10071,7 @@ fn emit_cross_scope_trampoline_body(
                 //     in dst, memcpy, and pass the dst pointer.
                 if *flat_slots <= 16 {
                     for i in 0..*flat_slots {
-                        translated_arg_names
-                            .push(format!("_a{}", src_cursor + i as usize));
+                        translated_arg_names.push(format!("_a{}", src_cursor + i as usize));
                     }
                     src_cursor += *flat_slots as usize;
                 } else {
@@ -10207,8 +10212,7 @@ fn emit_cross_scope_trampoline_body(
                 // §Deliverable 3 + §Deviation §4.
                 let handle_slot = format!("_a{}", src_cursor);
                 let dst_handle = format!("_dstEp{idx}");
-                let src_g = resolve_scope_primary_global_ci(wiring, src_scope_path)
-                    .unwrap_or(0);
+                let src_g = resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
                 let elem_desc = element_descriptor_pair_for_prim(payload_prim.as_ref());
                 let side_lit = side.side_literal();
                 writeln!(
@@ -10265,8 +10269,7 @@ fn emit_cross_scope_trampoline_body(
     // JS value" shape — see design §7 BRANCH-B for defect #9 followup.
     let mut endpoint_ret_ptr_name: Option<String> = None;
     let canon_lower_async_endpoint =
-        !src_scope_path.is_empty()
-            && matches!(result, Some(WitPrimType::Endpoint { .. }));
+        !src_scope_path.is_empty() && matches!(result, Some(WitPrimType::Endpoint { .. }));
     if canon_lower_async_endpoint && src_ret_area_name.is_none() {
         endpoint_ret_ptr_name = Some(format!("_a{}", src_cursor));
         src_cursor += 1;
@@ -10277,8 +10280,7 @@ fn emit_cross_scope_trampoline_body(
     // installed as a wasm→wasm import, so its parameter count matches
     // the caller's core signature (params + optional return-area ptr).
     // Node/V8 tolerates named vs `...args` at the JS boundary.
-    let outer_params: Vec<String> =
-        (0..total_src_slots).map(|i| format!("_a{i}")).collect();
+    let outer_params: Vec<String> = (0..total_src_slots).map(|i| format!("_a{i}")).collect();
 
     // Return-lift+lower + cabi_post release.
     let mut return_stmts = String::new();
@@ -10323,7 +10325,10 @@ fn emit_cross_scope_trampoline_body(
                              _writeU32(srcMem, ({src_ret_area}) + 4, _sw[1]); }}",
                         )?;
                     }
-                    WitPrimType::ListPod { elem_size, elem_align } => {
+                    WitPrimType::ListPod {
+                        elem_size,
+                        elem_align,
+                    } => {
                         writeln!(
                             &mut return_stmts,
                             "        // Lift returned list from dst, copy bytes into src-realloced region, patch caller ret-area."
@@ -10452,7 +10457,12 @@ fn emit_cross_scope_trampoline_body(
                             "        _copyListOfHandleStringTuple(dstMem, {ret_ptr}, srcMem, {src_ret_area}, srcRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, undefined, undefined);"
                         )?;
                     }
-                    WitPrimType::Variant { size, align: _, disc_size, num_cases } => {
+                    WitPrimType::Variant {
+                        size,
+                        align: _,
+                        disc_size,
+                        num_cases,
+                    } => {
                         // Phase 2ℓ.6 — variant-shape return with
                         // resolved canonical-ABI byte layout. Emit
                         // an EXACT-size memcpy plus a discriminant
@@ -10702,10 +10712,8 @@ fn emit_cross_scope_trampoline_body(
                         // lands). See design docs/design-async-phase-
                         // c8-runtime-fixup-6.md §2, §7 BRANCH-B.
                         let src_g =
-                            resolve_scope_primary_global_ci(wiring, src_scope_path)
-                                .unwrap_or(0);
-                        let elem_desc =
-                            element_descriptor_pair_for_prim(payload_prim.as_ref());
+                            resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
+                        let elem_desc = element_descriptor_pair_for_prim(payload_prim.as_ref());
                         let side_lit = side.side_literal();
                         writeln!(
                             &mut return_stmts,
@@ -10858,7 +10866,12 @@ fn emit_cross_scope_trampoline_body(
     // Phase C C8-runtime-fixup-4 — wrap `_target(...)` in a per-invocation
     // subtask when the callee is async-lifted (Endpoint return).
     let callee_is_async_lifted = matches!(result, Some(WitPrimType::Endpoint { .. }));
-    write_cross_scope_target_binding(&mut out, dst_global_ci, boundary_name, callee_is_async_lifted)?;
+    write_cross_scope_target_binding(
+        &mut out,
+        dst_global_ci,
+        boundary_name,
+        callee_is_async_lifted,
+    )?;
     writeln!(
         &mut out,
         "        const _cabiPost = _instances[{g}][{k}];",
@@ -11248,10 +11261,7 @@ fn is_pod_type(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> bool {
 /// to the same `_copyBytes(m, src, m, dst, {size})` factory arm — the
 /// distinction between them matters at the walker for lift/lower but not
 /// at the elemDesc factory, which observes only `{ size, align, flat_slots }`).
-fn wit_prim_pod_aggregate_from_type(
-    ctx: &Ctx<'_>,
-    ty: &wit_parser::Type,
-) -> Option<WitPrimType> {
+fn wit_prim_pod_aggregate_from_type(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> Option<WitPrimType> {
     use wit_parser::{Type, TypeDefKind};
     let id = match ty {
         Type::Id(id) => *id,
@@ -11351,8 +11361,7 @@ fn emit_cross_scope_trampoline_body_ctx(
         if let Some((side, payload_prim)) = try_endpoint_from_wit_type(ctx, ty) {
             let handle_slot = format!("_a[{}]", src_cursor);
             let dst_handle = format!("_dstEp{i}");
-            let src_g =
-                resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
+            let src_g = resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
             let elem_desc = element_descriptor_pair_for_prim(&payload_prim);
             let side_lit = side.side_literal();
             writeln!(
@@ -11371,8 +11380,8 @@ fn emit_cross_scope_trampoline_body_ctx(
         let slots = js::flat_slots(ctx, ty);
         // Src side uses either the strict canonical rule (wasm caller)
         // or emit_export_body's `contains_variant`-upgraded rule (JS caller).
-        let src_indirect = slots > 16
-            || (src_convention_js && js::contains_variant_public(ctx, ty));
+        let src_indirect =
+            slots > 16 || (src_convention_js && js::contains_variant_public(ctx, ty));
         // Dst side always uses the strict canonical rule (compiled wasm
         // target follows canonical ABI, no extra heuristics).
         let dst_indirect = slots > 16;
@@ -11385,8 +11394,7 @@ fn emit_cross_scope_trampoline_body_ctx(
             writeln!(&mut prelude, "        const {js_var} = {lift_e};")?;
             src_cursor += 1;
         } else {
-            let (js_val_expr, used) =
-                js::lift_flat_expr_mem(ctx, ty, "_a", src_cursor, "srcMem");
+            let (js_val_expr, used) = js::lift_flat_expr_mem(ctx, ty, "_a", src_cursor, "srcMem");
             debug_assert_eq!(used, slots, "lift_flat_expr_mem slot count mismatch");
             writeln!(&mut prelude, "        const {js_var} = {js_val_expr};")?;
             src_cursor += slots;
@@ -11494,9 +11502,7 @@ fn emit_cross_scope_trampoline_body_ctx(
                 if outer_trampoline {
                     writeln!(&mut return_stmts, "        return _srcRetPtr;")?;
                 }
-            } else if let Some((side, payload_prim)) =
-                try_endpoint_from_wit_type(ctx, ret)
-            {
+            } else if let Some((side, payload_prim)) = try_endpoint_from_wit_type(ctx, ret) {
                 // Phase C C6f — future/stream endpoint direct RETURN.
                 // Phase C C8-runtime-fixup-6 — canon lower(async) shape
                 // split (see sig-form Touch-point A). INNER trampolines
@@ -11504,8 +11510,7 @@ fn emit_cross_scope_trampoline_body_ctx(
                 // and return `0`; OUTER trampolines (JS caller via
                 // `callAsyncExport`, `src_scope_path.is_empty()`) return
                 // the bridged handle as the JS value (unchanged shape).
-                let src_g =
-                    resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
+                let src_g = resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
                 let elem_desc = element_descriptor_pair_for_prim(&payload_prim);
                 let side_lit = side.side_literal();
                 writeln!(
@@ -11670,7 +11675,12 @@ fn emit_cross_scope_trampoline_body_ctx(
     let callee_is_async_lifted = result_ty
         .and_then(|t| try_endpoint_from_wit_type(ctx, t))
         .is_some();
-    write_cross_scope_target_binding(&mut out, dst_global_ci, boundary_name, callee_is_async_lifted)?;
+    write_cross_scope_target_binding(
+        &mut out,
+        dst_global_ci,
+        boundary_name,
+        callee_is_async_lifted,
+    )?;
     writeln!(
         &mut out,
         "        const _cabiPost = _instances[{g}][{k}];",
@@ -11723,8 +11733,7 @@ fn grow_u32(v: &mut Vec<u32>, target_len: usize, fill: u32) {
 //  Base64 encoder — dependency-free (no `base64` crate).
 // ============================================================
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
@@ -11789,7 +11798,9 @@ mod activation_id_tests {
 
     fn fixture_bytes(name: &str) -> Vec<u8> {
         let manifest = env!("CARGO_MANIFEST_DIR");
-        let path = PathBuf::from(manifest).join("tests/fixtures/wasm").join(name);
+        let path = PathBuf::from(manifest)
+            .join("tests/fixtures/wasm")
+            .join(name);
         fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
 
@@ -11888,17 +11899,15 @@ mod wit_import_consumers_tests {
         let mut wiring = Wiring::default();
         // Entry 1: wire `env.log` at scope root / local ci 0 →
         // WIT surface `$root::log-i32`. Single consumer.
-        wiring.core_import_provenance.insert(
-            fwd_key(&[], 0, "env", "log"),
-            one_hit("$root", "log-i32"),
-        );
+        wiring
+            .core_import_provenance
+            .insert(fwd_key(&[], 0, "env", "log"), one_hit("$root", "log-i32"));
         // Entry 2: wire `env.log` at scope [0] / local ci 0 →
         // same WIT surface `$root::log-i32`. Second consumer of the
         // same WIT import — multi-consumer case.
-        wiring.core_import_provenance.insert(
-            fwd_key(&[0], 0, "env", "log"),
-            one_hit("$root", "log-i32"),
-        );
+        wiring
+            .core_import_provenance
+            .insert(fwd_key(&[0], 0, "env", "log"), one_hit("$root", "log-i32"));
         // Entry 3: wire `wasi:io/streams@0.2.3.[method]drop-input-stream`
         // at scope [1] / local ci 2 → its own WIT surface. Single
         // consumer, distinct WIT key.
@@ -11917,10 +11926,9 @@ mod wit_import_consumers_tests {
         let mut multi_hits = BTreeSet::new();
         multi_hits.insert(ns_fn("$root", "sync-log"));
         multi_hits.insert(ns_fn("$root", "async-log"));
-        wiring.core_import_provenance.insert(
-            fwd_key(&[2], 3, "env", "multilog"),
-            multi_hits,
-        );
+        wiring
+            .core_import_provenance
+            .insert(fwd_key(&[2], 3, "env", "multilog"), multi_hits);
 
         let inverse = populate_wit_import_consumers(&wiring);
 
@@ -11940,10 +11948,7 @@ mod wit_import_consumers_tests {
 
         // Single-consumer WIT surface: len == 1.
         let drop_consumers = inverse
-            .get(&ns_fn(
-                "wasi:io/streams@0.2.3",
-                "[method]drop-input-stream",
-            ))
+            .get(&ns_fn("wasi:io/streams@0.2.3", "[method]drop-input-stream"))
             .expect("drop-input-stream must have a consumer");
         assert_eq!(drop_consumers.len(), 1);
         assert!(drop_consumers.contains(&(vec![1u32], 2u32)));
@@ -11975,6 +11980,9 @@ mod wit_import_consumers_tests {
     fn p3_c_batch65_empty_wiring_returns_empty_map() {
         let wiring = Wiring::default();
         let inverse = populate_wit_import_consumers(&wiring);
-        assert!(inverse.is_empty(), "empty wiring must yield empty inverse map");
+        assert!(
+            inverse.is_empty(),
+            "empty wiring must yield empty inverse map"
+        );
     }
 }

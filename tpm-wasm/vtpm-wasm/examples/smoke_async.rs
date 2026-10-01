@@ -49,8 +49,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(&comp_path)?;
 
     println!("[1] load {}", comp_path.display());
-    let runtime = SelectedRuntime::new(RuntimeConfig::default())
-        .map_err(|e| format!("runtime init: {e}"))?;
+    let runtime =
+        SelectedRuntime::new(RuntimeConfig::default()).map_err(|e| format!("runtime init: {e}"))?;
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {

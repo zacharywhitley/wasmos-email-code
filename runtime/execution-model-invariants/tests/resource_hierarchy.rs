@@ -13,9 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use wasmos_runtime_api::{
-    AuthorityGraph, HierarchyError, ResourceHierarchy, ResourceKey,
-};
+use wasmos_runtime_api::{AuthorityGraph, HierarchyError, ResourceHierarchy, ResourceKey};
 
 /// Compact model of "instance destroys its subtree". A
 /// consumer registers each resource creation on the hierarchy
@@ -61,11 +59,7 @@ fn releasing_database_subtree_drops_connection_and_statements() {
 
     // Destroy the whole subtree — everything descended from
     // (1) is invalidated in post-order.
-    let released = release_subtree_and_revoke_authority(
-        &mut hierarchy,
-        &mut authority,
-        1,
-    );
+    let released = release_subtree_and_revoke_authority(&mut hierarchy, &mut authority, 1);
 
     // Post-order: leaves before parents, siblings in
     // insertion order.
@@ -92,11 +86,7 @@ fn releasing_connection_leaves_transaction_alive() {
         (5, "transaction:x".to_string()),
     ];
 
-    let released = release_subtree_and_revoke_authority(
-        &mut hierarchy,
-        &mut authority,
-        2,
-    );
+    let released = release_subtree_and_revoke_authority(&mut hierarchy, &mut authority, 2);
     // Statement destroyed before its connection.
     assert_eq!(released, vec![3, 2]);
     // Database + transaction survive.
@@ -106,8 +96,7 @@ fn releasing_connection_leaves_transaction_alive() {
     assert!(!hierarchy.contains(3));
 
     // Authority: only database + transaction remain.
-    let remaining: BTreeSet<_> =
-        authority.iter().map(|(k, _)| *k).collect();
+    let remaining: BTreeSet<_> = authority.iter().map(|(k, _)| *k).collect();
     assert_eq!(remaining, [1, 5].into_iter().collect());
 }
 
@@ -155,10 +144,7 @@ fn authority_graph_and_hierarchy_are_independent_bookkeeping() {
 
     let mut authority = AuthorityGraph::new();
     authority.record_declared("wasmos:sqlite/database");
-    authority.record_delegated(
-        "storage:blob:patients",
-        "wasmos:sqlite/database",
-    );
+    authority.record_delegated("storage:blob:patients", "wasmos:sqlite/database");
 
     // Correlation: the hierarchy's root label matches the
     // authority-graph's declared identity — the pattern

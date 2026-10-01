@@ -292,9 +292,7 @@ pub trait HostCallCtxImpl {
         &mut self,
         _interface: &str,
         _resource_name: &str,
-        _producer: Box<
-            dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static,
-        >,
+        _producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
     ) -> RuntimeResult<Value> {
         Err(RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
@@ -325,9 +323,7 @@ pub trait ReentryCapabilityImpl<'a>: Send + 'a {
         &'b mut self,
         name: &'b str,
         args: &'b [Value],
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'b>,
-    >
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'b>>
     where
         'a: 'b;
 
@@ -348,11 +344,7 @@ pub trait ReentryCapabilityImpl<'a>: Send + 'a {
     /// [`crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY`]
     /// with a `sync-reentry` note. Adapters that support sync
     /// reentry override.
-    fn call_export_sync(
-        &mut self,
-        _name: &str,
-        _args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    fn call_export_sync(&mut self, _name: &str, _args: &[Value]) -> RuntimeResult<Vec<Value>> {
         Err(RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
                 crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY,
@@ -414,11 +406,7 @@ impl<'a> ReentryCapability<'a> {
     /// [`crate::Instance::call_export`] — same name-resolution
     /// (`iface#method` or bare export name), same value marshalling,
     /// same trap-to-`RuntimeError` mapping.
-    pub async fn call_export(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    pub async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export(name, args).await
     }
 
@@ -434,11 +422,7 @@ impl<'a> ReentryCapability<'a> {
     /// [`crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY`]
     /// when the adapter does not implement sync reentry. Same
     /// diagnostic taxonomy as [`Self::call_export`] otherwise.
-    pub fn call_export_sync(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    pub fn call_export_sync(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export_sync(name, args)
     }
 }
@@ -501,7 +485,8 @@ impl<'a> HostCallContext<'a> {
         resource_name: &str,
         producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
     ) -> RuntimeResult<Value> {
-        self.inner.new_host_stream(interface, resource_name, producer)
+        self.inner
+            .new_host_stream(interface, resource_name, producer)
     }
 
     /// Phase 6.7.e — typed convenience over [`Self::new_host_resource`]:
@@ -1678,15 +1663,15 @@ impl<T: TypedHostArgs> TypedExportRet for T {}
 macro_rules! impl_typed_host_for_wit_bridge {
     ($ty:ty) => {
         impl $crate::TypedHostArgs for $ty {
-            fn from_values(mut vals: ::std::vec::Vec<$crate::Value>) -> $crate::RuntimeResult<Self> {
+            fn from_values(
+                mut vals: ::std::vec::Vec<$crate::Value>,
+            ) -> $crate::RuntimeResult<Self> {
                 if vals.len() != 1 {
-                    return ::std::result::Result::Err($crate::RuntimeError::msg(
-                        ::std::format!(
-                            "expected 1 value for {}, got {}",
-                            ::std::stringify!($ty),
-                            vals.len(),
-                        ),
-                    ));
+                    return ::std::result::Result::Err($crate::RuntimeError::msg(::std::format!(
+                        "expected 1 value for {}, got {}",
+                        ::std::stringify!($ty),
+                        vals.len(),
+                    )));
                 }
                 <$ty as $crate::WitBridge>::from_value(vals.pop().unwrap())
             }
@@ -2030,7 +2015,9 @@ where
                 let slot = match inner.len() {
                     0 => None,
                     1 => Some(Box::new(inner.pop().unwrap())),
-                    n => panic!("Result<T, E> requires T::to_values to produce 0 or 1 Value, got {n}"),
+                    n => panic!(
+                        "Result<T, E> requires T::to_values to produce 0 or 1 Value, got {n}"
+                    ),
                 };
                 vec![Value::Result(Ok(slot))]
             }
@@ -2039,7 +2026,9 @@ where
                 let slot = match inner.len() {
                     0 => None,
                     1 => Some(Box::new(inner.pop().unwrap())),
-                    n => panic!("Result<T, E> requires E::to_values to produce 0 or 1 Value, got {n}"),
+                    n => panic!(
+                        "Result<T, E> requires E::to_values to produce 0 or 1 Value, got {n}"
+                    ),
                 };
                 vec![Value::Result(Err(slot))]
             }
@@ -2780,9 +2769,7 @@ mod reentry_tests {
             Err(other) => panic!(
                 "expected CapabilityUnavailable(WASMOS_HOST_CALLBACK_REENTRY), got {other:?}"
             ),
-            Ok(v) => panic!(
-                "default impl should surface as CapabilityUnavailable, got Ok({v:?})"
-            ),
+            Ok(v) => panic!("default impl should surface as CapabilityUnavailable, got Ok({v:?})"),
         }
     }
 
@@ -2803,11 +2790,7 @@ mod reentry_tests {
         {
             Box::pin(async { Ok(vec![Value::U32(100)]) })
         }
-        fn call_export_sync(
-            &mut self,
-            _name: &str,
-            _args: &[Value],
-        ) -> RuntimeResult<Vec<Value>> {
+        fn call_export_sync(&mut self, _name: &str, _args: &[Value]) -> RuntimeResult<Vec<Value>> {
             Ok(vec![Value::U32(200)])
         }
     }
@@ -2904,8 +2887,7 @@ mod is_sync_tests {
 
     #[test]
     fn register_async_produces_is_sync_false_entry() {
-        let imports =
-            HostImports::new().register("example:host/iface", Arc::new(AsyncStub) as _);
+        let imports = HostImports::new().register("example:host/iface", Arc::new(AsyncStub) as _);
         let (_, handler) = imports.iter().next().expect("one registration");
         assert!(
             !handler.is_sync(),
@@ -2917,10 +2899,7 @@ mod is_sync_tests {
     #[test]
     fn sync_hostcall_builder_reports_is_sync_true() {
         let handler = SyncHostCallBuilder::new()
-            .method(
-                "noop",
-                sync_method_handler!(|_ctx, _args| Ok(Vec::new())),
-            )
+            .method("noop", sync_method_handler!(|_ctx, _args| Ok(Vec::new())))
             .build();
         assert!(
             handler.is_sync(),
@@ -3018,8 +2997,7 @@ mod is_sync_tests {
         let v: Vec<u32> = vec![1, 2, 3, 4];
         let vals = <Vec<u32> as TypedHostRet>::to_values(v.clone());
         assert_eq!(vals.len(), 1);
-        let round: Vec<u32> =
-            <Vec<u32> as TypedHostArgs>::from_values(vals).unwrap();
+        let round: Vec<u32> = <Vec<u32> as TypedHostArgs>::from_values(vals).unwrap();
         assert_eq!(round, v);
     }
 }

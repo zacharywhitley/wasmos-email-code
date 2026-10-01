@@ -47,10 +47,11 @@ wasmos_runtime_bindgen_macro::bindgen!({
 
 fn s3_wasm_path() -> PathBuf {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    std::env::var("S3_WASM_PATH").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(manifest)
-            .join("../../s3-wasm/target/wasm32-wasip2/release/s3-wasm.wasm")
-    })
+    std::env::var("S3_WASM_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(manifest).join("../../s3-wasm/target/wasm32-wasip2/release/s3-wasm.wasm")
+        })
 }
 
 fn aws_sigv4_wasm_path() -> PathBuf {
@@ -151,8 +152,7 @@ async fn main() -> Result<()> {
     // docs/design/wasmos-compose-f1-fix-plan.md). Compose now succeeds
     // on this workload with the fix arc infrastructure landed +
     // aws-sigv4-wasm WASI declarations aligned to 0.2.3.
-    let composed = compose(&plan, &blobs)
-        .map_err(|e| anyhow::anyhow!("wasmos-compose: {e:?}"))?;
+    let composed = compose(&plan, &blobs).map_err(|e| anyhow::anyhow!("wasmos-compose: {e:?}"))?;
     eprintln!(
         "[s3-host] composed s3-wasm + aws-sigv4-wasm in-process ({} bytes)",
         composed.bytes.len()
@@ -160,8 +160,7 @@ async fn main() -> Result<()> {
 
     // Instantiate. Sandboxed WASI grants the wasi:http + wasi:io +
     // wasi:clocks sets that s3-wasm's world imports.
-    let runtime =
-        SelectedRuntime::new(RuntimeConfig::default()).context("SelectedRuntime::new")?;
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).context("SelectedRuntime::new")?;
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {

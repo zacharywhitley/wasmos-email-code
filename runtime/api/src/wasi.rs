@@ -693,11 +693,12 @@ mod tests {
         let pipe = env.stdin.expect("stdin set");
         // Bytes should be readable, then the next read returns EOF
         // (empty payload) because with_stdin_bytes closes the pipe.
-        let popped = pipe
-            .try_pop(64)
-            .expect("first pop yields the payload");
+        let popped = pipe.try_pop(64).expect("first pop yields the payload");
         assert_eq!(&popped[..], b"hello");
-        assert!(pipe.is_closed(), "pipe should be closed after with_stdin_bytes");
+        assert!(
+            pipe.is_closed(),
+            "pipe should be closed after with_stdin_bytes"
+        );
     }
 
     #[test]
@@ -709,8 +710,7 @@ mod tests {
         // inherit_env at least didn't PANIC and that if any pairs
         // came back, they matched what std::env::vars saw.
         let env = WasiEnvironment::sandboxed().inherit_env();
-        let snapshot: std::collections::HashMap<String, String> =
-            std::env::vars().collect();
+        let snapshot: std::collections::HashMap<String, String> = std::env::vars().collect();
         // Every pair in the environment must have made it in.
         for (k, v) in &snapshot {
             let hit = env.env.iter().find(|(ek, _)| ek == k);

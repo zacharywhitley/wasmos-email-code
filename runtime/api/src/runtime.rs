@@ -513,9 +513,7 @@ impl Instance {
     /// instance host state and want to mutate it between
     /// `call_export` invocations (attach late-bound bookkeeping,
     /// drain buffers, wire archives).
-    pub fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    pub fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.inner.consumer_state_mut()
     }
 
@@ -551,9 +549,7 @@ impl Instance {
     /// `grep -rn 'engine_extension' --include=*.rs` finds every
     /// escape-hatch use in the workspace. Recurring uses across
     /// consumers signal a missing WasmOS abstraction.
-    pub fn engine_extension_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    pub fn engine_extension_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.as_any_mut()
     }
 
@@ -725,9 +721,7 @@ pub trait InstanceImpl: Send + 'static {
     /// through here. Component adapters that thread consumer_state
     /// through their `Store<AdapterHostState>` override this to
     /// reach into the store's data.
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         None
     }
 
@@ -950,11 +944,7 @@ where
     /// the handle must originate from THIS instance and THIS
     /// adapter; misuse surfaces as `RuntimeError::Internal`, not
     /// silent data corruption.
-    pub async fn call(
-        &self,
-        instance: &mut Instance,
-        args: Args,
-    ) -> RuntimeResult<Ret> {
+    pub async fn call(&self, instance: &mut Instance, args: Args) -> RuntimeResult<Ret> {
         let vals = <Args as crate::TypedHostRet>::to_values(args);
         let out = instance.call_export_handle(&self.handle, &vals).await?;
         <Ret as crate::TypedHostArgs>::from_values(out)
@@ -1004,11 +994,7 @@ where
 {
     /// Invoke the function on `instance` with `args`. Returns the
     /// guest's return values lifted into `Ret`.
-    pub async fn call(
-        &self,
-        instance: &mut ModuleInstance,
-        args: Args,
-    ) -> RuntimeResult<Ret> {
+    pub async fn call(&self, instance: &mut ModuleInstance, args: Args) -> RuntimeResult<Ret> {
         let vals = <Args as crate::TypedCoreRet>::to_core_values(args);
         let out = instance.call_function(&self.name, &vals).await?;
         <Ret as crate::TypedCoreArgs>::from_core_values(out)
@@ -1186,12 +1172,7 @@ impl ModuleInstance {
     }
 
     /// Write into a guest-exported memory. Sibling to [`Self::read_memory`].
-    pub async fn write_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    pub async fn write_memory(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         self.inner.write_memory(name, offset, src).await
     }
 
@@ -1243,9 +1224,7 @@ impl ModuleInstance {
     /// Rust code after `instantiate_module` returns, without every
     /// call routing through a host callback. See
     /// `docs/design/runtime-abstraction/phase-6-14-consumer-state-carrier.md`.
-    pub fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    pub fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.inner.consumer_state_mut()
     }
 
@@ -1281,7 +1260,6 @@ impl ModuleInstance {
     ) -> RuntimeResult<Vec<CoreValue>> {
         self.inner.call_indirect(table_name, slot, args).await
     }
-
 }
 
 impl std::fmt::Debug for ModuleInstance {
@@ -1325,12 +1303,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     }
 
     /// Write to a guest-exported memory.
-    async fn write_memory(
-        &mut self,
-        _name: &str,
-        _offset: u64,
-        _src: &[u8],
-    ) -> RuntimeResult<()> {
+    async fn write_memory(&mut self, _name: &str, _offset: u64, _src: &[u8]) -> RuntimeResult<()> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
                 crate::capability::well_known::WASMOS_MODULE_INSTANCE_MEMORY,
@@ -1377,9 +1350,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     /// instantiation. Default returns `None`; adapters that
     /// carry consumer state on their module-instance shape
     /// override this to expose the state to outer-Rust callers.
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         None
     }
 
@@ -1410,7 +1381,6 @@ pub trait ModuleInstanceImpl: Send + 'static {
             ),
         ))
     }
-
 }
 
 /// Phase 6.13 — borrow-scoped zero-copy view of a guest-

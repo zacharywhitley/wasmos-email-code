@@ -456,9 +456,7 @@ mod sdk_tests {
         };
 
         // If we got here, compile succeeded — attempt instantiate.
-        let instance_r = rt
-            .instantiate(&compiled, ExecutionContext::new())
-            .await;
+        let instance_r = rt.instantiate(&compiled, ExecutionContext::new()).await;
         match instance_r {
             Ok(mut inst) => {
                 // Attempt one export call. Success value shape is
@@ -511,8 +509,7 @@ mod sdk_tests {
                 (canon lift (core func $m_inst "double-core")))
             )
         "#;
-        let component_bytes =
-            wat::parse_str(component_wat).expect("wat parses");
+        let component_bytes = wat::parse_str(component_wat).expect("wat parses");
         let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
         let compiled = rt
             .compile_component(
@@ -567,8 +564,7 @@ mod sdk_tests {
                 (canon lift (core func $m_inst "double-core")))
             )
         "#;
-        let component_bytes =
-            wat::parse_str(component_wat).expect("wat parses");
+        let component_bytes = wat::parse_str(component_wat).expect("wat parses");
         let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
         let compiled = rt
             .compile_component(
@@ -762,13 +758,11 @@ mod sdk_tests {
     /// so the two adapters exercise the SAME shape.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_import_handler_receives_guest_call() {
-        use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
 
         use async_trait::async_trait;
-        use wasmos_runtime_api::{
-            wasi::WasiEnvironment, HostCall, HostImports,
-        };
+        use wasmos_runtime_api::{HostCall, HostImports, wasi::WasiEnvironment};
 
         const CALLER_COMPONENT_WAT: &str = r#"
 (component
@@ -802,8 +796,7 @@ mod sdk_tests {
                 _ctx: &mut wasmos_runtime_api::HostCallContext<'_>,
                 method: &str,
                 args: Vec<wasmos_runtime_api::Value>,
-            ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>>
-            {
+            ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(method, "bump");
                 let arg = match args.as_slice() {
@@ -815,9 +808,7 @@ mod sdk_tests {
         }
 
         let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
-        let bytes = bytes::Bytes::from(
-            wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"),
-        );
+        let bytes = bytes::Bytes::from(wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"));
         let compiled = rt
             .compile_component(
                 ComponentSource::Bytes {
@@ -906,8 +897,7 @@ mod sdk_tests {
         "#;
         let component_bytes = wat::parse_str(component_wat).expect("wat");
 
-        let sync_rt = crate::SyncRuntime::new(RuntimeConfig::default())
-            .expect("SyncRuntime::new");
+        let sync_rt = crate::SyncRuntime::new(RuntimeConfig::default()).expect("SyncRuntime::new");
         let compiled = sync_rt
             .compile_component(
                 ComponentSource::Bytes {
@@ -920,9 +910,7 @@ mod sdk_tests {
         let mut inst = sync_rt
             .instantiate(&compiled, ExecutionContext::new())
             .expect("sync instantiate");
-        let results = inst
-            .call_export("greet", &[])
-            .expect("sync call_export");
+        let results = inst.call_export("greet", &[]).expect("sync call_export");
         assert_eq!(
             results,
             vec![wasmos_runtime_api::Value::U32(42)],
@@ -966,16 +954,11 @@ mod sdk_tests {
             )
             .await
             .expect("compile");
-        let ctx = ExecutionContext::new().with_consumer_state(
-            ConsumerBookkeeping {
-                counter: 7,
-                label: "before-call".into(),
-            },
-        );
-        let mut inst = rt
-            .instantiate(&compiled, ctx)
-            .await
-            .expect("instantiate");
+        let ctx = ExecutionContext::new().with_consumer_state(ConsumerBookkeeping {
+            counter: 7,
+            label: "before-call".into(),
+        });
+        let mut inst = rt.instantiate(&compiled, ctx).await.expect("instantiate");
         // Recover the state pre-call.
         {
             let s = inst
@@ -1034,8 +1017,7 @@ mod sdk_tests {
 "#;
 
         let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
-        let bytes =
-            bytes::Bytes::from(wat::parse_str(IMPORT_FREE_WAT).expect("wat parse"));
+        let bytes = bytes::Bytes::from(wat::parse_str(IMPORT_FREE_WAT).expect("wat parse"));
         let compiled = rt
             .compile_component(
                 ComponentSource::Bytes {
@@ -1065,10 +1047,7 @@ mod sdk_tests {
         let (env, _stderr_buf) = env.with_stderr_capture();
 
         let mut instance = rt
-            .instantiate(
-                &compiled,
-                ExecutionContext::new().with_wasi(env),
-            )
+            .instantiate(&compiled, ExecutionContext::new().with_wasi(env))
             .await
             .expect("instantiate under non-trivial WasiEnvironment");
 

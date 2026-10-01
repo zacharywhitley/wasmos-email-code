@@ -629,11 +629,7 @@ fn as_number(v: &Value) -> Option<f64> {
 }
 
 /// Convenience — parse `sql` and evaluate against `row`.
-pub fn evaluate(
-    sql: &str,
-    row: &[Option<Value>],
-    schema: &Schema,
-) -> Result<bool, DatabaseError> {
+pub fn evaluate(sql: &str, row: &[Option<Value>], schema: &Schema) -> Result<bool, DatabaseError> {
     let expr = parse_predicate(sql)?;
     apply_predicate(&expr, row, schema)
 }
@@ -704,12 +700,7 @@ mod tests {
         let s = schema();
         let r = row(Some(5), Some("hi"), Some(true));
         // (n = 5 OR n = 6) AND NOT (name = 'no')
-        assert!(evaluate(
-            "(n = 5 OR n = 6) AND NOT name = 'no'",
-            &r,
-            &s
-        )
-        .unwrap());
+        assert!(evaluate("(n = 5 OR n = 6) AND NOT name = 'no'", &r, &s).unwrap());
     }
 
     #[test]
@@ -758,17 +749,14 @@ mod tests {
     #[test]
     fn unknown_column_rejects() {
         let s = schema();
-        let err =
-            evaluate("bogus = 1", &row(Some(1), None, None), &s).unwrap_err();
+        let err = evaluate("bogus = 1", &row(Some(1), None, None), &s).unwrap_err();
         assert_eq!(err.category, ErrorCategory::InvalidParameter);
     }
 
     #[test]
     fn parenthesised_grouping() {
         let s = schema();
-        assert!(
-            evaluate("(n = 5) OR (n = 6)", &row(Some(5), None, None), &s).unwrap()
-        );
+        assert!(evaluate("(n = 5) OR (n = 6)", &row(Some(5), None, None), &s).unwrap());
     }
 
     #[test]

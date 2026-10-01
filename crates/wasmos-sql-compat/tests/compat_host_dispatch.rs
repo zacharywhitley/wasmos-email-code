@@ -24,12 +24,7 @@ struct StubCtx {
     state: Arc<Mutex<StubCtxState>>,
 }
 impl HostCallCtxImpl for StubCtx {
-    fn new_host_resource(
-        &mut self,
-        _iface: &str,
-        _res: &str,
-        rep: u32,
-    ) -> RuntimeResult<Value> {
+    fn new_host_resource(&mut self, _iface: &str, _res: &str, rep: u32) -> RuntimeResult<Value> {
         let mut s = self.state.lock().unwrap();
         let handle_id = s.next_handle;
         s.next_handle += 1;
@@ -82,9 +77,7 @@ fn ok_resource(v: Value) -> Value {
 #[tokio::test]
 async fn compat_host_open_execute_select_close_flow() {
     let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
-    let router = Arc::new(
-        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
-    );
+    let router = Arc::new(Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend));
     let host = WasmosSqlCompatHost::new(router);
     let state = Arc::new(Mutex::new(StubCtxState::default()));
 
@@ -207,9 +200,7 @@ async fn compat_host_open_execute_select_close_flow() {
 #[tokio::test]
 async fn compat_host_reports_syntax_errors() {
     let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
-    let router = Arc::new(
-        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
-    );
+    let router = Arc::new(Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend));
     let host = WasmosSqlCompatHost::new(router);
     let state = Arc::new(Mutex::new(StubCtxState::default()));
 
@@ -242,9 +233,7 @@ async fn compat_host_prepare_and_statement_execute_flow() {
     // The previous "prepare returns internal" test is superseded
     // by real prepare + execute.
     let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
-    let router = Arc::new(
-        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
-    );
+    let router = Arc::new(Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend));
     let host = WasmosSqlCompatHost::new(router);
     let state = Arc::new(Mutex::new(StubCtxState::default()));
 
@@ -386,23 +375,13 @@ async fn compat_host_statement_fails_over_when_bound_engine_detached() {
     let conn = ok_resource(call(&host, &state, "open", vec![]).await);
     // Create the same table on BOTH engines so the failover query
     // returns identical results.
+    sqlite.execute("CREATE TABLE t (n INTEGER)", &[]).unwrap();
     sqlite
-        .execute("CREATE TABLE t (n INTEGER)", &[])
+        .execute("INSERT INTO t VALUES (?1)", &[wasmos_data::Value::S64(11)])
         .unwrap();
-    sqlite
-        .execute(
-            "INSERT INTO t VALUES (?1)",
-            &[wasmos_data::Value::S64(11)],
-        )
-        .unwrap();
+    duckdb.execute("CREATE TABLE t (n INTEGER)", &[]).unwrap();
     duckdb
-        .execute("CREATE TABLE t (n INTEGER)", &[])
-        .unwrap();
-    duckdb
-        .execute(
-            "INSERT INTO t VALUES (?)",
-            &[wasmos_data::Value::S32(11)],
-        )
+        .execute("INSERT INTO t VALUES (?)", &[wasmos_data::Value::S32(11)])
         .unwrap();
 
     // Prepare — routes to Sqlite (SchemaRouter's default).
@@ -454,9 +433,7 @@ async fn compat_host_prepare_defers_syntax_errors_to_execute() {
     // an upfront parse (see the note in dispatch_prepare). Syntax
     // errors surface at statement.execute time.
     let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
-    let router = Arc::new(
-        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
-    );
+    let router = Arc::new(Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend));
     let host = WasmosSqlCompatHost::new(router);
     let state = Arc::new(Mutex::new(StubCtxState::default()));
     let conn = ok_resource(call(&host, &state, "open", vec![]).await);
@@ -488,4 +465,3 @@ async fn compat_host_prepare_defers_syntax_errors_to_execute() {
         other => panic!("expected err, got {other:?}"),
     }
 }
-

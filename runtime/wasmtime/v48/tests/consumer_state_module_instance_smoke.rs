@@ -11,10 +11,10 @@
 
 use bytes::Bytes;
 
+use wasmos_runtime_api::Runtime;
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::config::RuntimeConfig;
 use wasmos_runtime_api::context::ExecutionContext;
-use wasmos_runtime_api::Runtime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 #[derive(Debug)]
@@ -27,14 +27,16 @@ const EMPTY_MODULE_WAT: &str = "(module)";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consumer_state_survives_instantiation_and_mutates() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
     let bytes = Bytes::from(wat::parse_str(EMPTY_MODULE_WAT).unwrap());
     let source = ComponentSource::Bytes {
         bytes,
         name: Some("empty".to_string()),
     };
-    let compiled = runtime.compile_module(source, Default::default()).await.expect("compile");
+    let compiled = runtime
+        .compile_module(source, Default::default())
+        .await
+        .expect("compile");
 
     let ctx = ExecutionContext::new().with_consumer_state(MyState {
         counter: 0,
@@ -67,14 +69,16 @@ async fn consumer_state_survives_instantiation_and_mutates() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consumer_state_absent_returns_none() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
     let bytes = Bytes::from(wat::parse_str(EMPTY_MODULE_WAT).unwrap());
     let source = ComponentSource::Bytes {
         bytes,
         name: Some("empty".to_string()),
     };
-    let compiled = runtime.compile_module(source, Default::default()).await.expect("compile");
+    let compiled = runtime
+        .compile_module(source, Default::default())
+        .await
+        .expect("compile");
 
     // Default ExecutionContext, no consumer_state set.
     let ctx = ExecutionContext::new();
@@ -83,6 +87,8 @@ async fn consumer_state_absent_returns_none() {
         .await
         .expect("instantiate");
 
-    assert!(instance.consumer_state_mut().is_none(),
-        "no consumer_state supplied → None");
+    assert!(
+        instance.consumer_state_mut().is_none(),
+        "no consumer_state supplied → None"
+    );
 }

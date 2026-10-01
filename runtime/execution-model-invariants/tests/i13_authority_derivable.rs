@@ -18,14 +18,12 @@
 use std::borrow::Cow;
 
 use wasmos_execution_model_invariants::{
-    categorise_held, check_invariant_i13, HeldCapability, InvariantI13Verdict,
+    HeldCapability, InvariantI13Verdict, categorise_held, check_invariant_i13,
 };
 use wasmos_runtime_api::authority::AuthorityGraph;
 use wasmos_runtime_api::context::{InstanceGrant, ServiceGrant};
 use wasmos_runtime_api::spec::RuntimeExt;
-use wasmos_runtime_api::{
-    CompiledComponent, ExecutionContext, RuntimeResult,
-};
+use wasmos_runtime_api::{CompiledComponent, ExecutionContext, RuntimeResult};
 
 // ---- Test doubles for spec-builder tests ----
 
@@ -149,7 +147,10 @@ fn declared_only_grants_all_appear_on_the_graph() {
         // the actual identity is what type_name reports.
         std::any::type_name::<NetworkCapability>(),
     )];
-    assert_eq!(check_invariant_i13(&graph, &held), InvariantI13Verdict::Held);
+    assert_eq!(
+        check_invariant_i13(&graph, &held),
+        InvariantI13Verdict::Held
+    );
 }
 
 #[test]
@@ -178,10 +179,7 @@ fn bound_service_grants_justify_delegated_subcapabilities() {
     assert_eq!(cats.declared.len(), 1);
     assert_eq!(cats.delegated.len(), 2);
     assert!(cats.unjustified.is_empty());
-    assert_eq!(
-        cats.declared[0].identity,
-        "wasmos:storage/root:/data"
-    );
+    assert_eq!(cats.declared[0].identity, "wasmos:storage/root:/data");
 }
 
 #[test]

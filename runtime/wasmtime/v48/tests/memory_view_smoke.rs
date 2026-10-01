@@ -9,10 +9,10 @@
 
 use bytes::Bytes;
 
+use wasmos_runtime_api::Runtime;
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::config::RuntimeConfig;
 use wasmos_runtime_api::context::ExecutionContext;
-use wasmos_runtime_api::Runtime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 const MEMORY_MODULE_WAT: &str = r#"
@@ -26,8 +26,7 @@ const MEMORY_MODULE_WAT: &str = r#"
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_view_zero_copy_read_write() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
 
     let bytes = Bytes::from(wat::parse_str(MEMORY_MODULE_WAT).unwrap());
     let source = ComponentSource::Bytes {
@@ -75,8 +74,7 @@ async fn memory_view_zero_copy_read_write() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_view_missing_export_errors() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
 
     let bytes = Bytes::from(wat::parse_str(MEMORY_MODULE_WAT).unwrap());
     let source = ComponentSource::Bytes {

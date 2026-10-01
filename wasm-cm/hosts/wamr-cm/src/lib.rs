@@ -288,9 +288,7 @@ impl WamrEngine {
     /// WASI wiring, and the guest's `wasi_snapshot_preview1` imports
     /// (if any) surface as unresolved at load time.
     #[cfg(feature = "wamr")]
-    pub fn take_pending_wasi_ctx(
-        &self,
-    ) -> Option<wamr_rust_sdk::wasi_context::WasiCtx> {
+    pub fn take_pending_wasi_ctx(&self) -> Option<wamr_rust_sdk::wasi_context::WasiCtx> {
         self.pending_wasi_ctx.borrow_mut().take()
     }
 

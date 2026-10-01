@@ -80,23 +80,12 @@ pub mod wasi;
 pub mod wit_enum;
 
 // Flat re-exports for the ergonomic surface consumers use most.
+pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
+pub use cancellation::{CancellationCause, CancellationError, CancellationTree, TaskEdge, TaskId};
 pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
 pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeConfig};
-pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
-pub use cancellation::{
-    CancellationCause, CancellationError, CancellationTree, TaskEdge, TaskId,
-};
 pub use context::{ExecutionContext, InstanceGrant, ServiceGrant};
-pub use resolution::{ResolutionBinding, ResolutionPlan};
-pub use resource_hierarchy::{
-    HierarchyEdge, HierarchyError, ResourceHierarchy, ResourceKey,
-};
-pub use service_descriptor::{
-    DescriptorRegistry, ExecutionCharacteristic, Portability,
-    RecursiveResolveError, RegistryError, ServiceDescriptor,
-};
-pub use spec::{ExecutionSpec, RuntimeExt};
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
     TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet, TypedFunctionArgs,
@@ -119,7 +108,14 @@ pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeIdentity, RuntimeMe
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot, YieldDecision,
 };
+pub use resolution::{ResolutionBinding, ResolutionPlan};
 pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError};
+pub use resource_hierarchy::{HierarchyEdge, HierarchyError, ResourceHierarchy, ResourceKey};
+pub use service_descriptor::{
+    DescriptorRegistry, ExecutionCharacteristic, Portability, RecursiveResolveError, RegistryError,
+    ServiceDescriptor,
+};
+pub use spec::{ExecutionSpec, RuntimeExt};
 
 /// Engine-independence arc Slice 5 (`docs/design/runtime-abstraction/
 /// engine-independence-arc.md`) — `ResourceTable` is now
@@ -139,8 +135,8 @@ pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError};
 pub use resource::ResourceTable;
 pub use runtime::{
     ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl, MemoryView,
-    MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
-    TableElementType, TypedExportHandle, TypedFunctionHandle,
+    MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor, TableElementType,
+    TypedExportHandle, TypedFunctionHandle,
 };
 pub use services::{Service, ServiceRegistry};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};

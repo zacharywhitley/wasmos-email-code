@@ -275,9 +275,11 @@ mod tests {
         let plan = rt.component(&component).resolve().expect("resolve ok");
         assert_eq!(plan.bindings().len(), 2);
         assert!(plan.unsatisfied().is_empty());
-        assert!(plan.bindings()[0]
-            .provider
-            .starts_with(providers::ADAPTER_AUTO_PREFIX));
+        assert!(
+            plan.bindings()[0]
+                .provider
+                .starts_with(providers::ADAPTER_AUTO_PREFIX)
+        );
     }
 
     #[test]
@@ -394,9 +396,11 @@ mod tests {
             .expect("resolve ok");
         assert_eq!(plan.bindings().len(), 1);
         assert!(plan.unsatisfied().is_empty());
-        assert!(plan.bindings()[0]
-            .provider
-            .starts_with(providers::SERVICE_DESCRIPTOR_PREFIX));
+        assert!(
+            plan.bindings()[0]
+                .provider
+                .starts_with(providers::SERVICE_DESCRIPTOR_PREFIX)
+        );
         assert!(plan.bindings()[0].provider.contains("wasmos-sqlite"));
     }
 
@@ -429,11 +433,13 @@ mod tests {
                 ["wasmos:sqlite/database@1"],
             ))
             .expect("register ok");
-        spec.context_mut().host_imports = HostImports::new()
-            .register("wasmos:sqlite/database@1", Arc::new(NoopHost));
+        spec.context_mut().host_imports =
+            HostImports::new().register("wasmos:sqlite/database@1", Arc::new(NoopHost));
         let plan = spec.resolve().expect("resolve ok");
-        assert!(plan.bindings()[0]
-            .provider
-            .starts_with(providers::HOST_IMPORTS_PREFIX));
+        assert!(
+            plan.bindings()[0]
+                .provider
+                .starts_with(providers::HOST_IMPORTS_PREFIX)
+        );
     }
 }

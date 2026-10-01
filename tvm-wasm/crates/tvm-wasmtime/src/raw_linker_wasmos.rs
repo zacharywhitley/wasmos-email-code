@@ -94,10 +94,7 @@ pub trait TvmHostExtractor: Send + Sync + 'static {
     /// Return `&mut TvmHost` reached through the ctx's
     /// `consumer_state` slot, or a diagnostic `RuntimeError` if the
     /// slot is empty or holds the wrong concrete type.
-    fn extract<'a>(
-        &self,
-        ctx: &'a mut CoreImportContext<'_>,
-    ) -> RuntimeResult<&'a mut TvmHost>;
+    fn extract<'a>(&self, ctx: &'a mut CoreImportContext<'_>) -> RuntimeResult<&'a mut TvmHost>;
 }
 
 /// Monomorphized extractor for any `T: AsMut<TvmHost> + 'static`.
@@ -125,10 +122,7 @@ impl<T: AsMut<TvmHost> + 'static> Default for AsMutExtractor<T> {
 // PhantomData<fn() -> T> is Send + Sync unconditionally (no T is
 // held at runtime), so the impl is unconditional.
 impl<T: AsMut<TvmHost> + 'static> TvmHostExtractor for AsMutExtractor<T> {
-    fn extract<'a>(
-        &self,
-        ctx: &'a mut CoreImportContext<'_>,
-    ) -> RuntimeResult<&'a mut TvmHost> {
+    fn extract<'a>(&self, ctx: &'a mut CoreImportContext<'_>) -> RuntimeResult<&'a mut TvmHost> {
         let state = ctx.consumer_state::<T>().ok_or_else(|| {
             RuntimeError::msg(format!(
                 "raw_linker_wasmos::TvmHostSource::PerActor: no `{}` in \
@@ -167,10 +161,7 @@ impl TvmHostSource {
     ///   [`TvmHostExtractor`], which reaches the store data via
     ///   `ctx.consumer_state::<T>()` and (typically) projects
     ///   through `AsMut<TvmHost>`.
-    fn lock<'a>(
-        &'a self,
-        ctx: &'a mut CoreImportContext<'_>,
-    ) -> RuntimeResult<TvmHostGuard<'a>> {
+    fn lock<'a>(&'a self, ctx: &'a mut CoreImportContext<'_>) -> RuntimeResult<TvmHostGuard<'a>> {
         match self {
             TvmHostSource::Shared(shared) => Ok(TvmHostGuard::Shared(shared.lock())),
             TvmHostSource::PerActor(extractor) => {
@@ -1494,16 +1485,18 @@ fn register_all_typed(
               (src_region, src_off, dst_region, dst_off, len): (i32, i32, i32, i32, i32)|
               -> RuntimeResult<i32> {
             let mut g = h.lock(ctx)?;
-            Ok(match g.directory.cross_region_copy(
-                src_region as u16,
-                src_off as u32,
-                dst_region as u16,
-                dst_off as u32,
-                len as u32,
-            ) {
-                Ok(()) => ERR_OK,
-                Err(e) => err_code(&e),
-            })
+            Ok(
+                match g.directory.cross_region_copy(
+                    src_region as u16,
+                    src_off as u32,
+                    dst_region as u16,
+                    dst_off as u32,
+                    len as u32,
+                ) {
+                    Ok(()) => ERR_OK,
+                    Err(e) => err_code(&e),
+                },
+            )
         },
     );
 
@@ -1526,7 +1519,8 @@ fn register_all_typed(
             $imports.register_typed(
                 "tvm",
                 $name,
-                move |ctx: &mut CoreImportContext<'_>, (packed, len): (i64, i32)|
+                move |ctx: &mut CoreImportContext<'_>,
+                      (packed, len): (i64, i32)|
                       -> RuntimeResult<i64> {
                     let handle = Handle::unpack(packed as u64);
                     let mut g = h.lock(ctx)?;
@@ -1552,7 +1546,8 @@ fn register_all_typed(
             $imports.register_typed(
                 "tvm",
                 $name,
-                move |ctx: &mut CoreImportContext<'_>, (packed, len): (i64, i32)|
+                move |ctx: &mut CoreImportContext<'_>,
+                      (packed, len): (i64, i32)|
                       -> RuntimeResult<i32> {
                     let handle = Handle::unpack(packed as u64);
                     let mut g = h.lock(ctx)?;
@@ -1596,19 +1591,22 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "find_byte",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, byte): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, byte): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut g = h.lock(ctx)?;
             let host = &mut *g;
-            Ok(match host.region_find_byte(handle, len as u32, byte as u8) {
-                Ok(Some(off)) => off as i32,
-                Ok(None) => -1,
-                Err(e) => {
-                    host.last_raw_error = err_code(&e);
-                    -2
-                }
-            })
+            Ok(
+                match host.region_find_byte(handle, len as u32, byte as u8) {
+                    Ok(Some(off)) => off as i32,
+                    Ok(None) => -1,
+                    Err(e) => {
+                        host.last_raw_error = err_code(&e);
+                        -2
+                    }
+                },
+            )
         },
     );
 
@@ -1617,18 +1615,21 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "count_byte",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, byte): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, byte): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut g = h.lock(ctx)?;
             let host = &mut *g;
-            Ok(match host.region_count_byte(handle, len as u32, byte as u8) {
-                Ok(c) => c as i32,
-                Err(e) => {
-                    host.last_raw_error = err_code(&e);
-                    -1
-                }
-            })
+            Ok(
+                match host.region_count_byte(handle, len as u32, byte as u8) {
+                    Ok(c) => c as i32,
+                    Err(e) => {
+                        host.last_raw_error = err_code(&e);
+                        -1
+                    }
+                },
+            )
         },
     );
 
@@ -1637,7 +1638,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "eq",
-        move |ctx: &mut CoreImportContext<'_>, (packed_a, packed_b, len): (i64, i64, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed_a, packed_b, len): (i64, i64, i32)|
               -> RuntimeResult<i32> {
             let ha = Handle::unpack(packed_a as u64);
             let hb = Handle::unpack(packed_b as u64);
@@ -1678,7 +1680,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "xor_into_region",
-        move |ctx: &mut CoreImportContext<'_>, (packed_src, packed_dst, len): (i64, i64, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed_src, packed_dst, len): (i64, i64, i32)|
               -> RuntimeResult<i32> {
             let src = Handle::unpack(packed_src as u64);
             let dst = Handle::unpack(packed_dst as u64);
@@ -1739,18 +1742,21 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "count_in_range",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, lo, hi): (i64, i32, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, lo, hi): (i64, i32, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut g = h.lock(ctx)?;
             let host = &mut *g;
-            Ok(match host.region_count_in_range(handle, len as u32, lo as u8, hi as u8) {
-                Ok(c) => c as i32,
-                Err(e) => {
-                    host.last_raw_error = err_code(&e);
-                    -1
-                }
-            })
+            Ok(
+                match host.region_count_in_range(handle, len as u32, lo as u8, hi as u8) {
+                    Ok(c) => c as i32,
+                    Err(e) => {
+                        host.last_raw_error = err_code(&e);
+                        -1
+                    }
+                },
+            )
         },
     );
 
@@ -1759,7 +1765,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "lex_cmp",
-        move |ctx: &mut CoreImportContext<'_>, (packed_a, packed_b, len): (i64, i64, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed_a, packed_b, len): (i64, i64, i32)|
               -> RuntimeResult<i32> {
             let ha = Handle::unpack(packed_a as u64);
             let hb = Handle::unpack(packed_b as u64);
@@ -1782,7 +1789,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "fill",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, byte): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, byte): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut g = h.lock(ctx)?;
@@ -1798,14 +1806,17 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "xor_with_byte",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, byte): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, byte): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut g = h.lock(ctx)?;
-            Ok(match g.region_xor_with_byte(handle, len as u32, byte as u8) {
-                Ok(()) => ERR_OK,
-                Err(e) => err_code(&e),
-            })
+            Ok(
+                match g.region_xor_with_byte(handle, len as u32, byte as u8) {
+                    Ok(()) => ERR_OK,
+                    Err(e) => err_code(&e),
+                },
+            )
         },
     );
 
@@ -1821,7 +1832,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "read",
-        move |ctx: &mut CoreImportContext<'_>, (packed, dst_ptr, len): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, dst_ptr, len): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let len_us = len as usize;
@@ -1849,7 +1861,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "write",
-        move |ctx: &mut CoreImportContext<'_>, (packed, src_ptr, len): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, src_ptr, len): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let len_us = len as usize;
@@ -1986,7 +1999,8 @@ fn register_all_typed(
     let imports = imports.register_typed(
         "tvm",
         "byte_histogram",
-        move |ctx: &mut CoreImportContext<'_>, (packed, len, out_ptr): (i64, i32, i32)|
+        move |ctx: &mut CoreImportContext<'_>,
+              (packed, len, out_ptr): (i64, i32, i32)|
               -> RuntimeResult<i32> {
             let handle = Handle::unpack(packed as u64);
             let mut buf = [0u8; 1024];

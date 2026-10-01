@@ -1,4 +1,5 @@
-#![allow(deprecated)] // ADR-0029 Phase 6.9.d Session 7 — this test/bench intentionally exercises the deprecated wit-bindgen raw entry points to guard the reference implementation while it coexists with `raw_linker_wasmos`.
+#![allow(deprecated)]
+// ADR-0029 Phase 6.9.d Session 7 — this test/bench intentionally exercises the deprecated wit-bindgen raw entry points to guard the reference implementation while it coexists with `raw_linker_wasmos`.
 
 //! ADR-0029 Phase 6.9.b — wasmos-overhead benchmark.
 //!
@@ -104,13 +105,7 @@ fn report(label: &str, size: u32, t: &mut [Duration]) {
 // Retained for reference; the Session 8 refresh moved to
 // `triple_summary`. Keep in case a follow-up wants pair reports.
 #[allow(dead_code)]
-fn pair_summary(
-    label_wt: &str,
-    label_wo: &str,
-    wt: Vec<Duration>,
-    wo: Vec<Duration>,
-    size: u32,
-) {
+fn pair_summary(label_wt: &str, label_wo: &str, wt: Vec<Duration>, wo: Vec<Duration>, size: u32) {
     let mut wt = wt;
     let mut wo = wo;
     report(label_wt, size, &mut wt);
@@ -203,12 +198,9 @@ fn triple_summary(
     let raw_ws: Vec<u128> = ws.iter().map(|d| d.as_nanos()).collect();
     let raw_wp: Vec<u128> = wp.iter().map(|d| d.as_nanos()).collect();
     let mean = |v: &[u128]| v.iter().map(|n| *n as f64).sum::<f64>() / v.len() as f64;
-    let overhead_shared =
-        (mean(&raw_ws) - mean(&raw_wt)) / mean(&raw_wt) * 100.0;
-    let overhead_per_actor =
-        (mean(&raw_wp) - mean(&raw_wt)) / mean(&raw_wt) * 100.0;
-    let per_actor_vs_shared =
-        (mean(&raw_wp) - mean(&raw_ws)) / mean(&raw_ws) * 100.0;
+    let overhead_shared = (mean(&raw_ws) - mean(&raw_wt)) / mean(&raw_wt) * 100.0;
+    let overhead_per_actor = (mean(&raw_wp) - mean(&raw_wt)) / mean(&raw_wt) * 100.0;
+    let per_actor_vs_shared = (mean(&raw_wp) - mean(&raw_ws)) / mean(&raw_ws) * 100.0;
     let u_shared = mann_whitney_u(&raw_wt, &raw_ws);
     let u_per_actor = mann_whitney_u(&raw_wt, &raw_wp);
     let u_pa_vs_sh = mann_whitney_u(&raw_ws, &raw_wp);
@@ -284,7 +276,9 @@ fn setup_wasmtime(size: u32, data: &[u8]) -> anyhow::Result<(Store<TvmHost>, u16
     let host = TvmHost::new();
     let engine = Engine::new(Config::new().wasm_multi_memory(true))?;
     let mut store = Store::new(&engine, host);
-    let region = store.data_mut().create_region(RegionKind::HotHeap, size + 4096)?;
+    let region = store
+        .data_mut()
+        .create_region(RegionKind::HotHeap, size + 4096)?;
     let h = store.data_mut().alloc(region, size)?;
     store.data_mut().write_bytes(h, data)?;
     Ok((store, region, h.pack() as i64))
@@ -305,7 +299,12 @@ fn run_wasmtime_alloc(size: u32) -> anyhow::Result<Vec<Duration>> {
     })
 }
 
-fn run_wasmtime_workload(wat: &str, fn_name: &str, size: u32, data: &[u8]) -> anyhow::Result<Vec<Duration>> {
+fn run_wasmtime_workload(
+    wat: &str,
+    fn_name: &str,
+    size: u32,
+    data: &[u8],
+) -> anyhow::Result<Vec<Duration>> {
     let (mut store, _, packed) = setup_wasmtime(size, data)?;
     let module = Module::new(store.engine(), wat)?;
     let mut linker: Linker<TvmHost> = Linker::new(store.engine());
@@ -384,7 +383,10 @@ fn setup_wasmos(
     })
 }
 
-fn run_wasmos_alloc(tokio_rt: &tokio::runtime::Runtime, size: u32) -> anyhow::Result<Vec<Duration>> {
+fn run_wasmos_alloc(
+    tokio_rt: &tokio::runtime::Runtime,
+    size: u32,
+) -> anyhow::Result<Vec<Duration>> {
     let data = vec![0u8; size as usize];
     let mut s = setup_wasmos(tokio_rt, ALLOC_DEALLOC_WAT, size, &data)?;
     let region = s.region;
@@ -475,9 +477,8 @@ fn setup_wasmos_per_actor(
     core_import_bridge::install_core_imports(&mut linker, &module, &imports)?;
 
     let mut store = Store::new(&engine, host);
-    let instance = tokio_rt.block_on(async {
-        linker.instantiate_async(&mut store, &module).await
-    })?;
+    let instance =
+        tokio_rt.block_on(async { linker.instantiate_async(&mut store, &module).await })?;
     Ok(WasmosPerActorSetup {
         store,
         packed,
@@ -568,9 +569,8 @@ fn setup_wasmos_per_actor_typed(
     core_import_bridge::install_core_imports(&mut linker, &module, &imports)?;
 
     let mut store = Store::new(&engine, host);
-    let instance = tokio_rt.block_on(async {
-        linker.instantiate_async(&mut store, &module).await
-    })?;
+    let instance =
+        tokio_rt.block_on(async { linker.instantiate_async(&mut store, &module).await })?;
     Ok(WasmosPerActorSetup {
         store,
         packed,
@@ -636,15 +636,11 @@ fn run_wasmos_per_actor_typed_workload(
 fn main() -> anyhow::Result<()> {
     println!("==> wasmos-overhead benchmark (D2 slice 4 refresh, 2026-09-02)");
     println!("    {} samples + {} warmup", SAMPLES, WARMUP);
-    println!(
-        "    four-way: wasmtime-native raw_linker vs wasmos-shared raw_linker_wasmos"
-    );
+    println!("    four-way: wasmtime-native raw_linker vs wasmos-shared raw_linker_wasmos");
     println!(
         "              vs wasmos-per-actor raw_linker_wasmos (dynamic dispatch, async trait obj)"
     );
-    println!(
-        "              vs wasmos-per-actor+typed (register_typed + func_new sync)"
-    );
+    println!("              vs wasmos-per-actor+typed (register_typed + func_new sync)");
     println!();
 
     let tokio_rt = tokio::runtime::Builder::new_current_thread()
@@ -678,11 +674,8 @@ fn main() -> anyhow::Result<()> {
         println!("  [sum_u8]");
         let wt = run_wasmtime_workload(SUM_U8_WAT, "sum", size, &data)?;
         let ws = run_wasmos_workload(&tokio_rt, SUM_U8_WAT, "sum", size, &data)?;
-        let wp =
-            run_wasmos_per_actor_workload(&tokio_rt, SUM_U8_WAT, "sum", size, &data)?;
-        let wpt = run_wasmos_per_actor_typed_workload(
-            &tokio_rt, SUM_U8_WAT, "sum", size, &data,
-        )?;
+        let wp = run_wasmos_per_actor_workload(&tokio_rt, SUM_U8_WAT, "sum", size, &data)?;
+        let wpt = run_wasmos_per_actor_typed_workload(&tokio_rt, SUM_U8_WAT, "sum", size, &data)?;
         quad_summary(
             "    wasmtime      sum_u8",
             "    wasmos-sh     sum_u8",
@@ -699,11 +692,8 @@ fn main() -> anyhow::Result<()> {
         println!("  [write]");
         let wt = run_wasmtime_workload(WRITE_WAT, "write", size, &data)?;
         let ws = run_wasmos_workload(&tokio_rt, WRITE_WAT, "write", size, &data)?;
-        let wp =
-            run_wasmos_per_actor_workload(&tokio_rt, WRITE_WAT, "write", size, &data)?;
-        let wpt = run_wasmos_per_actor_typed_workload(
-            &tokio_rt, WRITE_WAT, "write", size, &data,
-        )?;
+        let wp = run_wasmos_per_actor_workload(&tokio_rt, WRITE_WAT, "write", size, &data)?;
+        let wpt = run_wasmos_per_actor_typed_workload(&tokio_rt, WRITE_WAT, "write", size, &data)?;
         quad_summary(
             "    wasmtime      write",
             "    wasmos-sh     write",
@@ -720,11 +710,8 @@ fn main() -> anyhow::Result<()> {
         println!("  [read]");
         let wt = run_wasmtime_workload(READ_WAT, "read", size, &data)?;
         let ws = run_wasmos_workload(&tokio_rt, READ_WAT, "read", size, &data)?;
-        let wp =
-            run_wasmos_per_actor_workload(&tokio_rt, READ_WAT, "read", size, &data)?;
-        let wpt = run_wasmos_per_actor_typed_workload(
-            &tokio_rt, READ_WAT, "read", size, &data,
-        )?;
+        let wp = run_wasmos_per_actor_workload(&tokio_rt, READ_WAT, "read", size, &data)?;
+        let wpt = run_wasmos_per_actor_typed_workload(&tokio_rt, READ_WAT, "read", size, &data)?;
         quad_summary(
             "    wasmtime      read",
             "    wasmos-sh     read",

@@ -66,11 +66,17 @@ fn compile_wit_world(world_wit: &str) -> Vec<u8> {
     let mut resolve = Resolve::default();
     let (pkg_id, _) = resolve.push_dir(&root).unwrap();
     let world_id = resolve.select_world(&[pkg_id], None).unwrap();
-    let mut module =
-        wit_component::dummy_module(&resolve, world_id, ManglingAndAbi::Legacy(LiftLowerAbi::Sync));
+    let mut module = wit_component::dummy_module(
+        &resolve,
+        world_id,
+        ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+    );
     wit_component::embed_component_metadata(&mut module, &resolve, world_id, StringEncoding::UTF8)
         .unwrap();
-    let mut encoder = ComponentEncoder::default().validate(true).module(&module).unwrap();
+    let mut encoder = ComponentEncoder::default()
+        .validate(true)
+        .module(&module)
+        .unwrap();
     encoder.encode().unwrap()
 }
 

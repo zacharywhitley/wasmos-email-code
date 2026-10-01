@@ -427,9 +427,7 @@ impl WasiView for AdapterHostState {
 /// Defaults (`env = None`) produce a fully-sandboxed p1 context,
 /// suitable for a wasi-sdk `libc.so` whose `_initialize` only
 /// touches environ / random / clock metadata.
-pub(crate) fn build_wasi_p1_ctx(
-    env: Option<&WasiEnvironment>,
-) -> RuntimeResult<WasiP1Ctx> {
+pub(crate) fn build_wasi_p1_ctx(env: Option<&WasiEnvironment>) -> RuntimeResult<WasiP1Ctx> {
     let mut builder = WasiCtxBuilder::new();
     if let Some(env) = env {
         configure_wasi_builder(env, None, &mut builder)?;
@@ -455,9 +453,7 @@ fn build_wasi_ctx(
 /// wasi context without exposing `WasiCtxBuilder` outside this
 /// crate. `None` produces the fully-sandboxed default (matches
 /// [`AdapterHostState::build`]'s `None` branch).
-pub(crate) fn build_wasi_ctx_for_wrapper(
-    env: Option<&WasiEnvironment>,
-) -> RuntimeResult<WasiCtx> {
+pub(crate) fn build_wasi_ctx_for_wrapper(env: Option<&WasiEnvironment>) -> RuntimeResult<WasiCtx> {
     match env {
         None => Ok(WasiCtxBuilder::new().build()),
         Some(env) => build_wasi_ctx(env, None),
@@ -473,7 +469,6 @@ fn configure_wasi_builder(
     socket_allowlist: Option<&wasmos_runtime_api::SocketAllowlist>,
     builder: &mut WasiCtxBuilder,
 ) -> RuntimeResult<()> {
-
     // Per-instance socket allowlist (THWSP N3). When `Some(list)`,
     // wire the check into the builder so wasi:sockets connect/bind
     // consults it before the syscall. The closure holds an

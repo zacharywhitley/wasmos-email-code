@@ -148,7 +148,9 @@ impl VtpmEngine {
     /// Submit a raw TPM command and receive the response.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, VtpmError> {
         let name = self.export(COMMANDS_IFACE, "process");
-        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        let r: Result<Bytes, u32> = self
+            .instance
+            .call_typed_export(&name, (command.to_vec(),))?;
         r.map(|b| b.to_vec()).map_err(VtpmError::Tpm)
     }
 

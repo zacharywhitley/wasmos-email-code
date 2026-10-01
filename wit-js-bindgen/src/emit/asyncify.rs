@@ -123,8 +123,7 @@ fn transform_via_crate(
     opt2.run(mid.path(), out.path())
         .context("asyncify: post-asyncify -O2 failed")?;
 
-    let bytes_out =
-        std::fs::read(out.path()).context("asyncify: read post-transform tempfile")?;
+    let bytes_out = std::fs::read(out.path()).context("asyncify: read post-transform tempfile")?;
 
     // Explicit drops in reverse order — see the Windows note above.
     drop(out);
@@ -273,9 +272,7 @@ pub fn prepare_component_asyncify(
     // 0x000d (little-endian at offset 4); a core module carries the
     // wasm 1.0 version 0x00000001. Any other prefix is unknown.
     if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
-        anyhow::bail!(
-            "prepare-asyncify: input does not start with the wasm magic bytes"
-        );
+        anyhow::bail!("prepare-asyncify: input does not start with the wasm magic bytes");
     }
     let is_component = bytes[6] != 0 || bytes[7] != 0;
 
@@ -315,13 +312,15 @@ pub fn prepare_component_asyncify(
 
     // Sort modules by absolute byte-range start so the splice cursor
     // moves monotonically through the outer component bytes.
-    let mut modules: Vec<(usize, usize, Vec<u8>, Vec<u32>, u32)> = Vec::with_capacity(tree.core_modules.len());
+    let mut modules: Vec<(usize, usize, Vec<u8>, Vec<u32>, u32)> =
+        Vec::with_capacity(tree.core_modules.len());
     for m in &tree.core_modules {
-        let transformed = transform_bytes(&m.bytes, &allow, opts)
-            .with_context(|| format!(
+        let transformed = transform_bytes(&m.bytes, &allow, opts).with_context(|| {
+            format!(
                 "prepare-asyncify: transform_bytes failed at scope {:?} slot {}",
                 m.component_path, m.index_in_component
-            ))?;
+            )
+        })?;
         modules.push((
             m.bytes_range_start,
             m.bytes_range_end,

@@ -1358,14 +1358,13 @@ fn resolve_instance_type_func_count_returns_zero_for_type_only_body() {
     use wasmcm_ir::{ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound};
     let mut c = Component::empty(0);
     // A stand-in Defined body for a type-typed export slot.
-    let variant_body =
-        TypeDef::Defined(wasmcm_ir::DefValType::Variant(alloc::boxed::Box::from([
-            wasmcm_ir::VariantCase {
-                name: c.strings.intern("only-case"),
-                ty: None,
-                refines: None,
-            },
-        ])));
+    let variant_body = TypeDef::Defined(wasmcm_ir::DefValType::Variant(alloc::boxed::Box::from([
+        wasmcm_ir::VariantCase {
+            name: c.strings.intern("only-case"),
+            ty: None,
+            refines: None,
+        },
+    ])));
     c.types.push(variant_body);
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     let err_name = c.strings.intern("some-error");
@@ -1485,9 +1484,8 @@ fn validate_ref_imports_skips_missing_entry_for_type_only_instance() {
     c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     let empty: alloc::collections::BTreeMap<alloc::string::String, RefImportSource<'_>> =
         alloc::collections::BTreeMap::new();
-    let result = crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(
-        &c, &empty,
-    );
+    let result =
+        crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(&c, &empty);
     assert!(
         result.is_ok(),
         "A2: validate_ref_imports must accept an empty caller map for a \
@@ -1530,9 +1528,8 @@ fn validate_ref_imports_still_rejects_missing_entry_for_func_carrying_instance()
     c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     let empty: alloc::collections::BTreeMap<alloc::string::String, RefImportSource<'_>> =
         alloc::collections::BTreeMap::new();
-    let result = crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(
-        &c, &empty,
-    );
+    let result =
+        crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(&c, &empty);
     assert!(
         matches!(result, Err(RuntimeError::UnsatisfiedImport { .. })),
         "A2: a func-carrying instance import must still raise \

@@ -16,9 +16,8 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use sha2::{Digest as _, Sha256};
 use wasmos_compose::{
-    compose,
+    ComponentId, DeterminismMode, LinkageMode, PlanV1, Policy, ResourceLimits, compose,
     plan::{ComponentSpec, ImportBinding},
-    ComponentId, DeterminismMode, LinkageMode, PlanV1, Policy, ResourceLimits,
 };
 use wasmos_object_store_memory::MemoryObjectStore;
 use wasmos_runtime_api::{

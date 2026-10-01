@@ -59,7 +59,7 @@ use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 mod workloads;
 
-use workloads::{time_all_workloads, WorkloadKind, WorkloadTimings};
+use workloads::{WorkloadKind, WorkloadTimings, time_all_workloads};
 
 /// How many times to run the suite per adapter. 5 is enough for a
 /// stable mean without making the CLI feel slow; override via env
@@ -534,11 +534,7 @@ fn print_cross_runtime_module_summary(v48: &[RunTiming], wamr: &[RunTiming]) {
 /// the WAMR-specific helper to call this one is a follow-on; the
 /// existing helper is left untouched for surface stability.
 #[cfg(feature = "wamr-cm")]
-fn print_cross_runtime_summary_named(
-    adapter_label: &str,
-    v48: &[Duration],
-    other: &[Duration],
-) {
+fn print_cross_runtime_summary_named(adapter_label: &str, v48: &[Duration], other: &[Duration]) {
     println!();
     println!("=========================================================");
     println!("Cross-runtime — wasmtime v48 vs {adapter_label}");
@@ -571,12 +567,13 @@ fn print_cross_runtime_module_summary_named(
 ) {
     println!();
     println!("=========================================================");
-    println!(
-        "Per-module means — {adapter_label} vs v48 (only modules {adapter_label} ran)"
-    );
+    println!("Per-module means — {adapter_label} vs v48 (only modules {adapter_label} ran)");
     println!(
         "{:<28}  {:>10}  {:>10}  {:>10}",
-        "module", "v48 mean", format!("{adapter_label} mean"), "delta%"
+        "module",
+        "v48 mean",
+        format!("{adapter_label} mean"),
+        "delta%"
     );
     println!("{}", "-".repeat(64));
 
@@ -623,13 +620,9 @@ fn print_cross_runtime_module_summary_named(
         );
     }
     println!();
-    println!(
-        "~  marks modules where {adapter_label} ran but every check skipped —"
-    );
+    println!("~  marks modules where {adapter_label} ran but every check skipped —");
     println!("   the timing is just per-check-skip overhead, not real work.");
-    println!(
-        "!! marks substantive modules (>10ms v48 baseline) where {adapter_label}"
-    );
+    println!("!! marks substantive modules (>10ms v48 baseline) where {adapter_label}");
     println!("   diverges >100% from wasmtime — usually expected but worth a look.");
 }
 
@@ -644,9 +637,7 @@ fn print_cross_runtime_module_summary_named(
 /// workload rather than a single-run measurement. Slice 3 (report)
 /// only reads the mean anyway; keeping raw samples around costs
 /// memory and buys nothing.
-async fn measure_workloads_v48(
-    runs: usize,
-) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+async fn measure_workloads_v48(runs: usize) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())?;
     aggregate_workload_runs(runs, &runtime).await
 }
@@ -753,8 +744,7 @@ fn print_workload_summary(rows: &[(&str, WorkloadTimings)]) {
     println!("=========================================================");
     println!(
         "Workload timings (means across {} runs)",
-        std::env::var("WASMOS_PERF_RUNS")
-            .unwrap_or_else(|_| "5".to_string())
+        std::env::var("WASMOS_PERF_RUNS").unwrap_or_else(|_| "5".to_string())
     );
     // Header: workload label + adapter columns
     print!("{:<12}", "workload");
@@ -818,10 +808,7 @@ fn print_workload_winners(rows: &[(&str, WorkloadTimings)]) {
             } else {
                 0.0
             };
-            format!(
-                " ({} is {:+.1}% slower)",
-                runner_name, delta_pct
-            )
+            format!(" ({} is {:+.1}% slower)", runner_name, delta_pct)
         } else {
             String::new()
         };

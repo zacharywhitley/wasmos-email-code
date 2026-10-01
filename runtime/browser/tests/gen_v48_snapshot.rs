@@ -48,8 +48,7 @@ fn regenerate_v48_baseline_snapshot() {
         use wasmos_runtime_conformance::run_conformance;
         use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
-        let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-            .expect("v48 constructs");
+        let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 constructs");
         let report = run_conformance(&runtime).await;
         report.render_snapshot()
     });
@@ -64,9 +63,5 @@ fn regenerate_v48_baseline_snapshot() {
     .collect();
     fs::create_dir_all(path.parent().unwrap()).expect("mkdir fixtures");
     fs::write(&path, &snapshot).expect("write snapshot");
-    eprintln!(
-        "wrote {} bytes to {}",
-        snapshot.len(),
-        path.display()
-    );
+    eprintln!("wrote {} bytes to {}", snapshot.len(), path.display());
 }

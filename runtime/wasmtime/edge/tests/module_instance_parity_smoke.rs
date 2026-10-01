@@ -12,9 +12,7 @@ use bytes::Bytes;
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::config::RuntimeConfig;
 use wasmos_runtime_api::context::ExecutionContext;
-use wasmos_runtime_api::{
-    CoreValue, GlobalDescriptor, Runtime, TableDescriptor, TableElementType,
-};
+use wasmos_runtime_api::{CoreValue, GlobalDescriptor, Runtime, TableDescriptor, TableElementType};
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 
 // ─── memory_view + read/write/grow_memory (v48 memory_view_smoke.rs) ─
@@ -28,9 +26,9 @@ const MEMORY_MODULE_WAT: &str = r#"
             i32.store))
 "#;
 
-async fn compile_mem_module(runtime: &WasmtimeEdgeRuntime)
-    -> wasmos_runtime_api::component::CompiledModule
-{
+async fn compile_mem_module(
+    runtime: &WasmtimeEdgeRuntime,
+) -> wasmos_runtime_api::component::CompiledModule {
     let bytes = Bytes::from(wat::parse_str(MEMORY_MODULE_WAT).unwrap());
     runtime
         .compile_module(

@@ -100,7 +100,9 @@ fn pascal_from_ns(ns: &str) -> String {
 }
 
 fn class_name<'a>(map: &'a HashMap<TypeId, String>, r: &'a ResourceInfo<'_>) -> &'a str {
-    map.get(&r.type_id).map(String::as_str).unwrap_or(r.ts_class.as_str())
+    map.get(&r.type_id)
+        .map(String::as_str)
+        .unwrap_or(r.ts_class.as_str())
 }
 
 fn class_name_for_id<'a>(
@@ -740,7 +742,10 @@ fn emit_type_helpers(
     out: &mut String,
 ) -> Result<()> {
     let mut emitted: HashSet<String> = HashSet::new();
-    writeln!(out, "// ---- per-type encoders / decoders ----------------------------------")?;
+    writeln!(
+        out,
+        "// ---- per-type encoders / decoders ----------------------------------"
+    )?;
     writeln!(out)?;
     for id in &ctx.type_closure {
         if !ctx.is_named(*id) {
@@ -759,14 +764,9 @@ fn emit_type_helpers(
             TypeDefKind::Flags(f) => emit_flags_encdec(&slug, name, f, out)?,
             TypeDefKind::Tuple(t) => emit_tuple_encdec(ctx, &slug, &t.types, out)?,
             TypeDefKind::Option(inner) => emit_option_alias_encdec(ctx, &slug, inner, out)?,
-            TypeDefKind::Result(r) => emit_result_alias_encdec(
-                ctx,
-                &slug,
-                name,
-                r.ok.as_ref(),
-                r.err.as_ref(),
-                out,
-            )?,
+            TypeDefKind::Result(r) => {
+                emit_result_alias_encdec(ctx, &slug, name, r.ok.as_ref(), r.err.as_ref(), out)?
+            }
             TypeDefKind::List(inner) => emit_list_alias_encdec(ctx, &slug, inner, out)?,
             TypeDefKind::Type(inner) => emit_type_alias_encdec(ctx, &slug, inner, out)?,
             TypeDefKind::Handle(_) | TypeDefKind::Resource => {
@@ -816,7 +816,11 @@ fn emit_record_encdec(
     writeln!(out, "    ] }};")?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"record\", {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"record\", {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    return {{")?;
     for f in fields {
         let decode_expr = decode_expr(
@@ -867,8 +871,15 @@ fn emit_variant_encdec(
     writeln!(out, "    }}")?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"variant\", {});", js_string(wit_name))?;
-    writeln!(out, "    const _name = _cases_{slug}[v.caseIndex] ?? v.case;")?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"variant\", {});",
+        js_string(wit_name)
+    )?;
+    writeln!(
+        out,
+        "    const _name = _cases_{slug}[v.caseIndex] ?? v.case;"
+    )?;
     writeln!(out, "    switch (_name) {{")?;
     for c in cases {
         writeln!(out, "        case {}:", js_string(&c.name))?;
@@ -914,10 +925,17 @@ fn emit_enum_encdec(
         out,
         "    if (_i < 0) throw new RangeError(\"encode {wit_name}: unknown case \" + x);"
     )?;
-    writeln!(out, "    return {{ tag: \"enum\", caseIndex: _i, case: x }};")?;
+    writeln!(
+        out,
+        "    return {{ tag: \"enum\", caseIndex: _i, case: x }};"
+    )?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"enum\", {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"enum\", {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    return _cases_{slug}[v.caseIndex] ?? v.case;")?;
     writeln!(out, "}}")?;
     writeln!(out)?;
@@ -938,9 +956,16 @@ fn emit_flags_encdec(slug: &str, wit_name: &str, flags: &Flags, out: &mut String
     writeln!(out, "    return {{ tag: \"flags\", labels }};")?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"flags\", {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"flags\", {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    const out = {{}};")?;
-    writeln!(out, "    for (const name of _flag_names_{slug}) out[name] = false;")?;
+    writeln!(
+        out,
+        "    for (const name of _flag_names_{slug}) out[name] = false;"
+    )?;
     writeln!(out, "    for (const label of v.labels) out[label] = true;")?;
     writeln!(out, "    return out;")?;
     writeln!(out, "}}")?;
@@ -948,12 +973,7 @@ fn emit_flags_encdec(slug: &str, wit_name: &str, flags: &Flags, out: &mut String
     Ok(())
 }
 
-fn emit_tuple_encdec(
-    ctx: &Ctx<'_>,
-    slug: &str,
-    tys: &[Type],
-    out: &mut String,
-) -> Result<()> {
+fn emit_tuple_encdec(ctx: &Ctx<'_>, slug: &str, tys: &[Type], out: &mut String) -> Result<()> {
     writeln!(out, "function _encode_{slug}(x) {{")?;
     writeln!(out, "    return {{ tag: \"tuple\", items: [")?;
     for (i, t) in tys.iter().enumerate() {
@@ -1026,7 +1046,11 @@ fn emit_result_alias_encdec(
     )?;
     writeln!(out, "}}")?;
     writeln!(out, "function _decode_{slug}(v) {{")?;
-    writeln!(out, "    _requireTag(v, \"result\", {});", js_string(wit_name))?;
+    writeln!(
+        out,
+        "    _requireTag(v, \"result\", {});",
+        js_string(wit_name)
+    )?;
     writeln!(out, "    if (v.ok) {{")?;
     match ok {
         Some(t) => {
@@ -1049,12 +1073,7 @@ fn emit_result_alias_encdec(
     Ok(())
 }
 
-fn emit_list_alias_encdec(
-    ctx: &Ctx<'_>,
-    slug: &str,
-    inner: &Type,
-    out: &mut String,
-) -> Result<()> {
+fn emit_list_alias_encdec(ctx: &Ctx<'_>, slug: &str, inner: &Type, out: &mut String) -> Result<()> {
     // Specialize named list<u8> aliases the same way `encode_expr_id`
     // handles anonymous list<u8>: pass the raw Uint8Array through
     // untouched so the codec picks the TAG_LIST_U8_VIEW fast path.
@@ -1083,12 +1102,7 @@ fn emit_list_alias_encdec(
     Ok(())
 }
 
-fn emit_type_alias_encdec(
-    ctx: &Ctx<'_>,
-    slug: &str,
-    inner: &Type,
-    out: &mut String,
-) -> Result<()> {
+fn emit_type_alias_encdec(ctx: &Ctx<'_>, slug: &str, inner: &Type, out: &mut String) -> Result<()> {
     let enc = encode_thunk(ctx, inner)?;
     let dec = decode_thunk(ctx, inner)?;
     writeln!(out, "const _encode_{slug} = {enc};")?;
@@ -1129,7 +1143,9 @@ fn encode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
             // handles, not the resource itself. This shouldn't happen
             // in well-formed WIT (params use own<T>/borrow<T>) but if
             // it does, treat as own for encode direction.
-            return Ok(format!("_encOwn(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"));
+            return Ok(format!(
+                "_encOwn(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"
+            ));
         }
         return Ok(format!("_encode_{}({val})", type_slug(name)));
     }
@@ -1284,7 +1300,10 @@ fn emit_resource_handle_tables(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     if ctx.resources.is_empty() {
         return Ok(());
     }
-    writeln!(out, "// ---- resource handle tables -----------------------------------------")?;
+    writeln!(
+        out,
+        "// ---- resource handle tables -----------------------------------------"
+    )?;
     let mut seen = HashSet::new();
     for r in &ctx.resources {
         if !seen.insert(r.slug.clone()) {
@@ -1313,7 +1332,10 @@ fn emit_resource_classes(
     if ctx.resources.is_empty() {
         return Ok(());
     }
-    writeln!(out, "// ---- resource wrapper classes ---------------------------------------")?;
+    writeln!(
+        out,
+        "// ---- resource wrapper classes ---------------------------------------"
+    )?;
     writeln!(out)?;
     for r in &ctx.resources {
         emit_resource_class(ctx, class_names, r, out)?;
@@ -1340,7 +1362,10 @@ fn emit_resource_class(
     writeln!(out, "    #handle;")?;
     writeln!(out, "    #disposed = false;")?;
     writeln!(out, "    #owned;")?;
-    writeln!(out, "    constructor(driver, instanceHandle, handle, opts) {{")?;
+    writeln!(
+        out,
+        "    constructor(driver, instanceHandle, handle, opts) {{"
+    )?;
     writeln!(out, "        this.#driver = driver;")?;
     writeln!(out, "        this.#instanceHandle = instanceHandle;")?;
     writeln!(out, "        this.#handle = handle >>> 0;")?;
@@ -1367,7 +1392,10 @@ fn emit_resource_class(
     writeln!(out, "    [Symbol.dispose]() {{")?;
     writeln!(out, "        if (this.#disposed) return;")?;
     writeln!(out, "        this.#disposed = true;")?;
-    writeln!(out, "        if (this.#owned && this.#driver && this.#driver.callExport) {{")?;
+    writeln!(
+        out,
+        "        if (this.#owned && this.#driver && this.#driver.callExport) {{"
+    )?;
     writeln!(out, "            try {{")?;
     writeln!(
         out,
@@ -1428,7 +1456,10 @@ fn emit_resource_constructor(
         js_string(&export_name)
     )?;
     writeln!(out, "        const _vs = decodeFrame(_raw);")?;
-    writeln!(out, "        if (_vs.length !== 1 || _vs[0].tag !== \"own\") {{")?;
+    writeln!(
+        out,
+        "        if (_vs.length !== 1 || _vs[0].tag !== \"own\") {{"
+    )?;
     writeln!(
         out,
         "            throw new _JsError(\"runtime-guest {class}.attach: expected [own], got \" + JSON.stringify(_vs));"
@@ -1456,7 +1487,7 @@ fn emit_resource_method(
     let wit = &r.wit_name;
     let export_name = format!("{iface_prefix}[method]{wit}.{short}");
     let param_names = fn_param_names(m, 1); // skip self
-    // async — see the note on `static async attach` in emit_resource_new.
+                                            // async — see the note on `static async attach` in emit_resource_new.
     writeln!(out, "    async {js_name}({}) {{", param_names.join(", "))?;
     writeln!(out, "        const _args = encodeFrame([")?;
     writeln!(out, "            _encBorrow(this.#handle),")?;
@@ -1537,7 +1568,16 @@ fn emit_decode_single_return(
         "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "        const _v = _vs[0];")?;
-    emit_typed_decode(ctx, class_names, ty, self_r, "this.#driver", "this.#instanceHandle", "        ", out)
+    emit_typed_decode(
+        ctx,
+        class_names,
+        ty,
+        self_r,
+        "this.#driver",
+        "this.#instanceHandle",
+        "        ",
+        out,
+    )
 }
 
 /// Static return: same as method, but uses local `driver`/`instanceHandle` args.
@@ -1555,7 +1595,16 @@ fn emit_decode_static_return(
         "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "        const _v = _vs[0];")?;
-    emit_typed_decode(ctx, class_names, ty, self_r, "driver", "instanceHandle", "        ", out)
+    emit_typed_decode(
+        ctx,
+        class_names,
+        ty,
+        self_r,
+        "driver",
+        "instanceHandle",
+        "        ",
+        out,
+    )
 }
 
 /// Emit the decode-and-wrap logic for a single return value at the
@@ -1621,8 +1670,13 @@ fn emit_typed_decode(
 }
 
 enum ReturnShape {
-    OwnResource { resource_id: TypeId },
-    ResultOwn { ok_resource_id: TypeId, err_ty: Option<Type> },
+    OwnResource {
+        resource_id: TypeId,
+    },
+    ResultOwn {
+        ok_resource_id: TypeId,
+        err_ty: Option<Type>,
+    },
     Other,
 }
 
@@ -1686,12 +1740,12 @@ fn emit_bind_runtime_guest(
     class_names: &HashMap<TypeId, String>,
     out: &mut String,
 ) -> Result<()> {
-    writeln!(out, "// ---- bindRuntimeGuest -----------------------------------------------")?;
-    writeln!(out)?;
     writeln!(
         out,
-        "/**"
+        "// ---- bindRuntimeGuest -----------------------------------------------"
     )?;
+    writeln!(out)?;
+    writeln!(out, "/**")?;
     writeln!(
         out,
         " * Bind the emitted export surface of the WIT world to a"
@@ -1718,7 +1772,10 @@ fn emit_bind_runtime_guest(
         out,
         "export function bindRuntimeGuest(driver, instanceHandle) {{"
     )?;
-    writeln!(out, "    if (!driver || typeof driver.callExport !== \"function\") {{")?;
+    writeln!(
+        out,
+        "    if (!driver || typeof driver.callExport !== \"function\") {{"
+    )?;
     writeln!(
         out,
         "        throw new TypeError(\"bindRuntimeGuest: driver must have .callExport(instanceHandle, name, argFrame)\");"
@@ -1776,7 +1833,12 @@ fn emit_bind_iface_exports(
     if g.funcs.is_empty() && g.resources.is_empty() {
         return Ok(());
     }
-    writeln!(out, "    _api[{}] = Object.assign(_api[{}] ?? {{}}, {{", js_string(&g.ns), js_string(&g.ns))?;
+    writeln!(
+        out,
+        "    _api[{}] = Object.assign(_api[{}] ?? {{}}, {{",
+        js_string(&g.ns),
+        js_string(&g.ns)
+    )?;
     for (fname, f) in &g.funcs {
         if is_resource_op(f) {
             continue;
@@ -1802,7 +1864,13 @@ fn emit_bind_export_fn(
     };
     let params = fn_param_names(f, 0);
     // async — see the note on `static async attach` in emit_resource_new.
-    writeln!(out, "    _api[{}] = async function {}({}) {{", js_string(&js_name), js_name, params.join(", "))?;
+    writeln!(
+        out,
+        "    _api[{}] = async function {}({}) {{",
+        js_string(&js_name),
+        js_name,
+        params.join(", ")
+    )?;
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in f.params.iter().zip(params.iter()) {
         let e = encode_expr(ctx, &p.ty, jsname)?;
@@ -1956,7 +2024,11 @@ fn emit_register_host_providers(
         .import_funcs
         .iter()
         .filter(|(_, f)| !is_resource_op(f))
-        .map(|(n, f)| RouterFunc { key: n.clone(), impl_key: safe_ident(n), func: *f })
+        .map(|(n, f)| RouterFunc {
+            key: n.clone(),
+            impl_key: safe_ident(n),
+            func: *f,
+        })
         .collect();
     // Keep types-only interfaces (funcs.is_empty()) instead of dropping
     // them here — types interfaces still appear as imports on the
@@ -1973,12 +2045,21 @@ fn emit_register_host_providers(
     if iface_router_funcs.is_empty() && world_funcs.is_empty() {
         return Ok(());
     }
-    writeln!(out, "// ---- registerHostProviders ------------------------------------------")?;
+    writeln!(
+        out,
+        "// ---- registerHostProviders ------------------------------------------"
+    )?;
     writeln!(out)?;
     writeln!(out, "/**")?;
-    writeln!(out, " * Register a host provider + router for every imported interface.")?;
+    writeln!(
+        out,
+        " * Register a host provider + router for every imported interface."
+    )?;
     writeln!(out, " *")?;
-    writeln!(out, " * `impls` is a plain object keyed by interface namespace")?;
+    writeln!(
+        out,
+        " * `impls` is a plain object keyed by interface namespace"
+    )?;
     writeln!(
         out,
         " * (`pkg:ns/iface[@ver]`); each value is a plain object of function"
@@ -1991,10 +2072,7 @@ fn emit_register_host_providers(
         out,
         " * `safe_ident` name (`getEnvironment`); resource operations keep the"
     )?;
-    writeln!(
-        out,
-        " * WIT flat form (`\"[method]input-stream.read\"`,"
-    )?;
+    writeln!(out, " * WIT flat form (`\"[method]input-stream.read\"`,")?;
     writeln!(
         out,
         " * `\"[constructor]session\"`, `\"[static]counter.reset-all\"`,"
@@ -2007,7 +2085,10 @@ fn emit_register_host_providers(
         out,
         " * `@wasmos/wasi-plugins` plugin outputs verbatim. Freestanding"
     )?;
-    writeln!(out, " * world-level imports live under the reserved key `\"$root\"`.")?;
+    writeln!(
+        out,
+        " * world-level imports live under the reserved key `\"$root\"`."
+    )?;
     writeln!(out, " *")?;
     writeln!(
         out,
@@ -2108,7 +2189,10 @@ fn emit_import_result_shapes(
         }
     }
 
-    writeln!(out, "// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------")?;
+    writeln!(
+        out,
+        "// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------"
+    )?;
     writeln!(out)?;
     writeln!(out, "/**")?;
     writeln!(
@@ -2150,10 +2234,7 @@ fn emit_import_result_shapes(
     )?;
     writeln!(out, " * the bridge must NOT wrap.")?;
     writeln!(out, " *")?;
-    writeln!(
-        out,
-        " * Consumed by `@wasmos/runtime-guest-bridge` via the"
-    )?;
+    writeln!(out, " * Consumed by `@wasmos/runtime-guest-bridge` via the")?;
     writeln!(
         out,
         " * `resultShapes` option to `buildWasiImpls`. Bridges built"
@@ -2225,10 +2306,7 @@ struct RouterFunc<'a> {
 /// host-provider dispatch (`resolve_interface_func_slot` counts only
 /// func-typed instance-type exports, and resource-drop is a
 /// per-instance canon op, not a func export).
-fn collect_router_funcs_for_iface<'a>(
-    ctx: &Ctx<'a>,
-    g: &IfaceGroup<'a>,
-) -> Vec<RouterFunc<'a>> {
+fn collect_router_funcs_for_iface<'a>(ctx: &Ctx<'a>, g: &IfaceGroup<'a>) -> Vec<RouterFunc<'a>> {
     let iface = &ctx.resolve.interfaces[g.iface_id];
     let mut out = Vec::new();
     for (key, f) in iface.functions.iter() {
@@ -2422,10 +2500,16 @@ fn emit_ts(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<Strin
     writeln!(out, "// role: runtime-guest (byte-frame codec)")?;
     writeln!(out)?;
     writeln!(out, "// Driver contract expected from the caller.")?;
-    writeln!(out, "// Subset of `RuntimeGuestDriver` from @tegmentum/wasmos-browser.")?;
+    writeln!(
+        out,
+        "// Subset of `RuntimeGuestDriver` from @tegmentum/wasmos-browser."
+    )?;
     writeln!(out, "export interface RuntimeGuestDriver {{")?;
     writeln!(out, "    parseComponent(bytes: Uint8Array): number;")?;
-    writeln!(out, "    registerHostProvider(interfaceName: string, funcCount: number): number;")?;
+    writeln!(
+        out,
+        "    registerHostProvider(interfaceName: string, funcCount: number): number;"
+    )?;
     writeln!(
         out,
         "    registerRouter(providerHandle: number, callback: (funcIdx: number, args: Uint8Array) => Uint8Array): void;"
@@ -2469,12 +2553,7 @@ fn emit_ts_types(
             TypeDefKind::Record(r) => {
                 writeln!(out, "export interface {ts_name} {{")?;
                 for f in &r.fields {
-                    writeln!(
-                        out,
-                        "    {}: {};",
-                        safe_ident(&f.name),
-                        ts_type(ctx, &f.ty)
-                    )?;
+                    writeln!(out, "    {}: {};", safe_ident(&f.name), ts_type(ctx, &f.ty))?;
                 }
                 writeln!(out, "}}")?;
                 writeln!(out)?;
@@ -2518,11 +2597,10 @@ fn emit_ts_types(
                 writeln!(out)?;
             }
             TypeDefKind::Result(r) => {
-                let ok = r
-                    .ok
-                    .as_ref()
-                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
-                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let ok =
+                    r.ok.as_ref()
+                        .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
+                        .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
                 let err = r
                     .err
                     .as_ref()
@@ -2628,7 +2706,11 @@ fn emit_ts_bind_signature(
     // `Promise<T>` return; otherwise callers omit the `await` and
     // trip TypeErrors on `.tag` / `.val` / handle-decode paths (the
     // recurring class this fix closes).
-    writeln!(out, "export interface {}Exports {{", pascal(&ctx.world_ref().name))?;
+    writeln!(
+        out,
+        "export interface {}Exports {{",
+        pascal(&ctx.world_ref().name)
+    )?;
     for (name, f) in &ctx.export_funcs {
         if is_resource_op(f) {
             continue;
@@ -2685,10 +2767,7 @@ fn emit_ts_bind_signature(
 
 fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let ifaces: Vec<&IfaceGroup<'_>> = ctx.import_ifaces.iter().collect();
-    let world_imports_present = ctx
-        .import_funcs
-        .iter()
-        .any(|(_, f)| !is_resource_op(f));
+    let world_imports_present = ctx.import_funcs.iter().any(|(_, f)| !is_resource_op(f));
     // Precompute per-iface router-func lists so the TS shape matches
     // the runtime router 1:1 (freestanding + resource ops in wire
     // order, resource ops keyed by their WIT flat form).
@@ -2700,7 +2779,11 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     if iface_router_funcs.is_empty() && !world_imports_present {
         return Ok(());
     }
-    writeln!(out, "export interface {}Imports {{", pascal(&ctx.world_ref().name))?;
+    writeln!(
+        out,
+        "export interface {}Imports {{",
+        pascal(&ctx.world_ref().name)
+    )?;
     let cn = HashMap::<TypeId, String>::new();
     if world_imports_present {
         writeln!(out, "    \"$root\"?: {{")?;
@@ -2744,14 +2827,8 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     }
     writeln!(out, "}}")?;
     writeln!(out)?;
-    writeln!(
-        out,
-        "export interface RegisterHostProvidersOpts {{"
-    )?;
-    writeln!(
-        out,
-        "    /**"
-    )?;
+    writeln!(out, "export interface RegisterHostProvidersOpts {{")?;
+    writeln!(out, "    /**")?;
     writeln!(
         out,
         "     * funcIdx -> name resolver, built from the runtime driver's"
@@ -2772,14 +2849,8 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "     * emitter-positional order — safe for runtimes / driver builds"
     )?;
-    writeln!(
-        out,
-        "     * that don't yet publish `functions[]`."
-    )?;
-    writeln!(
-        out,
-        "     */"
-    )?;
+    writeln!(out, "     * that don't yet publish `functions[]`.")?;
+    writeln!(out, "     */")?;
     writeln!(
         out,
         "    resolveFuncNames?: (iface: string) => string[] | undefined | null;"
@@ -2806,11 +2877,7 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn ts_ret(
-    ctx: &Ctx<'_>,
-    class_names: &HashMap<TypeId, String>,
-    f: &Function,
-) -> String {
+fn ts_ret(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>, f: &Function) -> String {
     match &f.result {
         Some(ty) => ts_ret_wrap_own(ctx, class_names, ty),
         None => "void".into(),
@@ -2827,24 +2894,21 @@ fn promise_wrap(ret: &str) -> String {
     format!("Promise<{ret}>")
 }
 
-fn ts_method_ret(
-    ctx: &Ctx<'_>,
-    class_names: &HashMap<TypeId, String>,
-    f: &Function,
-) -> String {
+fn ts_method_ret(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>, f: &Function) -> String {
     ts_ret(ctx, class_names, f)
 }
 
-fn ts_ret_wrap_own(
-    ctx: &Ctx<'_>,
-    class_names: &HashMap<TypeId, String>,
-    ty: &Type,
-) -> String {
+fn ts_ret_wrap_own(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>, ty: &Type) -> String {
     match classify_return(ctx, ty) {
-        ReturnShape::OwnResource { resource_id } => class_name_for_id(ctx, class_names, resource_id)
-            .map(str::to_string)
-            .unwrap_or_else(|| "unknown".into()),
-        ReturnShape::ResultOwn { ok_resource_id, err_ty } => {
+        ReturnShape::OwnResource { resource_id } => {
+            class_name_for_id(ctx, class_names, resource_id)
+                .map(str::to_string)
+                .unwrap_or_else(|| "unknown".into())
+        }
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
             let cls = class_name_for_id(ctx, class_names, ok_resource_id)
                 .map(str::to_string)
                 .unwrap_or_else(|| "unknown".into());
@@ -2900,11 +2964,10 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
             format!("[{}]", items.join(", "))
         }
         TypeDefKind::Result(r) => {
-            let ok = r
-                .ok
-                .as_ref()
-                .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
-                .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+            let ok =
+                r.ok.as_ref()
+                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
             let err = r
                 .err
                 .as_ref()
@@ -2974,11 +3037,10 @@ fn router_ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
                 return format!("[{}]", items.join(", "));
             }
             TypeDefKind::Result(r) => {
-                let ok = r
-                    .ok
-                    .as_ref()
-                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", router_ts_type(ctx, t)))
-                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let ok =
+                    r.ok.as_ref()
+                        .map(|t| format!("{{ tag: \"ok\"; val: {} }}", router_ts_type(ctx, t)))
+                        .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
                 let err = r
                     .err
                     .as_ref()

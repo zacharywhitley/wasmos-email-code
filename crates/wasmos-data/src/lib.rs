@@ -285,7 +285,9 @@ pub struct Schema {
 impl Schema {
     /// An empty schema — zero columns.
     pub fn empty() -> Self {
-        Self { columns: Vec::new() }
+        Self {
+            columns: Vec::new(),
+        }
     }
 
     /// Number of columns.
@@ -593,7 +595,10 @@ mod tests {
                 }),
                 DataType::Time,
             ),
-            (Value::Uuid("00000000-0000-0000-0000-000000000000".into()), DataType::Uuid),
+            (
+                Value::Uuid("00000000-0000-0000-0000-000000000000".into()),
+                DataType::Uuid,
+            ),
         ];
         for (val, expected) in cases {
             assert_eq!(DataType::of(&val), Some(expected), "value: {val:?}");
@@ -699,9 +704,16 @@ mod tests {
         let b = Batch {
             row_count: 3,
             columns: vec![
-                ColumnData::from_values(vec![Some(Value::S64(1)), Some(Value::S64(2)), Some(Value::S64(3))]),
+                ColumnData::from_values(vec![
+                    Some(Value::S64(1)),
+                    Some(Value::S64(2)),
+                    Some(Value::S64(3)),
+                ]),
                 // Column 1 has only 2 values — mismatch.
-                ColumnData::from_values(vec![Some(Value::String("a".into())), Some(Value::String("b".into()))]),
+                ColumnData::from_values(vec![
+                    Some(Value::String("a".into())),
+                    Some(Value::String("b".into())),
+                ]),
             ],
         };
         assert_eq!(

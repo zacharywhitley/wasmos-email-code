@@ -22,9 +22,7 @@
 
 use compose_core::blobs::BlobStore;
 use compose_core::plan::{self, PlanValidator};
-use compose_core::types::{
-    ComponentSpec, ErrorCode, ImportBinding, PlanV1, Policy,
-};
+use compose_core::types::{ComponentSpec, ErrorCode, ImportBinding, PlanV1, Policy};
 
 fn tmp_blobs() -> (tempfile::TempDir, BlobStore) {
     let dir = tempfile::tempdir().unwrap();

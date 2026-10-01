@@ -35,12 +35,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("[2] get-version()");
     let v = engine.get_version()?;
-    println!("    version = 0x{:08X} ({}.{}.{})", v, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    println!(
+        "    version = 0x{:08X} ({}.{}.{})",
+        v,
+        (v >> 16) & 0xFF,
+        (v >> 8) & 0xFF,
+        v & 0xFF
+    );
 
     println!("[3] was-manufactured()");
     let m = engine.was_manufactured()?;
     println!("    manufactured = {m}");
 
-    println!("\nOK -- vtpm-wasm on wasmos-runtime-api drives the ephemeral-tpm component end-to-end.");
+    println!(
+        "\nOK -- vtpm-wasm on wasmos-runtime-api drives the ephemeral-tpm component end-to-end."
+    );
     Ok(())
 }

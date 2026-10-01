@@ -144,14 +144,12 @@ pub enum CancellationError {
 impl core::fmt::Display for CancellationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            CancellationError::ParentNotPresent { parent } => write!(
-                f,
-                "cancellation-tree: parent task {parent} not present"
-            ),
-            CancellationError::DuplicateChild { child } => write!(
-                f,
-                "cancellation-tree: task id {child} already in the tree"
-            ),
+            CancellationError::ParentNotPresent { parent } => {
+                write!(f, "cancellation-tree: parent task {parent} not present")
+            }
+            CancellationError::DuplicateChild { child } => {
+                write!(f, "cancellation-tree: task id {child} already in the tree")
+            }
         }
     }
 }

@@ -197,10 +197,7 @@ impl ResultSetBackend for SqliteResultSetStore {
     fn result_set_schema(&self, rep: u32) -> Option<Schema> {
         self.get(rep).map(|e| e.schema.clone())
     }
-    fn result_set_next_batch(
-        &self,
-        rep: u32,
-    ) -> Option<Result<Option<Batch>, DatabaseError>> {
+    fn result_set_next_batch(&self, rep: u32) -> Option<Result<Option<Batch>, DatabaseError>> {
         let rs = self.get(rep)?;
         // Reuse the same streaming-pop logic
         // `SqliteHost::call_result_set_next_batch` runs; kept in a
@@ -496,10 +493,7 @@ impl SqliteHost {
         // time; `open` just hands the guest a fresh handle to it.
         let rep = self.alloc_rep();
         {
-            let mut map = self
-                .databases
-                .lock()
-                .map_err(|_| lock_poisoned())?;
+            let mut map = self.databases.lock().map_err(|_| lock_poisoned())?;
             map.insert(rep, ());
         }
         let handle = ctx.new_host_resource(INTERFACE_NAME, RESOURCE_DATABASE, rep)?;
@@ -533,8 +527,7 @@ impl SqliteHost {
                     children: Mutex::new(ConnectionChildren::default()),
                 });
                 self.insert_connection(rep, entry)?;
-                let handle =
-                    ctx.new_host_resource(INTERFACE_NAME, RESOURCE_CONNECTION, rep)?;
+                let handle = ctx.new_host_resource(INTERFACE_NAME, RESOURCE_CONNECTION, rep)?;
                 Ok(vec![ok_variant(handle)])
             }
             Err(e) => Ok(vec![err_variant(&e)]),
@@ -582,8 +575,7 @@ impl SqliteHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -668,9 +660,7 @@ impl SqliteHost {
         let stmt_arg = require_arg(&args, 0, "statement.parameter-count: statement resource")?;
         let stmt_rep = ctx.resource_rep(stmt_arg)?;
         let stmt = self.get_stmt(stmt_rep).ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "wasmos-sqlite: unknown statement rep {stmt_rep}"
-            ))
+            RuntimeError::msg(format!("wasmos-sqlite: unknown statement rep {stmt_rep}"))
         })?;
         let conn = self.get_conn(stmt.conn_rep).ok_or_else(|| {
             RuntimeError::msg(format!(
@@ -705,7 +695,9 @@ impl SqliteHost {
         })?;
         let guard = conn.conn.lock().map_err(|_| lock_poisoned())?;
         let prepared = guard.prepare(&stmt.sql).map_err(|e| {
-            RuntimeError::msg(format!("wasmos-sqlite: statement.schema re-prepare failed: {e}"))
+            RuntimeError::msg(format!(
+                "wasmos-sqlite: statement.schema re-prepare failed: {e}"
+            ))
         })?;
         let column_count = prepared.column_count();
         if column_count == 0 {
@@ -778,8 +770,7 @@ impl SqliteHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, stmt.conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -838,8 +829,7 @@ impl SqliteHost {
             exhausted: Mutex::new(false),
         });
         self.insert_result_set(rep, rs, txn.conn_rep)?;
-        let handle =
-            ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
+        let handle = ctx.new_host_resource(RESULT_SET_INTERFACE_NAME, RESOURCE_RESULT_SET, rep)?;
         Ok(vec![ok_variant(handle)])
     }
 
@@ -950,9 +940,7 @@ impl SqliteHost {
         let rs_arg = require_arg(&args, 0, "result-set.schema: result-set resource")?;
         let rs_rep = ctx.resource_rep(rs_arg)?;
         let rs = self.get_result_set(rs_rep).ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "wasmos-sqlite: unknown result-set rep {rs_rep}"
-            ))
+            RuntimeError::msg(format!("wasmos-sqlite: unknown result-set rep {rs_rep}"))
         })?;
         Ok(vec![rs.schema.to_value()])
     }
@@ -1011,9 +999,9 @@ impl SqliteHost {
                 // Restore the receiver for future calls.
                 let mut guard = rs.receiver.lock().map_err(|_| lock_poisoned())?;
                 *guard = Some(receiver);
-                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(Some(
-                    Box::new(batch.to_value()),
-                ))))))])
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(
+                    Some(Box::new(batch.to_value())),
+                )))))])
             }
             StreamMessage::End => {
                 let mut e = rs.exhausted.lock().map_err(|_| lock_poisoned())?;
@@ -1152,9 +1140,7 @@ fn unknown_rep(kind: &str, rep: u32) -> DatabaseError {
 
 fn require_arg<'a>(args: &'a [Value], idx: usize, label: &str) -> RuntimeResult<&'a Value> {
     args.get(idx).ok_or_else(|| {
-        RuntimeError::msg(format!(
-            "wasmos-sqlite {label}: missing arg at index {idx}"
-        ))
+        RuntimeError::msg(format!("wasmos-sqlite {label}: missing arg at index {idx}"))
     })
 }
 
@@ -1176,11 +1162,7 @@ fn extract_enum(args: &[Value], idx: usize, label: &str) -> RuntimeResult<String
     }
 }
 
-fn extract_parameters(
-    args: &[Value],
-    idx: usize,
-    label: &str,
-) -> RuntimeResult<Vec<DataValue>> {
+fn extract_parameters(args: &[Value], idx: usize, label: &str) -> RuntimeResult<Vec<DataValue>> {
     match require_arg(args, idx, label)? {
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
@@ -1218,9 +1200,7 @@ fn require_active(txn: &TransactionEntry, label: &str) -> Option<DatabaseError> 
     } else {
         Some(DatabaseError::new(
             ErrorCategory::InvalidState,
-            format!(
-                "wasmos-sqlite {label}: transaction is not active (state = {state:?})"
-            ),
+            format!("wasmos-sqlite {label}: transaction is not active (state = {state:?})"),
         ))
     }
 }
@@ -1234,8 +1214,10 @@ fn execute_on(
 ) -> Result<InternalExecutionResult, DatabaseError> {
     let mut stmt = conn.prepare(sql).map_err(rusqlite_to_database_error)?;
     let params_owned = values_to_rusqlite_params(params)?;
-    let params_refs: Vec<&dyn rusqlite::ToSql> =
-        params_owned.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_owned
+        .iter()
+        .map(|p| p as &dyn rusqlite::ToSql)
+        .collect();
     let rows_affected = stmt
         .execute(params_refs.as_slice())
         .map_err(rusqlite_to_database_error)?;
@@ -1292,10 +1274,12 @@ fn spawn_streaming_query(
     // The prepared statement is dropped at end-of-block; the worker
     // re-prepares under its own lock.
     let (schema, params_owned) = {
-        let guard = conn.conn.lock().map_err(|_| DatabaseError::new(
-            ErrorCategory::Internal,
-            "sqlite streaming: connection mutex poisoned",
-        ))?;
+        let guard = conn.conn.lock().map_err(|_| {
+            DatabaseError::new(
+                ErrorCategory::Internal,
+                "sqlite streaming: connection mutex poisoned",
+            )
+        })?;
         let stmt = guard.prepare(&sql).map_err(rusqlite_to_database_error)?;
         let column_count = stmt.column_count();
         let columns_meta: Vec<Column> = (0..column_count)
@@ -1369,9 +1353,8 @@ fn spawn_streaming_query(
                         let vref = match row.get_ref(ix) {
                             Ok(v) => v,
                             Err(e) => {
-                                let _ = tx.send(StreamMessage::Error(
-                                    rusqlite_to_database_error(e),
-                                ));
+                                let _ =
+                                    tx.send(StreamMessage::Error(rusqlite_to_database_error(e)));
                                 return;
                             }
                         };
@@ -1487,11 +1470,14 @@ mod tests {
                 )));
             };
             let s = self.state.lock().unwrap();
-            s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "stub resource_rep: no rep for ({store_id}, {handle_id})"
-                ))
-            })
+            s.reps
+                .get(&(*store_id, *handle_id))
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "stub resource_rep: no rep for ({store_id}, {handle_id})"
+                    ))
+                })
         }
     }
 
@@ -1534,20 +1520,12 @@ mod tests {
         }
     }
 
-    async fn open_and_connect(
-        host: &SqliteHost,
-        state: &Arc<Mutex<StubCtxState>>,
-    ) -> Value {
+    async fn open_and_connect(host: &SqliteHost, state: &Arc<Mutex<StubCtxState>>) -> Value {
         let db = call(host, state, "open", vec![]).await.unwrap();
         let db = ok_resource(db);
-        let conn = call(
-            host,
-            state,
-            "[method]database.connect",
-            vec![db.clone()],
-        )
-        .await
-        .unwrap();
+        let conn = call(host, state, "[method]database.connect", vec![db.clone()])
+            .await
+            .unwrap();
         ok_resource(conn)
     }
 
@@ -1703,10 +1681,14 @@ mod tests {
         assert_eq!(schema.columns[1].name, "email");
 
         // next-batch() → some(batch { 3 rows })
-        let first =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs.clone()])
-                .await
-                .unwrap();
+        let first = call(
+            &host,
+            &state,
+            "[method]result-set.next-batch",
+            vec![rs.clone()],
+        )
+        .await
+        .unwrap();
         match first {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(batch_val)) => {
@@ -1720,10 +1702,14 @@ mod tests {
         }
 
         // Second call → none (end of stream)
-        let second =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs.clone()])
-                .await
-                .unwrap();
+        let second = call(
+            &host,
+            &state,
+            "[method]result-set.next-batch",
+            vec![rs.clone()],
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(
                 &second,
@@ -1760,15 +1746,24 @@ mod tests {
             .unwrap(),
         );
         // parameter-count
-        let pc =
-            call(&host, &state, "[method]statement.parameter-count", vec![stmt.clone()])
-                .await
-                .unwrap();
+        let pc = call(
+            &host,
+            &state,
+            "[method]statement.parameter-count",
+            vec![stmt.clone()],
+        )
+        .await
+        .unwrap();
         assert!(matches!(pc, Value::U32(1)));
         // schema — INSERT has no result columns → None.
-        let sch = call(&host, &state, "[method]statement.schema", vec![stmt.clone()])
-            .await
-            .unwrap();
+        let sch = call(
+            &host,
+            &state,
+            "[method]statement.schema",
+            vec![stmt.clone()],
+        )
+        .await
+        .unwrap();
         assert!(matches!(sch, Value::Option(None)));
         // execute the prepared statement
         let out = call(
@@ -1811,8 +1806,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let commit =
-            call(&host, &state, "[method]transaction.commit", vec![txn]).await.unwrap();
+        let commit = call(&host, &state, "[method]transaction.commit", vec![txn])
+            .await
+            .unwrap();
         assert!(matches!(commit, Value::Result(Ok(None))));
         // Row is visible after commit.
         let rs = ok_resource(
@@ -1829,8 +1825,9 @@ mod tests {
             .await
             .unwrap(),
         );
-        let batch_val =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs]).await.unwrap();
+        let batch_val = call(&host, &state, "[method]result-set.next-batch", vec![rs])
+            .await
+            .unwrap();
         let count = match batch_val {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {
@@ -1873,14 +1870,19 @@ mod tests {
         )
         .await
         .unwrap();
-        let rollback =
-            call(&host, &state, "[method]transaction.rollback", vec![txn.clone()])
-                .await
-                .unwrap();
+        let rollback = call(
+            &host,
+            &state,
+            "[method]transaction.rollback",
+            vec![txn.clone()],
+        )
+        .await
+        .unwrap();
         assert!(matches!(rollback, Value::Result(Ok(None))));
         // Commit after rollback → invalid-state.
-        let commit_after =
-            call(&host, &state, "[method]transaction.commit", vec![txn]).await.unwrap();
+        let commit_after = call(&host, &state, "[method]transaction.commit", vec![txn])
+            .await
+            .unwrap();
         match commit_after {
             Value::Result(Err(Some(payload))) => {
                 let err = DatabaseError::from_value(*payload).unwrap();
@@ -1943,8 +1945,9 @@ mod tests {
             .await
             .unwrap(),
         );
-        let batch_val =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs]).await.unwrap();
+        let batch_val = call(&host, &state, "[method]result-set.next-batch", vec![rs])
+            .await
+            .unwrap();
         let count = match batch_val {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {
@@ -1985,10 +1988,7 @@ mod tests {
                 &host,
                 &state,
                 "[method]connection.prepare",
-                vec![
-                    conn_val.clone(),
-                    Value::String("SELECT n FROM t".into()),
-                ],
+                vec![conn_val.clone(), Value::String("SELECT n FROM t".into())],
             )
             .await
             .unwrap(),
@@ -2102,10 +2102,14 @@ mod tests {
         let mut observed_rows = 0u64;
         let mut batch_count = 0;
         loop {
-            let out =
-                call(&host, &state, "[method]result-set.next-batch", vec![rs.clone()])
-                    .await
-                    .unwrap();
+            let out = call(
+                &host,
+                &state,
+                "[method]result-set.next-batch",
+                vec![rs.clone()],
+            )
+            .await
+            .unwrap();
             match out {
                 Value::Result(Ok(Some(inner))) => match *inner {
                     Value::Option(Some(batch_val)) => {
@@ -2181,10 +2185,14 @@ mod tests {
             .await
             .unwrap(),
         );
-        let _first =
-            call(&host, &state, "[method]result-set.next-batch", vec![rs.clone()])
-                .await
-                .unwrap();
+        let _first = call(
+            &host,
+            &state,
+            "[method]result-set.next-batch",
+            vec![rs.clone()],
+        )
+        .await
+        .unwrap();
         // Trigger the drop — the runtime destructor path.
         let rs_rep = with_ctx(&state, |ctx| ctx.resource_rep(&rs).unwrap());
         let mut stub = StubCtx {
@@ -2226,8 +2234,8 @@ mod tests {
         let backend = SqliteBackend::open(&SqliteConfig::in_memory()).unwrap();
         let svc = crate::SqliteService::new(Arc::new(backend));
         let registry = ServiceRegistry::new().register(svc);
-        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
-            .with_host_imports(HostImports::new());
+        let mut ctx =
+            wasmos_runtime_api::ExecutionContext::new().with_host_imports(HostImports::new());
         registry.bind_all(&mut ctx).unwrap();
         assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
         assert!(ctx.host_imports.get(RESULT_SET_INTERFACE_NAME).is_some());

@@ -47,9 +47,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Float32Array, Float64Array, Int16Array,
-    Int32Array, Int64Array, Int8Array, RecordBatch, StringArray, UInt16Array, UInt32Array,
-    UInt64Array, UInt8Array,
+    Array, ArrayRef, BinaryArray, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
+    Int64Array, Int8Array, RecordBatch, StringArray, UInt16Array, UInt32Array, UInt64Array,
+    UInt8Array,
 };
 use arrow::datatypes::{DataType as ArrowDataType, Field, Schema as ArrowSchema};
 use arrow::ipc::{reader::StreamReader, writer::StreamWriter};
@@ -117,8 +117,7 @@ impl ArrowBatch {
         let schema = batch.schema();
         let mut buf = Vec::new();
         {
-            let mut writer =
-                StreamWriter::try_new(&mut buf, schema.as_ref()).map_err(arrow_err)?;
+            let mut writer = StreamWriter::try_new(&mut buf, schema.as_ref()).map_err(arrow_err)?;
             writer.write(batch).map_err(arrow_err)?;
             writer.finish().map_err(arrow_err)?;
         }
@@ -176,10 +175,7 @@ fn arrow_err<E: std::fmt::Display>(e: E) -> DatabaseError {
 /// v1 shape encodes them as strings on the wire. A future v2 could
 /// project onto Arrow's native `Decimal128` / `Date32` / `Time64` /
 /// `Timestamp[ns]` types.
-pub fn data_batch_to_arrow(
-    batch: &Batch,
-    schema: &Schema,
-) -> Result<RecordBatch, DatabaseError> {
+pub fn data_batch_to_arrow(batch: &Batch, schema: &Schema) -> Result<RecordBatch, DatabaseError> {
     if schema.columns.len() != batch.columns.len() {
         return Err(DatabaseError::new(
             ErrorCategory::InvalidState,
@@ -288,9 +284,7 @@ fn arrow_type_to_data(dt: &ArrowDataType) -> Result<DataType, DatabaseError> {
         other => {
             return Err(DatabaseError::new(
                 ErrorCategory::Unsupported,
-                format!(
-                    "wasmos-arrow: Arrow type {other:?} has no wasmos:data v1 mapping"
-                ),
+                format!("wasmos-arrow: Arrow type {other:?} has no wasmos:data v1 mapping"),
             ));
         }
     })
@@ -332,7 +326,10 @@ fn data_column_to_arrow(
                     Some(DataValue::Boolean(b)) => Ok(Some(*b)),
                     Some(other) => Err(DatabaseError::new(
                         ErrorCategory::InvalidState,
-                        format!("wasmos-arrow {}: expected Boolean, got {other:?}", col_meta.name),
+                        format!(
+                            "wasmos-arrow {}: expected Boolean, got {other:?}",
+                            col_meta.name
+                        ),
                     )),
                     None => Ok(None),
                 })
@@ -413,7 +410,10 @@ fn data_column_to_arrow(
                     Some(DataValue::Bytes(b)) => Ok(Some(b.clone())),
                     Some(other) => Err(DatabaseError::new(
                         ErrorCategory::InvalidState,
-                        format!("wasmos-arrow {}: expected Bytes, got {other:?}", col_meta.name),
+                        format!(
+                            "wasmos-arrow {}: expected Bytes, got {other:?}",
+                            col_meta.name
+                        ),
                     )),
                     None => Ok(None),
                 })
@@ -454,12 +454,15 @@ fn arrow_array_to_data_column(
     }
     let values: Vec<Option<DataValue>> = match col_meta.data_type {
         DataType::Boolean => {
-            let typed = array.as_any().downcast_ref::<BooleanArray>().ok_or_else(|| {
-                DatabaseError::new(
-                    ErrorCategory::Corrupt,
-                    format!("wasmos-arrow {}: expected BooleanArray", col_meta.name),
-                )
-            })?;
+            let typed = array
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .ok_or_else(|| {
+                    DatabaseError::new(
+                        ErrorCategory::Corrupt,
+                        format!("wasmos-arrow {}: expected BooleanArray", col_meta.name),
+                    )
+                })?;
             (0..typed.len())
                 .map(|i| {
                     if typed.is_null(i) {
@@ -487,12 +490,15 @@ fn arrow_array_to_data_column(
         | DataType::Time
         | DataType::Timestamp
         | DataType::TimestampTz => {
-            let typed = array.as_any().downcast_ref::<StringArray>().ok_or_else(|| {
-                DatabaseError::new(
-                    ErrorCategory::Corrupt,
-                    format!("wasmos-arrow {}: expected StringArray", col_meta.name),
-                )
-            })?;
+            let typed = array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| {
+                    DatabaseError::new(
+                        ErrorCategory::Corrupt,
+                        format!("wasmos-arrow {}: expected StringArray", col_meta.name),
+                    )
+                })?;
             (0..typed.len())
                 .map(|i| {
                     if typed.is_null(i) {
@@ -507,12 +513,15 @@ fn arrow_array_to_data_column(
                 .collect()
         }
         DataType::Bytes => {
-            let typed = array.as_any().downcast_ref::<BinaryArray>().ok_or_else(|| {
-                DatabaseError::new(
-                    ErrorCategory::Corrupt,
-                    format!("wasmos-arrow {}: expected BinaryArray", col_meta.name),
-                )
-            })?;
+            let typed = array
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .ok_or_else(|| {
+                    DatabaseError::new(
+                        ErrorCategory::Corrupt,
+                        format!("wasmos-arrow {}: expected BinaryArray", col_meta.name),
+                    )
+                })?;
             (0..typed.len())
                 .map(|i| {
                     if typed.is_null(i) {
@@ -577,9 +586,9 @@ pub fn data_batch_to_arrow_zero_copy(
     schema: &Schema,
 ) -> Result<arrow::record_batch::RecordBatch, DatabaseError> {
     use arrow::array::builder::{
-        BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, Int16Builder,
-        Int32Builder, Int64Builder, Int8Builder, StringBuilder, UInt16Builder,
-        UInt32Builder, UInt64Builder, UInt8Builder,
+        BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
+        Int64Builder, Int8Builder, StringBuilder, UInt16Builder, UInt32Builder, UInt64Builder,
+        UInt8Builder,
     };
     use arrow::array::ArrayRef;
 
@@ -593,18 +602,16 @@ pub fn data_batch_to_arrow_zero_copy(
             ),
         ));
     }
-    let arrow_schema = std::sync::Arc::new(
-        arrow::datatypes::Schema::new(
-            schema
-                .columns
-                .iter()
-                .map(|c| {
-                    let dt = data_type_to_arrow_dt(c.data_type)?;
-                    Ok(arrow::datatypes::Field::new(&c.name, dt, c.nullable))
-                })
-                .collect::<Result<Vec<_>, DatabaseError>>()?,
-        ),
-    );
+    let arrow_schema = std::sync::Arc::new(arrow::datatypes::Schema::new(
+        schema
+            .columns
+            .iter()
+            .map(|c| {
+                let dt = data_type_to_arrow_dt(c.data_type)?;
+                Ok(arrow::datatypes::Field::new(&c.name, dt, c.nullable))
+            })
+            .collect::<Result<Vec<_>, DatabaseError>>()?,
+    ));
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(schema.columns.len());
     let capacity = batch.row_count as usize;
     for (col_meta, col_data) in schema.columns.iter().zip(&batch.columns) {
@@ -730,9 +737,7 @@ pub fn data_batch_to_arrow_zero_copy(
     arrow::record_batch::RecordBatch::try_new(arrow_schema, arrays).map_err(arrow_err)
 }
 
-fn data_type_to_arrow_dt(
-    dt: DataType,
-) -> Result<arrow::datatypes::DataType, DatabaseError> {
+fn data_type_to_arrow_dt(dt: DataType) -> Result<arrow::datatypes::DataType, DatabaseError> {
     use arrow::datatypes::DataType as A;
     Ok(match dt {
         DataType::Boolean => A::Boolean,
@@ -794,11 +799,7 @@ mod tests {
             row_count: 3,
             columns: vec![
                 ColumnData {
-                    values: vec![
-                        Some(DV::S64(1)),
-                        Some(DV::S64(2)),
-                        Some(DV::S64(3)),
-                    ],
+                    values: vec![Some(DV::S64(1)), Some(DV::S64(2)), Some(DV::S64(3))],
                 },
                 ColumnData {
                     values: vec![
@@ -808,11 +809,7 @@ mod tests {
                     ],
                 },
                 ColumnData {
-                    values: vec![
-                        Some(DV::F64(1.5)),
-                        Some(DV::F64(2.5)),
-                        None,
-                    ],
+                    values: vec![Some(DV::F64(1.5)), Some(DV::F64(2.5)), None],
                 },
                 ColumnData {
                     values: vec![
@@ -832,8 +829,7 @@ mod tests {
         let rb = data_batch_to_arrow(&batch, &schema).expect("to arrow");
         assert_eq!(rb.num_rows(), 3);
         assert_eq!(rb.num_columns(), 4);
-        let (recovered_schema, recovered_batch) =
-            arrow_to_data_batch(&rb).expect("from arrow");
+        let (recovered_schema, recovered_batch) = arrow_to_data_batch(&rb).expect("from arrow");
         assert_eq!(recovered_schema.columns.len(), 4);
         assert_eq!(recovered_batch.row_count, 3);
         // Every column round-trips its values (nulls preserved).
@@ -891,10 +887,7 @@ mod tests {
         // batch has 2 columns but schema declares 1
         let batch = Batch {
             row_count: 0,
-            columns: vec![
-                ColumnData { values: vec![] },
-                ColumnData { values: vec![] },
-            ],
+            columns: vec![ColumnData { values: vec![] }, ColumnData { values: vec![] }],
         };
         let err = data_batch_to_arrow(&batch, &schema).unwrap_err();
         assert_eq!(err.category, ErrorCategory::InvalidState);

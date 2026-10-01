@@ -308,8 +308,7 @@ pub fn compose_native_v2(
     // world via `export io["wasi:io/streams@0.2.3"];` — every let-
     // binding surfaces its own exports at the outer world, so
     // `source_instance` legitimately spans multiple sources.
-    let declared_ids: HashSet<&str> =
-        plan.components.iter().map(|c| c.id.as_str()).collect();
+    let declared_ids: HashSet<&str> = plan.components.iter().map(|c| c.id.as_str()).collect();
     let explicit_exports_all_reachable = plan
         .explicit_exports
         .iter()
@@ -331,7 +330,10 @@ pub fn compose_native_v2(
     let all_needed_are_root_or_provider_or_export_source = needed.iter().all(|id| {
         id == root_id
             || plan.bindings.iter().any(|b| &b.provider_id == id)
-            || plan.explicit_exports.iter().any(|e| &e.source_instance == id)
+            || plan
+                .explicit_exports
+                .iter()
+                .any(|e| &e.source_instance == id)
             || plan
                 .bindings
                 .iter()
@@ -350,8 +352,8 @@ pub fn compose_native_v2(
     // `reencode_top_level_types_and_imports_with_offset` handles the
     // whole space, and no production plan bailed via that guard once
     // slice 10 landed.
-    let pass4_eligible = explicit_exports_all_reachable
-        && all_needed_are_root_or_provider_or_export_source;
+    let pass4_eligible =
+        explicit_exports_all_reachable && all_needed_are_root_or_provider_or_export_source;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -873,9 +875,10 @@ where
                     // cascade — the ref will remap to the canonical
                     // wrapper index at emit time.  Only "genuinely
                     // dropped" types propagate the cascade.
-                    if outer_refs.iter().any(|r| {
-                        dropped_types.contains(r) && !canonical_type_remap.contains_key(r)
-                    }) {
+                    if outer_refs
+                        .iter()
+                        .any(|r| dropped_types.contains(r) && !canonical_type_remap.contains_key(r))
+                    {
                         dropped_types.insert(this_idx);
                     }
                 }
@@ -910,8 +913,7 @@ where
                         | wasmparser::ComponentTypeRef::Component(t)
                         | wasmparser::ComponentTypeRef::Func(t)
                         | wasmparser::ComponentTypeRef::Module(t) => {
-                            dropped_types.contains(&t)
-                                && !canonical_type_remap.contains_key(&t)
+                            dropped_types.contains(&t) && !canonical_type_remap.contains_key(&t)
                         }
                         _ => false,
                     };
@@ -950,8 +952,7 @@ where
                             kind,
                             name,
                         } => {
-                            let referenced_dropped =
-                                dropped_instances.contains(&instance_index);
+                            let referenced_dropped = dropped_instances.contains(&instance_index);
                             let ek = map_external_kind_from_export(kind);
                             // Slice-10 rescue: if the referenced
                             // instance came from an import that shares
@@ -973,8 +974,7 @@ where
                             match ek {
                                 ComponentExportKind::Instance => {
                                     if let Some((_, cw)) = canonical {
-                                        canonical_instance_remap
-                                            .insert(src_instance_idx, cw);
+                                        canonical_instance_remap.insert(src_instance_idx, cw);
                                     } else if referenced_dropped {
                                         dropped_instances.insert(src_instance_idx);
                                     }
@@ -991,12 +991,10 @@ where
                                 _ => {}
                             }
                         }
-                        wasmparser::ComponentAlias::Outer { kind, .. } => {
-                            match kind {
-                                wasmparser::ComponentOuterAliasKind::Type => src_type_idx += 1,
-                                _ => {}
-                            }
-                        }
+                        wasmparser::ComponentAlias::Outer { kind, .. } => match kind {
+                            wasmparser::ComponentOuterAliasKind::Type => src_type_idx += 1,
+                            _ => {}
+                        },
                         wasmparser::ComponentAlias::CoreInstanceExport { .. } => {}
                     }
                 }
@@ -1415,8 +1413,8 @@ where
     // (source_instance's import name, alias export name).  Callers
     // stack these across sources so later reencodes can dedup their
     // own equivalent aliases against ours.
-    let mut canonical_aliases_out:
-        HashMap<(String, String), (ComponentExportKind, u32)> = HashMap::new();
+    let mut canonical_aliases_out: HashMap<(String, String), (ComponentExportKind, u32)> =
+        HashMap::new();
     // Counter running under this call's emissions.  Seeded with the
     // caller-supplied `initial_counts` so slice-8's stacked sources
     // produce GLOBAL outer-kind indices for each of their imports
@@ -1632,9 +1630,9 @@ where
                         ComponentExportKind::Type => {
                             drops.canonical_type_remap.contains_key(&src_before_type)
                         }
-                        ComponentExportKind::Instance => {
-                            drops.canonical_instance_remap.contains_key(&src_before_instance)
-                        }
+                        ComponentExportKind::Instance => drops
+                            .canonical_instance_remap
+                            .contains_key(&src_before_instance),
                         _ => false,
                     };
                     if rescued {
@@ -1719,9 +1717,7 @@ where
                     // Only when we can identify the referenced
                     // instance's source-import name (aliases from
                     // non-imported instances aren't dedup subjects).
-                    if let Some(iname) =
-                        drops.src_instance_import_name.get(&referenced_instance)
-                    {
+                    if let Some(iname) = drops.src_instance_import_name.get(&referenced_instance) {
                         canonical_aliases_out
                             .entry((iname.clone(), alias_name))
                             .or_insert((kind, wrapper_idx));
@@ -1860,11 +1856,10 @@ fn toposort_providers(
         if !provider_set.contains(&consumer) || !provider_set.contains(&b.provider_id) {
             continue;
         }
-        deps.get_mut(&consumer).unwrap().insert(b.provider_id.clone());
-        dependents
-            .get_mut(&b.provider_id)
+        deps.get_mut(&consumer)
             .unwrap()
-            .insert(consumer);
+            .insert(b.provider_id.clone());
+        dependents.get_mut(&b.provider_id).unwrap().insert(consumer);
     }
 
     // Kahn: seed with in-degree-zero nodes (providers with no deps
@@ -2001,7 +1996,11 @@ fn compute_source_canonical_deps(
                     // If this import is one THIS source is canonical
                     // for, walk its type body's outer refs to find
                     // dependencies on OTHER sources' canonicals.
-                    if canonical_source_of.get(&name).map(|s| s == source_id).unwrap_or(false) {
+                    if canonical_source_of
+                        .get(&name)
+                        .map(|s| s == source_id)
+                        .unwrap_or(false)
+                    {
                         if let wasmparser::ComponentTypeRef::Instance(t) = import.ty {
                             // Walk the source's type-section entry at
                             // idx `t` to collect outer refs.  We
@@ -2044,8 +2043,7 @@ fn compute_source_canonical_deps(
                             kind,
                             ..
                         } => {
-                            let import_name =
-                                src_instance_to_import.get(&instance_index).cloned();
+                            let import_name = src_instance_to_import.get(&instance_index).cloned();
                             let ek = map_external_kind_from_export(kind);
                             match ek {
                                 ComponentExportKind::Instance => src_instance_idx += 1,
@@ -2082,7 +2080,10 @@ fn compute_source_canonical_deps(
 /// count=depth kind=Type index=T` at depth == body's outermost
 /// nesting).  Used by [`compute_source_canonical_deps`] to trace
 /// canonical-import cross-source dependencies.
-fn collect_import_body_outer_refs(source: &[u8], target_type_idx: u32) -> Result<HashSet<u32>, Error> {
+fn collect_import_body_outer_refs(
+    source: &[u8],
+    target_type_idx: u32,
+) -> Result<HashSet<u32>, Error> {
     use wasmparser::{Parser, Payload};
     let mut src_type_idx: u32 = 0;
     let parser = Parser::new(0);
@@ -2240,10 +2241,7 @@ fn toposort_reencode_sources(
                 continue;
             }
             deps.get_mut(s).unwrap().insert(canonical.clone());
-            dependents
-                .get_mut(canonical)
-                .unwrap()
-                .insert(s.clone());
+            dependents.get_mut(canonical).unwrap().insert(s.clone());
         }
     }
 
@@ -2369,12 +2367,9 @@ fn emit_outer_import_wrapper_component(
         instance: 0,
     };
     let mut kind_counters = zero.clone();
-    let mut outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> =
+    let mut outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> = HashMap::new();
+    let mut canonical_aliases_running: HashMap<(String, String), (ComponentExportKind, u32)> =
         HashMap::new();
-    let mut canonical_aliases_running: HashMap<
-        (String, String),
-        (ComponentExportKind, u32),
-    > = HashMap::new();
 
     // Slice E stage 1 (design fix for
     // [[compose_wasi_io_streams_026_skew]]): before the
@@ -2442,10 +2437,8 @@ fn emit_outer_import_wrapper_component(
     // to a `(iface, res)` pair via
     // `resolve_top_level_subresource_alias`.  When `iface != X`,
     // X depends on iface.
-    let mut deps_by_iface: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeSet<String>,
-    > = std::collections::BTreeMap::new();
+    let mut deps_by_iface: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
     for iface in anchor_resources_by_iface.keys() {
         let entry = deps_by_iface.entry(iface.clone()).or_default();
         for sid in &plan_order {
@@ -2467,11 +2460,9 @@ fn emit_outer_import_wrapper_component(
                     },
                 ) = decl
                 {
-                    if let Some((dep_iface, _)) =
-                        resolve_top_level_subresource_alias(bytes, *index)
+                    if let Some((dep_iface, _)) = resolve_top_level_subresource_alias(bytes, *index)
                     {
-                        if dep_iface != *iface
-                            && anchor_resources_by_iface.contains_key(&dep_iface)
+                        if dep_iface != *iface && anchor_resources_by_iface.contains_key(&dep_iface)
                         {
                             entry.insert(dep_iface);
                         }
@@ -2484,10 +2475,8 @@ fn emit_outer_import_wrapper_component(
     // algorithm, tie-break alphabetically for determinism.
     let mut topo_order: Vec<String> = Vec::new();
     {
-        let mut remaining: std::collections::BTreeMap<
-            String,
-            std::collections::BTreeSet<String>,
-        > = deps_by_iface.clone();
+        let mut remaining: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            deps_by_iface.clone();
         while !remaining.is_empty() {
             // Find any interface with no remaining deps.  Sorted
             // by name for deterministic output.
@@ -2528,10 +2517,8 @@ fn emit_outer_import_wrapper_component(
         std::collections::BTreeMap::new();
     let mut planned_synth_type_slot: std::collections::BTreeMap<String, u32> =
         std::collections::BTreeMap::new();
-    let mut planned_alias_type_slots: std::collections::BTreeMap<
-        (String, String),
-        u32,
-    > = std::collections::BTreeMap::new();
+    let mut planned_alias_type_slots: std::collections::BTreeMap<(String, String), u32> =
+        std::collections::BTreeMap::new();
     {
         let mut next_type = kind_counters.type_;
         let mut next_inst = kind_counters.instance;
@@ -2546,10 +2533,8 @@ fn emit_outer_import_wrapper_component(
                 for res in resources {
                     let alias_slot = next_type;
                     next_type = next_type.saturating_add(1);
-                    planned_alias_type_slots
-                        .insert((iface.clone(), res.clone()), alias_slot);
-                    wrapper_resource_registry
-                        .register_or_reuse(iface, res, || alias_slot);
+                    planned_alias_type_slots.insert((iface.clone(), res.clone()), alias_slot);
+                    wrapper_resource_registry.register_or_reuse(iface, res, || alias_slot);
                 }
             }
         }
@@ -2569,35 +2554,33 @@ fn emit_outer_import_wrapper_component(
         blob_bytes,
         Some(&wrapper_resource_registry),
     ) {
-            Ok(pair) => pair,
-            Err(unsynthesizable) => {
-                // Fall back to the pre-existing diagnostic — it
-                // enumerates per-source missing exports the operator
-                // can act on.
-                if let Some(gaps) =
-                    detect_shape_divergence_gaps(&source_shapes, &plan_order)
-                {
-                    return Err(Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!(
-                            "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
-                             refused for {} — {gaps}",
-                            unsynthesizable,
-                        ),
-                    ));
-                }
-                // No divergence but synthesis still refused — should
-                // not happen in practice; surface the error verbatim.
+        Ok(pair) => pair,
+        Err(unsynthesizable) => {
+            // Fall back to the pre-existing diagnostic — it
+            // enumerates per-source missing exports the operator
+            // can act on.
+            if let Some(gaps) = detect_shape_divergence_gaps(&source_shapes, &plan_order) {
                 return Err(Error::new(
                     ErrorCode::EmitCompositionFailed,
                     format!(
                         "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
-                         refused for {} but no shape divergence detected",
+                             refused for {} — {gaps}",
                         unsynthesizable,
                     ),
                 ));
             }
-        };
+            // No divergence but synthesis still refused — should
+            // not happen in practice; surface the error verbatim.
+            return Err(Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
+                         refused for {} but no shape divergence detected",
+                    unsynthesizable,
+                ),
+            ));
+        }
+    };
 
     // Reencode order: topological order over PRECISE canonical
     // dependencies.  Source S depends on source T iff S has a
@@ -2613,11 +2596,9 @@ fn emit_outer_import_wrapper_component(
     // sources' canonicals to cross-reference each other's canonicals,
     // which contradicts strictness), fall back to plan.components
     // order and rely on the safety check for graceful degradation.
-    let precise_deps =
-        compute_canonical_dep_graph(&plan_order, &blob_bytes, &canonical_source_of)?;
+    let precise_deps = compute_canonical_dep_graph(&plan_order, &blob_bytes, &canonical_source_of)?;
     let reencode_order: Vec<String> =
-        toposort_by_precise_deps(&plan_order, &precise_deps)
-            .unwrap_or_else(|| plan_order.clone());
+        toposort_by_precise_deps(&plan_order, &precise_deps).unwrap_or_else(|| plan_order.clone());
 
     // Slice-2b Blocker 3 (partial wiring): pre-emit synthesized union
     // types + their imports as the wrapper's FIRST type/import
@@ -2655,9 +2636,7 @@ fn emit_outer_import_wrapper_component(
         names_in_topo.extend(extras);
 
         for name in &names_in_topo {
-            let inst = synthesized_unions
-                .get(name)
-                .expect("key iterated above");
+            let inst = synthesized_unions.get(name).expect("key iterated above");
             // Emit a ComponentType section declaring the union
             // instance type. Its index in the wrapper's type space
             // becomes `kind_counters.type_`.
@@ -2743,11 +2722,8 @@ fn emit_outer_import_wrapper_component(
             continue;
         }
         let source_bytes = ins.blob_bytes.as_slice();
-        let already_emitted: HashSet<String> =
-            outer_import_by_name.keys().cloned().collect();
-        let filter = |name: &str| -> bool {
-            !already_emitted.contains(name)
-        };
+        let already_emitted: HashSet<String> = outer_import_by_name.keys().cloned().collect();
+        let filter = |name: &str| -> bool { !already_emitted.contains(name) };
         let offsets = kind_counters.clone();
         let summary = reencode_top_level_types_and_imports_with_options(
             source_bytes,
@@ -2786,8 +2762,7 @@ fn emit_outer_import_wrapper_component(
         // Snapshot names already at the wrapper (from earlier
         // reencodes' emissions).  Used to dedup shared imports where
         // no strict-widest canonical was elected — first-emitted-wins.
-        let already_emitted: HashSet<String> =
-            outer_import_by_name.keys().cloned().collect();
+        let already_emitted: HashSet<String> = outer_import_by_name.keys().cloned().collect();
         let filter = |name: &str| -> bool {
             // Canonical gate:
             //   * If a canonical is assigned for `name`, keep iff THIS
@@ -3037,10 +3012,7 @@ fn emit_outer_import_wrapper_component(
             }
         }
         let mut instances = ComponentInstanceSection::new();
-        instances.instantiate(
-            comp_idx,
-            args.iter().map(|(n, k, i)| (n.as_str(), *k, *i)),
-        );
+        instances.instantiate(comp_idx, args.iter().map(|(n, k, i)| (n.as_str(), *k, *i)));
         out.section(&instances);
         let idx = kind_counters.bump(ComponentExportKind::Instance);
         provider_instance_idx.insert(provider_id.clone(), idx);
@@ -3250,8 +3222,9 @@ fn emit_outer_import_wrapper_component(
     let root_id_str = root_id.to_string();
     let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
     for (name, kind, idx) in &root_summary_imports {
-        if let Some((a_kind, a_idx)) =
-            adapter_export_alias.get(&(root_id_str.clone(), name.clone())).copied()
+        if let Some((a_kind, a_idx)) = adapter_export_alias
+            .get(&(root_id_str.clone(), name.clone()))
+            .copied()
         {
             args.push((name.clone(), a_kind, a_idx));
         } else {
@@ -3300,19 +3273,21 @@ fn emit_outer_import_wrapper_component(
             if exp.source_instance == root_id {
                 (root_instance_idx, root_kinds)
             } else {
-                let inst = *provider_instance_idx.get(&exp.source_instance).ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!(
-                            "explicit-export {:?}: source instance {:?} not \
+                let inst = *provider_instance_idx
+                    .get(&exp.source_instance)
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!(
+                                "explicit-export {:?}: source instance {:?} not \
                              instantiated (expected root or a binding provider)",
-                            exp.interface_name, exp.source_instance,
-                        ),
-                    )
-                })?;
-                let kinds = package_kinds.get(&exp.source_instance).ok_or_else(|| {
-                    unreferenced_provider_err(&exp.source_instance)
-                })?;
+                                exp.interface_name, exp.source_instance,
+                            ),
+                        )
+                    })?;
+                let kinds = package_kinds
+                    .get(&exp.source_instance)
+                    .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
                 (inst, kinds)
             };
         let kind = source_kinds_ref
@@ -3366,7 +3341,10 @@ fn emit_outer_import_wrapper_component(
         .collect();
     auto_names.sort();
     for name in auto_names {
-        let kind = *root_kinds.exports.get(name).expect("root export key present");
+        let kind = *root_kinds
+            .exports
+            .get(name)
+            .expect("root export key present");
         let mut aliases = ComponentAliasSection::new();
         aliases.alias(Alias::InstanceExport {
             instance: root_instance_idx,
@@ -3428,9 +3406,8 @@ fn emit_outer_import_wrapper_component(
     if let Err(e) = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&bytes)
     {
-        let mut msg = format!(
-            "native_v2 pass-4 wrapper failed wasmparser validation (slice 2b): {e}",
-        );
+        let mut msg =
+            format!("native_v2 pass-4 wrapper failed wasmparser validation (slice 2b): {e}",);
         let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
         while let Some(s) = src {
             let _ = write!(msg, " — {s}");
@@ -3452,9 +3429,7 @@ fn emit_outer_import_wrapper_component(
         // without a follow-up debug run.  Common shape when
         // wasi:io/streams disjoints is `A={drop,read}, B=A ∪
         // {blocking-read}` — the augmented message names both sides.
-        if !soft_refused_union_names.is_empty()
-            && msg.contains("type mismatch for import")
-        {
+        if !soft_refused_union_names.is_empty() && msg.contains("type mismatch for import") {
             let _ = write!(
                 msg,
                 "\n\nhint: union synthesis soft-refused {} — the wrapper's declared \
@@ -3473,11 +3448,7 @@ fn emit_outer_import_wrapper_component(
                     .join(", ")
             );
             for name in &soft_refused_union_names {
-                let per_source = collect_method_sets_by_source(
-                    &source_shapes,
-                    &plan_order,
-                    name,
-                );
+                let per_source = collect_method_sets_by_source(&source_shapes, &plan_order, name);
                 if per_source.is_empty() {
                     continue;
                 }
@@ -3502,10 +3473,8 @@ fn emit_outer_import_wrapper_component(
                         for j in (i + 1)..per_source.len() {
                             let (sa, ma) = &per_source[i];
                             let (sb, mb) = &per_source[j];
-                            let only_a: Vec<&String> =
-                                ma.difference(mb).collect();
-                            let only_b: Vec<&String> =
-                                mb.difference(ma).collect();
+                            let only_a: Vec<&String> = ma.difference(mb).collect();
+                            let only_b: Vec<&String> = mb.difference(ma).collect();
                             if only_a.is_empty() && only_b.is_empty() {
                                 continue;
                             }
@@ -3824,9 +3793,7 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
 /// Depth-tracked: only walks the OUTER-WORLD declaration layer,
 /// matching the stop condition in
 /// [`reencode_top_level_types_and_imports_with_options`].
-fn compute_source_import_shapes(
-    source: &[u8],
-) -> Result<HashMap<String, HashSet<String>>, Error> {
+fn compute_source_import_shapes(source: &[u8]) -> Result<HashMap<String, HashSet<String>>, Error> {
     use wasmparser::{Parser, Payload};
     let mut shapes: HashMap<String, HashSet<String>> = HashMap::new();
     // (src_type_idx → set of exported names) for top-level instance
@@ -3862,11 +3829,7 @@ fn compute_source_import_shapes(
                     if let wasmparser::ComponentType::Instance(decls) = &ty {
                         let mut exports: HashSet<String> = HashSet::new();
                         for decl in decls.iter() {
-                            if let wasmparser::InstanceTypeDeclaration::Export {
-                                name,
-                                ..
-                            } = decl
-                            {
+                            if let wasmparser::InstanceTypeDeclaration::Export { name, .. } = decl {
                                 exports.insert(name.name.to_string());
                             }
                         }
@@ -3883,8 +3846,7 @@ fn compute_source_import_shapes(
                         )
                     })?;
                     if let wasmparser::ComponentTypeRef::Instance(type_idx) = import.ty {
-                        let exports =
-                            type_bodies.get(&type_idx).cloned().unwrap_or_default();
+                        let exports = type_bodies.get(&type_idx).cloned().unwrap_or_default();
                         shapes.insert(import.name.name.to_string(), exports);
                     }
                     match import.ty {
@@ -4211,9 +4173,7 @@ fn select_canonical_sources(
         // case retains its cycle-avoiding no-canonical behaviour so
         // the reencode dependency graph stays acyclic.
         if chosen.is_none() {
-            let all_equal = candidates
-                .windows(2)
-                .all(|w| w[0].1 == w[1].1);
+            let all_equal = candidates.windows(2).all(|w| w[0].1 == w[1].1);
             if !all_equal {
                 let mut best: Option<(&String, usize)> = None;
                 for (sid_c, shape_c) in &candidates {
@@ -4224,9 +4184,7 @@ fn select_canonical_sources(
                         .sum();
                     match &best {
                         None => best = Some((*sid_c, regret)),
-                        Some((_, best_r)) if regret < *best_r => {
-                            best = Some((*sid_c, regret))
-                        }
+                        Some((_, best_r)) if regret < *best_r => best = Some((*sid_c, regret)),
                         _ => {}
                     }
                 }
@@ -4377,7 +4335,16 @@ pub(crate) fn component_types_equivalent(
             // collapse Component types.
             StructuralEquivalence::Unknown
         }
-        (CT::Resource { rep: rep_a, dtor: dtor_a }, CT::Resource { rep: rep_b, dtor: dtor_b }) => {
+        (
+            CT::Resource {
+                rep: rep_a,
+                dtor: dtor_a,
+            },
+            CT::Resource {
+                rep: rep_b,
+                dtor: dtor_b,
+            },
+        ) => {
             if rep_a == rep_b && dtor_a == dtor_b {
                 StructuralEquivalence::Equivalent
             } else {
@@ -4429,10 +4396,7 @@ fn build_instance_local_types<'a>(
                     CTR::Type(TypeBounds::Eq(idx)) => {
                         // Type export bound to a preceding local
                         // type — propagate its resolved value.
-                        let resolved = table
-                            .get(*idx as usize)
-                            .copied()
-                            .flatten();
+                        let resolved = table.get(*idx as usize).copied().flatten();
                         table.push(resolved);
                     }
                     CTR::Type(TypeBounds::SubResource) => {
@@ -4499,10 +4463,9 @@ fn export_decl_equivalent(
 ) -> StructuralEquivalence {
     use wasmparser::InstanceTypeDeclaration as ITD;
     match (a, b) {
-        (
-            ITD::Export { ty: ta, .. },
-            ITD::Export { ty: tb, .. },
-        ) => component_type_ref_equivalent(ta, tb, types_a, types_b),
+        (ITD::Export { ty: ta, .. }, ITD::Export { ty: tb, .. }) => {
+            component_type_ref_equivalent(ta, tb, types_a, types_b)
+        }
         _ => StructuralEquivalence::Distinct,
     }
 }
@@ -4644,20 +4607,14 @@ fn component_val_type_equivalent(
 pub(crate) enum SynthesisError {
     /// A name is shared across candidates but structural equivalence
     /// says the referenced types differ. Union is unsafe.
-    SignatureConflict {
-        export_name: String,
-    },
+    SignatureConflict { export_name: String },
     /// Structural walker returned `Unknown` for a shared name — the
     /// referenced types couldn't be resolved without cross-source
     /// alias-target machinery (Blocker 1's remaining piece).
-    UnresolvableEquivalence {
-        export_name: String,
-    },
+    UnresolvableEquivalence { export_name: String },
     /// A construct the initial synthesizer doesn't handle (aliases,
     /// core types, nested instances). Documented above.
-    Unhandled {
-        reason: String,
-    },
+    Unhandled { reason: String },
     /// The union's InstanceType body would carry an alias-outer ref
     /// whose chain terminates at a `SubResource`-bound export in an
     /// imported instance body — a wrapper-space rewrite would break
@@ -4674,9 +4631,7 @@ pub(crate) enum SynthesisError {
     /// instance satisfies whichever superset the runtime provides,
     /// and each source's subset view slots into that at instantiation
     /// time.  See [[compose-wasi-io-streams-026-skew]].
-    SubResourceUnbridgeable {
-        source_index: u32,
-    },
+    SubResourceUnbridgeable { source_index: u32 },
 }
 
 impl std::fmt::Display for SynthesisError {
@@ -4799,8 +4754,8 @@ fn try_synthesize_all_shared_unions<'a>(
         // tuple so the inliner can look up
         // `(interface_name, resource_name)` in the registry when it
         // encounters a SubResource-typed export declaration.
-        let ctx = wrapper_resource_registry
-            .map(|reg| (name.as_str(), candidate_sources.as_slice(), reg));
+        let ctx =
+            wrapper_resource_registry.map(|reg| (name.as_str(), candidate_sources.as_slice(), reg));
         match try_synthesize_union_instance_type_with_outer_ctx(
             &candidate_refs,
             &candidate_outer_refs,
@@ -5005,25 +4960,32 @@ fn extract_named_import_instance_body<'a>(
         }
     }
     if std::env::var("WASMOS_COMPOSE_TRACE_UNIONS").is_ok() {
-        let (n_concrete, n_export, n_opaque) = slots.iter().fold((0, 0, 0), |acc, s| {
-            match s {
-                TopLevelTypeSlot::Concrete(_) => (acc.0 + 1, acc.1, acc.2),
-                TopLevelTypeSlot::InstanceExport { .. } => (acc.0, acc.1 + 1, acc.2),
-                TopLevelTypeSlot::Opaque => (acc.0, acc.1, acc.2 + 1),
-            }
+        let (n_concrete, n_export, n_opaque) = slots.iter().fold((0, 0, 0), |acc, s| match s {
+            TopLevelTypeSlot::Concrete(_) => (acc.0 + 1, acc.1, acc.2),
+            TopLevelTypeSlot::InstanceExport { .. } => (acc.0, acc.1 + 1, acc.2),
+            TopLevelTypeSlot::Opaque => (acc.0, acc.1, acc.2 + 1),
         });
         eprintln!(
             "[extract] import={} slots={} (concrete={} export={} opaque={})",
-            import_name, slots.len(), n_concrete, n_export, n_opaque,
+            import_name,
+            slots.len(),
+            n_concrete,
+            n_export,
+            n_opaque,
         );
         // Dump each interesting slot's kind so we can see why the
         // resolve_slot cascade drops entries to None.
         for (i, s) in slots.iter().enumerate() {
             let kind = match s {
                 TopLevelTypeSlot::Concrete(_) => "concrete",
-                TopLevelTypeSlot::InstanceExport { export_name, instance_local_idx } => {
-                    eprintln!("[extract]   slot[{}]=InstanceExport(inst={}, export={:?})",
-                              i, instance_local_idx, export_name);
+                TopLevelTypeSlot::InstanceExport {
+                    export_name,
+                    instance_local_idx,
+                } => {
+                    eprintln!(
+                        "[extract]   slot[{}]=InstanceExport(inst={}, export={:?})",
+                        i, instance_local_idx, export_name
+                    );
                     continue;
                 }
                 TopLevelTypeSlot::Opaque => "opaque",
@@ -5101,7 +5063,10 @@ fn resolve_slot<'a>(
             // shape) can fully resolve — including transitive chains
             // through OTHER InstanceExport slots at the outer level.
             resolve_export_type_via_body_with_outer_full(
-                &decls_box, export_name, Some(slots), Some(import_instance_type_idx),
+                &decls_box,
+                export_name,
+                Some(slots),
+                Some(import_instance_type_idx),
             )
         }
     }
@@ -5134,8 +5099,10 @@ fn resolve_export_type_via_body_with_outer_full<'a>(
     outer_slots: Option<&[TopLevelTypeSlot<'a>]>,
     import_instance_type_idx: Option<&[u32]>,
 ) -> Option<ResolvedOuterType<'a>> {
-    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
-                     InstanceTypeDeclaration as ITD, TypeBounds};
+    use wasmparser::{
+        ComponentAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
+        InstanceTypeDeclaration as ITD, TypeBounds,
+    };
     // Build local slot table WITHOUT borrowing (clone into an owned
     // Vec so the return is decoupled from the input slice's stack
     // lifetime).
@@ -5168,18 +5135,14 @@ fn resolve_export_type_via_body_with_outer_full<'a>(
                 // to a direct Concrete peek when we don't have the
                 // import_instance_type_idx (older call path).
                 let resolved = match (outer_slots, import_instance_type_idx) {
-                    (Some(slots), Some(inst_types)) => {
-                        slots.get(*index as usize)
-                             .and_then(|s| resolve_slot(s, slots, inst_types))
-                             .map(|(t, _scope)| t)
-                    }
-                    (Some(slots), None) => {
-                        slots.get(*index as usize)
-                             .and_then(|s| match s {
-                                 TopLevelTypeSlot::Concrete(t) => Some(t.clone()),
-                                 _ => None,
-                             })
-                    }
+                    (Some(slots), Some(inst_types)) => slots
+                        .get(*index as usize)
+                        .and_then(|s| resolve_slot(s, slots, inst_types))
+                        .map(|(t, _scope)| t),
+                    (Some(slots), None) => slots.get(*index as usize).and_then(|s| match s {
+                        TopLevelTypeSlot::Concrete(t) => Some(t.clone()),
+                        _ => None,
+                    }),
                     _ => None,
                 };
                 local_table.push(resolved);
@@ -5376,11 +5339,8 @@ fn try_synthesize_union_instance_type_with_outer_ctx<'a>(
             }
             _ => None,
         };
-        let inst = translate_instance_body_with_alias_inlining_ctx(
-            decls,
-            outer_types,
-            sub_resource_ctx,
-        )?;
+        let inst =
+            translate_instance_body_with_alias_inlining_ctx(decls, outer_types, sub_resource_ctx)?;
         let mut cs = wasm_encoder::ComponentTypeSection::new();
         cs.instance(&inst);
         let mut c = wasm_encoder::Component::new();
@@ -5667,9 +5627,7 @@ impl WrapperResourceRegistry {
     /// slice D's wrapper-scope resource emission to declare
     /// materialized resources BEFORE the union types that
     /// reference them.
-    pub(crate) fn qualified_names(
-        &self,
-    ) -> impl Iterator<Item = (&(String, String), u32)> {
+    pub(crate) fn qualified_names(&self) -> impl Iterator<Item = (&(String, String), u32)> {
         self.by_qualified_name.iter().map(|(k, v)| (k, *v))
     }
 }
@@ -5764,11 +5722,7 @@ pub(crate) fn populate_registry_for_divergent_names(
                 continue;
             };
             for export in extract_subresource_exports(bytes, import_name) {
-                registry.register_or_reuse(
-                    import_name,
-                    &export.resource_name,
-                    &mut alloc,
-                );
+                registry.register_or_reuse(import_name, &export.resource_name, &mut alloc);
             }
         }
     }
@@ -5984,7 +5938,9 @@ pub(crate) fn extract_subresource_exports<'a>(
     let mut depth: i32 = 0;
 
     for payload in Parser::new(0).parse_all(bytes) {
-        let Ok(payload) = payload else { return Vec::new() };
+        let Ok(payload) = payload else {
+            return Vec::new();
+        };
         match payload {
             Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => depth += 1,
             Payload::End(_) if depth > 0 => depth -= 1,
@@ -6018,7 +5974,9 @@ pub(crate) fn extract_subresource_exports<'a>(
             }
             Payload::ComponentImportSection(reader) if depth == 0 => {
                 for import in reader {
-                    let Ok(import) = import else { return Vec::new() };
+                    let Ok(import) = import else {
+                        return Vec::new();
+                    };
                     if import.name.name == import_name {
                         if let ComponentTypeRef::Instance(idx) = import.ty {
                             import_type_idx = Some(idx);
@@ -6252,7 +6210,9 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                     if adds_type_slot {
                         let post = instance.type_count();
                         if let Some(frame) = self.scope_stack.last_mut() {
-                            frame.remap.insert(source_slot_before, post.saturating_sub(1));
+                            frame
+                                .remap
+                                .insert(source_slot_before, post.saturating_sub(1));
                             frame.source_slot += 1;
                         }
                     }
@@ -6294,10 +6254,9 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                             if adds_type_slot {
                                 let post = instance.type_count();
                                 if let Some(frame) = self.scope_stack.last_mut() {
-                                    frame.remap.insert(
-                                        source_slot_before,
-                                        post.saturating_sub(1),
-                                    );
+                                    frame
+                                        .remap
+                                        .insert(source_slot_before, post.saturating_sub(1));
                                     frame.source_slot += 1;
                                 }
                             }
@@ -6314,9 +6273,11 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                 // falls back to a strategy that doesn't need to
                 // bridge cross-source resource identity
                 // ([[compose_wasi_io_streams_026_skew]]).
-                return Err(wasm_encoder::reencode::Error::UserError(
-                    Box::new(SubResourceOuterAlias { source_index: *index }),
-                ));
+                return Err(wasm_encoder::reencode::Error::UserError(Box::new(
+                    SubResourceOuterAlias {
+                        source_index: *index,
+                    },
+                )));
             }
         }
         // Default emit path (fires for non-outer decls and outer
@@ -6327,7 +6288,9 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
         if adds_type_slot {
             let post = instance.type_count();
             if let Some(frame) = self.scope_stack.last_mut() {
-                frame.remap.insert(source_slot_before, post.saturating_sub(1));
+                frame
+                    .remap
+                    .insert(source_slot_before, post.saturating_sub(1));
                 frame.source_slot += 1;
             }
         }
@@ -6541,11 +6504,8 @@ fn translate_instance_body_with_alias_inlining_ctx<'a>(
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasm_encoder::reencode::ReencodeComponent;
 
-    let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> = decls
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
+    let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> =
+        decls.iter().cloned().collect::<Vec<_>>().into_boxed_slice();
     let mut inliner = RecursiveInliner {
         outer_types,
         depth: 0,
@@ -6626,9 +6586,7 @@ pub(crate) fn try_synthesize_union_instance_type(
                     // (preserved 1:1). Safe.
                     if *count > 2 {
                         return Err(SynthesisError::Unhandled {
-                            reason: format!(
-                                "dangling alias outer count={count} escapes source"
-                            ),
+                            reason: format!("dangling alias outer count={count} escapes source"),
                         });
                     }
                 }
@@ -6758,10 +6716,7 @@ pub(crate) fn try_synthesize_union_instance_type(
         func_enc.result(result);
         // Now export the freshly-declared type at the union's outer
         // export namespace.
-        out.export(
-            name,
-            wasm_encoder::ComponentTypeRef::Func(next_type_idx),
-        );
+        out.export(name, wasm_encoder::ComponentTypeRef::Func(next_type_idx));
         next_type_idx += 1;
     }
 
@@ -6782,10 +6737,7 @@ pub(crate) fn try_synthesize_union_instance_type(
 ///
 /// Callers pass `depth = 1` for the outermost instance body (the
 /// depth after the initial push_depth in `component_instance_type`).
-fn has_dangling_alias(
-    decls: &[wasmparser::InstanceTypeDeclaration<'_>],
-    depth: u32,
-) -> bool {
+fn has_dangling_alias(decls: &[wasmparser::InstanceTypeDeclaration<'_>], depth: u32) -> bool {
     use wasmparser::{ComponentAlias, ComponentType as CT, InstanceTypeDeclaration as ITD};
     for decl in decls {
         match decl {
@@ -6823,9 +6775,7 @@ fn has_dangling_alias_in_component_type_decls(
     decls: &[wasmparser::ComponentTypeDeclaration<'_>],
     depth: u32,
 ) -> bool {
-    use wasmparser::{
-        ComponentAlias, ComponentType as CT, ComponentTypeDeclaration as CTD,
-    };
+    use wasmparser::{ComponentAlias, ComponentType as CT, ComponentTypeDeclaration as CTD};
     for decl in decls {
         match decl {
             CTD::Alias(ComponentAlias::Outer { count, .. }) => {
@@ -7038,12 +6988,11 @@ fn try_widest_candidate_union(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
-    let inst = wasm_encoder::reencode::component_utils::component_instance_type(
-        &mut reencoder, boxed,
-    )
-    .map_err(|e| SynthesisError::Unhandled {
-        reason: format!("verbatim translation failed: {e:?}"),
-    })?;
+    let inst =
+        wasm_encoder::reencode::component_utils::component_instance_type(&mut reencoder, boxed)
+            .map_err(|e| SynthesisError::Unhandled {
+                reason: format!("verbatim translation failed: {e:?}"),
+            })?;
     Ok(Some(inst))
 }
 
@@ -7069,8 +7018,8 @@ fn try_widest_candidate_union(
 fn try_symmetric_widening(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
 ) -> Result<Option<wasm_encoder::InstanceType>, SynthesisError> {
-    use wasmparser::InstanceTypeDeclaration as ITD;
     use wasm_encoder::reencode::ReencodeComponent;
+    use wasmparser::InstanceTypeDeclaration as ITD;
 
     if candidates.len() < 2 {
         return Ok(None);
@@ -7107,12 +7056,11 @@ fn try_symmetric_widening(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
-    let mut inst = wasm_encoder::reencode::component_utils::component_instance_type(
-        &mut reencoder, boxed,
-    )
-    .map_err(|e| SynthesisError::Unhandled {
-        reason: format!("base translation failed: {e:?}"),
-    })?;
+    let mut inst =
+        wasm_encoder::reencode::component_utils::component_instance_type(&mut reencoder, boxed)
+            .map_err(|e| SynthesisError::Unhandled {
+                reason: format!("base translation failed: {e:?}"),
+            })?;
 
     // Base export-name set for quick membership checks.
     let base_exports: std::collections::BTreeSet<String> = candidates[base_idx]
@@ -7149,9 +7097,7 @@ fn try_symmetric_widening(
         let this_missing_exports: std::collections::BTreeSet<&str> = decls
             .iter()
             .filter_map(|d| match d {
-                ITD::Export { name, .. } if !base_exports.contains(name.name) => {
-                    Some(name.name)
-                }
+                ITD::Export { name, .. } if !base_exports.contains(name.name) => Some(name.name),
                 _ => None,
             })
             .collect();
@@ -7178,22 +7124,13 @@ fn try_symmetric_widening(
         }
         impl wasm_encoder::reencode::ReencodeComponent for RemapReencoder {
             fn component_type_index(&mut self, ty: u32) -> u32 {
-                self.remap
-                    .get(ty as usize)
-                    .copied()
-                    .unwrap_or(ty)
+                self.remap.get(ty as usize).copied().unwrap_or(ty)
             }
             fn component_func_index(&mut self, ty: u32) -> u32 {
-                self.remap
-                    .get(ty as usize)
-                    .copied()
-                    .unwrap_or(ty)
+                self.remap.get(ty as usize).copied().unwrap_or(ty)
             }
             fn component_instance_index(&mut self, ty: u32) -> u32 {
-                self.remap
-                    .get(ty as usize)
-                    .copied()
-                    .unwrap_or(ty)
+                self.remap.get(ty as usize).copied().unwrap_or(ty)
             }
             // Slice E stage 3 bugfix (2026-09-25,
             // [[compose_wasi_io_streams_026_skew]]):
@@ -7300,9 +7237,7 @@ fn build_candidate_remap<'a>(
                     if base_exports.contains(name.name) {
                         // Shared with base: remap to base's slot
                         // for this export.
-                        if let Some(&base_slot) =
-                            base_export_slots.get(name.name)
-                        {
+                        if let Some(&base_slot) = base_export_slots.get(name.name) {
                             remap.push(base_slot);
                         } else {
                             // Base export map didn't record it (
@@ -7375,18 +7310,18 @@ fn translate_val_type(
 ) -> Result<wasm_encoder::ComponentValType, SynthesisError> {
     use wasmparser::ComponentValType as VP;
     match v {
-        VP::Primitive(p) => Ok(wasm_encoder::ComponentValType::Primitive(translate_primitive(*p))),
+        VP::Primitive(p) => Ok(wasm_encoder::ComponentValType::Primitive(
+            translate_primitive(*p),
+        )),
         VP::Type(_) => Err(SynthesisError::Unhandled {
             reason: "ComponentValType::Type (type reference)".into(),
         }),
     }
 }
 
-fn translate_primitive(
-    p: wasmparser::PrimitiveValType,
-) -> wasm_encoder::PrimitiveValType {
-    use wasmparser::PrimitiveValType as WP;
+fn translate_primitive(p: wasmparser::PrimitiveValType) -> wasm_encoder::PrimitiveValType {
     use wasm_encoder::PrimitiveValType as EP;
+    use wasmparser::PrimitiveValType as WP;
     match p {
         WP::Bool => EP::Bool,
         WP::S8 => EP::S8,
@@ -8132,10 +8067,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(
-            saw_kept,
-            "wrapper must advertise the kept open import"
-        );
+        assert!(saw_kept, "wrapper must advertise the kept open import");
         assert!(
             !saw_plugged,
             "wrapper must not re-emit the plugged import at its outer world"
@@ -8563,7 +8495,8 @@ mod tests {
         for payload in parser.parse_all(&result.bytes) {
             let payload = payload.unwrap();
             match payload {
-                wasmparser::Payload::ComponentSection { .. } | wasmparser::Payload::ModuleSection { .. } => {
+                wasmparser::Payload::ComponentSection { .. }
+                | wasmparser::Payload::ModuleSection { .. } => {
                     depth += 1;
                 }
                 wasmparser::Payload::End(_) => {
@@ -8636,9 +8569,8 @@ mod tests {
         match result {
             Ok(r) => {
                 // Compose succeeded — but does it validate?
-                let mut validator = wasmparser::Validator::new_with_features(
-                    wasmparser::WasmFeatures::default(),
-                );
+                let mut validator =
+                    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
                 let validated = validator.validate_all(&r.bytes);
                 match validated {
                     Ok(_) => {
@@ -8825,9 +8757,8 @@ mod tests {
         let result = compose_native_v2(&plan, &blobs);
         match result {
             Ok(r) => {
-                let mut validator = wasmparser::Validator::new_with_features(
-                    wasmparser::WasmFeatures::default(),
-                );
+                let mut validator =
+                    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
                 match validator.validate_all(&r.bytes) {
                     Ok(_) => {
                         eprintln!(
@@ -9163,14 +9094,10 @@ mod tests {
 
     #[test]
     fn equivalence_disjoint_export_names_are_distinct() {
-        let a = wat::parse_str(
-            r#"(component (type (instance (export "foo" (func)))))"#,
-        )
-        .expect("valid");
-        let b = wat::parse_str(
-            r#"(component (type (instance (export "bar" (func)))))"#,
-        )
-        .expect("valid");
+        let a = wat::parse_str(r#"(component (type (instance (export "foo" (func)))))"#)
+            .expect("valid");
+        let b = wat::parse_str(r#"(component (type (instance (export "bar" (func)))))"#)
+            .expect("valid");
         let ta = parse_nth_component_type(&a, 0);
         let tb = parse_nth_component_type(&b, 0);
         assert_eq!(
@@ -9185,14 +9112,10 @@ mod tests {
         // Both instances export `f`, but one is `func` (nullary) and
         // the other is `func (result u32)`. The walker's function-
         // type comparison must reject this.
-        let a = wat::parse_str(
-            r#"(component (type (instance (export "f" (func)))))"#,
-        )
-        .expect("valid");
-        let b = wat::parse_str(
-            r#"(component (type (instance (export "f" (func (result u32))))))"#,
-        )
-        .expect("valid");
+        let a =
+            wat::parse_str(r#"(component (type (instance (export "f" (func)))))"#).expect("valid");
+        let b = wat::parse_str(r#"(component (type (instance (export "f" (func (result u32))))))"#)
+            .expect("valid");
         let ta = parse_nth_component_type(&a, 0);
         let tb = parse_nth_component_type(&b, 0);
         let result = component_types_equivalent(&ta, &tb);
@@ -9204,14 +9127,10 @@ mod tests {
 
     #[test]
     fn equivalence_same_primitive_result_folds() {
-        let a = wat::parse_str(
-            r#"(component (type (instance (export "f" (func (result u64))))))"#,
-        )
-        .expect("valid");
-        let b = wat::parse_str(
-            r#"(component (type (instance (export "f" (func (result u64))))))"#,
-        )
-        .expect("valid");
+        let a = wat::parse_str(r#"(component (type (instance (export "f" (func (result u64))))))"#)
+            .expect("valid");
+        let b = wat::parse_str(r#"(component (type (instance (export "f" (func (result u64))))))"#)
+            .expect("valid");
         let ta = parse_nth_component_type(&a, 0);
         let tb = parse_nth_component_type(&b, 0);
         assert!(component_types_equivalent(&ta, &tb).is_equivalent());
@@ -9265,18 +9184,14 @@ mod tests {
 
     #[test]
     fn synth_union_of_two_disjoint_shapes() {
-        let a = wat::parse_str(
-            r#"(component (type (instance (export "alpha" (func)))))"#,
-        )
-        .expect("valid");
-        let b = wat::parse_str(
-            r#"(component (type (instance (export "beta" (func)))))"#,
-        )
-        .expect("valid");
+        let a = wat::parse_str(r#"(component (type (instance (export "alpha" (func)))))"#)
+            .expect("valid");
+        let b = wat::parse_str(r#"(component (type (instance (export "beta" (func)))))"#)
+            .expect("valid");
         let decls_a = parse_instance_decls(&a);
         let decls_b = parse_instance_decls(&b);
-        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
-            .expect("synthesis succeeds");
+        let synth =
+            try_synthesize_union_instance_type(&[&decls_a, &decls_b]).expect("synthesis succeeds");
         assert_eq!(export_names_in_synth(synth), vec!["alpha", "beta"]);
     }
 
@@ -9294,8 +9209,8 @@ mod tests {
         .expect("valid");
         let decls_a = parse_instance_decls(&a);
         let decls_b = parse_instance_decls(&b);
-        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
-            .expect("synthesis succeeds");
+        let synth =
+            try_synthesize_union_instance_type(&[&decls_a, &decls_b]).expect("synthesis succeeds");
         assert_eq!(export_names_in_synth(synth), vec!["curtime"]);
     }
 
@@ -9343,8 +9258,8 @@ mod tests {
         .expect("valid");
         let decls_a = parse_instance_decls(&a);
         let decls_b = parse_instance_decls(&b);
-        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
-            .expect("synthesis succeeds");
+        let synth =
+            try_synthesize_union_instance_type(&[&decls_a, &decls_b]).expect("synthesis succeeds");
         assert_eq!(
             export_names_in_synth(synth),
             vec![
@@ -9373,27 +9288,19 @@ mod tests {
         let mut reg = WrapperResourceRegistry::new();
         // Fresh key — allocator invoked.
         let called_a = std::cell::Cell::new(0usize);
-        let idx1 = reg.register_or_reuse(
-            "wasi:io/streams@0.2.12",
-            "input-stream",
-            || {
-                called_a.set(called_a.get() + 1);
-                42
-            },
-        );
+        let idx1 = reg.register_or_reuse("wasi:io/streams@0.2.12", "input-stream", || {
+            called_a.set(called_a.get() + 1);
+            42
+        });
         assert_eq!(idx1, 42);
         assert_eq!(called_a.get(), 1);
         assert_eq!(reg.len(), 1);
         // Same key — allocator NOT invoked; returns existing.
         let called_b = std::cell::Cell::new(0usize);
-        let idx2 = reg.register_or_reuse(
-            "wasi:io/streams@0.2.12",
-            "input-stream",
-            || {
-                called_b.set(called_b.get() + 1);
-                99 // Would be wrong; must not be reached.
-            },
-        );
+        let idx2 = reg.register_or_reuse("wasi:io/streams@0.2.12", "input-stream", || {
+            called_b.set(called_b.get() + 1);
+            99 // Would be wrong; must not be reached.
+        });
         assert_eq!(idx2, 42, "second call must reuse the recorded index");
         assert_eq!(
             called_b.get(),
@@ -9421,11 +9328,7 @@ mod tests {
         assert_ne!(a, c);
         assert_eq!(reg.len(), 3);
         // Cross-interface distinct keys.
-        let x = reg.register_or_reuse(
-            "wasi:filesystem/types@0.2.12",
-            "input-stream",
-            || 99,
-        );
+        let x = reg.register_or_reuse("wasi:filesystem/types@0.2.12", "input-stream", || 99);
         assert_ne!(
             x, a,
             "same resource name in a DIFFERENT interface must get a fresh index"
@@ -9467,10 +9370,7 @@ mod tests {
         let mut reg = WrapperResourceRegistry::new();
         let idx = reg.register_or_reuse("wasi:io/streams@0.2.12", "input-stream", || 7);
         assert_eq!(idx, 7);
-        assert_eq!(
-            reg.get("wasi:io/streams@0.2.12", "input-stream"),
-            Some(7)
-        );
+        assert_eq!(reg.get("wasi:io/streams@0.2.12", "input-stream"), Some(7));
         assert_eq!(reg.get("wasi:io/streams@0.2.12", "output-stream"), None);
         assert_eq!(
             reg.get("wasi:io/streams@0.2.6", "input-stream"),
@@ -9640,10 +9540,17 @@ mod tests {
                 i
             },
         );
-        assert_eq!(added, 2, "input-stream + output-stream from disjoint sources");
+        assert_eq!(
+            added, 2,
+            "input-stream + output-stream from disjoint sources"
+        );
         assert_eq!(registry.len(), 2);
-        assert!(registry.get("wasi:io/streams@0.2.12", "input-stream").is_some());
-        assert!(registry.get("wasi:io/streams@0.2.12", "output-stream").is_some());
+        assert!(registry
+            .get("wasi:io/streams@0.2.12", "input-stream")
+            .is_some());
+        assert!(registry
+            .get("wasi:io/streams@0.2.12", "output-stream")
+            .is_some());
         // Distinct indices — the fresh-index allocator was
         // invoked twice.
         assert_ne!(
@@ -9789,9 +9696,15 @@ mod tests {
         //   (filesystem/types, descriptor) from BOTH sources —
         //     idempotent, only registered once.
         assert_eq!(registry.len(), 3);
-        assert!(registry.get("wasi:io/streams@0.2.12", "input-stream").is_some());
-        assert!(registry.get("wasi:io/streams@0.2.12", "output-stream").is_some());
-        assert!(registry.get("wasi:filesystem/types@0.2.12", "descriptor").is_some());
+        assert!(registry
+            .get("wasi:io/streams@0.2.12", "input-stream")
+            .is_some());
+        assert!(registry
+            .get("wasi:io/streams@0.2.12", "output-stream")
+            .is_some());
+        assert!(registry
+            .get("wasi:filesystem/types@0.2.12", "descriptor")
+            .is_some());
         assert_eq!(next, 103, "3 fresh allocations, one per unique pair");
     }
 
@@ -9912,16 +9825,14 @@ mod tests {
         // below.  See [[compose_wasi_io_streams_026_skew]].
         match crate::compose(&plan, &blobs) {
             Ok(result) => {
-                wasmparser::Validator::new_with_features(
-                    wasmparser::WasmFeatures::default(),
-                )
-                .validate_all(&result.bytes)
-                .expect(
-                    "Slice A repro: wrapper must validate through wasmparser \
+                wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default())
+                    .validate_all(&result.bytes)
+                    .expect(
+                        "Slice A repro: wrapper must validate through wasmparser \
                      after Slice E stages 1-5 landed.  Regression: \
                      coordinated-materialization broken.  See \
                      [[compose_wasi_io_streams_026_skew]].",
-                );
+                    );
                 // Slice E stage 6 additional shape check: the
                 // wrapper should NOT carry any `wasmos-canonical-*`
                 // top-level imports (stage 5's shape, retired in
@@ -10073,11 +9984,7 @@ mod tests {
                 .collect(),
         );
         let plan_order = vec!["src-a".to_string()];
-        let out = collect_method_sets_by_source(
-            &shapes,
-            &plan_order,
-            "wasi:cli/stdin@0.2.12",
-        );
+        let out = collect_method_sets_by_source(&shapes, &plan_order, "wasi:cli/stdin@0.2.12");
         assert!(out.is_empty(), "absent import name should yield empty vec");
     }
 
@@ -10098,11 +10005,7 @@ mod tests {
         // Plan order is deliberately ≠ HashMap iteration order —
         // the helper must respect the caller's ordering.
         let plan_order = vec!["src-a".into(), "src-b".into(), "src-c".into()];
-        let out = collect_method_sets_by_source(
-            &shapes,
-            &plan_order,
-            "wasi:io/streams@0.2.12",
-        );
+        let out = collect_method_sets_by_source(&shapes, &plan_order, "wasi:io/streams@0.2.12");
         assert_eq!(
             out.iter().map(|(sid, _)| sid.as_str()).collect::<Vec<_>>(),
             vec!["src-a", "src-b", "src-c"],
@@ -10135,11 +10038,7 @@ mod tests {
             .collect(),
         );
         let plan_order = vec!["ort-rt".into(), "tokenizer".into()];
-        let out = collect_method_sets_by_source(
-            &shapes,
-            &plan_order,
-            "wasi:io/streams@0.2.12",
-        );
+        let out = collect_method_sets_by_source(&shapes, &plan_order, "wasi:io/streams@0.2.12");
         assert_eq!(out.len(), 2);
         let ort = out.iter().find(|(sid, _)| sid == "ort-rt").unwrap();
         assert!(ort.1.contains("blocking-read"));

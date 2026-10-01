@@ -74,10 +74,7 @@ pub fn all_bundled_adapter_names() -> Vec<&'static str> {
 static BUNDLED: &[AdapterBlob] = &[
     AdapterBlob {
         name: "http-streams",
-        bytes: include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/adapter_blobs/http-streams.wasm"
-        )),
+        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/adapter_blobs/http-streams.wasm")),
         imports: &[
             "wasi:io/error@0.2.3",
             "wasi:io/poll@0.2.3",
@@ -85,10 +82,7 @@ static BUNDLED: &[AdapterBlob] = &[
             "wasi:clocks/monotonic-clock@0.2.3",
             "wasi:http/types@0.2.3",
         ],
-        exports: &[
-            "wasi:io/streams@0.2.3",
-            "wasi:http/types@0.2.3",
-        ],
+        exports: &["wasi:io/streams@0.2.3", "wasi:http/types@0.2.3"],
     },
     AdapterBlob {
         name: "http-outgoing",
@@ -104,17 +98,11 @@ static BUNDLED: &[AdapterBlob] = &[
             "wasi:http/types@0.2.3",
             "wasi:http/outgoing-handler@0.2.3",
         ],
-        exports: &[
-            "wasi:http/types@0.2.3",
-            "wasi:http/outgoing-handler@0.2.3",
-        ],
+        exports: &["wasi:http/types@0.2.3", "wasi:http/outgoing-handler@0.2.3"],
     },
     AdapterBlob {
         name: "cli-stdio",
-        bytes: include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/adapter_blobs/cli-stdio.wasm"
-        )),
+        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/adapter_blobs/cli-stdio.wasm")),
         imports: &[
             "wasi:io/error@0.2.3",
             "wasi:io/poll@0.2.3",
@@ -247,10 +235,7 @@ static BUNDLED: &[AdapterBlob] = &[
     },
     AdapterBlob {
         name: "cli-terminal",
-        bytes: include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/adapter_blobs/cli-terminal.wasm"
-        )),
+        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/adapter_blobs/cli-terminal.wasm")),
         imports: &[
             "wasi:cli/terminal-input@0.2.3",
             "wasi:cli/terminal-output@0.2.3",
@@ -275,7 +260,10 @@ static BUNDLED: &[AdapterBlob] = &[
 /// unmodified (validation will then fail with the original
 /// resource-identity error, which is still an improvement over
 /// silently emitting wrong bytes).
-pub(crate) fn find_blob_for_pair(using_import: &str, used_import: &str) -> Option<&'static AdapterBlob> {
+pub(crate) fn find_blob_for_pair(
+    using_import: &str,
+    used_import: &str,
+) -> Option<&'static AdapterBlob> {
     for blob in BUNDLED.iter() {
         let has_using = blob.imports.iter().any(|i| *i == using_import);
         let has_used = blob.imports.iter().any(|i| *i == used_import);

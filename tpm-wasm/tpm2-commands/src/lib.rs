@@ -219,9 +219,7 @@ fn parse_response_header<'a>(bytes: &'a [u8]) -> Result<&'a [u8], TpmError> {
             actual: bytes.len(),
         });
     }
-    let rc = TpmRc(u32::from_be_bytes([
-        bytes[6], bytes[7], bytes[8], bytes[9],
-    ]));
+    let rc = TpmRc(u32::from_be_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]));
     if !rc.is_success() {
         return Err(TpmError::Rc(rc));
     }

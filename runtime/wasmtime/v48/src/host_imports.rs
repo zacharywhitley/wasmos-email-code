@@ -94,10 +94,12 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         // isn't available.
         use wasmtime::AsContextMut;
         let instance = self.store.data().current_instance?;
-        Some(ReentryCapability::new(Box::new(WasmtimeReentryCapability {
-            store: self.store.as_context_mut(),
-            instance,
-        })))
+        Some(ReentryCapability::new(Box::new(
+            WasmtimeReentryCapability {
+                store: self.store.as_context_mut(),
+                instance,
+            },
+        )))
     }
 
     fn new_host_resource(
@@ -230,8 +232,7 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         _resource_name: &str,
         producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
     ) -> RuntimeResult<Value> {
-        let (store_id, handle_id) =
-            crate::host_stream::build_stream(&mut self.store, producer)?;
+        let (store_id, handle_id) = crate::host_stream::build_stream(&mut self.store, producer)?;
         Ok(Value::Stream {
             store_id,
             handle_id,
@@ -473,8 +474,9 @@ pub(crate) fn wire_host_imports(
                 // check would reject the second interface with
                 // "matching implementation was not found in the
                 // linker".
-                let discriminant = if let Some((_, d)) =
-                    resource_type_discriminants.iter().find(|(rt, _)| rt == &guest_rt)
+                let discriminant = if let Some((_, d)) = resource_type_discriminants
+                    .iter()
+                    .find(|(rt, _)| rt == &guest_rt)
                 {
                     *d
                 } else {
@@ -503,12 +505,10 @@ pub(crate) fn wire_host_imports(
                     linker_iface
                         .resource(method, ty, move |mut store, rep| {
                             use wasmtime::AsContextMut;
-                            let mut adapter_ctx =
-                                HostCallCtxAdapter::new(store.as_context_mut());
+                            let mut adapter_ctx = HostCallCtxAdapter::new(store.as_context_mut());
                             let mut ctx = HostCallContext::new(&mut adapter_ctx);
                             poll_sync_handler(
-                                drop_handler
-                                    .on_resource_drop(&mut ctx, &drop_resource_name, rep),
+                                drop_handler.on_resource_drop(&mut ctx, &drop_resource_name, rep),
                                 &drop_resource_name,
                             )
                             .map_err(|e| {
@@ -611,8 +611,7 @@ pub(crate) fn wire_host_imports(
                             // the borrow-handles stack length before
                             // arg lifting so we can drain the entries
                             // this call adds (and only those) on exit.
-                            let borrow_scope_start =
-                                store.data().current_call_borrow_handles.len();
+                            let borrow_scope_start = store.data().current_call_borrow_handles.len();
 
                             let args: Vec<Value> = wt_args
                                 .iter()
@@ -629,15 +628,12 @@ pub(crate) fn wire_host_imports(
                                 let mut adapter_ctx =
                                     HostCallCtxAdapter::new(store.as_context_mut());
                                 let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                                poll_sync_handler(
-                                    handler.call(&mut ctx, &method, args),
-                                    &method,
-                                )
-                                .map_err(|e| {
-                                    wasmtime::Error::msg(format!(
-                                        "host handler for `{method}` failed: {e}"
-                                    ))
-                                })?
+                                poll_sync_handler(handler.call(&mut ctx, &method, args), &method)
+                                    .map_err(|e| {
+                                        wasmtime::Error::msg(format!(
+                                            "host handler for `{method}` failed: {e}"
+                                        ))
+                                    })?
                             };
 
                             if out.len() != wt_results.len() {
@@ -649,8 +645,8 @@ pub(crate) fn wire_host_imports(
                                 )));
                             }
                             for (i, v) in out.into_iter().enumerate() {
-                                let wt = value_to_wasmtime(&v, store.data_mut(), None)
-                                    .map_err(|e| {
+                                let wt =
+                                    value_to_wasmtime(&v, store.data_mut(), None).map_err(|e| {
                                         wasmtime::Error::msg(format!(
                                             "host return marshalling failed: {e}"
                                         ))
@@ -673,8 +669,7 @@ pub(crate) fn wire_host_imports(
                             // Slice 3j runtime follow-on: snapshot
                             // the borrow-handles stack length before
                             // arg lifting (see the sync branch above).
-                            let borrow_scope_start =
-                                store.data().current_call_borrow_handles.len();
+                            let borrow_scope_start = store.data().current_call_borrow_handles.len();
 
                             // Lift args synchronously so a marshalling
                             // failure surfaces without needing to await.
@@ -702,13 +697,11 @@ pub(crate) fn wire_host_imports(
                                     let mut adapter_ctx =
                                         HostCallCtxAdapter::new(store.as_context_mut());
                                     let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                                    handler.call(&mut ctx, &method, args).await.map_err(
-                                        |e| {
-                                            wasmtime::Error::msg(format!(
-                                                "host handler for `{method}` failed: {e}"
-                                            ))
-                                        },
-                                    )?
+                                    handler.call(&mut ctx, &method, args).await.map_err(|e| {
+                                        wasmtime::Error::msg(format!(
+                                            "host handler for `{method}` failed: {e}"
+                                        ))
+                                    })?
                                     // adapter_ctx + ctx drop here — store's mutable
                                     // borrow is released, so the return-value marshal
                                     // below can call store.data_mut() again.
@@ -735,7 +728,8 @@ pub(crate) fn wire_host_imports(
                                         })?;
                                     wt_results[i] = wt;
                                 }
-                                release_scoped_borrows_async(&mut store, borrow_scope_start).await?;
+                                release_scoped_borrows_async(&mut store, borrow_scope_start)
+                                    .await?;
                                 Ok(())
                             })
                         },
@@ -820,9 +814,7 @@ impl<'b> ReentryCapabilityImpl<'b> for WasmtimeReentryCapability<'b> {
         &'c mut self,
         name: &'c str,
         args: &'c [Value],
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'c>,
-    >
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'c>>
     where
         'b: 'c,
     {
@@ -832,11 +824,7 @@ impl<'b> ReentryCapabilityImpl<'b> for WasmtimeReentryCapability<'b> {
         })
     }
 
-    fn call_export_sync(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    fn call_export_sync(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         // Route through the sync export bridge to avoid a nested
         // `block_on` on the tokio executor thread — sync host
         // handlers may already sit on the same executor the outer

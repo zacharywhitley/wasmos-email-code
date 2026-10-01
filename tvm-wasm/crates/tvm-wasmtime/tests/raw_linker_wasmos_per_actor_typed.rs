@@ -74,17 +74,12 @@ async fn per_actor_typed_round_trip() -> Result<(), Box<dyn std::error::Error>> 
     let mut store = Store::new(&engine, host);
     let instance = linker.instantiate_async(&mut store, &module).await?;
 
-    let do_alloc =
-        instance.get_typed_func::<(i32, i32), i64>(&mut store, "do_alloc")?;
-    let do_write = instance
-        .get_typed_func::<(i64, i32, i32), i32>(&mut store, "do_write")?;
-    let do_read =
-        instance.get_typed_func::<(i64, i32, i32), i32>(&mut store, "do_read")?;
-    let stage_at =
-        instance.get_typed_func::<(i32, i32), ()>(&mut store, "stage_at")?;
+    let do_alloc = instance.get_typed_func::<(i32, i32), i64>(&mut store, "do_alloc")?;
+    let do_write = instance.get_typed_func::<(i64, i32, i32), i32>(&mut store, "do_write")?;
+    let do_read = instance.get_typed_func::<(i64, i32, i32), i32>(&mut store, "do_read")?;
+    let stage_at = instance.get_typed_func::<(i32, i32), ()>(&mut store, "stage_at")?;
     let load_at = instance.get_typed_func::<i32, i32>(&mut store, "load_at")?;
-    let do_dealloc =
-        instance.get_typed_func::<i64, i32>(&mut store, "do_dealloc")?;
+    let do_dealloc = instance.get_typed_func::<i64, i32>(&mut store, "do_dealloc")?;
 
     let packed = do_alloc.call_async(&mut store, (rid as i32, 4)).await?;
     assert_ne!(packed, 0);
@@ -96,7 +91,9 @@ async fn per_actor_typed_round_trip() -> Result<(), Box<dyn std::error::Error>> 
             .await?;
     }
 
-    let wr = do_write.call_async(&mut store, (packed, dst_ptr, 4)).await?;
+    let wr = do_write
+        .call_async(&mut store, (packed, dst_ptr, 4))
+        .await?;
     assert_eq!(wr, 0, "typed write should return ERR_OK, got {wr}");
 
     for i in 0..4 {
@@ -124,8 +121,8 @@ async fn per_actor_typed_round_trip() -> Result<(), Box<dyn std::error::Error>> 
 /// variant; wrong store data must surface the diagnostic through the
 /// wasmtime trap chain.
 #[tokio::test(flavor = "multi_thread")]
-async fn per_actor_typed_wrong_store_data_errors_gracefully()
--> Result<(), Box<dyn std::error::Error>> {
+async fn per_actor_typed_wrong_store_data_errors_gracefully(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new();
     #[allow(deprecated)]
     config.async_support(true);
@@ -138,20 +135,19 @@ async fn per_actor_typed_wrong_store_data_errors_gracefully()
     core_import_bridge::install_core_imports(&mut linker, &module, &imports)?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate_async(&mut store, &module).await?;
-    let do_alloc =
-        instance.get_typed_func::<(i32, i32), i64>(&mut store, "do_alloc")?;
+    let do_alloc = instance.get_typed_func::<(i32, i32), i64>(&mut store, "do_alloc")?;
 
     let err = do_alloc
         .call_async(&mut store, (0, 4))
         .await
         .expect_err("PerActor typed with wrong store data must error");
-    let combined: String = std::iter::successors(
-        Some(&*err as &(dyn std::error::Error + 'static)),
-        |e| e.source(),
-    )
-    .map(|e| e.to_string())
-    .collect::<Vec<_>>()
-    .join(" | ");
+    let combined: String =
+        std::iter::successors(Some(&*err as &(dyn std::error::Error + 'static)), |e| {
+            e.source()
+        })
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(" | ");
     assert!(
         combined.contains("TvmHost")
             && combined.contains("ctx.consumer_state")

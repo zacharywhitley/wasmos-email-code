@@ -54,8 +54,8 @@ async fn v48_snapshot_roundtrip_and_selfdiff_agrees() {
     //    produces different results across two runs of the
     //    same conformance suite, that's a stability
     //    regression to know about.
-    let diff = diff_against_snapshot(live2, &snapshot, DiffMode::Strict)
-        .expect("snapshot parses cleanly");
+    let diff =
+        diff_against_snapshot(live2, &snapshot, DiffMode::Strict).expect("snapshot parses cleanly");
     assert!(
         diff.is_equivalent(),
         "v48 self-diff must be empty; got:\n{diff}"
@@ -72,9 +72,7 @@ fn snapshot_text_is_deterministic() {
     // + rendering yields the same string. Test doesn't need
     // an adapter — just the report + parser.
     use wasmos_runtime_api::RuntimeCapabilities;
-    use wasmos_runtime_api::metadata::{
-        RuntimeApiVersion, RuntimeChannel, RuntimeMetadata,
-    };
+    use wasmos_runtime_api::metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
     use wasmos_runtime_conformance::{ConformanceReport, Outcome};
 
     let mut r = ConformanceReport::new(RuntimeMetadata {

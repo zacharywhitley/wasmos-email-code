@@ -12,9 +12,7 @@ use bytes::Bytes;
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::config::RuntimeConfig;
 use wasmos_runtime_api::context::ExecutionContext;
-use wasmos_runtime_api::{
-    CoreValue, GlobalDescriptor, Runtime, TableDescriptor, TableElementType,
-};
+use wasmos_runtime_api::{CoreValue, GlobalDescriptor, Runtime, TableDescriptor, TableElementType};
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 /// Imports:
@@ -32,8 +30,7 @@ const IMPORTS_MODULE_WAT: &str = r#"
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn instantiate_wires_global_and_table_imports_from_context() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
 
     let bytes = Bytes::from(wat::parse_str(IMPORTS_MODULE_WAT).unwrap());
     let source = ComponentSource::Bytes {
@@ -83,15 +80,17 @@ async fn instantiate_wires_global_and_table_imports_from_context() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn instantiate_without_imports_still_works() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
 
     let bytes = Bytes::from(wat::parse_str("(module)").unwrap());
     let source = ComponentSource::Bytes {
         bytes,
         name: Some("empty".to_string()),
     };
-    let compiled = runtime.compile_module(source, Default::default()).await.expect("compile");
+    let compiled = runtime
+        .compile_module(source, Default::default())
+        .await
+        .expect("compile");
 
     // Empty context; empty core_global_imports + core_table_imports.
     let ctx = ExecutionContext::new();

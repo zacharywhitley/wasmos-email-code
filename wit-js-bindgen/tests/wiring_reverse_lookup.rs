@@ -69,7 +69,9 @@ use wit_js_bindgen::{transpile_component, wiring_reverse_lookup_for_test};
 
 fn fixture(name: &str) -> PathBuf {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    PathBuf::from(manifest).join("tests/fixtures/wasm").join(name)
+    PathBuf::from(manifest)
+        .join("tests/fixtures/wasm")
+        .join(name)
 }
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -139,17 +141,8 @@ fn env_freestanding_jspi_99_hits() {
     // `99-jspi-async-import.wasm` — the design's canonical
     // async-imports fixture (§2.4). Wire `env.async-double` →
     // freestanding WIT `async-double`.
-    let got = resolve(
-        "99-jspi-async-import.wasm",
-        &[],
-        1,
-        "env",
-        "async-double",
-    );
-    assert_eq!(
-        got,
-        vec![("$root".to_string(), "async-double".to_string())],
-    );
+    let got = resolve("99-jspi-async-import.wasm", &[], 1, "env", "async-double");
+    assert_eq!(got, vec![("$root".to_string(), "async-double".to_string())],);
 }
 
 // ─── jco interface-literal shape → iface-ns terminal ─────────────
@@ -209,13 +202,7 @@ fn composed_wac_plug_internal_91_misses() {
     //
     // The socket is nested-component ordinal 1 at root, its `$main`
     // core module is core-instance 1 in that scope.
-    let got = resolve(
-        "91-wac-plug.wasm",
-        &[1],
-        1,
-        "local:sock/iface-a",
-        "do-add",
-    );
+    let got = resolve("91-wac-plug.wasm", &[1], 1, "local:sock/iface-a", "do-add");
     assert!(
         got.is_empty(),
         "composed internal boundary should return empty Vec \
@@ -231,7 +218,10 @@ fn two_modules_peer_alias_80_misses() {
     // is `$lib`'s **real** exports (a peer core-module Instantiate,
     // not a canon-lowered FromExports bag). No WIT ancestry.
     let got = resolve("80-two-modules.wasm", &[], 1, "env", "add");
-    assert!(got.is_empty(), "peer-module alias must return empty Vec (got {got:?})");
+    assert!(
+        got.is_empty(),
+        "peer-module alias must return empty Vec (got {got:?})"
+    );
 }
 
 #[test]
@@ -257,26 +247,14 @@ fn inline_resource_intrinsics_92_all_miss() {
 fn unknown_import_module_81_misses() {
     // A wire imp_mod that no Instantiate arg names — hashmap
     // lookup returns an empty Vec, not a panic.
-    let got = resolve(
-        "81-host-imported.wasm",
-        &[],
-        1,
-        "nonexistent",
-        "log",
-    );
+    let got = resolve("81-host-imported.wasm", &[], 1, "nonexistent", "log");
     assert!(got.is_empty(), "got {got:?}");
 }
 
 #[test]
 fn unknown_import_field_81_misses() {
     // A known module but an unknown field name.
-    let got = resolve(
-        "81-host-imported.wasm",
-        &[],
-        1,
-        "env",
-        "nonexistent",
-    );
+    let got = resolve("81-host-imported.wasm", &[], 1, "env", "nonexistent");
     assert!(got.is_empty(), "got {got:?}");
 }
 
@@ -346,13 +324,7 @@ fn multi_inst_nested_A1_returns_union() {
     // activation). Post-Step-4 it returns the UNION, BTreeSet-sorted.
     // BTreeSet on (String, String) sorts by (ns, then fn) lex-code-
     // point ordering: `local:demo/log-async` < `local:demo/log-sync`.
-    let got = resolve(
-        "A1-multi-inst-nested.wasm",
-        &[0],
-        1,
-        "host",
-        "log",
-    );
+    let got = resolve("A1-multi-inst-nested.wasm", &[0], 1, "host", "log");
     assert_eq!(
         got,
         vec![
@@ -378,13 +350,7 @@ fn multi_inst_nested_A2_returns_union_including_async() {
     //
     // BTreeSet sort: `$root` < `local:demo/log-sync` (ASCII `$` = 0x24
     // sorts before `l` = 0x6c).
-    let got = resolve(
-        "A2-multi-inst-nested-async.wasm",
-        &[0],
-        1,
-        "host",
-        "log",
-    );
+    let got = resolve("A2-multi-inst-nested-async.wasm", &[0], 1, "host", "log");
     assert_eq!(
         got,
         vec![
@@ -446,10 +412,7 @@ fn iface_plain_func_83_hits() {
     );
     assert_eq!(
         got,
-        vec![(
-            "local:demo/calc".to_string(),
-            "double".to_string(),
-        )],
+        vec![("local:demo/calc".to_string(), "double".to_string(),)],
         "plain iface func on interface-literal wire must resolve \
          to (`local:demo/calc`, `double`)",
     );
@@ -603,13 +566,7 @@ fn nested_import_passthrough_95_hits() {
     // Highest-signal gap: this is the exact walk shape PR 3's
     // Asyncify allow-list will run against real jco output with
     // nested-component adopts.
-    let got = resolve_rl(
-        "95-nested-import-passthrough.wasm",
-        &[0],
-        1,
-        "env",
-        "log",
-    );
+    let got = resolve_rl("95-nested-import-passthrough.wasm", &[0], 1, "env", "log");
     assert_eq!(
         got,
         vec![("$root".to_string(), "log".to_string())],
@@ -623,13 +580,7 @@ fn nested_import_passthrough_95_root_scope_missing() {
     // At the root scope no core module exists (the inner scope
     // owns $app); the wiring map holds no entry keyed on root, so
     // the reverse walk returns an empty Vec.
-    let got = resolve_rl(
-        "95-nested-import-passthrough.wasm",
-        &[],
-        0,
-        "env",
-        "log",
-    );
+    let got = resolve_rl("95-nested-import-passthrough.wasm", &[], 0, "env", "log");
     assert!(got.is_empty(), "got {got:?}");
 }
 

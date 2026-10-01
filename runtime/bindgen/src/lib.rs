@@ -46,9 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow};
-use wit_parser::{
-    Enum, Field, Flags, Resolve, Type, TypeDefKind, TypeId, Variant, WorldId,
-};
+use wit_parser::{Enum, Field, Flags, Resolve, Type, TypeDefKind, TypeId, Variant, WorldId};
 
 /// Which kind of resource-associated function the emitter is
 /// producing dispatch for. See
@@ -208,11 +206,7 @@ impl<'a> Bindgen<'a> {
         )
         .unwrap();
         writeln!(out, "pub struct {world_name}<'a> {{").unwrap();
-        writeln!(
-            out,
-            "    instance: &'a mut ::wasmos_runtime_api::Instance,"
-        )
-        .unwrap();
+        writeln!(out, "    instance: &'a mut ::wasmos_runtime_api::Instance,").unwrap();
         writeln!(out, "}}").unwrap();
         writeln!(out).unwrap();
 
@@ -347,11 +341,7 @@ impl<'a> Bindgen<'a> {
         )
         .unwrap();
         writeln!(out, "pub struct {struct_name}<'a> {{").unwrap();
-        writeln!(
-            out,
-            "    instance: &'a mut ::wasmos_runtime_api::Instance,"
-        )
-        .unwrap();
+        writeln!(out, "    instance: &'a mut ::wasmos_runtime_api::Instance,").unwrap();
         writeln!(out, "}}").unwrap();
         writeln!(out).unwrap();
 
@@ -489,17 +479,13 @@ impl<'a> Bindgen<'a> {
         // "handle" for consumer ergonomics — same as
         // wasmtime bindgen does.
         let mut all_params: Vec<String> = Vec::new();
-        let params_to_emit: Vec<&wit_parser::Param> = if kind == ResourceMethodKind::Method
-        {
+        let params_to_emit: Vec<&wit_parser::Param> = if kind == ResourceMethodKind::Method {
             // Skip the "self" param — we'll insert a renamed
             // "handle" arg below.
             all_params.push(format!(
                 "handle: ::wasmos_runtime_api::Resource<{resource_pascal}>"
             ));
-            func.params
-                .iter()
-                .filter(|p| p.name != "self")
-                .collect()
+            func.params.iter().filter(|p| p.name != "self").collect()
         } else {
             func.params.iter().collect()
         };
@@ -627,7 +613,12 @@ impl<'a> Bindgen<'a> {
         let qualified = format!("{iface_canonical}#{}", func.name);
 
         writeln!(out).unwrap();
-        writeln!(out, "    /// WIT export `{}.{}`.", iface_canonical, func.name).unwrap();
+        writeln!(
+            out,
+            "    /// WIT export `{}.{}`.",
+            iface_canonical, func.name
+        )
+        .unwrap();
         let self_and_params = if params.is_empty() {
             "&mut self".to_string()
         } else {
@@ -677,11 +668,7 @@ impl<'a> Bindgen<'a> {
         Ok(())
     }
 
-    fn emit_export_function(
-        &self,
-        func: &wit_parser::Function,
-        out: &mut String,
-    ) -> Result<()> {
+    fn emit_export_function(&self, func: &wit_parser::Function, out: &mut String) -> Result<()> {
         let m_name = format!("call_{}", rust_ident(&func.name));
         let params: Vec<String> = func
             .params
@@ -893,14 +880,8 @@ impl<'a> Bindgen<'a> {
                 if is_method {
                     // Explicit `handle: Resource<T>` first arg;
                     // skip the wit-parser synthesized `self`.
-                    sig_params.push(format!(
-                        "handle: ::wasmos_runtime_api::Resource<{rpascal}>"
-                    ));
-                    params_to_emit = func
-                        .params
-                        .iter()
-                        .filter(|p| p.name != "self")
-                        .collect();
+                    sig_params.push(format!("handle: ::wasmos_runtime_api::Resource<{rpascal}>"));
+                    params_to_emit = func.params.iter().filter(|p| p.name != "self").collect();
                 } else {
                     params_to_emit = func.params.iter().collect();
                 }
@@ -918,7 +899,8 @@ impl<'a> Bindgen<'a> {
             is_method,
             is_constructor,
             resource_wit_name,
-            has_return: func.result.is_some() || matches!(func.kind, wit_parser::FunctionKind::Constructor(_)),
+            has_return: func.result.is_some()
+                || matches!(func.kind, wit_parser::FunctionKind::Constructor(_)),
             sig_params,
             params_to_emit,
             return_ty: func.result,
@@ -964,11 +946,7 @@ impl<'a> Bindgen<'a> {
         // `super::super::super` reaches the top.
         writeln!(out, "            use super::super::super::*;").unwrap();
 
-        writeln!(
-            out,
-            "            /// WIT-canonical interface identity."
-        )
-        .unwrap();
+        writeln!(out, "            /// WIT-canonical interface identity.").unwrap();
         writeln!(
             out,
             "            pub const IFACE_NAME: &str = \"{canonical}\";"
@@ -1075,14 +1053,8 @@ impl<'a> Bindgen<'a> {
             // Wire-arg count = handle (if method) + explicit
             // rust-visible params. Freestanding + static +
             // constructor: just params_to_emit.
-            let wire_arg_count =
-                shape.params_to_emit.len() + if shape.is_method { 1 } else { 0 };
-            writeln!(
-                out,
-                "                        \"{}\" => {{",
-                shape.wire_name
-            )
-            .unwrap();
+            let wire_arg_count = shape.params_to_emit.len() + if shape.is_method { 1 } else { 0 };
+            writeln!(out, "                        \"{}\" => {{", shape.wire_name).unwrap();
             writeln!(
                 out,
                 "                            if args.len() != {wire_arg_count} {{"
@@ -1142,8 +1114,8 @@ impl<'a> Bindgen<'a> {
                 // walker. Non-resource types keep the fast
                 // `TryFrom<Value>` path.
                 if self.ty_contains_resource(&p.ty)? {
-                    let lift_expr = self
-                        .emit_value_lift_expr("args_iter.next().unwrap()", &p.ty)?;
+                    let lift_expr =
+                        self.emit_value_lift_expr("args_iter.next().unwrap()", &p.ty)?;
                     writeln!(
                         out,
                         "                            let {pname} = {lift_expr};"
@@ -1186,11 +1158,7 @@ impl<'a> Bindgen<'a> {
                             "                            let val = _ctx.new_host_resource(IFACE_NAME, \"{res_name}\", ret.handle())?;"
                         )
                         .unwrap();
-                        writeln!(
-                            out,
-                            "                            Ok(vec![val])"
-                        )
-                        .unwrap();
+                        writeln!(out, "                            Ok(vec![val])").unwrap();
                     } else {
                         writeln!(
                             out,
@@ -1208,11 +1176,7 @@ impl<'a> Bindgen<'a> {
                     if self.ty_contains_resource(func_ret)? {
                         let expr = self.emit_value_lower_expr("ret", func_ret, &canonical)?;
                         writeln!(out, "                            let val = {expr};").unwrap();
-                        writeln!(
-                            out,
-                            "                            Ok(vec![val])"
-                        )
-                        .unwrap();
+                        writeln!(out, "                            Ok(vec![val])").unwrap();
                     } else {
                         writeln!(
                             out,
@@ -1229,7 +1193,11 @@ impl<'a> Bindgen<'a> {
                 }
             } else {
                 writeln!(out, "                            let _ = ret;").unwrap();
-                writeln!(out, "                            Ok(::std::vec::Vec::new())").unwrap();
+                writeln!(
+                    out,
+                    "                            Ok(::std::vec::Vec::new())"
+                )
+                .unwrap();
             }
             writeln!(out, "                        }},").unwrap();
         }
@@ -1592,11 +1560,7 @@ impl<'a> Bindgen<'a> {
             "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
         )
         .unwrap();
-        writeln!(
-            out,
-            "    type Error = ::wasmos_runtime_api::RuntimeError;"
-        )
-        .unwrap();
+        writeln!(out, "    type Error = ::wasmos_runtime_api::RuntimeError;").unwrap();
         writeln!(
             out,
             "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
@@ -1643,11 +1607,7 @@ impl<'a> Bindgen<'a> {
             "    fn from(t: {name}) -> ::wasmos_runtime_api::Value {{"
         )
         .unwrap();
-        writeln!(
-            out,
-            "        ::wasmos_runtime_api::Value::Record(vec!["
-        )
-        .unwrap();
+        writeln!(out, "        ::wasmos_runtime_api::Value::Record(vec![").unwrap();
         for field in &r.fields {
             let fname = rust_ident(&field.name);
             writeln!(
@@ -1689,11 +1649,7 @@ impl<'a> Bindgen<'a> {
             "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
         )
         .unwrap();
-        writeln!(
-            out,
-            "    type Error = ::wasmos_runtime_api::RuntimeError;"
-        )
-        .unwrap();
+        writeln!(out, "    type Error = ::wasmos_runtime_api::RuntimeError;").unwrap();
         writeln!(
             out,
             "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
@@ -1710,12 +1666,7 @@ impl<'a> Bindgen<'a> {
             match &case.ty {
                 Some(ty) => {
                     let ty_str = self.emit_type_ref(ty)?;
-                    writeln!(
-                        out,
-                        "            \"{}\" => {{",
-                        case.name
-                    )
-                    .unwrap();
+                    writeln!(out, "            \"{}\" => {{", case.name).unwrap();
                     writeln!(
                         out,
                         "                let inner = payload.ok_or_else(|| ::wasmos_runtime_api::RuntimeError::msg(\"{name}::{cname}: missing payload\"))?;"
@@ -1729,12 +1680,7 @@ impl<'a> Bindgen<'a> {
                     writeln!(out, "            }},").unwrap();
                 }
                 None => {
-                    writeln!(
-                        out,
-                        "            \"{}\" => {name}::{cname},",
-                        case.name
-                    )
-                    .unwrap();
+                    writeln!(out, "            \"{}\" => {name}::{cname},", case.name).unwrap();
                 }
             }
         }
@@ -1804,11 +1750,7 @@ impl<'a> Bindgen<'a> {
             "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
         )
         .unwrap();
-        writeln!(
-            out,
-            "    type Error = ::wasmos_runtime_api::RuntimeError;"
-        )
-        .unwrap();
+        writeln!(out, "    type Error = ::wasmos_runtime_api::RuntimeError;").unwrap();
         writeln!(
             out,
             "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
@@ -1822,7 +1764,12 @@ impl<'a> Bindgen<'a> {
         writeln!(out, "        Ok(match label.as_str() {{").unwrap();
         for case in &e.cases {
             let cname = rust_type_name(&case.name);
-            writeln!(out, "            \"{wit}\" => {name}::{cname},", wit = case.name).unwrap();
+            writeln!(
+                out,
+                "            \"{wit}\" => {name}::{cname},",
+                wit = case.name
+            )
+            .unwrap();
         }
         writeln!(
             out,
@@ -1879,11 +1826,7 @@ impl<'a> Bindgen<'a> {
             "impl ::core::convert::TryFrom<::wasmos_runtime_api::Value> for {name} {{"
         )
         .unwrap();
-        writeln!(
-            out,
-            "    type Error = ::wasmos_runtime_api::RuntimeError;"
-        )
-        .unwrap();
+        writeln!(out, "    type Error = ::wasmos_runtime_api::RuntimeError;").unwrap();
         writeln!(
             out,
             "    fn try_from(v: ::wasmos_runtime_api::Value) -> ::core::result::Result<Self, Self::Error> {{"
@@ -1960,11 +1903,7 @@ impl<'a> Bindgen<'a> {
         self.type_id_contains_resource(id, &mut BTreeSet::new())
     }
 
-    fn type_id_contains_resource(
-        &self,
-        id: TypeId,
-        seen: &mut BTreeSet<TypeId>,
-    ) -> Result<bool> {
+    fn type_id_contains_resource(&self, id: TypeId, seen: &mut BTreeSet<TypeId>) -> Result<bool> {
         if !seen.insert(id) {
             return Ok(false);
         }
@@ -2049,9 +1988,7 @@ impl<'a> Bindgen<'a> {
         let id = match ty {
             Type::Id(id) => *id,
             _ => {
-                return Ok(format!(
-                    "<::wasmos_runtime_api::Value>::from({expr})"
-                ));
+                return Ok(format!("<::wasmos_runtime_api::Value>::from({expr})"));
             }
         };
         let def = &self.resolve.types[id];
@@ -2098,15 +2035,13 @@ impl<'a> Bindgen<'a> {
                 Ok(format!("(match ({expr}) {{ {ok_arm}, {err_arm} }})"))
             }
             TypeDefKind::Option(inner) => {
-                let inner_lowering =
-                    self.emit_value_lower_expr("__v", inner, iface_canonical)?;
+                let inner_lowering = self.emit_value_lower_expr("__v", inner, iface_canonical)?;
                 Ok(format!(
                     "(match ({expr}) {{ Some(__v) => ::wasmos_runtime_api::Value::Option(Some(Box::new({inner_lowering}))), None => ::wasmos_runtime_api::Value::Option(None) }})"
                 ))
             }
             TypeDefKind::List(inner) => {
-                let inner_lowering =
-                    self.emit_value_lower_expr("__v", inner, iface_canonical)?;
+                let inner_lowering = self.emit_value_lower_expr("__v", inner, iface_canonical)?;
                 Ok(format!(
                     "::wasmos_runtime_api::Value::List(({expr}).into_iter().map(|__v| ::core::result::Result::<_, ::wasmos_runtime_api::RuntimeError>::Ok({inner_lowering})).collect::<::core::result::Result<::std::vec::Vec<_>, _>>()?)"
                 ))
@@ -2162,10 +2097,7 @@ impl<'a> Bindgen<'a> {
                         ));
                     }
                 }
-                Ok(format!(
-                    "(match ({expr}) {{ {} }})",
-                    arms.join(", ")
-                ))
+                Ok(format!("(match ({expr}) {{ {} }})", arms.join(", ")))
             }
             // Non-resource-touching leaf types (enums, flags,
             // records/variants without resources) fall through
@@ -2191,11 +2123,7 @@ impl<'a> Bindgen<'a> {
     /// is only informational here (rep-recovery doesn't need
     /// the interface name; kept for symmetry with the lower
     /// walker).
-    fn emit_value_lift_expr(
-        &self,
-        expr: &str,
-        ty: &Type,
-    ) -> Result<String> {
+    fn emit_value_lift_expr(&self, expr: &str, ty: &Type) -> Result<String> {
         // Non-Id (primitive) types have no resources — fast path.
         let id = match ty {
             Type::Id(id) => *id,
@@ -2237,11 +2165,15 @@ impl<'a> Bindgen<'a> {
                     None => "()".to_string(),
                 };
                 let ok_arm = match &r.ok {
-                    Some(_) => format!("::wasmos_runtime_api::Value::Result(Ok(Some(__v))) => Ok({ok_lift})"),
+                    Some(_) => format!(
+                        "::wasmos_runtime_api::Value::Result(Ok(Some(__v))) => Ok({ok_lift})"
+                    ),
                     None => "::wasmos_runtime_api::Value::Result(Ok(None)) => Ok(())".to_string(),
                 };
                 let err_arm = match &r.err {
-                    Some(_) => format!("::wasmos_runtime_api::Value::Result(Err(Some(__v))) => Err({err_lift})"),
+                    Some(_) => format!(
+                        "::wasmos_runtime_api::Value::Result(Err(Some(__v))) => Err({err_lift})"
+                    ),
                     None => "::wasmos_runtime_api::Value::Result(Err(None)) => Err(())".to_string(),
                 };
                 Ok(format!(
@@ -2273,7 +2205,8 @@ impl<'a> Bindgen<'a> {
                     .map(|i| format!("let mut __it{i} = __items.iter_mut().skip({i}); let _ = __it{i}.next();"))
                     .collect();
                 let _ = iter_binds; // unused - simplify
-                let idx_lifts: Vec<String> = t.types
+                let idx_lifts: Vec<String> = t
+                    .types
                     .iter()
                     .enumerate()
                     .map(|(i, ty)| -> Result<String> {
@@ -2384,7 +2317,12 @@ impl<'a> Bindgen<'a> {
                     },
                 }
             }
-            _ => return Err(anyhow!("wasmos-bindgen Slice 1: unsupported Type: {:?}", ty)),
+            _ => {
+                return Err(anyhow!(
+                    "wasmos-bindgen Slice 1: unsupported Type: {:?}",
+                    ty
+                ));
+            }
         })
     }
 
@@ -2517,12 +2455,7 @@ mod tests {
             .push_str(std::path::Path::new("test.wit"), src)
             .expect("wit parses");
         // pick the first world in the pushed package
-        let world = resolve
-            .worlds
-            .iter()
-            .next()
-            .expect("world present")
-            .0;
+        let world = resolve.worlds.iter().next().expect("world present").0;
         let _ = pkg;
         (resolve, world)
     }
@@ -2607,7 +2540,10 @@ mod tests {
         "#;
         let (resolve, world) = parse_wit(src);
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
-        assert!(out.contains("pub struct Perms"), "Perms struct missing:\n{out}");
+        assert!(
+            out.contains("pub struct Perms"),
+            "Perms struct missing:\n{out}"
+        );
         assert!(out.contains("pub read: bool"));
         assert!(out.contains("pub write: bool"));
         assert!(out.contains("pub execute: bool"));
@@ -2634,10 +2570,7 @@ mod tests {
         let (resolve, world) = parse_wit(src);
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
         // module path
-        assert!(
-            out.contains("pub mod demo"),
-            "demo module missing:\n{out}"
-        );
+        assert!(out.contains("pub mod demo"), "demo module missing:\n{out}");
         assert!(
             out.contains("pub mod greet"),
             "greet inner module missing:\n{out}"
@@ -2701,7 +2634,9 @@ mod tests {
             "Slice 3b: call_greet method missing"
         );
         assert!(
-            out.contains("pub async fn call_tick(&mut self) -> ::wasmos_runtime_api::RuntimeResult<()>"),
+            out.contains(
+                "pub async fn call_tick(&mut self) -> ::wasmos_runtime_api::RuntimeResult<()>"
+            ),
             "Slice 3b: call_tick method missing"
         );
         // Qualified export name (interface#method).
@@ -2817,8 +2752,7 @@ mod tests {
         );
         // Non-Constructor path shouldn't fall back to Value::from(ret)
         // for either the method or the static.
-        let dispatcher_arm_open_at =
-            "\"[method]descriptor.open-at\" => {";
+        let dispatcher_arm_open_at = "\"[method]descriptor.open-at\" => {";
         if let Some(open_at_start) = out.find(dispatcher_arm_open_at) {
             let scope = &out[open_at_start..open_at_start + 2000];
             assert!(
@@ -2924,7 +2858,8 @@ mod tests {
             arm_scope.matches("_ctx.resource_rep(").count() >= 2,
             "Slice 3l: link-at arm should have TWO resource_rep calls (self + other):\n{arm_scope}"
         );
-        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3l output invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3l output invalid Rust:\n{e}\n{out}"));
     }
 
     #[test]
@@ -2953,7 +2888,8 @@ mod tests {
             arm_scope.contains("_ctx.resource_rep(&"),
             "Slice 3l: Result<Resource<T>, E> arg lift missing resource_rep:\n{arm_scope}"
         );
-        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3l Result arg invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3l Result arg invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3m: records + variants with resource-typed fields ----
@@ -3155,7 +3091,8 @@ mod tests {
         let end = (list_all + 4000).min(out.len());
         let scope = &out[list_all..end];
         assert!(
-            scope.contains("Value::List(") && scope.contains("Value::Record(vec![")
+            scope.contains("Value::List(")
+                && scope.contains("Value::Record(vec![")
                 && scope.contains("new_host_resource("),
             "Slice 3n: list<record<resource>> lower missing pieces:\n{scope}"
         );
@@ -3166,7 +3103,8 @@ mod tests {
         let end = (take_all + 4000).min(out.len());
         let scope = &out[take_all..end];
         assert!(
-            scope.contains("Value::List(__items)") && scope.contains("Value::Record(f)")
+            scope.contains("Value::List(__items)")
+                && scope.contains("Value::Record(f)")
                 && scope.contains("_ctx.resource_rep(&"),
             "Slice 3n: list<record<resource>> lift missing pieces:\n{scope}"
         );
@@ -3201,9 +3139,7 @@ mod tests {
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
 
         // Lower path: variant → Some(Box::new(record → new_host_resource))
-        let make = out
-            .find(r#""make" =>"#)
-            .expect("make arm missing");
+        let make = out.find(r#""make" =>"#).expect("make arm missing");
         let end = (make + 5000).min(out.len());
         let scope = &out[make..end];
         assert!(
@@ -3216,19 +3152,19 @@ mod tests {
         );
 
         // Lift path: Value::Variant → payload unwrap → Value::Record → resource_rep
-        let consume = out
-            .find(r#""consume" =>"#)
-            .expect("consume arm missing");
+        let consume = out.find(r#""consume" =>"#).expect("consume arm missing");
         let end = (consume + 5000).min(out.len());
         let scope = &out[consume..end];
         assert!(
-            scope.contains("Value::Variant") && scope.contains("Value::Record(f)")
+            scope.contains("Value::Variant")
+                && scope.contains("Value::Record(f)")
                 && scope.contains("_ctx.resource_rep(&"),
             "Slice 3n: variant→record→resource lift chain missing:\n{scope}"
         );
 
-        syn::parse_file(&out)
-            .unwrap_or_else(|e| panic!("Slice 3n variant-of-record output invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out).unwrap_or_else(|e| {
+            panic!("Slice 3n variant-of-record output invalid Rust:\n{e}\n{out}")
+        });
     }
 
     #[test]
@@ -3251,9 +3187,7 @@ mod tests {
         let out = Bindgen::new(&resolve, world).generate().expect("gen ok");
         // Return side (lower): new_host_resource fires for
         // the underlying conn regardless of alias depth.
-        let make = out
-            .find(r#""make" =>"#)
-            .expect("make arm missing");
+        let make = out.find(r#""make" =>"#).expect("make arm missing");
         let end = (make + 3000).min(out.len());
         let scope = &out[make..end];
         assert!(
@@ -3262,9 +3196,7 @@ mod tests {
         );
         // Arg side (lift): resource_rep fires for the
         // aliased resource.
-        let consume = out
-            .find(r#""consume" =>"#)
-            .expect("consume arm missing");
+        let consume = out.find(r#""consume" =>"#).expect("consume arm missing");
         let end = (consume + 3000).min(out.len());
         let scope = &out[consume..end];
         assert!(
@@ -3299,9 +3231,7 @@ mod tests {
 
         // Verify every level of the lower chain emerges in the
         // fetch dispatcher arm.
-        let fetch = out
-            .find(r#""fetch" =>"#)
-            .expect("fetch arm missing");
+        let fetch = out.find(r#""fetch" =>"#).expect("fetch arm missing");
         let end = (fetch + 6000).min(out.len());
         let scope = &out[fetch..end];
         for needle in &[
@@ -3318,9 +3248,7 @@ mod tests {
         }
 
         // And every level of the lift chain in store.
-        let store = out
-            .find(r#""store" =>"#)
-            .expect("store arm missing");
+        let store = out.find(r#""store" =>"#).expect("store arm missing");
         let end = (store + 6000).min(out.len());
         let scope = &out[store..end];
         for needle in &[
@@ -3336,9 +3264,8 @@ mod tests {
             );
         }
 
-        syn::parse_file(&out).unwrap_or_else(|e| {
-            panic!("Slice 3n maxnest output invalid Rust:\n{e}\n{out}")
-        });
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3n maxnest output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3d: imports-side resource-method dispatch ----
@@ -3418,7 +3345,8 @@ mod tests {
         );
 
         // Emitted code parses as valid Rust.
-        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3d output invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3d output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3e: cross-interface type-name collision ----
@@ -3474,7 +3402,8 @@ mod tests {
             "Slice 3e: session accessor missing SessionReliability return:\n{out}"
         );
         // Emitted code parses.
-        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3e output invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3e output invalid Rust:\n{e}\n{out}"));
     }
 
     #[test]
@@ -3518,7 +3447,8 @@ mod tests {
             "Slice 3f: `use super::super::super::*;` missing:\n{out}"
         );
         // Emitted code parses and typechecks (via syn's parse).
-        syn::parse_file(&out).unwrap_or_else(|e| panic!("Slice 3f output invalid Rust:\n{e}\n{out}"));
+        syn::parse_file(&out)
+            .unwrap_or_else(|e| panic!("Slice 3f output invalid Rust:\n{e}\n{out}"));
     }
 
     // ---- Slice 3c regression: self-referencing type alias skip ----
@@ -3573,10 +3503,7 @@ mod tests {
             out.contains("pub struct File {"),
             "Slice 4: File marker missing:\n{out}"
         );
-        assert!(
-            out.contains("PhantomData"),
-            "Slice 4: PhantomData missing"
-        );
+        assert!(out.contains("PhantomData"), "Slice 4: PhantomData missing");
     }
 
     #[test]

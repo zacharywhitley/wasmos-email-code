@@ -72,10 +72,10 @@ fn s3_wasm_f1_pass4_cross_consumer_resource_mismatch() {
     let s3_wasm = root.join("s3-wasm/target/wasm32-wasip2/release/s3-wasm.wasm");
     let sig_wasm = root.join("aws-sigv4-wasm/target/wasm32-wasip2/release/aws_sigv4_wasm.wasm");
 
-    let s3_bytes = std::fs::read(&s3_wasm)
-        .unwrap_or_else(|e| panic!("read {}: {e}", s3_wasm.display()));
-    let sig_bytes = std::fs::read(&sig_wasm)
-        .unwrap_or_else(|e| panic!("read {}: {e}", sig_wasm.display()));
+    let s3_bytes =
+        std::fs::read(&s3_wasm).unwrap_or_else(|e| panic!("read {}: {e}", s3_wasm.display()));
+    let sig_bytes =
+        std::fs::read(&sig_wasm).unwrap_or_else(|e| panic!("read {}: {e}", sig_wasm.display()));
 
     let s3_digest = sha256(&s3_bytes);
     let sig_digest = sha256(&sig_bytes);

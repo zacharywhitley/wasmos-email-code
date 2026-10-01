@@ -197,10 +197,8 @@ impl ConformanceReport {
     /// - Check rows: `  PASS  <name>` / `  FAIL  <name> — <msg>` /
     ///   `  SKIP  <name> — <msg>` / `  SKIP* <name> — <msg>`.
     pub fn parse_snapshot(s: &str) -> Result<Self, SnapshotParseError> {
-        use wasmos_runtime_api::metadata::{
-            RuntimeApiVersion, RuntimeChannel, RuntimeMetadata,
-        };
         use wasmos_runtime_api::RuntimeCapabilities;
+        use wasmos_runtime_api::metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 
         let mut lines = s.lines();
         let header = lines.next().ok_or(SnapshotParseError::MissingHeader)?;
@@ -362,10 +360,8 @@ impl fmt::Display for ConformanceReport {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use wasmos_runtime_api::metadata::{
-        RuntimeApiVersion, RuntimeChannel, RuntimeMetadata,
-    };
     use wasmos_runtime_api::RuntimeCapabilities;
+    use wasmos_runtime_api::metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 
     fn stub_metadata() -> RuntimeMetadata {
         RuntimeMetadata {

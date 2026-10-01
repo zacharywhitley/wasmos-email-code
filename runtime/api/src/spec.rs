@@ -57,9 +57,9 @@ impl<'a> ExecutionSpec<'a> {
     /// Slice 5 — register a [`ServiceDescriptor`] the resolver
     /// may consult. Descriptive-only: does NOT install imports.
     pub fn register(mut self, descriptor: ServiceDescriptor) -> RuntimeResult<Self> {
-        self.registry.register(descriptor).map_err(|e| {
-            crate::error::RuntimeError::msg(format!("register: {e}"))
-        })?;
+        self.registry
+            .register(descriptor)
+            .map_err(|e| crate::error::RuntimeError::msg(format!("register: {e}")))?;
         Ok(self)
     }
 
@@ -244,10 +244,12 @@ mod tests {
         let (_, ctx, authority) = spec.into_parts();
         assert_eq!(ctx.limits.fuel, Some(999));
         assert_eq!(authority.declared_count(), 1);
-        assert!(authority
-            .declared_names()
-            .iter()
-            .any(|name| name.contains("FuelBump")));
+        assert!(
+            authority
+                .declared_names()
+                .iter()
+                .any(|name| name.contains("FuelBump"))
+        );
     }
 
     #[test]
@@ -262,9 +264,7 @@ mod tests {
     fn spec_wasi_slot_flows_into_context() {
         let rt = StubRuntime;
         let component = stub_component("wasi");
-        let spec = rt
-            .component(&component)
-            .wasi(WasiEnvironment::sandboxed());
+        let spec = rt.component(&component).wasi(WasiEnvironment::sandboxed());
         let (_, ctx, _) = spec.into_parts();
         assert!(ctx.wasi.is_some());
     }
@@ -274,10 +274,7 @@ mod tests {
     }
     impl ServiceGrant for FakeSqlite {
         fn service_identity(&self) -> std::borrow::Cow<'static, str> {
-            std::borrow::Cow::Owned(format!(
-                "wasmos:sqlite/database:{}",
-                self.database
-            ))
+            std::borrow::Cow::Owned(format!("wasmos:sqlite/database:{}", self.database))
         }
         fn bind_on(
             self,
@@ -304,9 +301,11 @@ mod tests {
         assert_eq!(authority.declared_count(), 1);
         assert_eq!(authority.delegated_count(), 2);
         let declared = authority.declared_names();
-        assert!(declared
-            .iter()
-            .any(|n| n.contains("wasmos:sqlite/database:patients")));
+        assert!(
+            declared
+                .iter()
+                .any(|n| n.contains("wasmos:sqlite/database:patients"))
+        );
         assert!(authority.contains("storage:blob:patients"));
         assert!(authority.contains("clock:monotonic"));
     }
@@ -322,11 +321,9 @@ mod tests {
             })
             .expect("bind succeeds");
         let (_, _ctx, authority) = spec.into_parts();
-        let under =
-            authority.delegations_under("wasmos:sqlite/database:records");
+        let under = authority.delegations_under("wasmos:sqlite/database:records");
         assert_eq!(under.len(), 2);
-        let identities: Vec<&str> =
-            under.iter().map(|r| r.identity.as_str()).collect();
+        let identities: Vec<&str> = under.iter().map(|r| r.identity.as_str()).collect();
         assert!(identities.contains(&"storage:blob:records"));
         assert!(identities.contains(&"clock:monotonic"));
     }
@@ -362,9 +359,10 @@ mod tests {
             ))
             .expect("register succeeds");
         assert_eq!(spec.registry().len(), 1);
-        assert!(spec
-            .registry()
-            .find_provider("wasmos:test/iface@1")
-            .is_some());
+        assert!(
+            spec.registry()
+                .find_provider("wasmos:test/iface@1")
+                .is_some()
+        );
     }
 }

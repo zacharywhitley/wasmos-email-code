@@ -432,9 +432,9 @@ mod imp {
         // SAFETY: `out` is a valid `&mut` local; the kernel writes
         // exactly one `NanosTpmStatusAbi` and returns.
         // See the boundary-cast comment above `tpm_command_raw`.
-        let raw = unsafe {
-            libc::syscall(SYSCALL_TPM_STATUS as _, &mut out as *mut NanosTpmStatusAbi)
-        } as libc::c_long;
+        let raw =
+            unsafe { libc::syscall(SYSCALL_TPM_STATUS as _, &mut out as *mut NanosTpmStatusAbi) }
+                as libc::c_long;
         if raw < 0 {
             Err(errno_to_error(raw))
         } else {

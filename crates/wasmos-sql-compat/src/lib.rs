@@ -222,7 +222,10 @@ impl std::fmt::Display for RouteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EngineUnavailable { engine } => {
-                write!(f, "wasmos-sql-compat: engine {engine:?} not registered on the router")
+                write!(
+                    f,
+                    "wasmos-sql-compat: engine {engine:?} not registered on the router"
+                )
             }
         }
     }
@@ -331,10 +334,7 @@ impl Service for WasmosSqlCompatService {
         vec![host::INTERFACE_NAME.to_string()]
     }
 
-    fn bind(
-        &self,
-        ctx: &mut wasmos_runtime_api::ExecutionContext,
-    ) -> RuntimeResult<()> {
+    fn bind(&self, ctx: &mut wasmos_runtime_api::ExecutionContext) -> RuntimeResult<()> {
         let handler: Arc<dyn HostCall> =
             Arc::new(host::WasmosSqlCompatHost::new(Arc::clone(&self.router)));
         let existing = std::mem::take(&mut ctx.host_imports);
@@ -393,8 +393,8 @@ pub fn default_registry(
 mod tests {
     use super::*;
     use wasmos_duckdb::DuckdbConfig;
-    use wasmos_sqlite::SqliteConfig;
     use wasmos_runtime_api::ExecutionContext;
+    use wasmos_sqlite::SqliteConfig;
 
     #[test]
     fn empty_router_returns_default() {
@@ -405,8 +405,7 @@ mod tests {
 
     #[test]
     fn schema_prefix_rule_wins() {
-        let r = SchemaRouter::new(Engine::Sqlite)
-            .with_schema("analytics", Engine::Duckdb);
+        let r = SchemaRouter::new(Engine::Sqlite).with_schema("analytics", Engine::Duckdb);
         assert_eq!(r.route("analytics"), Engine::Duckdb);
         assert_eq!(r.route("analytics.events"), Engine::Duckdb);
         assert_eq!(r.route("chronos.jobs"), Engine::Sqlite);
@@ -439,12 +438,10 @@ mod tests {
             Arc::new(wasmos_sqlite::SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
         let duckdb =
             Arc::new(wasmos_duckdb::DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap());
-        let router = Router::new(
-            SchemaRouter::new(Engine::Sqlite)
-                .with_schema("analytics", Engine::Duckdb),
-        )
-        .with_sqlite(sqlite)
-        .with_duckdb(duckdb);
+        let router =
+            Router::new(SchemaRouter::new(Engine::Sqlite).with_schema("analytics", Engine::Duckdb))
+                .with_sqlite(sqlite)
+                .with_duckdb(duckdb);
         assert!(matches!(
             router.backend_for("chronos.jobs"),
             Ok(ResolvedBackend::Sqlite(_))
@@ -468,15 +465,21 @@ mod tests {
         let mut ctx = ExecutionContext::new();
         reg.bind_all(&mut ctx).expect("bind_all");
         assert!(
-            ctx.host_imports.get("wasmos:sqlite/session@1.0.0").is_some(),
+            ctx.host_imports
+                .get("wasmos:sqlite/session@1.0.0")
+                .is_some(),
             "sqlite session iface"
         );
         assert!(
-            ctx.host_imports.get("wasmos:duckdb/session@1.0.0").is_some(),
+            ctx.host_imports
+                .get("wasmos:duckdb/session@1.0.0")
+                .is_some(),
             "duckdb session iface"
         );
         assert!(
-            ctx.host_imports.get("wasmos:data/result-set@1.0.0").is_some(),
+            ctx.host_imports
+                .get("wasmos:data/result-set@1.0.0")
+                .is_some(),
             "shared result-set router iface — deferred-plan Item 1 \
              lands the router as the sole wasmos:data/result-set \
              handler across both backends"
@@ -487,8 +490,7 @@ mod tests {
     fn default_registry_skips_absent_engines() {
         let sqlite_only = default_registry(Some(&SqliteConfig::in_memory()), None).unwrap();
         assert_eq!(sqlite_only.len(), 1);
-        let duckdb_only =
-            default_registry(None, Some(&DuckdbConfig::in_memory())).unwrap();
+        let duckdb_only = default_registry(None, Some(&DuckdbConfig::in_memory())).unwrap();
         assert_eq!(duckdb_only.len(), 1);
         let empty = default_registry(None, None).unwrap();
         assert!(empty.is_empty());
@@ -500,9 +502,16 @@ mod tests {
         // EngineUnavailable rather than silently mis-dispatching.
         let duckdb =
             Arc::new(wasmos_duckdb::DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap());
-        let router = Router::new(SchemaRouter::new(Engine::Sqlite))
-            .with_duckdb(duckdb);
-        let err = router.backend_for("chronos.jobs").err().expect("missing sqlite");
-        assert_eq!(err, RouteError::EngineUnavailable { engine: Engine::Sqlite });
+        let router = Router::new(SchemaRouter::new(Engine::Sqlite)).with_duckdb(duckdb);
+        let err = router
+            .backend_for("chronos.jobs")
+            .err()
+            .expect("missing sqlite");
+        assert_eq!(
+            err,
+            RouteError::EngineUnavailable {
+                engine: Engine::Sqlite
+            }
+        );
     }
 }

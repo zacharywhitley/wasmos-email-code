@@ -24,7 +24,9 @@ fn parse_args() -> Result<Args> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--zerofs-guest" => {
-                let p = it.next().context("--zerofs-guest requires a PATH argument")?;
+                let p = it
+                    .next()
+                    .context("--zerofs-guest requires a PATH argument")?;
                 out.zerofs_guest = Some(PathBuf::from(p));
             }
             "--consumer" => {

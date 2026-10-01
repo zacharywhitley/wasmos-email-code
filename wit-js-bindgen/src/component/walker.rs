@@ -393,7 +393,9 @@ impl fmt::Display for WalkError {
                 f,
                 "input is only {actual} bytes; a component preamble is 8 bytes"
             ),
-            Self::NotAComponent => f.write_str("preamble does not identify a WebAssembly component"),
+            Self::NotAComponent => {
+                f.write_str("preamble does not identify a WebAssembly component")
+            }
             Self::Parse(e) => write!(f, "wasmparser: {e}"),
             Self::RangeOutOfBounds { start, end, len } => write!(
                 f,
@@ -1016,7 +1018,7 @@ mod reactor_detection_tests {
         m.push(0x60); // func type
         m.push(0x00); // 0 params
         m.push(0x00); // 0 results
-        // Import section (id=2): 1 import — ("" "" (func 0)).
+                      // Import section (id=2): 1 import — ("" "" (func 0)).
         m.push(0x02); // section id
         m.push(0x05); // section size
         m.push(0x01); // count = 1
@@ -1024,7 +1026,7 @@ mod reactor_detection_tests {
         m.push(0x00); // field name len = 0
         m.push(0x00); // import kind = func
         m.push(0x00); // type index = 0
-        // Start section (id=8): func idx = 0.
+                      // Start section (id=8): func idx = 0.
         m.push(0x08); // section id
         m.push(0x01); // section size
         m.push(0x00); // func idx = 0
@@ -1061,7 +1063,7 @@ mod reactor_detection_tests {
         m.extend_from_slice(b"_initialize");
         m.push(0x00); // export kind = func
         m.push(0x00); // func idx = 0
-        // Code section: 1 body — end.
+                      // Code section: 1 body — end.
         m.push(0x0A);
         m.push(0x04);
         m.push(0x01);

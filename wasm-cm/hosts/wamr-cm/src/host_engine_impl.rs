@@ -397,9 +397,8 @@ impl HostEngine for WamrEngine {
                         let inst_ref = tables.instances.get(parent_instance)?;
                         inst_ref.inner.get_inner_instance()
                     };
-                    let (params, results) =
-                        ffi::reflection::function_type(func_inst, instance_ptr)
-                            .map_err(ffi_to_engine_err)?;
+                    let (params, results) = ffi::reflection::function_type(func_inst, instance_ptr)
+                        .map_err(ffi_to_engine_err)?;
                     let ty = FuncType {
                         params: params
                             .into_iter()
@@ -521,10 +520,9 @@ impl HostEngine for WamrEngine {
             let tables = self.tables.borrow();
             let module = tables.modules.get(m)?;
             let mut fresh =
-                wamr_rust_sdk::module::Module::from_buf(rt, &module.bytes, "core-module")
-                    .map_err(|e| {
-                        uninstantiable_err(format!("re-load for import linking: {e:?}"))
-                    })?;
+                wamr_rust_sdk::module::Module::from_buf(rt, &module.bytes, "core-module").map_err(
+                    |e| uninstantiable_err(format!("re-load for import linking: {e:?}")),
+                )?;
             // Roadmap-post-second-adapter §A1a Slice 2 — apply the
             // caller-supplied WASI ctx (if any) via wamrx's built-in
             // libc-wasi preview1 support. The wasmos-runtime-wamr-cm
@@ -577,12 +575,8 @@ impl HostEngine for WamrEngine {
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(64 * 1024);
-            let inst = wamr_rust_sdk::instance::Instance::new_with_args(
-                rt,
-                &fresh,
-                stack_size,
-                heap_size,
-            );
+            let inst =
+                wamr_rust_sdk::instance::Instance::new_with_args(rt, &fresh, stack_size, heap_size);
             crate::trampoline::ENGINE_TLS.with(|e| e.set(prev_engine));
             (fresh, inst)
         };
@@ -615,17 +609,12 @@ impl HostEngine for WamrEngine {
         // target against this cached ptr and short-circuits.
         let module_inst = inst.get_inner_instance();
         let init_name_c = std::ffi::CString::new("_initialize").expect("literal");
-        let initialize_func = unsafe {
-            wamr_sys::wasm_runtime_lookup_function(module_inst, init_name_c.as_ptr())
-        };
-        Ok(self
-            .tables
-            .borrow_mut()
-            .instances
-            .insert(WamrInstance {
-                inner: inst,
-                initialize_func,
-            }))
+        let initialize_func =
+            unsafe { wamr_sys::wasm_runtime_lookup_function(module_inst, init_name_c.as_ptr()) };
+        Ok(self.tables.borrow_mut().instances.insert(WamrInstance {
+            inner: inst,
+            initialize_func,
+        }))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -997,9 +986,7 @@ impl HostEngine for WamrEngine {
                 // after WAMR already auto-invoked it. Signature is
                 // `func(): void`, so an empty return vec is the
                 // correct output shape.
-                if !cached_initialize_func.is_null()
-                    && func_inst == cached_initialize_func
-                {
+                if !cached_initialize_func.is_null() && func_inst == cached_initialize_func {
                     return Ok(Vec::new());
                 }
                 // Build argv per WAMR's cell convention: each i32/f32
@@ -1145,9 +1132,7 @@ impl HostEngine for WamrEngine {
                     if exc.contains("wasi proc exit") {
                         let code =
                             unsafe { wamr_sys::wasm_runtime_get_wasi_exit_code(module_inst) };
-                        return Err(trap_err(format!(
-                            "wasmos-wamr-cm:wasi-exit:{code}"
-                        )));
+                        return Err(trap_err(format!("wasmos-wamr-cm:wasi-exit:{code}")));
                     }
                     // Slice 5 diagnostic (2026-09-26): dump the
                     // wasm-level call stack to stderr on trap.

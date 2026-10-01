@@ -33,19 +33,22 @@ impl DeviceHandler for MockDevice {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let comp_path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
-        // Default: the sibling hwtpm-wasm cdylib output. `cd
-        // tpm-wasm/hwtpm-wasm && cargo build --target wasm32-wasip2
-        // --release` produces this.
-        let mut p = std::env::current_dir().expect("cwd");
-        // Walk up until we find the wasmos tpm-wasm dir.
-        while !p.join("hwtpm-wasm").exists() {
-            if !p.pop() {
-                break;
+    let comp_path = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            // Default: the sibling hwtpm-wasm cdylib output. `cd
+            // tpm-wasm/hwtpm-wasm && cargo build --target wasm32-wasip2
+            // --release` produces this.
+            let mut p = std::env::current_dir().expect("cwd");
+            // Walk up until we find the wasmos tpm-wasm dir.
+            while !p.join("hwtpm-wasm").exists() {
+                if !p.pop() {
+                    break;
+                }
             }
-        }
-        p.join("hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm")
-    });
+            p.join("hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm")
+        });
     if !comp_path.exists() {
         return Err(format!(
             "component not found: {}\n\

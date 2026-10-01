@@ -124,10 +124,7 @@ async fn wasmos_raw_write_then_read_round_trip() -> anyhow::Result<()> {
 
     // Alloc 4 bytes in region 0.
     let out = instance
-        .call_function(
-            "alloc",
-            &[CoreValue::I32(region as i32), CoreValue::I32(4)],
-        )
+        .call_function("alloc", &[CoreValue::I32(region as i32), CoreValue::I32(4)])
         .await?;
     let handle = match out.as_slice() {
         [CoreValue::I64(h)] => *h,
@@ -138,10 +135,7 @@ async fn wasmos_raw_write_then_read_round_trip() -> anyhow::Result<()> {
     // Stage [1, 2, 3, 4] into guest memory at offset 0 via stage_at.
     for (i, b) in [1i32, 2, 3, 4].iter().enumerate() {
         instance
-            .call_function(
-                "stage_at",
-                &[CoreValue::I32(i as i32), CoreValue::I32(*b)],
-            )
+            .call_function("stage_at", &[CoreValue::I32(i as i32), CoreValue::I32(*b)])
             .await?;
     }
 
@@ -157,10 +151,7 @@ async fn wasmos_raw_write_then_read_round_trip() -> anyhow::Result<()> {
     // Zero the buffer so the read is observable.
     for i in 0..4 {
         instance
-            .call_function(
-                "stage_at",
-                &[CoreValue::I32(i), CoreValue::I32(0)],
-            )
+            .call_function("stage_at", &[CoreValue::I32(i), CoreValue::I32(0)])
             .await?;
     }
 
@@ -175,7 +166,11 @@ async fn wasmos_raw_write_then_read_round_trip() -> anyhow::Result<()> {
 
     // Sum should now be 1+2+3+4 = 10.
     let out = instance.call_function("sum", &[CoreValue::I32(4)]).await?;
-    assert_eq!(out, vec![CoreValue::I32(10)], "guest sees round-tripped bytes");
+    assert_eq!(
+        out,
+        vec![CoreValue::I32(10)],
+        "guest sees round-tripped bytes"
+    );
 
     // Host directory reflects the alloc.
     let g = shared.lock();
@@ -218,11 +213,7 @@ async fn wasmos_raw_alloc_failure_records_last_error() -> anyhow::Result<()> {
 
     // Second call should now read 0 (last_error was reset).
     let out = instance.call_function("last_error", &[]).await?;
-    assert_eq!(
-        out,
-        vec![CoreValue::I32(0)],
-        "last_error resets after read"
-    );
+    assert_eq!(out, vec![CoreValue::I32(0)], "last_error resets after read");
 
     Ok(())
 }
@@ -259,10 +250,7 @@ async fn wasmos_raw_sum_u8_reducer() -> anyhow::Result<()> {
     let rt = WasmtimeV48Runtime::new(Default::default())?;
     let mut instance = instantiate(&rt, sum_only_wat, shared.clone()).await?;
     let out = instance
-        .call_function(
-            "sum",
-            &[CoreValue::I64(handle as i64), CoreValue::I32(10)],
-        )
+        .call_function("sum", &[CoreValue::I64(handle as i64), CoreValue::I32(10)])
         .await?;
     assert_eq!(out, vec![CoreValue::I64(55)]);
 
@@ -297,8 +285,8 @@ async fn wasmos_raw_coexists_with_static_dispatch() -> anyhow::Result<()> {
     }
 
     let shared = SharedTvmHost::new();
-    let core_imports = add_raw_imports(CoreImports::new(), shared.clone())
-        .register_static("aux", "echo", Echo);
+    let core_imports =
+        add_raw_imports(CoreImports::new(), shared.clone()).register_static("aux", "echo", Echo);
 
     let wat = r#"
         (module
@@ -439,10 +427,7 @@ async fn wasmos_raw_shared_cross_instance_visibility() -> anyhow::Result<()> {
 
     // Instance A writes 0x2A into region 0 offset 0.
     let out = inst_a
-        .call_function(
-            "write_one",
-            &[CoreValue::I64(handle), CoreValue::I32(0x2A)],
-        )
+        .call_function("write_one", &[CoreValue::I64(handle), CoreValue::I32(0x2A)])
         .await?;
     assert_eq!(out, vec![CoreValue::I32(0)], "A's write ok");
 
@@ -457,10 +442,7 @@ async fn wasmos_raw_shared_cross_instance_visibility() -> anyhow::Result<()> {
 
     // Instance B writes back 0x55; A observes the update. Symmetric.
     let out = inst_b
-        .call_function(
-            "write_one",
-            &[CoreValue::I64(handle), CoreValue::I32(0x55)],
-        )
+        .call_function("write_one", &[CoreValue::I64(handle), CoreValue::I32(0x55)])
         .await?;
     assert_eq!(out, vec![CoreValue::I32(0)]);
     let out = inst_a

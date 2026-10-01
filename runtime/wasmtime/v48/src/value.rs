@@ -78,7 +78,13 @@ pub(crate) fn value_to_wasmtime(
     };
     let result_target = |target: Option<&Type>, ok: bool| -> Option<Type> {
         match target {
-            Some(Type::Result(rt)) => if ok { rt.ok() } else { rt.err() },
+            Some(Type::Result(rt)) => {
+                if ok {
+                    rt.ok()
+                } else {
+                    rt.err()
+                }
+            }
             _ => None,
         }
     };
@@ -163,12 +169,20 @@ pub(crate) fn value_to_wasmtime(
             Ok(None) => Val::Result(Ok(None)),
             Ok(Some(v)) => {
                 let itype = result_target(target, true);
-                Val::Result(Ok(Some(Box::new(value_to_wasmtime(v, state, itype.as_ref())?))))
+                Val::Result(Ok(Some(Box::new(value_to_wasmtime(
+                    v,
+                    state,
+                    itype.as_ref(),
+                )?))))
             }
             Err(None) => Val::Result(Err(None)),
             Err(Some(v)) => {
                 let itype = result_target(target, false);
-                Val::Result(Err(Some(Box::new(value_to_wasmtime(v, state, itype.as_ref())?))))
+                Val::Result(Err(Some(Box::new(value_to_wasmtime(
+                    v,
+                    state,
+                    itype.as_ref(),
+                )?))))
             }
         },
         Value::Flags(names) => Val::Flags(names.clone()),

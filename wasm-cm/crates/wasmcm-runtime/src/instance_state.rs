@@ -335,11 +335,7 @@ impl HostResourceMinter {
     ///
     /// Same shape as [`Self::new_own`]; stale / forged handles
     /// return [`RuntimeError::Resource`].
-    pub fn rep(
-        &self,
-        type_idx: TypeIdx,
-        handle: ResourceHandle,
-    ) -> Result<u64, RuntimeError> {
+    pub fn rep(&self, type_idx: TypeIdx, handle: ResourceHandle) -> Result<u64, RuntimeError> {
         let id = self.resource_id(type_idx)?;
         let reg = self.registry.lock();
         reg.rep(id, handle)

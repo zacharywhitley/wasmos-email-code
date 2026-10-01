@@ -321,12 +321,7 @@ impl DiskObjectStore {
     /// pooling `File` handles. A future optimisation could grow a
     /// `seek + read_exact` path for genuinely large files, but
     /// nothing measurable asks yet.
-    fn read_range(
-        &self,
-        path: &str,
-        offset: u64,
-        length: u64,
-    ) -> Result<Bytes, StoreError> {
+    fn read_range(&self, path: &str, offset: u64, length: u64) -> Result<Bytes, StoreError> {
         match std::fs::read(file_path(&self.root, path)) {
             Ok(bytes) => Ok(slice_range(&Bytes::from(bytes), offset, length)),
             Err(e) => Err(io_err(e, path)),
@@ -1179,8 +1174,14 @@ mod tests {
             }
             other => panic!("got {other:?}"),
         }
-        assert_eq!(std::fs::read(tmp.path().join(encode_path("a"))).unwrap(), b"A");
-        assert_eq!(std::fs::read(tmp.path().join(encode_path("b"))).unwrap(), b"B");
+        assert_eq!(
+            std::fs::read(tmp.path().join(encode_path("a"))).unwrap(),
+            b"A"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join(encode_path("b"))).unwrap(),
+            b"B"
+        );
     }
 
     #[tokio::test]

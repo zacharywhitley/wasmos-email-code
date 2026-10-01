@@ -55,10 +55,11 @@ async fn cache_size_cap_field_participates_in_config_hash() {
         RuntimeConfig::default().with_compile_cache(CompileCacheConfig::new(&dir)),
     )
     .unwrap();
-    let capped = WasmtimeV48Runtime::new(RuntimeConfig::default().with_compile_cache(
-        CompileCacheConfig::new(&dir).with_max_size_bytes(1024 * 1024 * 1024),
-    ))
-    .unwrap();
+    let capped =
+        WasmtimeV48Runtime::new(RuntimeConfig::default().with_compile_cache(
+            CompileCacheConfig::new(&dir).with_max_size_bytes(1024 * 1024 * 1024),
+        ))
+        .unwrap();
     assert_ne!(
         uncapped.identity().config_hash,
         capped.identity().config_hash

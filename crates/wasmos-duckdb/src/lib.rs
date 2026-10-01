@@ -531,9 +531,9 @@ fn value_ref_to_wasmos_value(v: ValueRef<'_>) -> Result<Option<Value>, DatabaseE
             ));
         }
         ValueRef::Decimal(d) => Some(Value::Decimal(duckdb_decimal_to_wasmos(d))),
-        ValueRef::Timestamp(unit, ticks) => Some(Value::Timestamp(
-            timestamp_ticks_to_wasmos(unit, ticks)?,
-        )),
+        ValueRef::Timestamp(unit, ticks) => {
+            Some(Value::Timestamp(timestamp_ticks_to_wasmos(unit, ticks)?))
+        }
         ValueRef::Date32(days) => Some(Value::Date(date32_to_wasmos(days)?)),
         ValueRef::Time64(unit, ticks) => Some(Value::Time(time64_to_wasmos(unit, ticks)?)),
         ValueRef::Interval { .. } => {
@@ -662,10 +662,7 @@ fn time64_to_wasmos(unit: TimeUnit, ticks: i64) -> Result<TimeValue, DatabaseErr
 
 /// Convert a DuckDB `Timestamp(TimeUnit, i64)` (ticks since
 /// 1970-01-01T00:00:00) to a wasmos:data `TimestampValue`.
-fn timestamp_ticks_to_wasmos(
-    unit: TimeUnit,
-    ticks: i64,
-) -> Result<TimestampValue, DatabaseError> {
+fn timestamp_ticks_to_wasmos(unit: TimeUnit, ticks: i64) -> Result<TimestampValue, DatabaseError> {
     let nanos_total = ticks_to_nanos(unit, ticks)?;
     // Split into full days + intra-day ticks. Use i64 division that
     // rounds toward negative infinity so negative timestamps
@@ -847,7 +844,8 @@ mod tests {
     #[test]
     fn float_and_double() {
         let b = open_mem();
-        b.execute("CREATE TABLE t (f FLOAT, d DOUBLE)", &[]).unwrap();
+        b.execute("CREATE TABLE t (f FLOAT, d DOUBLE)", &[])
+            .unwrap();
         b.execute(
             "INSERT INTO t VALUES (?, ?)",
             &[Value::F32(1.5), Value::F64(3.14)],
@@ -863,11 +861,8 @@ mod tests {
         let b = open_mem();
         b.execute("CREATE TABLE t (b BLOB)", &[]).unwrap();
         let payload = vec![0xde, 0xad, 0xbe, 0xef];
-        b.execute(
-            "INSERT INTO t VALUES (?)",
-            &[Value::Bytes(payload.clone())],
-        )
-        .unwrap();
+        b.execute("INSERT INTO t VALUES (?)", &[Value::Bytes(payload.clone())])
+            .unwrap();
         let q = b.query("SELECT b FROM t", &[]).unwrap();
         assert_eq!(q.batch.columns[0].values, vec![Some(Value::Bytes(payload))]);
     }
@@ -897,9 +892,9 @@ mod tests {
         let b = open_mem();
         // HUGEINT is DuckDB's i128 type. Cast a literal so we don't
         // depend on parameter binding for a type we don't produce.
-        let err = b.query("SELECT CAST(1 AS HUGEINT)", &[]).expect_err(
-            "reading a HUGEINT column into wasmos:data must fail with Unsupported",
-        );
+        let err = b
+            .query("SELECT CAST(1 AS HUGEINT)", &[])
+            .expect_err("reading a HUGEINT column into wasmos:data must fail with Unsupported");
         assert_eq!(err.category, ErrorCategory::Unsupported);
         assert!(err.message.contains("HUGEINT") || err.message.contains("i128"));
     }
@@ -1060,8 +1055,7 @@ mod tests {
         // A precise Syntax mapping would need string-parsing of
         // the message, which we don't do.
         assert!(
-            err.category == ErrorCategory::Engine
-                || err.category == ErrorCategory::Syntax,
+            err.category == ErrorCategory::Engine || err.category == ErrorCategory::Syntax,
             "got {:?}",
             err.category
         );
@@ -1087,10 +1081,9 @@ mod tests {
             .with_services(&registry)
             .expect("with_services");
         assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
-        assert!(
-            ctx.host_imports
-                .get("wasmos:data/result-set@1.0.0")
-                .is_some()
-        );
+        assert!(ctx
+            .host_imports
+            .get("wasmos:data/result-set@1.0.0")
+            .is_some());
     }
 }

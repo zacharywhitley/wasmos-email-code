@@ -20,7 +20,9 @@ use wit_js_bindgen::{canon_functions_debug_for_test, transpile_component};
 
 fn fixture_bytes(name: &str) -> Vec<u8> {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let path = PathBuf::from(manifest).join("tests/fixtures/wasm").join(name);
+    let path = PathBuf::from(manifest)
+        .join("tests/fixtures/wasm")
+        .join(name);
     fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 

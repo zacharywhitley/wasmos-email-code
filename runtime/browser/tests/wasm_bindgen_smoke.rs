@@ -165,9 +165,9 @@ async fn instantiate_populates_imported_instance_names_via_introspect() {
     // to the fixture's exact imports).
     let names = compiled.imported_instance_names();
     let _ = names; // may be empty (import-free component) or
-                   // populated (with-imports component) — the
-                   // key signal is that instantiate ran clean
-                   // and introspect didn't panic.
+    // populated (with-imports component) — the
+    // key signal is that instantiate ran clean
+    // and introspect didn't panic.
 }
 
 /// Landmine-sweep 2026-09-27 — verifies the removal of the
@@ -218,16 +218,12 @@ async fn instantiate_with_non_empty_host_imports_returns_explicit_error() {
         .compile_component(source, Default::default())
         .await
         .expect("compile_component failed");
-    let host_imports = HostImports::new()
-        .register("test:custom/iface@1.0.0", Arc::new(NoopHost));
+    let host_imports = HostImports::new().register("test:custom/iface@1.0.0", Arc::new(NoopHost));
     let ctx = ExecutionContext::default().with_host_imports(host_imports);
-    let err = rt
-        .instantiate(&compiled, ctx)
-        .await
-        .expect_err(
-            "instantiate must Err when host_imports is non-empty \
+    let err = rt.instantiate(&compiled, ctx).await.expect_err(
+        "instantiate must Err when host_imports is non-empty \
              (auto-wire was removed in the 2026-09-27 landmine sweep)",
-        );
+    );
     let msg = format!("{err}");
     assert!(
         msg.contains("auto-wiring is not yet supported"),

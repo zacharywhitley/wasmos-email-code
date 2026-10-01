@@ -34,11 +34,9 @@
 
 use wasmos_data::Batch as AbstractBatch;
 use wasmos_data_wasmtime::WireBatch;
-use wasmos_runtime_api::{
-    RuntimeError, RuntimeResult, Value as AbstractValue, WitBridge,
-};
-use wasmtime::component::{StreamAny, StreamReader, Val};
+use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value as AbstractValue, WitBridge};
 use wasmtime::AsContextMut;
+use wasmtime::component::{StreamAny, StreamReader, Val};
 
 use crate::host_state::AdapterHostState;
 
@@ -70,17 +68,18 @@ pub(crate) fn build_stream(
     // blanket impl<T, D> StreamProducer<D> for Vec<T>.
     let reader: StreamReader<WireBatch> = StreamReader::new(store.as_context_mut(), wire_batches)
         .map_err(|e| {
-            RuntimeError::msg(format!(
-                "host_stream: StreamReader::new failed (concurrency_support may be off): {e}"
-            ))
-        })?;
-    let stream_any: StreamAny = reader
-        .try_into_stream_any(store.as_context_mut())
-        .map_err(|e| {
-            RuntimeError::msg(format!(
-                "host_stream: StreamReader::try_into_stream_any failed: {e}"
-            ))
-        })?;
+        RuntimeError::msg(format!(
+            "host_stream: StreamReader::new failed (concurrency_support may be off): {e}"
+        ))
+    })?;
+    let stream_any: StreamAny =
+        reader
+            .try_into_stream_any(store.as_context_mut())
+            .map_err(|e| {
+                RuntimeError::msg(format!(
+                    "host_stream: StreamReader::try_into_stream_any failed: {e}"
+                ))
+            })?;
     let (store_id, handle_id) = store.data_mut().register_stream(Val::Stream(stream_any));
     Ok((store_id, handle_id))
 }

@@ -129,28 +129,26 @@ fn interfaces_structurally_equivalent(
         a.functions.keys().map(|s| s.as_str()).collect();
     let fn_names_b: std::collections::BTreeSet<&str> =
         b.functions.keys().map(|s| s.as_str()).collect();
-    let ty_names_a: std::collections::BTreeSet<&str> =
-        a.types.keys().map(|s| s.as_str()).collect();
-    let ty_names_b: std::collections::BTreeSet<&str> =
-        b.types.keys().map(|s| s.as_str()).collect();
+    let ty_names_a: std::collections::BTreeSet<&str> = a.types.keys().map(|s| s.as_str()).collect();
+    let ty_names_b: std::collections::BTreeSet<&str> = b.types.keys().map(|s| s.as_str()).collect();
     // Resources are types whose kind is Resource. Partition by kind.
     let resources_a: std::collections::BTreeSet<&str> = a
         .types
         .iter()
-        .filter(|(_, id)| {
-            matches!(resolve_a.types[**id].kind, TypeDefKind::Resource)
-        })
+        .filter(|(_, id)| matches!(resolve_a.types[**id].kind, TypeDefKind::Resource))
         .map(|(name, _)| name.as_str())
         .collect();
     let resources_b: std::collections::BTreeSet<&str> = b
         .types
         .iter()
-        .filter(|(_, id)| {
-            matches!(resolve_b.types[**id].kind, TypeDefKind::Resource)
-        })
+        .filter(|(_, id)| matches!(resolve_b.types[**id].kind, TypeDefKind::Resource))
         .map(|(name, _)| name.as_str())
         .collect();
-    (fn_names_a == fn_names_b, resources_a == resources_b, ty_names_a == ty_names_b)
+    (
+        fn_names_a == fn_names_b,
+        resources_a == resources_b,
+        ty_names_a == ty_names_b,
+    )
 }
 
 /// A single cross-import `use` conflict tuple. Names each participant
@@ -282,7 +280,10 @@ pub fn synthesize_adapters(
                 conflicts.len(),
             );
             for c in &conflicts {
-                eprintln!("  {} uses `{}` from {}", c.using_import, c.used_type_local_name, c.used_import);
+                eprintln!(
+                    "  {} uses `{}` from {}",
+                    c.using_import, c.used_type_local_name, c.used_import
+                );
             }
         }
 
@@ -311,17 +312,12 @@ pub fn synthesize_adapters(
 
         // Path A insertions.
         for (blob_name, pairs) in by_bundled {
-            let blob = bundled_by_name
-                .get(blob_name)
-                .copied()
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!(
-                            "adapter-synth: bundled blob `{blob_name}` missing from BUNDLED table"
-                        ),
-                    )
-                })?;
+            let blob = bundled_by_name.get(blob_name).copied().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!("adapter-synth: bundled blob `{blob_name}` missing from BUNDLED table"),
+                )
+            })?;
             plan_out.insertions.push(AdapterInsertion {
                 consumer_id: spec.id.clone(),
                 consumers: Vec::new(),
@@ -332,10 +328,7 @@ pub fn synthesize_adapters(
                 pairs_served: pairs,
             });
             if trace {
-                eprintln!(
-                    "  → served by bundled `{}` (path A)",
-                    blob_name,
-                );
+                eprintln!("  → served by bundled `{}` (path A)", blob_name,);
             }
         }
 
@@ -345,10 +338,7 @@ pub fn synthesize_adapters(
                 Ok(blob_bytes_out) => {
                     let key = format!("{}::{}", using, used);
                     if trace {
-                        eprintln!(
-                            "  → served by runtime synth `{}` (path B)",
-                            key,
-                        );
+                        eprintln!("  → served by runtime synth `{}` (path B)", key,);
                     }
                     plan_out.insertions.push(AdapterInsertion {
                         consumer_id: spec.id.clone(),
@@ -478,10 +468,10 @@ pub fn synthesize_adapters(
                 let mut pairs = seen_versions.iter().collect::<Vec<_>>();
                 pairs.sort_by(|a, b| a.0.cmp(b.0));
                 let (fns_ok, res_ok, tys_ok) = interfaces_structurally_equivalent(
-                    &pairs[0].1.0,
-                    pairs[0].1.1,
-                    &pairs[1].1.0,
-                    pairs[1].1.1,
+                    &pairs[0].1 .0,
+                    pairs[0].1 .1,
+                    &pairs[1].1 .0,
+                    pairs[1].1 .1,
                 );
                 equivalence_hint = Some(if fns_ok && res_ok && tys_ok {
                     format!(
@@ -506,10 +496,10 @@ pub fn synthesize_adapters(
                 c.using_import,
                 c.used_import,
                 c.used_type_local_name,
-                equivalence_hint
-                    .as_deref()
-                    .unwrap_or(" Align workload WASI declarations or wait for cross-version \
-                                synthesis; see docs/design/wasmos-compose-friction-ledger.md §F2."),
+                equivalence_hint.as_deref().unwrap_or(
+                    " Align workload WASI declarations or wait for cross-version \
+                                synthesis; see docs/design/wasmos-compose-friction-ledger.md §F2."
+                ),
             );
             eprintln!("{msg}");
             skew_summaries.push(msg);
@@ -527,8 +517,7 @@ pub fn synthesize_adapters(
         }
         if enable_cross_consumer {
             // Version-skew tuples go straight to unserved.
-            let (skew, matched): (Vec<_>, Vec<_>) =
-                all.into_iter().partition(|c| c.version_skew);
+            let (skew, matched): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| c.version_skew);
             plan_out.unserved.extend(skew);
             matched
         } else {
@@ -820,9 +809,7 @@ pub(crate) fn detect_cross_consumer_conflicts(
                         // stripped name but a different version.
                         let mut hit: Option<(wit_parser::InterfaceId, bool)> = None;
                         for (b_name, b_id) in b.imports_by_name.iter() {
-                            if b_name != using_name
-                                && strip_version_suffix(b_name) == stripped_a
-                            {
+                            if b_name != using_name && strip_version_suffix(b_name) == stripped_a {
                                 hit = Some((*b_id, true));
                                 break;
                             }
@@ -868,9 +855,10 @@ pub(crate) fn detect_cross_consumer_conflicts(
                         owner_name_skew = false;
                     } else {
                         let stripped_owner = strip_version_suffix(&owner_name);
-                        if b.imports_by_name.keys().any(|n| {
-                            n != &owner_name && strip_version_suffix(n) == stripped_owner
-                        }) {
+                        if b.imports_by_name
+                            .keys()
+                            .any(|n| n != &owner_name && strip_version_suffix(n) == stripped_owner)
+                        {
                             owner_name_skew = true;
                         } else {
                             continue;
@@ -902,13 +890,11 @@ pub(crate) fn detect_cross_consumer_conflicts(
                         continue;
                     };
                     // Base-name match (either exact or version-stripped).
-                    if strip_version_suffix(&b_owner_name_v)
-                        != strip_version_suffix(&owner_name)
-                    {
+                    if strip_version_suffix(&b_owner_name_v) != strip_version_suffix(&owner_name) {
                         continue;
                     }
-                    let version_skew = using_name_skew || owner_name_skew
-                        || b_owner_name_v != owner_name;
+                    let version_skew =
+                        using_name_skew || owner_name_skew || b_owner_name_v != owner_name;
                     out.push(CrossImportConflict {
                         // Sentinel: cross-consumer scope, wiring is
                         // plan-wide not per-consumer. Slice 4 wiring
@@ -1297,7 +1283,11 @@ world b {
         // Should find a conflict (both consumers import stdin+streams
         // with a `use` relationship) but WITHOUT the version_skew
         // flag — same version match via the direct path.
-        assert_eq!(conflicts.len(), 1, "expected 1 conflict, got: {conflicts:?}");
+        assert_eq!(
+            conflicts.len(),
+            1,
+            "expected 1 conflict, got: {conflicts:?}"
+        );
         assert!(
             !conflicts[0].version_skew,
             "same-version conflict should NOT be flagged as version_skew; got: {:?}",
@@ -1405,12 +1395,20 @@ world b {
                 }
             })
             .expect("find test:io@0.2.8/streams");
-        let (fns_ok, res_ok, tys_ok) = interfaces_structurally_equivalent(
-            &resolve, iface_a, &resolve, iface_b,
+        let (fns_ok, res_ok, tys_ok) =
+            interfaces_structurally_equivalent(&resolve, iface_a, &resolve, iface_b);
+        assert!(
+            fns_ok,
+            "test:io streams @0.2.6 and @0.2.8 should share fn set"
         );
-        assert!(fns_ok, "test:io streams @0.2.6 and @0.2.8 should share fn set");
-        assert!(res_ok, "test:io streams @0.2.6 and @0.2.8 should share resource set");
-        assert!(tys_ok, "test:io streams @0.2.6 and @0.2.8 should share type set");
+        assert!(
+            res_ok,
+            "test:io streams @0.2.6 and @0.2.8 should share resource set"
+        );
+        assert!(
+            tys_ok,
+            "test:io streams @0.2.6 and @0.2.8 should share type set"
+        );
     }
 
     /// F2 remaining — cross-version adapter synthesis end-to-end.
@@ -1489,7 +1487,10 @@ world adapter {
 
     #[test]
     fn strip_version_suffix_basics() {
-        assert_eq!(strip_version_suffix("wasi:io/streams@0.2.6"), "wasi:io/streams");
+        assert_eq!(
+            strip_version_suffix("wasi:io/streams@0.2.6"),
+            "wasi:io/streams"
+        );
         assert_eq!(strip_version_suffix("wasi:io/streams"), "wasi:io/streams");
         assert_eq!(strip_version_suffix("pkg:iface@1.2.3-beta"), "pkg:iface");
     }
@@ -1613,8 +1614,7 @@ world b {
 
         // Save + restore strict-version env var around the call.
         let prior_strict = std::env::var_os("WASMOS_COMPOSE_STRICT_VERSION");
-        let prior_disable =
-            std::env::var_os("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH");
+        let prior_disable = std::env::var_os("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH");
         // SAFETY: single-threaded test.
         unsafe {
             std::env::set_var("WASMOS_COMPOSE_STRICT_VERSION", "1");
@@ -1629,13 +1629,13 @@ world b {
                 None => std::env::remove_var("WASMOS_COMPOSE_STRICT_VERSION"),
             }
             match prior_disable {
-                Some(v) => {
-                    std::env::set_var("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH", v)
-                }
+                Some(v) => std::env::set_var("WASMOS_COMPOSE_DISABLE_CROSS_CONSUMER_SYNTH", v),
                 None => {}
             }
         }
-        let err = result.err().expect("strict-version should hard-error on skew");
+        let err = result
+            .err()
+            .expect("strict-version should hard-error on skew");
         let msg = format!("{err:?}");
         assert!(
             msg.contains("F2 strict-version"),

@@ -160,8 +160,7 @@ impl VtpmSoftwareBackend {
         // Walk up from cwd looking for tpm-wasm/libtpms-wasm/dist.
         let mut p = std::env::current_dir().ok()?;
         loop {
-            let candidate =
-                p.join("tpm-wasm/libtpms-wasm/dist/tpm-ephemeral.component.wasm");
+            let candidate = p.join("tpm-wasm/libtpms-wasm/dist/tpm-ephemeral.component.wasm");
             if candidate.exists() {
                 return Some(Self {
                     component_path: candidate,
@@ -196,8 +195,7 @@ impl TpmBackend for VtpmSoftwareBackend {
 
     fn probe_rows(&self) -> Vec<wasmos_capability::Provider> {
         use wasmos_capability::{
-            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust,
-            TrustProperty,
+            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust, TrustProperty,
         };
         // libtpms's software TPM doesn't have a native
         // "provider row" concept; we synthesize one row per
@@ -311,8 +309,7 @@ impl HwtpmUserspaceBackend {
     /// Returns `None` if either can't be resolved.
     pub fn discover() -> Option<Self> {
         let device_path = std::path::PathBuf::from(
-            std::env::var("WASMOS_HWTPM_DEVICE")
-                .unwrap_or_else(|_| "/dev/tpmrm0".to_string()),
+            std::env::var("WASMOS_HWTPM_DEVICE").unwrap_or_else(|_| "/dev/tpmrm0".to_string()),
         );
         if !device_path.exists() {
             return None;
@@ -341,8 +338,8 @@ impl HwtpmUserspaceBackend {
         }
         let mut p = std::env::current_dir().ok()?;
         loop {
-            let candidate = p
-                .join("tpm-wasm/hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm");
+            let candidate =
+                p.join("tpm-wasm/hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm");
             if candidate.exists() {
                 return Some(candidate);
             }
@@ -380,23 +377,19 @@ impl TpmBackend for HwtpmUserspaceBackend {
         let Ok(mut engine) = engine else {
             return false;
         };
-        engine.init_tpm().ok().is_some()
-            && engine.get_version().map(|v| v != 0).unwrap_or(false)
+        engine.init_tpm().ok().is_some() && engine.get_version().map(|v| v != 0).unwrap_or(false)
     }
 
     fn probe_rows(&self) -> Vec<wasmos_capability::Provider> {
         use wasmos_capability::{
-            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust,
-            TrustProperty,
+            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust, TrustProperty,
         };
         let device = Box::new(hwtpm_host::LinuxTpmDevice::new(&self.device_path));
-        let mut engine = match hwtpm_host::HwTpmEngine::new_with_device(
-            &self.component_path,
-            device,
-        ) {
-            Ok(e) => e,
-            Err(_) => return Vec::new(),
-        };
+        let mut engine =
+            match hwtpm_host::HwTpmEngine::new_with_device(&self.component_path, device) {
+                Ok(e) => e,
+                Err(_) => return Vec::new(),
+            };
         if engine.init_tpm().is_err() {
             return Vec::new();
         }

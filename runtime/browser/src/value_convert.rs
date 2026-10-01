@@ -140,27 +140,27 @@ pub fn value_to_component(v: &Value) -> Result<ComponentValue, String> {
         Value::Map(_) => {
             return Err("value_to_component: Value::Map has no ComponentValue \
                         counterpart yet (maps aren't standard WIT)"
-                .to_string())
+                .to_string());
         }
         Value::FixedLengthList(_) => {
             return Err("value_to_component: Value::FixedLengthList not yet \
                         mapped — would need canonical-ABI fixed-list arm"
-                .to_string())
+                .to_string());
         }
         Value::ErrorContext { .. } => {
             return Err("value_to_component: Value::ErrorContext requires \
                         wasmcm-canonical's error-context resource arm"
-                .to_string())
+                .to_string());
         }
         Value::Future { .. } => {
             return Err("value_to_component: Value::Future requires \
                         wasmcm-canonical's async streams arm"
-                .to_string())
+                .to_string());
         }
         Value::Stream { .. } => {
             return Err("value_to_component: Value::Stream requires \
                         wasmcm-canonical's async streams arm"
-                .to_string())
+                .to_string());
         }
     })
 }
@@ -177,7 +177,13 @@ pub fn value_to_component_with_type(
     ty: Option<&WitType>,
 ) -> Result<ComponentValue, String> {
     match (v, ty) {
-        (Value::Variant { discriminant, payload }, Some(WitType::Variant(cases))) => {
+        (
+            Value::Variant {
+                discriminant,
+                payload,
+            },
+            Some(WitType::Variant(cases)),
+        ) => {
             // Landmine-sweep 2026-09-27: unknown discriminant
             // used to silently default to case_index=0. Now an
             // explicit error — the WIT type was provided
@@ -185,8 +191,7 @@ pub fn value_to_component_with_type(
             let case_index = ty
                 .and_then(|t| t.variant_case_index(discriminant))
                 .ok_or_else(|| {
-                    let known: Vec<&str> =
-                        cases.iter().map(|c| c.name.as_str()).collect();
+                    let known: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
                     format!(
                         "value_to_component_with_type: variant discriminant \
                          '{discriminant}' not found in WIT type (known: \
@@ -201,23 +206,18 @@ pub fn value_to_component_with_type(
                 case: discriminant.clone(),
                 case_index,
                 payload: match payload {
-                    Some(inner) => Some(Box::new(value_to_component_with_type(
-                        inner,
-                        payload_ty,
-                    )?)),
+                    Some(inner) => Some(Box::new(value_to_component_with_type(inner, payload_ty)?)),
                     None => None,
                 },
             })
         }
         (Value::Enum(label), Some(WitType::Enum(cases))) => {
-            let case_index = ty
-                .and_then(|t| t.enum_case_index(label))
-                .ok_or_else(|| {
-                    format!(
-                        "value_to_component_with_type: enum label '{label}' \
+            let case_index = ty.and_then(|t| t.enum_case_index(label)).ok_or_else(|| {
+                format!(
+                    "value_to_component_with_type: enum label '{label}' \
                          not found in WIT type (known: {cases:?})"
-                    )
-                })?;
+                )
+            })?;
             Ok(ComponentValue::Enum {
                 case: label.clone(),
                 case_index,
@@ -273,10 +273,7 @@ pub fn value_to_component_with_type(
         (Value::Record(pairs), Some(WitType::Record(field_tys))) => {
             let mut out = Vec::with_capacity(pairs.len());
             for (name, val) in pairs {
-                let ty_for_field = field_tys
-                    .iter()
-                    .find(|f| f.name == *name)
-                    .map(|f| &f.ty);
+                let ty_for_field = field_tys.iter().find(|f| f.name == *name).map(|f| &f.ty);
                 out.push((
                     name.clone(),
                     value_to_component_with_type(val, ty_for_field)?,
@@ -335,9 +332,7 @@ pub fn component_to_value(v: &ComponentValue) -> Result<Value, String> {
                 Value::Tuple(out)
             }
         }
-        ComponentValue::Variant {
-            case, payload, ..
-        } => Value::Variant {
+        ComponentValue::Variant { case, payload, .. } => Value::Variant {
             discriminant: case.clone(),
             payload: match payload {
                 Some(inner) => Some(Box::new(component_to_value(inner)?)),
@@ -360,16 +355,14 @@ pub fn component_to_value(v: &ComponentValue) -> Result<Value, String> {
             }),
         }),
         ComponentValue::Flags(labels) => Value::Flags(labels.clone()),
-        ComponentValue::Own(handle) | ComponentValue::Borrow(handle) => {
-            Value::Resource {
-                store_id: 0,
-                handle_id: u64::from(handle.as_u32()),
-            }
-        }
+        ComponentValue::Own(handle) | ComponentValue::Borrow(handle) => Value::Resource {
+            store_id: 0,
+            handle_id: u64::from(handle.as_u32()),
+        },
         other => {
             return Err(format!(
                 "component_to_value: unsupported ComponentValue arm: {other:?}"
-            ))
+            ));
         }
     })
 }
@@ -457,8 +450,7 @@ mod tests {
     #[test]
     fn option_roundtrips() {
         assert_eq!(
-            component_to_value(&value_to_component(&Value::Option(None)).unwrap())
-                .unwrap(),
+            component_to_value(&value_to_component(&Value::Option(None)).unwrap()).unwrap(),
             Value::Option(None)
         );
         let some = Value::Option(Some(Box::new(Value::S32(7))));
@@ -473,8 +465,7 @@ mod tests {
         let ok = Value::Result(Ok(Some(Box::new(Value::U32(1)))));
         let err = Value::Result(Err(Some(Box::new(Value::Enum("bad".into())))));
         for v in [ok, err] {
-            let back =
-                component_to_value(&value_to_component(&v).unwrap()).unwrap();
+            let back = component_to_value(&value_to_component(&v).unwrap()).unwrap();
             assert_eq!(back, v);
         }
     }
@@ -539,9 +530,7 @@ mod tests {
     fn enum_lower_with_type_computes_case_index() {
         use crate::wit_sig::WitType;
         let ty = WitType::Enum(vec!["red".into(), "green".into(), "blue".into()]);
-        let cv =
-            value_to_component_with_type(&Value::Enum("green".into()), Some(&ty))
-                .unwrap();
+        let cv = value_to_component_with_type(&Value::Enum("green".into()), Some(&ty)).unwrap();
         match cv {
             ComponentValue::Enum { case, case_index } => {
                 assert_eq!(case, "green");
@@ -599,14 +588,18 @@ mod tests {
             ComponentValue::List(items) => {
                 assert_eq!(items.len(), 2);
                 match &items[0] {
-                    ComponentValue::Variant { case_index, case, .. } => {
+                    ComponentValue::Variant {
+                        case_index, case, ..
+                    } => {
                         assert_eq!(case, "y");
                         assert_eq!(*case_index, 1);
                     }
                     _ => panic!(),
                 }
                 match &items[1] {
-                    ComponentValue::Variant { case_index, case, .. } => {
+                    ComponentValue::Variant {
+                        case_index, case, ..
+                    } => {
                         assert_eq!(case, "x");
                         assert_eq!(*case_index, 0);
                     }

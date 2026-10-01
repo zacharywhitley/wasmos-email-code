@@ -26,9 +26,7 @@ const EXPORTER_COMPONENT: &str = r#"
             (canon lift (core func $ci "run"))))
 "#;
 
-async fn make_instance(runtime: &WasmtimeV48Runtime, name: &str)
-    -> wasmos_runtime_api::Instance
-{
+async fn make_instance(runtime: &WasmtimeV48Runtime, name: &str) -> wasmos_runtime_api::Instance {
     let bytes = Bytes::from(wat::parse_str(EXPORTER_COMPONENT).unwrap());
     let source = ComponentSource::Bytes {
         bytes,
@@ -39,22 +37,21 @@ async fn make_instance(runtime: &WasmtimeV48Runtime, name: &str)
         .await
         .expect("compile");
     let ctx = ExecutionContext::new();
-    runtime.instantiate(&compiled, ctx).await.expect("instantiate")
+    runtime
+        .instantiate(&compiled, ctx)
+        .await
+        .expect("instantiate")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn export_handle_from_a_rejected_on_b() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
 
     let mut instance_a = make_instance(&runtime, "exporter-a").await;
     let mut instance_b = make_instance(&runtime, "exporter-b").await;
 
     // Get an ExportHandle from A.
-    let handle_a = instance_a
-        .get_export("run")
-        .await
-        .expect("get_export on A");
+    let handle_a = instance_a.get_export("run").await.expect("get_export on A");
 
     // Sanity: calling on A succeeds.
     let out_a = instance_a
@@ -81,8 +78,7 @@ async fn export_handle_from_a_rejected_on_b() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn export_handle_same_instance_works() {
     // Baseline: within one instance, get + call round-trips.
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("v48 runtime");
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
     let mut instance = make_instance(&runtime, "exporter-x").await;
 
     let handle = instance.get_export("run").await.expect("get_export");

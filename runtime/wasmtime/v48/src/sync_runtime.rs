@@ -85,11 +85,8 @@ fn build_private_tokio_runtime(caller: &'static str) -> RuntimeResult<TokioRunti
             *slot_ref = Some(TokioRuntime::new());
         });
     });
-    slot.expect("std::thread::scope joined").map_err(|e| {
-        RuntimeError::msg(format!(
-            "{caller}: build private tokio runtime: {e}"
-        ))
-    })
+    slot.expect("std::thread::scope joined")
+        .map_err(|e| RuntimeError::msg(format!("{caller}: build private tokio runtime: {e}")))
 }
 
 /// Block on `fut` using `tokio_rt`, isolating from any outer tokio
@@ -116,17 +113,12 @@ fn build_private_tokio_runtime(caller: &'static str) -> RuntimeResult<TokioRunti
 /// The choice is made at each call site by asking the outer runtime
 /// directly (via a `try_current().and_then(Handle::runtime_flavor)`
 /// probe — falls back to the OS-thread path on error).
-fn safe_block_on<F: std::future::Future + Send>(
-    tokio_rt: &TokioRuntime,
-    fut: F,
-) -> F::Output
+fn safe_block_on<F: std::future::Future + Send>(tokio_rt: &TokioRuntime, fut: F) -> F::Output
 where
     F::Output: Send,
 {
     match tokio::runtime::Handle::try_current() {
-        Ok(handle)
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-        {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| tokio_rt.block_on(fut))
         }
         Ok(_) => {
@@ -400,9 +392,7 @@ impl SyncInstance {
     /// [`wasmos_runtime_api::ExecutionContext::consumer_state`] at
     /// instantiate time — from outer sync code, without a host
     /// callback.
-    pub fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    pub fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.inner.consumer_state_mut()
     }
 
@@ -465,11 +455,7 @@ impl SyncInstance {
                 "SyncInstance::call_export_reentrant: inner Instance is not a WasmtimeInstance",
             );
         let instance = wt.raw;
-        let func = crate::instance::resolve_export(
-            &instance,
-            wt.store.as_context_mut(),
-            name,
-        )?;
+        let func = crate::instance::resolve_export(&instance, wt.store.as_context_mut(), name)?;
         crate::instance::invoke_func_sync(func, wt.store.as_context_mut(), args)
     }
 
@@ -521,19 +507,13 @@ impl SyncInstance {
     ///   never minted here).
     /// - `RuntimeError::Internal` wrapping wasmtime's trap when
     ///   the guest's canonical-ABI destructor traps.
-    pub fn resource_drop(
-        &mut self,
-        store_id: u64,
-        handle_id: u64,
-    ) -> RuntimeResult<()> {
+    pub fn resource_drop(&mut self, store_id: u64, handle_id: u64) -> RuntimeResult<()> {
         use wasmtime::AsContextMut;
         let wt = self
             .inner
             .as_any_mut()
             .and_then(|a| a.downcast_mut::<crate::instance::WasmtimeInstance>())
-            .expect(
-                "SyncInstance::resource_drop: inner Instance is not a WasmtimeInstance",
-            );
+            .expect("SyncInstance::resource_drop: inner Instance is not a WasmtimeInstance");
         let ra = wt
             .store
             .data_mut()
@@ -545,12 +525,11 @@ impl SyncInstance {
                      either already dropped, wrong store, or never registered"
                 ))
             })?;
-        ra.resource_drop(wt.store.as_context_mut())
-            .map_err(|e| {
-                RuntimeError::msg(format!(
-                    "SyncInstance::resource_drop: guest destructor trapped: {e}"
-                ))
-            })
+        ra.resource_drop(wt.store.as_context_mut()).map_err(|e| {
+            RuntimeError::msg(format!(
+                "SyncInstance::resource_drop: guest destructor trapped: {e}"
+            ))
+        })
     }
 
     /// ADR-0029 Phase 6.24 — adapter-internal unsafe primitive for
@@ -578,9 +557,7 @@ impl SyncInstance {
     /// unlike Phase 6.22's same-instance reentry, cross-instance
     /// dispatch works under the default async component-model
     /// config too.
-    pub unsafe fn cross_instance_reentry_handle(
-        &mut self,
-    ) -> SyncCrossInstanceHandle {
+    pub unsafe fn cross_instance_reentry_handle(&mut self) -> SyncCrossInstanceHandle {
         // Reach the concrete WasmtimeInstance through the
         // adapter-internal downcast seam.
         let wt = self
@@ -739,11 +716,7 @@ impl SyncCrossInstanceHandle {
         // 2024 unsafe-op-in-unsafe-fn lint.
         let store: &mut wasmtime::Store<crate::host_state::AdapterHostState> =
             unsafe { &mut *self.store_ptr };
-        let func = crate::instance::resolve_export(
-            &self.instance,
-            store.as_context_mut(),
-            name,
-        )?;
+        let func = crate::instance::resolve_export(&self.instance, store.as_context_mut(), name)?;
         crate::instance::invoke_func_sync(func, store.as_context_mut(), args)
     }
 }

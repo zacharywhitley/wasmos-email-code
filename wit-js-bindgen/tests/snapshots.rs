@@ -25,7 +25,9 @@ fn run_named(name: &str, world: Option<&str>) {
 }
 
 fn run_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
-    let input = fixtures_dir().join("wasm").join(format!("{wasm_name}.wasm"));
+    let input = fixtures_dir()
+        .join("wasm")
+        .join(format!("{wasm_name}.wasm"));
     run_input(name, &input, world);
 }
 
@@ -38,10 +40,11 @@ fn run_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
 /// returns only the JS body (no `.d.ts`), so this helper only diffs
 /// the `.mjs` file — the existing `.d.ts` snapshot is left untouched.
 fn run_transpile_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
-    let input = fixtures_dir().join("wasm").join(format!("{wasm_name}.wasm"));
+    let input = fixtures_dir()
+        .join("wasm")
+        .join(format!("{wasm_name}.wasm"));
     let bytes = fs::read(&input).expect("read wasm");
-    let js = transpile_component_with_options(&bytes, EmitOptions::default())
-        .expect("transpile");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default()).expect("transpile");
     let world_name = world.unwrap_or("root");
     let expected_root = expected_dir().join(name);
     let expected_js = expected_root.join(format!("{world_name}.mjs"));
@@ -76,30 +79,82 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
     assert_eq!(out.ts, expected_ts_s, "ts mismatch for {name}");
 }
 
-#[test] fn string_in()             { run("03-string-in"); }
-#[test] fn list_of_u32()           { run("05-list"); }
-#[test] fn record()                { run("06-record"); }
-#[test] fn tuple()                 { run("07-tuple"); }
-#[test] fn variant_option_result() { run("08-variant-option-result"); }
-#[test] fn flags_enum()            { run("09-flags-enum"); }
-#[test] fn nested_records()        { run("10-nested-records"); }
-#[test] fn import_iface()          { run("20-import-iface"); }
-#[test] fn export_iface()          { run("21-export-iface"); }
-#[test] fn use_cross_iface()       { run("22-use-cross-iface"); }
-#[test] fn multi_iface()           { run("23-multi-iface"); }
-#[test] fn counter_resource()      { run("12-counter-resource"); }
-#[test] fn counter_dtor()          { run("14-counter-dtor"); }
-#[test] fn host_resource()         { run("30-host-resource"); }
-#[test] fn borrow_vs_own()         { run("31-borrow-vs-own"); }
-#[test] fn static_method()         { run("32-static-method"); }
+#[test]
+fn string_in() {
+    run("03-string-in");
+}
+#[test]
+fn list_of_u32() {
+    run("05-list");
+}
+#[test]
+fn record() {
+    run("06-record");
+}
+#[test]
+fn tuple() {
+    run("07-tuple");
+}
+#[test]
+fn variant_option_result() {
+    run("08-variant-option-result");
+}
+#[test]
+fn flags_enum() {
+    run("09-flags-enum");
+}
+#[test]
+fn nested_records() {
+    run("10-nested-records");
+}
+#[test]
+fn import_iface() {
+    run("20-import-iface");
+}
+#[test]
+fn export_iface() {
+    run("21-export-iface");
+}
+#[test]
+fn use_cross_iface() {
+    run("22-use-cross-iface");
+}
+#[test]
+fn multi_iface() {
+    run("23-multi-iface");
+}
+#[test]
+fn counter_resource() {
+    run("12-counter-resource");
+}
+#[test]
+fn counter_dtor() {
+    run("14-counter-dtor");
+}
+#[test]
+fn host_resource() {
+    run("30-host-resource");
+}
+#[test]
+fn borrow_vs_own() {
+    run("31-borrow-vs-own");
+}
+#[test]
+fn static_method() {
+    run("32-static-method");
+}
 // World-hoisted resources: `resource` declared directly at world level
 // (no wrapping interface). Exercises the ADR-006 embedder.wit shape.
-#[test] fn world_hoisted_resource() { run("33-world-hoisted-resource"); }
+#[test]
+fn world_hoisted_resource() {
+    run("33-world-hoisted-resource");
+}
 // Two imported interfaces both declare a `resource foo`. Handle-table
 // slugs must be namespaced by owning interface, otherwise the emitted
 // `.mjs` fails to parse ("Identifier '_ht_foo' has already been
 // declared").
-#[test] fn cross_iface_resource_collision() {
+#[test]
+fn cross_iface_resource_collision() {
     run("34-cross-iface-resource-collision");
     // Belt-and-braces guard against a future re-regression: even if
     // the snapshot is re-blessed to something that still parses, the
@@ -122,53 +177,206 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
             }
         }
     }
-    assert!(seen.len() >= 2, "expected at least two `_ht_*` declarations, got {}", seen.len());
+    assert!(
+        seen.len() >= 2,
+        "expected at least two `_ht_*` declarations, got {}",
+        seen.len()
+    );
 }
-#[test] fn future_scalar()         { run("40-future-scalar"); }
-#[test] fn stream_bytes()          { run("41-stream-bytes"); }
-#[test] fn stream_record()         { run("42-stream-record"); }
-#[test] fn async_cancel()          { run("43-async-cancel"); }
-#[test] fn error_context()         { run("44-error-context"); }
-#[test] fn composed_async()           { run_transpile_wasm("45-composed-async", "45-composed-async", Some("root")); }
-#[test] fn composed_async_record()    { run_transpile_wasm("46-composed-async-record", "46-composed-async-record", Some("root")); }
-#[test] fn composed_async_record_12() { run_transpile_wasm("47-composed-async-record-12", "47-composed-async-record-12", Some("root")); }
-#[test] fn composed_async_record_pod_runtime() { run_transpile_wasm("46-composed-async-record-pod-runtime", "46-composed-async-record-pod-runtime", Some("root")); }
-#[test] fn composed_async_record_12_runtime() { run_transpile_wasm("47-composed-async-record-12-runtime", "47-composed-async-record-12-runtime", Some("root")); }
-#[test] fn composed_async_string()    { run_transpile_wasm("48-composed-async-string", "48-composed-async-string", Some("root")); }
-#[test] fn composed_async_string_runtime() { run_transpile_wasm("48-composed-async-string-runtime", "48-composed-async-string-runtime", Some("root")); }
-#[test] fn composed_async_error_context() { run_transpile_wasm("49-composed-async-error-context", "49-composed-async-error-context", Some("root")); }
-#[test] fn composed_async_stream_error_context() { run_transpile_wasm("50-composed-async-stream-error-context", "50-composed-async-stream-error-context", Some("root")); }
-#[test] fn composed_async_list_error_context() { run_transpile_wasm("51-composed-async-list-error-context", "51-composed-async-list-error-context", Some("root")); }
-#[test] fn composed_async_list_handle_string() { run_transpile_wasm("49-composed-async-list-handle-string", "49-composed-async-list-handle-string", Some("root")); }
-#[test] fn composed_async_list_handle_string_runtime() { run_transpile_wasm("49-composed-async-list-handle-string-runtime", "49-composed-async-list-handle-string-runtime", Some("root")); }
-#[test] fn composed_async_stream_list_error_context() { run_transpile_wasm("52-composed-async-stream-list-error-context", "52-composed-async-stream-list-error-context", Some("root")); }
-#[test] fn composed_list_handle_string_sync() { run_transpile_wasm("4A-composed-list-handle-string-sync", "4A-composed-list-handle-string-sync", Some("root")); }
+#[test]
+fn future_scalar() {
+    run("40-future-scalar");
+}
+#[test]
+fn stream_bytes() {
+    run("41-stream-bytes");
+}
+#[test]
+fn stream_record() {
+    run("42-stream-record");
+}
+#[test]
+fn async_cancel() {
+    run("43-async-cancel");
+}
+#[test]
+fn error_context() {
+    run("44-error-context");
+}
+#[test]
+fn composed_async() {
+    run_transpile_wasm("45-composed-async", "45-composed-async", Some("root"));
+}
+#[test]
+fn composed_async_record() {
+    run_transpile_wasm(
+        "46-composed-async-record",
+        "46-composed-async-record",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_record_12() {
+    run_transpile_wasm(
+        "47-composed-async-record-12",
+        "47-composed-async-record-12",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_record_pod_runtime() {
+    run_transpile_wasm(
+        "46-composed-async-record-pod-runtime",
+        "46-composed-async-record-pod-runtime",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_record_12_runtime() {
+    run_transpile_wasm(
+        "47-composed-async-record-12-runtime",
+        "47-composed-async-record-12-runtime",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_string() {
+    run_transpile_wasm(
+        "48-composed-async-string",
+        "48-composed-async-string",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_string_runtime() {
+    run_transpile_wasm(
+        "48-composed-async-string-runtime",
+        "48-composed-async-string-runtime",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_error_context() {
+    run_transpile_wasm(
+        "49-composed-async-error-context",
+        "49-composed-async-error-context",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_stream_error_context() {
+    run_transpile_wasm(
+        "50-composed-async-stream-error-context",
+        "50-composed-async-stream-error-context",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_list_error_context() {
+    run_transpile_wasm(
+        "51-composed-async-list-error-context",
+        "51-composed-async-list-error-context",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_list_handle_string() {
+    run_transpile_wasm(
+        "49-composed-async-list-handle-string",
+        "49-composed-async-list-handle-string",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_list_handle_string_runtime() {
+    run_transpile_wasm(
+        "49-composed-async-list-handle-string-runtime",
+        "49-composed-async-list-handle-string-runtime",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_async_stream_list_error_context() {
+    run_transpile_wasm(
+        "52-composed-async-stream-list-error-context",
+        "52-composed-async-stream-list-error-context",
+        Some("root"),
+    );
+}
+#[test]
+fn composed_list_handle_string_sync() {
+    run_transpile_wasm(
+        "4A-composed-list-handle-string-sync",
+        "4A-composed-list-handle-string-sync",
+        Some("root"),
+    );
+}
 // Batch 20 dual-table-migration — end-to-end message-fidelity fixture
 // (design §7 Option A / §9 Q8=YES). Single-component runtime fixture
 // mirroring 44-error-context's WIT shape (async error-context return)
 // with a real guest that invokes the canonical `[error-context.new]`
 // intrinsic; asserts that _liftErrorContext resolves the producer's
 // message rather than the removed synthetic-hash fallback.
-#[test] fn error_context_runtime() { run_transpile_wasm("4A-error-context-runtime", "4A-error-context-runtime", Some("root")); }
-#[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
-#[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
-#[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
-#[test] fn include_cross_package() { run_named("53-include-cross-package", Some("app")); }
+#[test]
+fn error_context_runtime() {
+    run_transpile_wasm(
+        "4A-error-context-runtime",
+        "4A-error-context-runtime",
+        Some("root"),
+    );
+}
+#[test]
+fn include_basic() {
+    run_named("50-include-basic", Some("child"));
+}
+#[test]
+fn include_rename() {
+    run_named("51-include-rename", Some("child"));
+}
+#[test]
+fn include_transitive() {
+    run_named("52-include-transitive", Some("grandchild"));
+}
+#[test]
+fn include_cross_package() {
+    run_named("53-include-cross-package", Some("app"));
+}
 
 // Component-binary input path — WIT recovered from `.wasm` files.
 // Fixtures produced by:
 //   wasm-tools component wit --wasm <fixture>.wit -o wasm/<n>.wasm      (WitPackage path)
 //   wasm-tools component embed ... | wasm-tools component new           (Component path)
-#[test] fn wasm_wit_pkg_record()             { run_wasm("60-record",             "60-record",             None); }
-#[test] fn wasm_wit_pkg_counter_resource()   { run_wasm("61-counter-resource",   "61-counter-resource",   None); }
-#[test] fn wasm_wit_pkg_import_iface()       { run_wasm("62-import-iface",       "62-import-iface",       None); }
-#[test] fn wasm_real_component()             { run_wasm("63-record-component",   "63-record-component",   None); }
+#[test]
+fn wasm_wit_pkg_record() {
+    run_wasm("60-record", "60-record", None);
+}
+#[test]
+fn wasm_wit_pkg_counter_resource() {
+    run_wasm("61-counter-resource", "61-counter-resource", None);
+}
+#[test]
+fn wasm_wit_pkg_import_iface() {
+    run_wasm("62-import-iface", "62-import-iface", None);
+}
+#[test]
+fn wasm_real_component() {
+    run_wasm("63-record-component", "63-record-component", None);
+}
 
 // Implementer-role: JS satisfies a WIT that a wasm module imports.
 // Output file suffix is `.impl.` — snapshot dirs mirror.
-#[test] fn impl_basic()       { run_impl("70-impl-basic",       None); }
-#[test] fn impl_resource()    { run_impl("71-impl-resource",    None); }
-#[test] fn impl_multi_iface() { run_impl("72-impl-multi-iface", None); }
+#[test]
+fn impl_basic() {
+    run_impl("70-impl-basic", None);
+}
+#[test]
+fn impl_resource() {
+    run_impl("71-impl-resource", None);
+}
+#[test]
+fn impl_multi_iface() {
+    run_impl("72-impl-multi-iface", None);
+}
 
 fn run_impl(name: &str, world: Option<&str>) {
     let file = fixtures_dir().join(format!("{name}.wit"));
@@ -206,37 +414,97 @@ fn run_impl(name: &str, world: Option<&str>) {
 // regression sneaks in a syntax-only defect that a byte-identical
 // snapshot would still accept.
 // -----------------------------------------------------------------
-#[test] fn rg_string_in()             { run_rg("03-string-in", None); }
-#[test] fn rg_list()                  { run_rg("05-list", None); }
-#[test] fn rg_record()                { run_rg("06-record", None); }
-#[test] fn rg_tuple()                 { run_rg("07-tuple", None); }
-#[test] fn rg_variant_option_result() { run_rg("08-variant-option-result", None); }
-#[test] fn rg_flags_enum()            { run_rg("09-flags-enum", None); }
-#[test] fn rg_nested_records()        { run_rg("10-nested-records", None); }
-#[test] fn rg_counter_resource()      { run_rg("12-counter-resource", None); }
-#[test] fn rg_import_iface()          { run_rg("20-import-iface", None); }
-#[test] fn rg_export_iface()          { run_rg("21-export-iface", None); }
-#[test] fn rg_use_cross_iface()       { run_rg("22-use-cross-iface", None); }
-#[test] fn rg_multi_iface()           { run_rg("23-multi-iface", None); }
-#[test] fn rg_host_resource()         { run_rg("30-host-resource", None); }
-#[test] fn rg_borrow_vs_own()         { run_rg("31-borrow-vs-own", None); }
-#[test] fn rg_static_method()         { run_rg("32-static-method", None); }
-#[test] fn rg_world_hoisted_resource(){ run_rg("33-world-hoisted-resource", None); }
-#[test] fn rg_cross_iface_collision() { run_rg("34-cross-iface-resource-collision", None); }
+#[test]
+fn rg_string_in() {
+    run_rg("03-string-in", None);
+}
+#[test]
+fn rg_list() {
+    run_rg("05-list", None);
+}
+#[test]
+fn rg_record() {
+    run_rg("06-record", None);
+}
+#[test]
+fn rg_tuple() {
+    run_rg("07-tuple", None);
+}
+#[test]
+fn rg_variant_option_result() {
+    run_rg("08-variant-option-result", None);
+}
+#[test]
+fn rg_flags_enum() {
+    run_rg("09-flags-enum", None);
+}
+#[test]
+fn rg_nested_records() {
+    run_rg("10-nested-records", None);
+}
+#[test]
+fn rg_counter_resource() {
+    run_rg("12-counter-resource", None);
+}
+#[test]
+fn rg_import_iface() {
+    run_rg("20-import-iface", None);
+}
+#[test]
+fn rg_export_iface() {
+    run_rg("21-export-iface", None);
+}
+#[test]
+fn rg_use_cross_iface() {
+    run_rg("22-use-cross-iface", None);
+}
+#[test]
+fn rg_multi_iface() {
+    run_rg("23-multi-iface", None);
+}
+#[test]
+fn rg_host_resource() {
+    run_rg("30-host-resource", None);
+}
+#[test]
+fn rg_borrow_vs_own() {
+    run_rg("31-borrow-vs-own", None);
+}
+#[test]
+fn rg_static_method() {
+    run_rg("32-static-method", None);
+}
+#[test]
+fn rg_world_hoisted_resource() {
+    run_rg("33-world-hoisted-resource", None);
+}
+#[test]
+fn rg_cross_iface_collision() {
+    run_rg("34-cross-iface-resource-collision", None);
+}
 // Imported interface with resource ops — must appear in the router
 // switch keyed by their WIT flat name (`[constructor]bucket`,
 // `[method]bucket.put`, `[method]bucket.get`, `[static]bucket.stat`)
 // alongside freestanding funcs. Blocker 2 — every wasip2 component
 // that reaches into `wasi:io/streams` etc. depends on this dispatch.
-#[test] fn rg_import_resource_ops()   { run_rg("35-import-resource-ops", None); }
+#[test]
+fn rg_import_resource_ops() {
+    run_rg("35-import-resource-ops", None);
+}
 // A new fixture exercising every primitive tag on one signature — the
 // codec-gap investigation's "primitives" row (bool/s8..u64/f32/f64/
 // char/string) all encoded on the wire from a single call.
-#[test] fn rg_primitives_all()        { run_rg("80-primitives-all", None); }
+#[test]
+fn rg_primitives_all() {
+    run_rg("80-primitives-all", None);
+}
 // A new fixture with a `list<record>` and a nested option field, plus
 // a `result<record, variant>` return. Exercises the composition path
 // the DuckLink hot arms use.
-#[test] fn rg_nested_aggregates()     { run_rg("81-nested-aggregates", None); }
+#[test]
+fn rg_nested_aggregates() {
+    run_rg("81-nested-aggregates", None);
+}
 
 /// Every emitted runtime-guest `.mjs` must at minimum parse in a
 /// stock Node parser (ES module + strict mode). Belt-and-braces
@@ -245,21 +513,33 @@ fn run_impl(name: &str, world: Option<&str>) {
 #[test]
 fn runtime_guest_emitted_is_parseable() {
     let names = [
-        "03-string-in", "05-list", "06-record", "07-tuple",
-        "08-variant-option-result", "09-flags-enum", "10-nested-records",
-        "12-counter-resource", "20-import-iface", "21-export-iface",
-        "22-use-cross-iface", "23-multi-iface", "30-host-resource",
-        "31-borrow-vs-own", "32-static-method", "33-world-hoisted-resource",
-        "34-cross-iface-resource-collision", "35-import-resource-ops",
-        "80-primitives-all", "81-nested-aggregates",
+        "03-string-in",
+        "05-list",
+        "06-record",
+        "07-tuple",
+        "08-variant-option-result",
+        "09-flags-enum",
+        "10-nested-records",
+        "12-counter-resource",
+        "20-import-iface",
+        "21-export-iface",
+        "22-use-cross-iface",
+        "23-multi-iface",
+        "30-host-resource",
+        "31-borrow-vs-own",
+        "32-static-method",
+        "33-world-hoisted-resource",
+        "34-cross-iface-resource-collision",
+        "35-import-resource-ops",
+        "80-primitives-all",
+        "81-nested-aggregates",
     ];
     for name in names {
         let path = expected_dir().join(name).join("w.runtime-guest.mjs");
         let src = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("missing {}: {e}", path.display()));
-        parse_es_module(&src).unwrap_or_else(|e| {
-            panic!("emitted {name}/w.runtime-guest.mjs did not parse: {e}")
-        });
+        parse_es_module(&src)
+            .unwrap_or_else(|e| panic!("emitted {name}/w.runtime-guest.mjs did not parse: {e}"));
     }
 }
 
@@ -276,7 +556,9 @@ fn parse_es_module(src: &str) -> Result<(), String> {
         let c = chars[i];
         // Line comment
         if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
-            while i < chars.len() && chars[i] != '\n' { i += 1; }
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
             continue;
         }
         // Block comment
@@ -293,7 +575,11 @@ fn parse_es_module(src: &str) -> Result<(), String> {
             let quote = c;
             i += 1;
             while i < chars.len() && chars[i] != quote {
-                if chars[i] == '\\' { i += 2; } else { i += 1; }
+                if chars[i] == '\\' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
             i += 1;
             continue;
@@ -302,15 +588,27 @@ fn parse_es_module(src: &str) -> Result<(), String> {
             '{' | '[' | '(' => stack.push(c),
             '}' => match stack.pop() {
                 Some('{') => {}
-                other => return Err(format!("closing }} without matching opener (top was {other:?}) at char {i}")),
+                other => {
+                    return Err(format!(
+                        "closing }} without matching opener (top was {other:?}) at char {i}"
+                    ))
+                }
             },
             ']' => match stack.pop() {
                 Some('[') => {}
-                other => return Err(format!("closing ] without matching opener (top was {other:?}) at char {i}")),
+                other => {
+                    return Err(format!(
+                        "closing ] without matching opener (top was {other:?}) at char {i}"
+                    ))
+                }
             },
             ')' => match stack.pop() {
                 Some('(') => {}
-                other => return Err(format!("closing ) without matching opener (top was {other:?}) at char {i}")),
+                other => {
+                    return Err(format!(
+                        "closing ) without matching opener (top was {other:?}) at char {i}"
+                    ))
+                }
             },
             _ => {}
         }
@@ -329,7 +627,8 @@ fn run_rg(name: &str, world: Option<&str>) {
 
     let (resolve, worlds) = load_wit(&input).expect("load");
     let world_id = select_world(&resolve, &worlds, world).expect("select");
-    let out = generate_with(&resolve, world_id, Role::RuntimeGuest).expect("generate runtime-guest");
+    let out =
+        generate_with(&resolve, world_id, Role::RuntimeGuest).expect("generate runtime-guest");
 
     let expected_root = expected_dir().join(name);
     let expected_js = expected_root.join(format!("{}.runtime-guest.mjs", out.world_name));
@@ -342,10 +641,18 @@ fn run_rg(name: &str, world: Option<&str>) {
         return;
     }
 
-    let expected_js_s = std::fs::read_to_string(&expected_js).expect("expected runtime-guest mjs missing");
-    let expected_ts_s = std::fs::read_to_string(&expected_ts).expect("expected runtime-guest d.ts missing");
-    assert_eq!(out.js, expected_js_s, "runtime-guest js mismatch for {name}");
-    assert_eq!(out.ts, expected_ts_s, "runtime-guest ts mismatch for {name}");
+    let expected_js_s =
+        std::fs::read_to_string(&expected_js).expect("expected runtime-guest mjs missing");
+    let expected_ts_s =
+        std::fs::read_to_string(&expected_ts).expect("expected runtime-guest d.ts missing");
+    assert_eq!(
+        out.js, expected_js_s,
+        "runtime-guest js mismatch for {name}"
+    );
+    assert_eq!(
+        out.ts, expected_ts_s,
+        "runtime-guest ts mismatch for {name}"
+    );
 }
 
 // -----------------------------------------------------------------
@@ -442,17 +749,36 @@ fn runtime_guest_ducklink_acceptance() {
     let (resolve, worlds) = load_wit(&ducklink).expect("load DuckLink WIT");
     let world_id = select_world(&resolve, &worlds, Some("libduckdb"))
         .expect("libduckdb world present in DuckLink WIT");
-    let out = generate_with(&resolve, world_id, Role::RuntimeGuest)
-        .expect("DuckLink runtime-guest emit");
+    let out =
+        generate_with(&resolve, world_id, Role::RuntimeGuest).expect("DuckLink runtime-guest emit");
     // Basic sanity: mentions the expected surface for the exports.
-    assert!(out.js.contains("bindRuntimeGuest"), "missing bindRuntimeGuest export");
-    assert!(out.js.contains("registerHostProviders"), "missing registerHostProviders export");
-    assert!(out.js.contains("encodeFrame"), "missing inlined encodeFrame");
-    assert!(out.js.contains("decodeFrame"), "missing inlined decodeFrame");
+    assert!(
+        out.js.contains("bindRuntimeGuest"),
+        "missing bindRuntimeGuest export"
+    );
+    assert!(
+        out.js.contains("registerHostProviders"),
+        "missing registerHostProviders export"
+    );
+    assert!(
+        out.js.contains("encodeFrame"),
+        "missing inlined encodeFrame"
+    );
+    assert!(
+        out.js.contains("decodeFrame"),
+        "missing inlined decodeFrame"
+    );
     // The two hottest DuckLink shapes must be resolvable through
     // encdec: `colvec` (record), `column` (27-arm variant), and
     // `duckvalue` (25-arm variant).
-    for tag_check in ["_encode_colvec", "_decode_colvec", "_encode_column", "_decode_column", "_encode_duckvalue", "_decode_duckvalue"] {
+    for tag_check in [
+        "_encode_colvec",
+        "_decode_colvec",
+        "_encode_column",
+        "_decode_column",
+        "_encode_duckvalue",
+        "_decode_duckvalue",
+    ] {
         assert!(
             out.js.contains(tag_check),
             "DuckLink emit missing helper `{tag_check}` — encoder/decoder walker likely regressed on a hot type"
@@ -527,7 +853,8 @@ fn dual_two_blob_layout() {
         return;
     }
 
-    let expected_js_s = fs::read_to_string(&expected_js).expect("expected 9X-jspi-dual/bindings.mjs missing (run BLESS=1)");
+    let expected_js_s = fs::read_to_string(&expected_js)
+        .expect("expected 9X-jspi-dual/bindings.mjs missing (run BLESS=1)");
     assert_eq!(js, expected_js_s, "Dual two-blob layout snapshot drift");
 }
 
@@ -577,14 +904,11 @@ fn dual_two_blob_layout() {
 //     refined the effort to a ~30–80 line hand-authored WAT.
 #[test]
 fn pr4_multi_instance_transpile_layout() {
-    use wit_js_bindgen::{
-        transpile_component_with_options, AsyncImports, EmitOptions,
-    };
+    use wit_js_bindgen::{transpile_component_with_options, AsyncImports, EmitOptions};
     let wasm = fixtures_dir().join("wasm/A4-pr4-multi-instance-async.wasm");
     let bytes = fs::read(&wasm).expect("read A4 fixture");
     let mut opts = EmitOptions::default();
-    opts.async_imports =
-        AsyncImports::from_specs(["log-a", "log-b"].iter().copied()).unwrap();
+    opts.async_imports = AsyncImports::from_specs(["log-a", "log-b"].iter().copied()).unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .expect("transpile A4-pr4-multi-instance-async");
 
@@ -597,9 +921,8 @@ fn pr4_multi_instance_transpile_layout() {
         return;
     }
 
-    let expected_js_s = fs::read_to_string(&expected_js).expect(
-        "expected A4-pr4-multi-instance-async/root.mjs missing (run BLESS=1)",
-    );
+    let expected_js_s = fs::read_to_string(&expected_js)
+        .expect("expected A4-pr4-multi-instance-async/root.mjs missing (run BLESS=1)");
     assert_eq!(
         js, expected_js_s,
         "PR 4 multi-instance transpile layout snapshot drift"

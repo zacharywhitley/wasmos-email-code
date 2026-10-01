@@ -139,12 +139,7 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             TypeDefKind::Record(r) => {
                 writeln!(out, "export interface {ts_name} {{")?;
                 for f in &r.fields {
-                    writeln!(
-                        out,
-                        "    {}: {};",
-                        safe_ident(&f.name),
-                        ts_type(ctx, &f.ty)
-                    )?;
+                    writeln!(out, "    {}: {};", safe_ident(&f.name), ts_type(ctx, &f.ty))?;
                 }
                 writeln!(out, "}}")?;
                 writeln!(out)?;
@@ -190,11 +185,10 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 writeln!(out)?;
             }
             TypeDefKind::Result(r) => {
-                let ok = r
-                    .ok
-                    .as_ref()
-                    .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
-                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let ok =
+                    r.ok.as_ref()
+                        .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
+                        .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
                 let err = r
                     .err
                     .as_ref()
@@ -330,8 +324,8 @@ fn ts_ret(ctx: &Ctx<'_>, f: &wit_parser::Function, is_export: bool) -> String {
     // error, which is a strict improvement over silent Asyncify
     // corruption. See
     // docs/design-async-phase-b-export-autowrap.md §.d.ts strategy.
-    let should_promisify = f.kind.is_async()
-        || (is_export && ctx.options.should_auto_wrap_exports());
+    let should_promisify =
+        f.kind.is_async() || (is_export && ctx.options.should_auto_wrap_exports());
     if should_promisify && !base.starts_with("Promise<") {
         format!("Promise<{base}>")
     } else {
@@ -379,7 +373,12 @@ fn emit_one_iface_type(
         }
     }
     for (name, f) in &g.funcs {
-        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f, is_export))?;
+        writeln!(
+            out,
+            "    {}: {};",
+            safe_ident(name),
+            ts_func(ctx, f, is_export)
+        )?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;
@@ -397,7 +396,12 @@ fn emit_imports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    \"{}\": {};", g.ns, g.ts_name)?;
     }
     for (name, f) in &ctx.import_funcs {
-        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f, /*is_export=*/ false))?;
+        writeln!(
+            out,
+            "    {}: {};",
+            safe_ident(name),
+            ts_func(ctx, f, /*is_export=*/ false)
+        )?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;
@@ -410,9 +414,18 @@ fn emit_exports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    \"{}\": {};", g.ns, g.ts_name)?;
     }
     for (name, f) in &ctx.export_funcs {
-        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f, /*is_export=*/ true))?;
+        writeln!(
+            out,
+            "    {}: {};",
+            safe_ident(name),
+            ts_func(ctx, f, /*is_export=*/ true)
+        )?;
     }
-    for r in ctx.resources.iter().filter(|r| r.exported && r.owner_iface.is_none()) {
+    for r in ctx
+        .resources
+        .iter()
+        .filter(|r| r.exported && r.owner_iface.is_none())
+    {
         writeln!(out, "    {}: typeof {};", r.ts_class, r.ts_class)?;
     }
     writeln!(out, "}}")?;
@@ -440,8 +453,8 @@ fn ts_func(ctx: &Ctx<'_>, f: &wit_parser::Function, is_export: bool) -> String {
     };
     // See `ts_ret` comment above — same auto-wrap classifier extends
     // to top-level exports and export-iface funcs in the sidecar.
-    let should_promisify = f.kind.is_async()
-        || (is_export && ctx.options.should_auto_wrap_exports());
+    let should_promisify =
+        f.kind.is_async() || (is_export && ctx.options.should_auto_wrap_exports());
     let ret = if should_promisify && !base.starts_with("Promise<") {
         format!("Promise<{base}>")
     } else {
@@ -480,11 +493,10 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
     match &td.kind {
         TypeDefKind::Option(ty) => format!("{} | undefined", ts_type(ctx, ty)),
         TypeDefKind::Result(r) => {
-            let ok = r
-                .ok
-                .as_ref()
-                .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
-                .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+            let ok =
+                r.ok.as_ref()
+                    .map(|ty| format!("{{ tag: \"ok\", val: {} }}", ts_type(ctx, ty)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
             let err = r
                 .err
                 .as_ref()
@@ -535,9 +547,7 @@ fn implementer_ifaces<'a>(ctx: &'a Ctx<'_>) -> Vec<&'a super::IfaceGroup<'a>> {
     out
 }
 
-fn implementer_funcs<'a>(
-    ctx: &'a Ctx<'_>,
-) -> Vec<(String, &'a wit_parser::Function)> {
+fn implementer_funcs<'a>(ctx: &'a Ctx<'_>) -> Vec<(String, &'a wit_parser::Function)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for (name, f) in ctx.import_funcs.iter().chain(ctx.export_funcs.iter()) {
@@ -593,7 +603,12 @@ fn emit_impl_iface_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             // Implementer role has no `_exports[…]` bag — the entire
             // Impls surface is JS-provided, so nothing here is
             // auto-wrapped and the sidecar signatures stay sync.
-            writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f, /*is_export=*/ false))?;
+            writeln!(
+                out,
+                "    {}: {};",
+                safe_ident(name),
+                ts_func(ctx, f, /*is_export=*/ false)
+            )?;
         }
         writeln!(out, "}}")?;
         writeln!(out)?;
@@ -618,7 +633,12 @@ fn emit_impls_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     }
     for (name, f) in &funcs {
         // Implementer freestanding funcs — see comment above.
-        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f, /*is_export=*/ false))?;
+        writeln!(
+            out,
+            "    {}: {};",
+            safe_ident(name),
+            ts_func(ctx, f, /*is_export=*/ false)
+        )?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;

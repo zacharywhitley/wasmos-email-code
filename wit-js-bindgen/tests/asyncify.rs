@@ -81,7 +81,8 @@ fn asyncify_driver_inlined_when_fallback_asyncify() {
 }
 
 #[test]
-#[allow(non_snake_case)] fn asyncify_driver_NOT_inlined_when_fallback_none() {
+#[allow(non_snake_case)]
+fn asyncify_driver_NOT_inlined_when_fallback_none() {
     let js = emit_consumer(AsyncFallback::None, &["async-double"]);
     assert!(
         !js.contains("_SUSPENSION_BACKENDS.asyncify = "),
@@ -92,7 +93,8 @@ fn asyncify_driver_inlined_when_fallback_asyncify() {
 }
 
 #[test]
-#[allow(non_snake_case)] fn asyncify_driver_NOT_inlined_when_async_imports_empty() {
+#[allow(non_snake_case)]
+fn asyncify_driver_NOT_inlined_when_async_imports_empty() {
     // Even with AsyncFallback::Asyncify, the driver only inlines when
     // --async-imports is non-empty. Empty spec → no async wrapping →
     // no reason to bundle either the registry or the driver.
@@ -116,7 +118,8 @@ fn jspi_precedence_locked_textually_before_asyncify() {
     // and assert the JSPI branch appears BEFORE the Asyncify branch
     // in source order.
     let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
-    let jspi_pos = js.find("_SUSPENSION_BACKENDS.jspi\n")
+    let jspi_pos = js
+        .find("_SUSPENSION_BACKENDS.jspi\n")
         .or_else(|| js.find("_SUSPENSION_BACKENDS.jspi "))
         .expect("expected _SUSPENSION_BACKENDS.jspi reference in emitted output");
     let asyncify_pos = js
@@ -140,7 +143,9 @@ fn dispatch_site_uses_local_driver() {
     // lazy-error thunk on any Asyncify-only host).
     let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
     assert!(
-        js.contains(r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#),
+        js.contains(
+            r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#
+        ),
         "dispatch site must route through the per-instance _driver.suspend()"
     );
 }
@@ -399,8 +404,8 @@ fn asyncify_allowlist_unions_over_activations() {
     // Post-Step-7 the walker returns the union and the matcher tests
     // every candidate; `host.log` is opted in.
     let bytes = fixture_bytes("A2-multi-inst-nested-async.wasm");
-    let allowlist = asyncify_allowlist_for_test(&bytes, &["log-async"])
-        .expect("derive A2 allow-list");
+    let allowlist =
+        asyncify_allowlist_for_test(&bytes, &["log-async"]).expect("derive A2 allow-list");
     assert!(
         allowlist.iter().any(|s| s == "host.log"),
         "expected `host.log` in the async allow-list for A2 \
@@ -422,15 +427,14 @@ fn asyncify_allowlist_empty_on_A1_when_matcher_has_no_hits() {
     // — asserts the union-widen doesn't accidentally match iface
     // namespaces via the freestanding-form spec.
     let bytes = fixture_bytes("A1-multi-inst-nested.wasm");
-    let allowlist = asyncify_allowlist_for_test(&bytes, &["log-async"])
-        .expect("derive A1 allow-list");
+    let allowlist =
+        asyncify_allowlist_for_test(&bytes, &["log-async"]).expect("derive A1 allow-list");
     assert!(
         allowlist.is_empty(),
         "A1 has no `$root`-freestanding `log-async`; matcher must miss \
          both iface activations. got: {allowlist:?}",
     );
 }
-
 
 // ── PR3.5d Step 4 — prepare-asyncify banner ──────────────────────────
 
@@ -628,10 +632,20 @@ fn asyncify_round_trip_non_jspi() {
 }
 
 fn which(bin: &str) -> Option<PathBuf> {
-    let out = Command::new("sh").arg("-c").arg(format!("command -v {bin}")).output().ok()?;
-    if !out.status.success() { return None; }
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("command -v {bin}"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
 }
 
 // ── PR3.5d Consumer round-trip (checked-in pre-asyncified fixture) ──
@@ -897,8 +911,7 @@ fn consumer_jspi_asyncify_snapshot() {
     let out = generate_with_options(&resolve, world, Role::Consumer, opts)
         .expect("generate consumer-jspi-asyncify snapshot");
 
-    let expected_root = manifest_dir()
-        .join("tests/expected/9X-consumer-jspi-asyncify");
+    let expected_root = manifest_dir().join("tests/expected/9X-consumer-jspi-asyncify");
     let expected_js = expected_root.join(format!("{}.mjs", out.world_name));
     let expected_ts = expected_root.join(format!("{}.d.ts", out.world_name));
 
@@ -959,7 +972,10 @@ fn write_dual_bindings(subdir: &str) -> Option<PathBuf> {
 fn dual_mode_prefers_jspi_on_jspi_host() {
     let node = match which("node") {
         Some(p) => p,
-        None => { eprintln!("skip: no `node` on PATH"); return; }
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
     };
     // JSPI must actually be available on the host — else this
     // test degenerates into the Asyncify one. A quick probe: if
@@ -974,7 +990,10 @@ fn dual_mode_prefers_jspi_on_jspi_host() {
         eprintln!("skip: this Node lacks JSPI globals (WebAssembly.Suspending / promising)");
         return;
     }
-    let mjs = match write_dual_bindings("jspi") { Some(p) => p, None => return };
+    let mjs = match write_dual_bindings("jspi") {
+        Some(p) => p,
+        None => return,
+    };
     let driver = manifest_dir().join("tests/asyncify/run.mjs");
     if !driver.exists() {
         eprintln!("skip: {} missing", driver.display());
@@ -992,10 +1011,14 @@ fn dual_mode_prefers_jspi_on_jspi_host() {
         out.status.success(),
         "dual JSPI round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(stdout.contains("BACKEND jspi"),
-        "expected BACKEND jspi:\nstdout: {stdout}");
-    assert!(stdout.contains("OK 42"),
-        "expected OK 42:\nstdout: {stdout}");
+    assert!(
+        stdout.contains("BACKEND jspi"),
+        "expected BACKEND jspi:\nstdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}"
+    );
 }
 
 /// End-to-end round trip with JSPI deleted — the emit picks the
@@ -1007,9 +1030,15 @@ fn dual_mode_prefers_jspi_on_jspi_host() {
 fn dual_mode_falls_back_to_asyncify_on_non_jspi_host() {
     let node = match which("node") {
         Some(p) => p,
-        None => { eprintln!("skip: no `node` on PATH"); return; }
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
     };
-    let mjs = match write_dual_bindings("asyncify") { Some(p) => p, None => return };
+    let mjs = match write_dual_bindings("asyncify") {
+        Some(p) => p,
+        None => return,
+    };
     let driver = manifest_dir().join("tests/asyncify/run.mjs");
     if !driver.exists() {
         eprintln!("skip: {} missing", driver.display());
@@ -1027,10 +1056,14 @@ fn dual_mode_falls_back_to_asyncify_on_non_jspi_host() {
         out.status.success(),
         "dual --no-jspi round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(stdout.contains("BACKEND asyncify"),
-        "expected BACKEND asyncify:\nstdout: {stdout}");
-    assert!(stdout.contains("OK 42"),
-        "expected OK 42:\nstdout: {stdout}");
+    assert!(
+        stdout.contains("BACKEND asyncify"),
+        "expected BACKEND asyncify:\nstdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}"
+    );
 }
 
 // ── PR 4 Step 9 — Dual pre-compile-picker probe (Gap 5c) ─────────────
@@ -1057,7 +1090,11 @@ fn run_dual_probe(no_jspi: bool) -> (bool, String, String) {
         None => return (false, String::new(), "no-node".into()),
     };
     let js = transpile(AsyncFallback::Dual, &["async-double"]);
-    let subdir = if no_jspi { "probe-no-jspi" } else { "probe-jspi" };
+    let subdir = if no_jspi {
+        "probe-no-jspi"
+    } else {
+        "probe-jspi"
+    };
     let tmp = std::env::temp_dir().join(format!("wit-js-bindgen-dual-{subdir}"));
     std::fs::create_dir_all(&tmp).expect("mkdir probe tempdir");
     let mjs = tmp.join("bindings.mjs");
@@ -1084,7 +1121,13 @@ fn dual_pre_compile_probe_never_returns_asyncify_without_globals() {
     // Skip cleanly if this host's Node lacks JSPI globals — the (a)
     // arm would then also probe as "asyncify" and the two arms would
     // no longer contrast.
-    let node = match which("node") { Some(p) => p, None => { eprintln!("skip: no `node` on PATH"); return; } };
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
     let jspi_probe = Command::new(&node)
         .arg("-e")
         .arg("process.exit(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function' ? 0 : 1)")
@@ -1097,7 +1140,10 @@ fn dual_pre_compile_probe_never_returns_asyncify_without_globals() {
 
     // (a) JSPI intact → picker returns "jspi".
     let (ok_a, stdout_a, stderr_a) = run_dual_probe(false);
-    assert!(ok_a, "probe-jspi failed:\nstdout: {stdout_a}\nstderr: {stderr_a}");
+    assert!(
+        ok_a,
+        "probe-jspi failed:\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
     assert!(
         stdout_a.contains("PREFERRED jspi"),
         "expected PREFERRED jspi (globals intact):\nstdout: {stdout_a}\nstderr: {stderr_a}"
@@ -1109,7 +1155,10 @@ fn dual_pre_compile_probe_never_returns_asyncify_without_globals() {
 
     // (b) JSPI deleted → picker returns "asyncify".
     let (ok_b, stdout_b, stderr_b) = run_dual_probe(true);
-    assert!(ok_b, "probe-no-jspi failed:\nstdout: {stdout_b}\nstderr: {stderr_b}");
+    assert!(
+        ok_b,
+        "probe-no-jspi failed:\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
     assert!(
         stdout_b.contains("PREFERRED asyncify"),
         "expected PREFERRED asyncify (globals deleted):\nstdout: {stdout_b}\nstderr: {stderr_b}"
@@ -1175,8 +1224,8 @@ fn dual_mode_emits_both_module_variants_in_mjs() {
         }
         Some(total)
     }
-    let pristine_len = b64_total_len(&dual, "const _module_bytes_0 = _b64ToU8(")
-        .expect("pristine base64 present");
+    let pristine_len =
+        b64_total_len(&dual, "const _module_bytes_0 = _b64ToU8(").expect("pristine base64 present");
     let asyncify_len = b64_total_len(&dual, "const _module_bytes_0_asyncify = _b64ToU8(")
         .expect("asyncify base64 present");
     assert_ne!(
@@ -1229,7 +1278,8 @@ fn dual_jspi_precedence_locked_under_dual() {
     // any refactor that alphabetises the registry breaks the fast
     // path.
     let dual = transpile(AsyncFallback::Dual, &["async-double"]);
-    let jspi_pos = dual.find("_SUSPENSION_BACKENDS.jspi\n")
+    let jspi_pos = dual
+        .find("_SUSPENSION_BACKENDS.jspi\n")
         .or_else(|| dual.find("_SUSPENSION_BACKENDS.jspi "))
         .expect("expected _SUSPENSION_BACKENDS.jspi reference in Dual emit");
     let asyncify_pos = dual
@@ -1249,10 +1299,16 @@ fn dual_selectblob_declaration_precedes_preferredbackend_call() {
     // the module-load reference throws ReferenceError. Locks the
     // §4.1 fix from the design.
     let dual = transpile(AsyncFallback::Dual, &["async-double"]);
-    let decl = dual.find("function _selectBlob()").expect("expected _selectBlob declaration");
-    let call = dual.find("const _preferredBackend = _selectBlob();")
+    let decl = dual
+        .find("function _selectBlob()")
+        .expect("expected _selectBlob declaration");
+    let call = dual
+        .find("const _preferredBackend = _selectBlob();")
         .expect("expected _preferredBackend initialiser");
-    assert!(decl < call, "_selectBlob declaration must precede _preferredBackend call");
+    assert!(
+        decl < call,
+        "_selectBlob declaration must precede _preferredBackend call"
+    );
 }
 
 #[cfg(feature = "asyncify")]
@@ -1421,8 +1477,7 @@ fn implementer_jspi_asyncify_snapshot() {
     let out = generate_with_options(&resolve, world, Role::Implementer, opts)
         .expect("generate implementer-jspi-asyncify snapshot");
 
-    let expected_root = manifest_dir()
-        .join("tests/expected/9X-implementer-jspi-asyncify");
+    let expected_root = manifest_dir().join("tests/expected/9X-implementer-jspi-asyncify");
     let expected_js = expected_root.join(format!("{}.impl.mjs", out.world_name));
     let expected_ts = expected_root.join(format!("{}.impl.d.ts", out.world_name));
 
@@ -1438,7 +1493,10 @@ fn implementer_jspi_asyncify_snapshot() {
     let expected_ts_s = std::fs::read_to_string(&expected_ts)
         .expect("expected 9X-implementer-jspi-asyncify d.ts missing (run with BLESS=1)");
     assert_eq!(out.js, expected_js_s, "implementer-jspi-asyncify js drift");
-    assert_eq!(out.ts, expected_ts_s, "implementer-jspi-asyncify d.ts drift");
+    assert_eq!(
+        out.ts, expected_ts_s,
+        "implementer-jspi-asyncify d.ts drift"
+    );
 }
 
 // ── Bonus: `_invoke` primitive (src/marshal.rs) shape guardrail ────

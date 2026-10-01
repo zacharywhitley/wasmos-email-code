@@ -49,7 +49,9 @@ fn generate_fixture() -> String {
         .expect("wit parses");
     // First (only) world in the fixture package.
     let world = resolve.worlds.iter().next().expect("world present").0;
-    Bindgen::new(&resolve, world).generate().expect("bindgen ok")
+    Bindgen::new(&resolve, world)
+        .generate()
+        .expect("bindgen ok")
 }
 
 #[test]
@@ -71,14 +73,23 @@ fn fixture_parses_as_valid_rust() {
 fn fixture_contains_slice_1_value_types() {
     let out = generate_fixture();
     // Record
-    assert!(out.contains("pub struct Point"), "Slice 1: Point struct missing");
+    assert!(
+        out.contains("pub struct Point"),
+        "Slice 1: Point struct missing"
+    );
     assert!(out.contains("pub x: u32"));
     assert!(out.contains("pub y: u32"));
     // Enum
-    assert!(out.contains("pub enum Color"), "Slice 1: Color enum missing");
+    assert!(
+        out.contains("pub enum Color"),
+        "Slice 1: Color enum missing"
+    );
     assert!(out.contains("    Red,"));
     // Variant
-    assert!(out.contains("pub enum MaybeNum"), "Slice 1: MaybeNum missing");
+    assert!(
+        out.contains("pub enum MaybeNum"),
+        "Slice 1: MaybeNum missing"
+    );
     assert!(out.contains("    Some(u32),"));
     // Flags
     assert!(out.contains("pub struct Perms"), "Slice 1: Perms missing");
@@ -103,7 +114,10 @@ fn fixture_contains_slice_2_host_imports() {
         "Slice 2: greet IFACE_NAME missing"
     );
     // Host trait
-    assert!(out.contains("pub trait Host:"), "Slice 2: Host trait missing");
+    assert!(
+        out.contains("pub trait Host:"),
+        "Slice 2: Host trait missing"
+    );
     // Host trait methods
     assert!(
         out.contains("async fn hello(&self, _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>, name: ::std::string::String)"),
@@ -150,7 +164,9 @@ fn fixture_contains_slice_3_guest_exports() {
     );
     // Typed export accessor without return
     assert!(
-        out.contains("pub async fn call_tick(&mut self) -> ::wasmos_runtime_api::RuntimeResult<()>"),
+        out.contains(
+            "pub async fn call_tick(&mut self) -> ::wasmos_runtime_api::RuntimeResult<()>"
+        ),
         "Slice 3: call_tick (no-arg no-return) missing"
     );
     // Underlying invocation site

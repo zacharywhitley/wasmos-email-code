@@ -151,11 +151,7 @@ pub fn component_to_value(cv: &ComponentValue) -> RuntimeResult<Value> {
             // wasmos-runtime-api convention (runtime/api/src/value.rs
             // §"Marshal convention" — list<u8> always lifts to
             // Value::Bytes).
-            if !elements.is_empty()
-                && elements
-                    .iter()
-                    .all(|e| matches!(e, ComponentValue::U8(_)))
-            {
+            if !elements.is_empty() && elements.iter().all(|e| matches!(e, ComponentValue::U8(_))) {
                 let mut bytes = Vec::with_capacity(elements.len());
                 for e in elements {
                     if let ComponentValue::U8(b) = e {

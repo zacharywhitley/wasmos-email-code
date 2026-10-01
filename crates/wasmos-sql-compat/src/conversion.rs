@@ -100,9 +100,7 @@ pub fn data_value_to_sql_value(v: &DataValue) -> Result<SqlValue, DatabaseError>
             if *n > i64::MAX as u64 {
                 return Err(DatabaseError::new(
                     ErrorCategory::InvalidParameter,
-                    format!(
-                        "wasmos-sql-compat: u64 value {n} exceeds SQL v-s64 range (i64)"
-                    ),
+                    format!("wasmos-sql-compat: u64 value {n} exceeds SQL v-s64 range (i64)"),
                 ));
             }
             SqlValue::S64(*n as i64)
@@ -232,10 +230,13 @@ fn timestamp_to_unix_nanos(d: &DateValue, t: &TimeValue) -> Option<u64> {
     if days_since_epoch < 0 {
         return None;
     }
-    let day_secs =
-        (t.hour as u64) * 3600 + (t.minute as u64) * 60 + (t.second as u64);
-    let secs = (days_since_epoch as u64).checked_mul(86_400)?.checked_add(day_secs)?;
-    let nanos = secs.checked_mul(NANOS_PER_SEC)?.checked_add(t.nanosecond as u64)?;
+    let day_secs = (t.hour as u64) * 3600 + (t.minute as u64) * 60 + (t.second as u64);
+    let secs = (days_since_epoch as u64)
+        .checked_mul(86_400)?
+        .checked_add(day_secs)?;
+    let nanos = secs
+        .checked_mul(NANOS_PER_SEC)?
+        .checked_add(t.nanosecond as u64)?;
     Some(nanos)
 }
 
@@ -320,9 +321,7 @@ pub fn sql_value_to_wire(v: &SqlValue) -> Value {
         SqlValue::S64(n) => wire_variant("v-s64", Value::S64(*n)),
         SqlValue::F64(f) => wire_variant("v-f64", Value::F64(*f)),
         SqlValue::String(s) => wire_variant("v-string", Value::String(s.clone())),
-        SqlValue::Bytes(b) => {
-            wire_variant("v-bytes", Value::Bytes(bytes::Bytes::from(b.clone())))
-        }
+        SqlValue::Bytes(b) => wire_variant("v-bytes", Value::Bytes(bytes::Bytes::from(b.clone()))),
         SqlValue::TimestampNs(n) => wire_variant("v-timestamp-ns", Value::U64(*n)),
         SqlValue::Json(s) => wire_variant("v-json", Value::String(s.clone())),
     }
@@ -349,7 +348,9 @@ pub fn sql_value_from_wire(v: &Value) -> RuntimeResult<SqlValue> {
         ("v-f64", Some(Value::F64(f))) => SqlValue::F64(*f),
         ("v-string", Some(Value::String(s))) => SqlValue::String(s.clone()),
         ("v-bytes", Some(Value::Bytes(b))) => SqlValue::Bytes(b.to_vec()),
-        ("v-bytes", Some(Value::List(items))) if items.iter().all(|v| matches!(v, Value::U8(_))) => {
+        ("v-bytes", Some(Value::List(items)))
+            if items.iter().all(|v| matches!(v, Value::U8(_))) =>
+        {
             let bytes: Vec<u8> = items
                 .iter()
                 .map(|v| match v {
@@ -377,15 +378,16 @@ pub fn sql_row_to_wire(row: &SqlRow) -> Value {
 }
 
 /// Lower a materialised `query-result` into its `Value::Record`.
-pub fn query_result_to_wire(
-    column_names: &[String],
-    rows: &[SqlRow],
-    rows_affected: u64,
-) -> Value {
+pub fn query_result_to_wire(column_names: &[String], rows: &[SqlRow], rows_affected: u64) -> Value {
     Value::Record(vec![
         (
             "column-names".into(),
-            Value::List(column_names.iter().map(|n| Value::String(n.clone())).collect()),
+            Value::List(
+                column_names
+                    .iter()
+                    .map(|n| Value::String(n.clone()))
+                    .collect(),
+            ),
         ),
         (
             "rows".into(),
@@ -415,13 +417,22 @@ mod tests {
 
     #[test]
     fn primitive_data_to_sql_widens_correctly() {
-        assert_eq!(data_value_to_sql_value(&DV::S8(-1)).unwrap(), SqlValue::S32(-1));
-        assert_eq!(data_value_to_sql_value(&DV::U16(300)).unwrap(), SqlValue::S32(300));
+        assert_eq!(
+            data_value_to_sql_value(&DV::S8(-1)).unwrap(),
+            SqlValue::S32(-1)
+        );
+        assert_eq!(
+            data_value_to_sql_value(&DV::U16(300)).unwrap(),
+            SqlValue::S32(300)
+        );
         assert_eq!(
             data_value_to_sql_value(&DV::U32(1_000_000)).unwrap(),
             SqlValue::S64(1_000_000)
         );
-        assert_eq!(data_value_to_sql_value(&DV::F32(1.5)).unwrap(), SqlValue::F64(1.5));
+        assert_eq!(
+            data_value_to_sql_value(&DV::F32(1.5)).unwrap(),
+            SqlValue::F64(1.5)
+        );
     }
 
     #[test]

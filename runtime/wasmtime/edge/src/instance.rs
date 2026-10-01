@@ -307,12 +307,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         results.iter().map(wasmtime_val_to_core).collect()
     }
 
-    async fn read_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()> {
+    async fn read_memory(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()> {
         let mem = self.export_memory(name)?;
         let src = mem.data(&self.store);
         let start = offset as usize;
@@ -329,12 +324,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         Ok(())
     }
 
-    async fn write_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    async fn write_memory(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         let mem = self.export_memory(name)?;
         let dest = mem.data_mut(&mut self.store);
         let start = offset as usize;
@@ -373,9 +363,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         })))
     }
 
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.consumer_state.as_deref_mut()
     }
 
@@ -386,13 +374,11 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>> {
         let table = self.export_table(table_name)?;
-        let val = table
-            .get(&mut self.store, slot as u64)
-            .ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
-                ))
-            })?;
+        let val = table.get(&mut self.store, slot as u64).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
+            ))
+        })?;
         let func = val
             .unwrap_func()
             .ok_or_else(|| {

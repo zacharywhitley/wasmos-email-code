@@ -86,8 +86,7 @@ pub struct ExecutionContext {
     /// entry maps a `(module_name, table_name)` pair to a
     /// [`crate::TableDescriptor`]; adapter creates + defines the
     /// table as an import at instantiate time.
-    pub core_table_imports:
-        ::std::collections::BTreeMap<(String, String), crate::TableDescriptor>,
+    pub core_table_imports: ::std::collections::BTreeMap<(String, String), crate::TableDescriptor>,
 
     /// Optional cooperative-preemption slot (ADR-0029 Phase 6.10
     /// D1). When `Some(slot)`, the adapter binds the
@@ -625,10 +624,7 @@ mod tests {
             fuel_bump: u64,
         }
         impl super::InstanceGrant for StorageStub {
-            fn grant_on(
-                self,
-                ctx: &mut ExecutionContext,
-            ) -> crate::RuntimeResult<()> {
+            fn grant_on(self, ctx: &mut ExecutionContext) -> crate::RuntimeResult<()> {
                 ctx.limits.fuel = Some(self.fuel_bump);
                 Ok(())
             }

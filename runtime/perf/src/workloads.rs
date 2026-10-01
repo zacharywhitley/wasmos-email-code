@@ -33,8 +33,7 @@
 use std::time::{Duration, Instant};
 
 use wasmos_runtime_api::{
-    CompileOptions, ComponentSource, CoreValue, ExecutionContext, Runtime, RuntimeResult,
-    Value,
+    CompileOptions, ComponentSource, CoreValue, ExecutionContext, Runtime, RuntimeResult, Value,
 };
 
 /// How many arithmetic iterations the compute-heavy workload runs
@@ -111,9 +110,8 @@ fn startup_wat() -> String {
 }
 
 fn parse_wat(wat: &str, label: &str) -> Vec<u8> {
-    wat::parse_str(wat).unwrap_or_else(|e| {
-        panic!("perf workloads: wat::parse_str failed for {label}: {e}")
-    })
+    wat::parse_str(wat)
+        .unwrap_or_else(|e| panic!("perf workloads: wat::parse_str failed for {label}: {e}"))
 }
 
 fn source_from_bytes(bytes: Vec<u8>) -> ComponentSource {
@@ -353,9 +351,7 @@ pub(crate) struct WorkloadTimings {
 /// slot as `None`. Other errors propagate — a real failure inside
 /// a workload run indicates a regression we want to see, not
 /// suppress.
-pub(crate) async fn time_all_workloads<R: Runtime>(
-    runtime: &R,
-) -> RuntimeResult<WorkloadTimings> {
+pub(crate) async fn time_all_workloads<R: Runtime>(runtime: &R) -> RuntimeResult<WorkloadTimings> {
     let compute = maybe_time(time_compute_workload(runtime).await)?;
     let marshal = maybe_time(time_marshal_workload(runtime).await)?;
     let startup = maybe_time(time_startup_workload(runtime).await)?;
@@ -375,9 +371,7 @@ pub(crate) async fn time_all_workloads<R: Runtime>(
 /// Fold `CapabilityUnavailable` (a legitimate "this adapter
 /// doesn't support core-Wasm") into `None` while propagating every
 /// other error.
-fn maybe_time(
-    result: RuntimeResult<WorkloadTiming>,
-) -> RuntimeResult<Option<WorkloadTiming>> {
+fn maybe_time(result: RuntimeResult<WorkloadTiming>) -> RuntimeResult<Option<WorkloadTiming>> {
     match result {
         Ok(t) => Ok(Some(t)),
         Err(e) => {
@@ -440,9 +434,7 @@ impl WorkloadKind {
             Self::ComputeCm => {
                 "same compute loop, exercised through canon lift + component boundary"
             }
-            Self::MarshalCm => {
-                "10K CM-boundary add(u32,u32) calls (canon lift/lower marshalling)"
-            }
+            Self::MarshalCm => "10K CM-boundary add(u32,u32) calls (canon lift/lower marshalling)",
             Self::StartupCm => "10 component instantiate+call+drop cycles",
         }
     }

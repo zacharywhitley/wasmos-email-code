@@ -360,11 +360,7 @@ impl<'a> Ctx<'a> {
         Self::build_with(resolve, world, EmitOptions::default())
     }
 
-    pub fn build_with(
-        resolve: &'a Resolve,
-        world: WorldId,
-        options: EmitOptions,
-    ) -> Result<Self> {
+    pub fn build_with(resolve: &'a Resolve, world: WorldId, options: EmitOptions) -> Result<Self> {
         let world_ref = &resolve.worlds[world];
         let mut visited = IndexSet::new();
 
@@ -548,11 +544,7 @@ impl<'a> Ctx<'a> {
 
     pub fn is_named(&self, id: TypeId) -> bool {
         let td = self.typedef(id);
-        td.name.is_some()
-            && matches!(
-                td.owner,
-                TypeOwner::World(_) | TypeOwner::Interface(_)
-            )
+        td.name.is_some() && matches!(td.owner, TypeOwner::World(_) | TypeOwner::Interface(_))
     }
 
     pub fn resource_for(&self, id: TypeId) -> Option<&ResourceInfo<'a>> {
@@ -605,9 +597,7 @@ fn collect_side<'a>(
     Ok((ifaces, funcs, res_funcs))
 }
 
-fn partition_iface_funcs(
-    iface: &wit_parser::Interface,
-) -> (Vec<(String, &Function)>, Vec<TypeId>) {
+fn partition_iface_funcs(iface: &wit_parser::Interface) -> (Vec<(String, &Function)>, Vec<TypeId>) {
     let free: Vec<_> = iface
         .functions
         .iter()
@@ -619,12 +609,7 @@ fn partition_iface_funcs(
         })
         .map(|(n, f)| (n.clone(), f))
         .collect();
-    let mut res_ids: Vec<TypeId> = iface
-        .types
-        .values()
-        .copied()
-        .filter(|_| true)
-        .collect();
+    let mut res_ids: Vec<TypeId> = iface.types.values().copied().filter(|_| true).collect();
     res_ids.sort_by_key(|id| id.index());
     (free, res_ids)
 }
@@ -642,7 +627,10 @@ fn iface_ts_name(resolve: &Resolve, key: &WorldKey, id: InterfaceId) -> String {
         WorldKey::Name(n) => n.to_upper_camel_case(),
         WorldKey::Interface(_) => {
             let iface = &resolve.interfaces[id];
-            let iface_part = iface.name.clone().unwrap_or_else(|| format!("Iface{}", id.index()));
+            let iface_part = iface
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Iface{}", id.index()));
             let pkg_part = iface
                 .package
                 .and_then(|p| resolve.packages.get(p))
@@ -737,18 +725,17 @@ fn walk_typedef(resolve: &Resolve, id: TypeId, out: &mut IndexSet<TypeId>) {
                 walk_type(resolve, ty, out);
             }
         }
-        TypeDefKind::Resource
-        | TypeDefKind::Enum(_)
-        | TypeDefKind::Flags(_) => {}
-        TypeDefKind::Map(_, _)
-        | TypeDefKind::FixedLengthList(_, _)
-        | TypeDefKind::Unknown => {}
+        TypeDefKind::Resource | TypeDefKind::Enum(_) | TypeDefKind::Flags(_) => {}
+        TypeDefKind::Map(_, _) | TypeDefKind::FixedLengthList(_, _) | TypeDefKind::Unknown => {}
     }
 }
 
 fn reject_unsupported(resolve: &Resolve, id: TypeId) -> Result<()> {
     let td = &resolve.types[id];
-    let label = td.name.clone().unwrap_or_else(|| format!("anon-{}", id.index()));
+    let label = td
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("anon-{}", id.index()));
     match &td.kind {
         TypeDefKind::Map(_, _) | TypeDefKind::FixedLengthList(_, _) => Err(anyhow!(
             "`{label}`: map / fixed-length-list are not yet supported"
@@ -1096,8 +1083,7 @@ mod tests {
         //    land as re-export identity rather than accidental value-
         //    match. See docs/design-async-phase-c-catalog-cluster-g-
         //    signatures.md.
-        pub const FUTURE_NEW_FROM_PROMISE_SIG: &str =
-            "futureNewFromPromise(promise, elemDesc)";
+        pub const FUTURE_NEW_FROM_PROMISE_SIG: &str = "futureNewFromPromise(promise, elemDesc)";
         pub const STREAM_NEW_FROM_ASYNC_ITERABLE_SIG: &str =
             "streamNewFromAsyncIterable(iter, elemDesc)";
         pub const ERROR_CONTEXT_FROM_VALUE_SIG: &str = "errorContextFromValue(err)";
@@ -1397,8 +1383,8 @@ mod tests {
         //    EQUAL cross-catalog pairs by re-export identity.
         //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md.
         pub use super::catalog_common::{
-            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE,
-            MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE, MAKE_WRITABLE_STREAM,
+            WAITABLES_BANNER_TEXT,
         };
 
         // ── Cluster K (batch 53) — Error-context payload helpers. The
@@ -1584,8 +1570,7 @@ mod tests {
         // ── Cluster C: `_lookupScheduler` helper + late-bound task-return dispatch
         pub const LOOKUP_SCHEDULER_FN_DECL: &str =
             "function _lookupScheduler(schedulers, instance)";
-        pub const LOOKUP_SCHEDULER_CALL_PREFIX: &str =
-            "_lookupScheduler(_schedulers, _instances[";
+        pub const LOOKUP_SCHEDULER_CALL_PREFIX: &str = "_lookupScheduler(_schedulers, _instances[";
         pub const LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE: &str =
             "_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)";
         pub const LOOKUP_TASK_RETURN_DISPATCH_IDX0: &str =
@@ -1651,8 +1636,8 @@ mod tests {
         //    pairs by re-export identity.
         //    See docs/design-async-phase-c-cluster-h-scaffolding.md.
         pub use super::catalog_common::{
-            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, SCHEDULER_BANNER_TEXT,
+            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE, CLASS_WAITABLE_SET,
+            SCHEDULER_BANNER_TEXT,
         };
 
         /// Cluster H async-only — the `_unpackCallback` helper that the
@@ -1698,8 +1683,8 @@ mod tests {
         //    anchor now flows through `MAKE_READABLE_FUTURE`.
         //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md.
         pub use super::catalog_common::{
-            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE,
-            MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE, MAKE_WRITABLE_STREAM,
+            WAITABLES_BANNER_TEXT,
         };
 
         // ── Cluster J (batch 52) — Waitable-set method surface
@@ -1720,8 +1705,7 @@ mod tests {
         //    See docs/design-async-phase-c-cluster-j-waitable-set-methods.md.
         pub const INTRINSIC_WAITABLE_SET_NEW_SIG: &str = "waitableSetNew()";
         pub const INTRINSIC_WAITABLE_SET_DROP_SIG: &str = "waitableSetDrop(setHandle)";
-        pub const INTRINSIC_WAITABLE_JOIN_SIG: &str =
-            "waitableJoin(setHandle, waitableHandle)";
+        pub const INTRINSIC_WAITABLE_JOIN_SIG: &str = "waitableJoin(setHandle, waitableHandle)";
         pub const INTRINSIC_WAITABLE_SET_WAIT_SIG: &str =
             "async waitableSetWait(setHandle, dstPtr, cancellable)";
         pub const INTRINSIC_WAITABLE_SET_POLL_SIG: &str =
@@ -1783,8 +1767,7 @@ mod tests {
         pub const INTRINSIC_THREAD_YIELD_SIG: &str = "async threadYield(cancellable)";
         pub const INTRINSIC_SUBTASK_DROP_SIG: &str = "subtaskDrop(handle)";
         pub const INTRINSIC_SUBTASK_CANCEL_SIG: &str = "subtaskCancel(handle, async_)";
-        pub const INTRINSIC_FUTURE_CANCEL_READ_SIG: &str =
-            "futureCancelRead(readHandle, async_)";
+        pub const INTRINSIC_FUTURE_CANCEL_READ_SIG: &str = "futureCancelRead(readHandle, async_)";
         pub const INTRINSIC_FUTURE_CANCEL_WRITE_SIG: &str =
             "futureCancelWrite(writeHandle, async_)";
         pub const INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG: &str =
@@ -2455,10 +2438,9 @@ mod tests {
         // ordering-lock anchor now flows through `MAKE_READABLE_FUTURE`
         // via `catalog_common` re-export.
         use async_present_catalog::{
-            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, EVENT_NONE_DECL, MAKE_READABLE_FUTURE,
-            PACK_SUBTASK_RESULT, SCHEDULER_BANNER_TEXT, UNPACK_CALLBACK,
-            WK_WAITABLE_SET_DECL,
+            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE, CLASS_WAITABLE_SET,
+            EVENT_NONE_DECL, MAKE_READABLE_FUTURE, PACK_SUBTASK_RESULT, SCHEDULER_BANNER_TEXT,
+            UNPACK_CALLBACK, WK_WAITABLE_SET_DECL,
         };
         // Same WIT shape as tests/fixtures/40-future-scalar.wit.
         let js = emit_js(
@@ -2520,8 +2502,8 @@ mod tests {
         // catalog_common. The scout §2a `EVENT_NONE` extra is async-
         // only and correctly stays absent from this witness's array.
         use sync_invariant_catalog::{
-            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, SCHEDULER_BANNER_TEXT, WK_WAITABLE_SET_DECL,
+            CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE, CLASS_WAITABLE_SET,
+            SCHEDULER_BANNER_TEXT, WK_WAITABLE_SET_DECL,
         };
         // Same WIT shape as tests/fixtures/03-string-in.wit.
         let js = emit_js(
@@ -2957,8 +2939,7 @@ mod tests {
             .copied()
             .find(|w| resolve.worlds[*w].name == world)
             .unwrap_or_else(|| panic!("world `{world}` not found in fixture"));
-        crate::emit::js::emit_with(&resolve, world_id, Role::Implementer)
-            .expect("emit impl js")
+        crate::emit::js::emit_with(&resolve, world_id, Role::Implementer).expect("emit impl js")
     }
 
     #[test]
@@ -3105,10 +3086,9 @@ mod tests {
         use async_present_catalog::{
             INTRINSIC_CONTEXT_GET_SIG, INTRINSIC_CONTEXT_SET_SIG,
             INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
-            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
-            INTRINSIC_FUTURE_CANCEL_READ_SIG, INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
-            INTRINSIC_SUBTASK_CANCEL_SIG, INTRINSIC_SUBTASK_DROP_SIG,
-            INTRINSIC_TASK_CANCEL_SIG, INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG, INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            INTRINSIC_FUTURE_CANCEL_WRITE_SIG, INTRINSIC_SUBTASK_CANCEL_SIG,
+            INTRINSIC_SUBTASK_DROP_SIG, INTRINSIC_TASK_CANCEL_SIG, INTRINSIC_TASK_RETURN_SIG,
             INTRINSIC_THREAD_YIELD_SIG, INTRINSIC_WAITABLE_JOIN_SIG,
             INTRINSIC_WAITABLE_SET_DROP_SIG, INTRINSIC_WAITABLE_SET_NEW_SIG,
             INTRINSIC_WAITABLE_SET_POLL_SIG, INTRINSIC_WAITABLE_SET_WAIT_SIG,
@@ -3163,14 +3143,11 @@ mod tests {
         use sync_invariant_catalog::{
             INTRINSIC_CONTEXT_GET, INTRINSIC_CONTEXT_SET,
             INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
-            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
-            INTRINSIC_FUTURE_CANCEL_READ, INTRINSIC_FUTURE_CANCEL_WRITE,
-            INTRINSIC_SUBTASK_CANCEL, INTRINSIC_SUBTASK_DROP,
-            INTRINSIC_TASK_CANCEL, INTRINSIC_TASK_RETURN,
-            INTRINSIC_TASK_RETURN_SIG, INTRINSIC_THREAD_YIELD,
-            INTRINSIC_WAITABLE_JOIN, INTRINSIC_WAITABLE_SET_DROP,
-            INTRINSIC_WAITABLE_SET_NEW, INTRINSIC_WAITABLE_SET_POLL,
-            INTRINSIC_WAITABLE_SET_WAIT,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY, INTRINSIC_FUTURE_CANCEL_READ,
+            INTRINSIC_FUTURE_CANCEL_WRITE, INTRINSIC_SUBTASK_CANCEL, INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_TASK_CANCEL, INTRINSIC_TASK_RETURN, INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_THREAD_YIELD, INTRINSIC_WAITABLE_JOIN, INTRINSIC_WAITABLE_SET_DROP,
+            INTRINSIC_WAITABLE_SET_NEW, INTRINSIC_WAITABLE_SET_POLL, INTRINSIC_WAITABLE_SET_WAIT,
         };
         let js = emit_js(P3_C6B_SYNC_FIXTURE_WIT, "w");
         for needle in [
@@ -3701,9 +3678,7 @@ mod tests {
         // C8-emit-fixup guard.
         let transpile_src = include_str!("transpile.rs");
         assert!(
-            transpile_src.contains(
-                "LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""
-            ),
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""),
             "C8-emit-fixup regressed: LATE_BOUND_PREFIX constant missing from \
              src/emit/transpile.rs — extract_instance_indices skip is gone."
         );
@@ -3712,9 +3687,10 @@ mod tests {
         // inside a header-comment example line (starts with `;;   `),
         // so scope the count to lines with the six-space canon-import
         // indentation to exclude the comment.
-        let wat = std::fs::read_to_string(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wat/45-runtime.wat"),
-        )
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        ))
         .expect("read 45-runtime.wat");
         let import_count = wat
             .matches("      (import \"mem\" \"memory\" (memory 1))")
@@ -3724,8 +3700,7 @@ mod tests {
             "C8-wat-fixup regressed: expected 2 canon `(import \"mem\" \"memory\" (memory 1))` \
              clauses (one per main core module) at core-module indentation, found {import_count}"
         );
-        let libc_hits =
-            wat.matches("$prod_libc").count() + wat.matches("$cons_libc").count();
+        let libc_hits = wat.matches("$prod_libc").count() + wat.matches("$cons_libc").count();
         assert_eq!(
             libc_hits, 0,
             "C8-wat-fixup regressed: found {libc_hits} `$prod_libc` / `$cons_libc` references \
@@ -4563,7 +4538,9 @@ mod tests {
         // C8-consolidate collapsed those into `this._currentOrAmbient()` calls (raw pattern then
         // survives only inside the helper body + inside fixup-4's _invokeAsSubtask). Accept either
         // shape — the semantic intent is "the ambient-fallback dispatch is present at ≥4 sites".
-        let raw = scheduler.matches("this._currentTaskRef ?? _ambientTask").count();
+        let raw = scheduler
+            .matches("this._currentTaskRef ?? _ambientTask")
+            .count();
         let via_helper = scheduler.matches("this._currentOrAmbient()").count();
         assert!(
             raw + via_helper >= 4,
@@ -4793,7 +4770,9 @@ mod tests {
             scheduler.contains("let _ambientTask = null;"),
             "C8-runtime-fixup-3 regressed: module-scope _ambientTask missing"
         );
-        let raw = scheduler.matches("this._currentTaskRef ?? _ambientTask").count();
+        let raw = scheduler
+            .matches("this._currentTaskRef ?? _ambientTask")
+            .count();
         let via_helper = scheduler.matches("this._currentOrAmbient()").count();
         assert!(
             raw + via_helper >= 4,
@@ -4861,8 +4840,7 @@ mod tests {
     #[test]
     fn p3_c8_widening_lint_scheduler_snapshot_embeds_full_cascade() {
         use std::path::PathBuf;
-        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/expected");
+        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/expected");
         // Six markers, one per landed cascade fix. Each marker's
         // presence in JS_P3_SCHEDULER is independently locked by the
         // existing p3_c8_runtime_fixup_{3,4,5}_* / p3_c8_consolidate_*
@@ -4894,8 +4872,7 @@ mod tests {
             ),
         ];
         let mut checked = 0usize;
-        let entries = std::fs::read_dir(&expected_dir)
-            .expect("read tests/expected directory");
+        let entries = std::fs::read_dir(&expected_dir).expect("read tests/expected directory");
         for entry in entries.flatten() {
             let dir = entry.path();
             if !dir.is_dir() {
@@ -4906,8 +4883,7 @@ mod tests {
                 if !mjs_path.exists() {
                     continue;
                 }
-                let body = std::fs::read_to_string(&mjs_path)
-                    .expect("read snapshot");
+                let body = std::fs::read_to_string(&mjs_path).expect("read snapshot");
                 if !body.contains("class Scheduler {") {
                     continue;
                 }
@@ -4957,11 +4933,9 @@ mod tests {
     #[test]
     fn p3_c8_widening_lint_trampoline_snapshot_reading_return_one_to_one() {
         use std::path::PathBuf;
-        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/expected");
+        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/expected");
         let mut composed_checked = 0usize;
-        let entries = std::fs::read_dir(&expected_dir)
-            .expect("read tests/expected directory");
+        let entries = std::fs::read_dir(&expected_dir).expect("read tests/expected directory");
         for entry in entries.flatten() {
             let dir = entry.path();
             if !dir.is_dir() {
@@ -4972,15 +4946,10 @@ mod tests {
                 if !mjs_path.exists() {
                     continue;
                 }
-                let body = std::fs::read_to_string(&mjs_path)
-                    .expect("read snapshot");
-                let raw = body
-                    .matches("const _rawTarget = _instances[")
-                    .count();
+                let body = std::fs::read_to_string(&mjs_path).expect("read snapshot");
+                let raw = body.matches("const _rawTarget = _instances[").count();
                 let irr = body
-                    .matches(
-                        "_dstSch._invokeAsSubtaskReadingReturn(() =>",
-                    )
+                    .matches("_dstSch._invokeAsSubtaskReadingReturn(() =>")
                     .count();
                 // Match `_bridgeEndpoint(_schedulers,` without `return `
                 // prefix: post C8-runtime-fixup-6, INNER trampolines emit
@@ -4990,11 +4959,10 @@ mod tests {
                 // 1:1:1 invariant `raw = irr = brg` still holds per fixture
                 // because both bridge sites remain, just under different
                 // return-shape verbs.
-                let brg = body
-                    .matches("_bridgeEndpoint(_schedulers,")
-                    .count();
+                let brg = body.matches("_bridgeEndpoint(_schedulers,").count();
                 assert_eq!(
-                    raw, irr,
+                    raw,
+                    irr,
                     "snapshot {}: raw-target binding count ({raw}) != \
                      _invokeAsSubtaskReadingReturn shim count ({irr}) — \
                      indicates half-applied fixup-5 endpoint-handle \
@@ -5002,7 +4970,8 @@ mod tests {
                     mjs_path.display()
                 );
                 assert_eq!(
-                    irr, brg,
+                    irr,
+                    brg,
                     "snapshot {}: _invokeAsSubtaskReadingReturn shim \
                      count ({irr}) != `return _bridgeEndpoint(_schedulers,` \
                      count ({brg}) — indicates trampoline shape drift \
@@ -5046,12 +5015,19 @@ mod tests {
     fn wl_b_split_walk(mut f: impl FnMut(&std::path::Path, &str)) {
         use std::path::PathBuf;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/expected");
-        for entry in std::fs::read_dir(&root).expect("read tests/expected").flatten() {
+        for entry in std::fs::read_dir(&root)
+            .expect("read tests/expected")
+            .flatten()
+        {
             let dir = entry.path();
-            if !dir.is_dir() { continue; }
+            if !dir.is_dir() {
+                continue;
+            }
             for mjs in ["root.mjs", "w.mjs"] {
                 let p = dir.join(mjs);
-                if !p.exists() { continue; }
+                if !p.exists() {
+                    continue;
+                }
                 let body = std::fs::read_to_string(&p).expect("read snapshot");
                 f(&p, &body);
             }
@@ -5072,18 +5048,30 @@ mod tests {
     fn p3_c8_widening_lint_trampoline_snapshot_reading_return_inner_shape() {
         let mut composed = 0usize;
         wl_b_split_walk(|p, body| {
-            let prefix = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
+            let prefix = body
+                .matches("const _bridged = _bridgeEndpoint(_schedulers,")
+                .count();
             let inner_write = body.matches(", _bridged);").count();
             let outer_return = body.matches("taskReturn(_bridged);").count();
-            assert_eq!(prefix, inner_write + outer_return, "snapshot {}: prefix ({prefix}) \
+            assert_eq!(
+                prefix,
+                inner_write + outer_return,
+                "snapshot {}: prefix ({prefix}) \
                 != inner_write `, _bridged);` ({inner_write}) + outer_return \
                 `taskReturn(_bridged);` ({outer_return}) — a bridged binding lacks its \
                 shape-specific follow-up: half-applied fixup-6 (INNER retPtr dropped, \
                 defect #8 resurrects) or half-applied fixup-7 (OUTER taskReturn dropped, \
-                defect #9 resurrects)", p.display());
-            if prefix > 0 { composed += 1; }
+                defect #9 resurrects)",
+                p.display()
+            );
+            if prefix > 0 {
+                composed += 1;
+            }
         });
-        assert!(composed >= 10, "expected >= 10 composed snapshots, found {composed}");
+        assert!(
+            composed >= 10,
+            "expected >= 10 composed snapshots, found {composed}"
+        );
     }
 
     /// WL-B-OUTER (CONTINGENT-A) — OUTER canon-lower(async) trampoline
@@ -5098,11 +5086,21 @@ mod tests {
         wl_b_split_walk(|p, body| {
             let outer = body.matches("taskReturn(_bridged);").count();
             let pre = body.matches("return _bridgeEndpoint(_schedulers,").count();
-            assert_eq!(pre, 0, "snapshot {}: {pre} residual `return _bridgeEndpoint(_schedulers,` \
-                — defect #9 regressed (pre-fixup-7 OUTER shape reappeared)", p.display());
-            if outer > 0 { composed += 1; }
+            assert_eq!(
+                pre,
+                0,
+                "snapshot {}: {pre} residual `return _bridgeEndpoint(_schedulers,` \
+                — defect #9 regressed (pre-fixup-7 OUTER shape reappeared)",
+                p.display()
+            );
+            if outer > 0 {
+                composed += 1;
+            }
         });
-        assert!(composed >= 10, "expected >= 10 OUTER snapshots, found {composed}");
+        assert!(
+            composed >= 10,
+            "expected >= 10 OUTER snapshots, found {composed}"
+        );
     }
 
     /// WL-B-TOTAL — preserves the relaxed sum-count anchor and locks
@@ -5112,18 +5110,46 @@ mod tests {
         let mut composed = 0usize;
         wl_b_split_walk(|p, body| {
             let raw = body.matches("const _rawTarget = _instances[").count();
-            let irr = body.matches("_dstSch._invokeAsSubtaskReadingReturn(() =>").count();
+            let irr = body
+                .matches("_dstSch._invokeAsSubtaskReadingReturn(() =>")
+                .count();
             let brg = body.matches("_bridgeEndpoint(_schedulers,").count();
-            let inner = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
-            assert!(inner <= brg, "snapshot {}: inner ({inner}) > brg ({brg})", p.display());
+            let inner = body
+                .matches("const _bridged = _bridgeEndpoint(_schedulers,")
+                .count();
+            assert!(
+                inner <= brg,
+                "snapshot {}: inner ({inner}) > brg ({brg})",
+                p.display()
+            );
             let outer = brg - inner;
-            assert_eq!(raw, irr, "snapshot {}: raw ({raw}) != irr ({irr})", p.display());
-            assert_eq!(irr, brg, "snapshot {}: irr ({irr}) != brg ({brg})", p.display());
-            assert_eq!(inner + outer, brg, "snapshot {}: INNER({inner})+OUTER({outer}) \
-                != total({brg}) — undocumented third bridge shape", p.display());
-            if raw > 0 { composed += 1; }
+            assert_eq!(
+                raw,
+                irr,
+                "snapshot {}: raw ({raw}) != irr ({irr})",
+                p.display()
+            );
+            assert_eq!(
+                irr,
+                brg,
+                "snapshot {}: irr ({irr}) != brg ({brg})",
+                p.display()
+            );
+            assert_eq!(
+                inner + outer,
+                brg,
+                "snapshot {}: INNER({inner})+OUTER({outer}) \
+                != total({brg}) — undocumented third bridge shape",
+                p.display()
+            );
+            if raw > 0 {
+                composed += 1;
+            }
         });
-        assert!(composed >= 10, "expected >= 10 TOTAL snapshots, found {composed}");
+        assert!(
+            composed >= 10,
+            "expected >= 10 TOTAL snapshots, found {composed}"
+        );
     }
 
     /// Phase C C8-layer1-widening-lint Test 3 — emit-side single-
@@ -5145,8 +5171,7 @@ mod tests {
     ///
     /// Anchor defect: #6 (fixup-4 — shared helper introduction).
     #[test]
-    fn p3_c8_widening_lint_write_cross_scope_target_binding_single_point_of_truth(
-    ) {
+    fn p3_c8_widening_lint_write_cross_scope_target_binding_single_point_of_truth() {
         let src = include_str!("transpile.rs");
         let call_line = "write_cross_scope_target_binding(&mut out, \
                          dst_global_ci, boundary_name, \
@@ -5198,22 +5223,17 @@ mod tests {
     #[test]
     fn p3_c8_widening_lint_async_intrinsic_dispatch_no_bare_scheduler() {
         let src = include_str!("transpile.rs");
-        let start = src
-            .find("fn emit_async_intrinsic_dispatch(")
-            .expect(
-                "emit_async_intrinsic_dispatch definition not found in \
+        let start = src.find("fn emit_async_intrinsic_dispatch(").expect(
+            "emit_async_intrinsic_dispatch definition not found in \
                  src/emit/transpile.rs — fixup-3 anchor site missing",
-            );
+        );
         let after_start = &src[start..];
         // Walk forward to the next start-of-line `fn ` (a sibling
         // top-level function). The dispatch body ends before that.
-        let end_rel = after_start[1..]
-            .find("\nfn ")
-            .expect(
-                "no sibling `\\nfn ` after emit_async_intrinsic_dispatch \
+        let end_rel = after_start[1..].find("\nfn ").expect(
+            "no sibling `\\nfn ` after emit_async_intrinsic_dispatch \
                  — file structure changed unexpectedly",
-            )
-            + 1;
+        ) + 1;
         let body = &after_start[..end_rel];
         assert!(
             !body.contains("_scheduler."),
@@ -5303,8 +5323,7 @@ mod tests {
         // CanonOptions. A silent-drop regression (arm body deleted, or
         // arms re-fused) trips this assertion.
         assert!(
-            src.contains("CanonicalOption::Gc =>")
-                && src.contains("co.is_gc_lane = true;"),
+            src.contains("CanonicalOption::Gc =>") && src.contains("co.is_gc_lane = true;"),
             "expected transpile.rs Gc arm inside read_canon_options to \
              CAPTURE the flag via `co.is_gc_lane = true;` — batch 61 \
              Phase A capture regressed or the arm was silently re-fused"
@@ -5406,8 +5425,8 @@ mod tests {
                  arm in js.rs `suspending_wrap` — batch 66 arm missing \
                  or batch 67 destructuring regressed",
             );
-        let arm_slice = &js_src[per_inst_arm_start
-            ..per_inst_arm_start + 200.min(js_src.len() - per_inst_arm_start)];
+        let arm_slice = &js_src
+            [per_inst_arm_start..per_inst_arm_start + 200.min(js_src.len() - per_inst_arm_start)];
         assert!(
             arm_slice.contains("format!(\"_drivers[{ci_idx}].suspend(\")"),
             "expected batch 67 `PerInstanceDriver` arm in \
@@ -5424,7 +5443,8 @@ mod tests {
         // `resolve_wit_suspend_site` at every wrap site (Phase B+D
         // wiring). Both symbols must appear.
         assert!(
-            transpile_src.contains("let wit_import_consumers = populate_wit_import_consumers(wiring);"),
+            transpile_src
+                .contains("let wit_import_consumers = populate_wit_import_consumers(wiring);"),
             "expected transpile.rs to build the batch-65 inverse map \
              once at the top of `emit_transpile_instantiate` via \
              `let wit_import_consumers = populate_wit_import_consumers(wiring);` \
@@ -5525,7 +5545,9 @@ mod tests {
         // The bail is lifted; source no longer contains the anyhow!() for
         // multi-instance async imports
         assert!(
-            !src.contains("Phase B PR 4 per-instance driver map (`_drivers[i]`). PR 3.5a landed only"),
+            !src.contains(
+                "Phase B PR 4 per-instance driver map (`_drivers[i]`). PR 3.5a landed only"
+            ),
             "expected multi-instance bail to be lifted (batch 67 Phase C)"
         );
     }
@@ -5547,8 +5569,7 @@ mod tests {
         // sentence would miss the trailing-`\` continuation. Both
         // fragments together uniquely identify the batch-68 bail.
         assert!(
-            src.contains("multi-consumer WIT import")
-                && src.contains("duplication (Option B)"),
+            src.contains("multi-consumer WIT import") && src.contains("duplication (Option B)"),
             "expected transpile.rs to carry batch-68 multi-consumer fail-loud \
              bail per batch 64 D1"
         );
@@ -5659,10 +5680,7 @@ mod tests {
              Body: {inner}"
         );
         // Signature must accept the retPtr slot.
-        let sig_line = inner
-            .lines()
-            .next()
-            .expect("inner has at least one line");
+        let sig_line = inner.lines().next().expect("inner has at least one line");
         assert!(
             sig_line.contains("function(_a0)"),
             "INNER trampoline signature must be `function(_a0)` to accept the canon lower(async) retPtr, \
@@ -5737,25 +5755,37 @@ mod tests {
     #[test]
     fn p3_c8_runtime_fixup_6_predecessor_arcs_hold() {
         let transpile_src = include_str!("transpile.rs");
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         assert!(scheduler.contains("let _ambientTask = null;"));
-        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
-            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
-        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
-            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
-        assert!(scheduler.contains("this._returnValues = values;"),
-            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing"
+        );
         // Trampoline emit helper still present (unchanged shape).
-        assert!(transpile_src.contains("fn write_cross_scope_target_binding("),
-            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing");
+        assert!(
+            transpile_src.contains("fn write_cross_scope_target_binding("),
+            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing"
+        );
         let wat = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/wat/45-runtime.wat"
-        )).expect("read 45-runtime.wat");
+        ))
+        .expect("read 45-runtime.wat");
         assert_eq!(
-            wat.matches("      (import \"mem\" \"memory\" (memory 1))").count(),
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
             2,
             "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
         );
@@ -5932,30 +5962,46 @@ mod tests {
     #[test]
     fn p3_c8_runtime_fixup_7_predecessor_arcs_hold() {
         let transpile_src = include_str!("transpile.rs");
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         assert!(scheduler.contains("let _ambientTask = null;"));
-        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
-            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
-        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
-            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
-        assert!(scheduler.contains("this._returnValues = values;"),
-            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing"
+        );
         // Fixup-6 emit shape still present.
-        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
-            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
-        assert!(transpile_src.contains("canon_lower_async_endpoint"),
-            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing"
+        );
+        assert!(
+            transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing"
+        );
         // Trampoline emit helper still present (unchanged shape).
-        assert!(transpile_src.contains("fn write_cross_scope_target_binding("),
-            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing");
+        assert!(
+            transpile_src.contains("fn write_cross_scope_target_binding("),
+            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing"
+        );
         let wat = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/wat/45-runtime.wat"
-        )).expect("read 45-runtime.wat");
+        ))
+        .expect("read 45-runtime.wat");
         assert_eq!(
-            wat.matches("      (import \"mem\" \"memory\" (memory 1))").count(),
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
             2,
             "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
         );
@@ -5989,17 +6035,60 @@ mod tests {
         // asserted via the FUNCTION OUTPUT (post-consolidation the raw
         // `deserialize:` literal no longer appears once per arm in source).
         let variants: &[WitPrimType] = &[
-            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false },
-            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false },
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false },
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true },
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false },
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true },
-            WitPrimType::RecordPod { size: 8, align: 4, flat_slots: 2 },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 1,
+                byte_align: 1,
+                float: false,
+            },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 2,
+                byte_align: 2,
+                float: false,
+            },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
+            },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: true,
+            },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 8,
+                byte_align: 8,
+                float: false,
+            },
+            WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 8,
+                byte_align: 8,
+                float: true,
+            },
+            WitPrimType::RecordPod {
+                size: 8,
+                align: 4,
+                flat_slots: 2,
+            },
             WitPrimType::RecordAggregate { size: 6, align: 2 },
-            WitPrimType::Variant { size: 8, align: 4, disc_size: 1, num_cases: 2 },
+            WitPrimType::Variant {
+                size: 8,
+                align: 4,
+                disc_size: 1,
+                num_cases: 2,
+            },
             WitPrimType::Flags { size: 1, align: 1 },
-            WitPrimType::Enum { size: 4, align: 4, num_cases: 3 },
+            WitPrimType::Enum {
+                size: 4,
+                align: 4,
+                num_cases: 3,
+            },
             WitPrimType::String,
             WitPrimType::ErrorContext,
             WitPrimType::ListOfErrorContext,
@@ -6021,7 +6110,10 @@ mod tests {
         // since the string literal split between `build_scalar_arm`'s
         // template and its `read_op` caller argument post-refactor.
         let scalar_u32 = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
-            slots: 1, byte_size: 4, byte_align: 4, float: false,
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: false,
         });
         assert!(
             scalar_u32.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
@@ -6142,20 +6234,32 @@ mod tests {
     #[test]
     fn p3_c8_runtime_fixup_8_predecessor_arcs_hold() {
         let transpile_src = include_str!("transpile.rs");
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         assert!(scheduler.contains("let _ambientTask = null;"));
-        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
-            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
-        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
-            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
-        assert!(scheduler.contains("this._returnValues = values;"),
-            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
-        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
-            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
-        assert!(transpile_src.contains("canon_lower_async_endpoint"),
-            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing"
+        );
+        assert!(
+            transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing"
+        );
+        assert!(
+            transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing"
+        );
         assert!(
             transpile_src.matches("taskReturn(_bridged)").count() >= 2,
             "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
@@ -6179,7 +6283,10 @@ mod tests {
         {
             use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
             let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
-                slots: 1, byte_size: 4, byte_align: 4, float: false,
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
             });
             assert!(
                 arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
@@ -6305,7 +6412,10 @@ mod tests {
     /// Refutes: an emit-arm regression re-introduces the throw stub.
     #[test]
     fn p3_c8_runtime_fixup_9_snapshot_no_string_stub() {
-        for suffix in ["48-composed-async-string", "48-composed-async-string-runtime"] {
+        for suffix in [
+            "48-composed-async-string",
+            "48-composed-async-string-runtime",
+        ] {
             let snap = std::fs::read_to_string(format!(
                 "{}/tests/expected/{suffix}/root.mjs",
                 env!("CARGO_MANIFEST_DIR")
@@ -6362,20 +6472,32 @@ mod tests {
     fn p3_c8_runtime_fixup_9_predecessor_arcs_hold() {
         let transpile_src = include_str!("transpile.rs");
         // Fixup-{1..7} sentinels — inherited from fixup-8.
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         assert!(scheduler.contains("let _ambientTask = null;"));
-        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
-            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
-        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
-            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
-        assert!(scheduler.contains("this._returnValues = values;"),
-            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
-        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
-            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
-        assert!(transpile_src.contains("canon_lower_async_endpoint"),
-            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing"
+        );
+        assert!(
+            transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing"
+        );
+        assert!(
+            transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing"
+        );
         assert!(
             transpile_src.matches("taskReturn(_bridged)").count() >= 2,
             "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
@@ -6399,7 +6521,10 @@ mod tests {
         {
             use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
             let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
-                slots: 1, byte_size: 4, byte_align: 4, float: false,
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
             });
             assert!(
                 arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
@@ -6426,9 +6551,12 @@ mod tests {
                 string_arm.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
                 "C8-runtime-fixup-9 regressed: String arm emit shape missing — got: {string_arm}"
             );
-            let lohst_arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
-                handle_first: true, handle_borrow: false, handle_resource_scope_idx: 0,
-            });
+            let lohst_arm =
+                element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                    handle_first: true,
+                    handle_borrow: false,
+                    handle_resource_scope_idx: 0,
+                });
             assert!(
                 lohst_arm.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
                 "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing — got: {lohst_arm}"
@@ -6497,13 +6625,12 @@ mod tests {
         // LIFT_LIST_OF_ERROR_CONTEXT from the factory-output angle per
         // scout §10 Q4 LOEC-parity enrollment. The identifier flows
         // through `async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT`.
-        use async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT;
         use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        use async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT;
         let src = include_str!("transpile.rs");
         let arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext);
-        let deserialize_arm = format!(
-            "deserialize: (m, ptr) => {LIFT_LIST_OF_ERROR_CONTEXT}(m, ptr)"
-        );
+        let deserialize_arm =
+            format!("deserialize: (m, ptr) => {LIFT_LIST_OF_ERROR_CONTEXT}(m, ptr)");
         assert!(
             arm.contains(&deserialize_arm),
             "C8-runtime-fixup-10 regressed: LOEC arm must emit \
@@ -6622,20 +6749,32 @@ mod tests {
     fn p3_c8_runtime_fixup_10_predecessor_arcs_hold() {
         let transpile_src = include_str!("transpile.rs");
         // Fixup-{1..7} sentinels — inherited from fixup-8/9.
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         assert!(scheduler.contains("let _ambientTask = null;"));
-        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
-            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
-        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
-            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
-        assert!(scheduler.contains("this._returnValues = values;"),
-            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
-        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
-            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
-        assert!(transpile_src.contains("canon_lower_async_endpoint"),
-            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing"
+        );
+        assert!(
+            scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing"
+        );
+        assert!(
+            transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing"
+        );
+        assert!(
+            transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing"
+        );
         assert!(
             transpile_src.matches("taskReturn(_bridged)").count() >= 2,
             "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
@@ -6659,7 +6798,10 @@ mod tests {
         {
             use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
             let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
-                slots: 1, byte_size: 4, byte_align: 4, float: false,
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
             });
             assert!(
                 arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
@@ -6686,9 +6828,12 @@ mod tests {
                 string_arm.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
                 "C8-runtime-fixup-9 regressed: String arm emit shape missing — got: {string_arm}"
             );
-            let lohst_arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
-                handle_first: true, handle_borrow: false, handle_resource_scope_idx: 0,
-            });
+            let lohst_arm =
+                element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                    handle_first: true,
+                    handle_borrow: false,
+                    handle_resource_scope_idx: 0,
+                });
             assert!(
                 lohst_arm.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
                 "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing — got: {lohst_arm}"
@@ -6816,10 +6961,8 @@ mod tests {
         // NOT emit `_hostResources` — its session has a constructor
         // and is filtered out of `host_created`. Anchors design §10
         // Q2 conditional gate: no ReferenceError risk.
-        let fx30 = manifest_dir
-            .join("tests/expected/30-host-resource/w.mjs");
-        let snap30 = std::fs::read_to_string(&fx30)
-            .expect("read fixture 30 w.mjs");
+        let fx30 = manifest_dir.join("tests/expected/30-host-resource/w.mjs");
+        let snap30 = std::fs::read_to_string(&fx30).expect("read fixture 30 w.mjs");
         assert!(
             !snap30.contains("_hostResources"),
             "C8-runtime-fixup-11 gate regressed: fixture 30 now emits `_hostResources` (its resource must be constructor-carrying and thus filtered out of host_created)"
@@ -6857,15 +7000,14 @@ mod tests {
     #[test]
     fn p3_c8_runtime_fixup_11_roundtrip_driver_present() {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let driver = manifest_dir
-            .join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
+        let driver =
+            manifest_dir.join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
         assert!(
             driver.exists(),
             "C8-runtime-fixup-11 driver missing at {}",
             driver.display()
         );
-        let src = std::fs::read_to_string(&driver)
-            .expect("read fixup-11 driver script");
+        let src = std::fs::read_to_string(&driver).expect("read fixup-11 driver script");
         assert!(
             src.contains("_hostResources.insertT"),
             "C8-runtime-fixup-11 driver regressed: missing `_hostResources.insertT` pre-call"
@@ -6888,10 +7030,14 @@ mod tests {
         let waitables = crate::marshal::JS_P3_WAITABLES;
 
         // Fixup-{1..8} sentinels — inherited from fixup-9/10.
-        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \"")
+        );
         assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
-        assert!(runtime.contains("_liveSchedulerMaps"),
-            "C8-runtime-fixup-8 regressed via fixup-11: `_liveSchedulerMaps` registry missing");
+        assert!(
+            runtime.contains("_liveSchedulerMaps"),
+            "C8-runtime-fixup-8 regressed via fixup-11: `_liveSchedulerMaps` registry missing"
+        );
 
         // Fixup-9 sentinels.
         assert!(
@@ -7045,30 +7191,48 @@ mod tests {
     fn p3_c8_consolidate_deserialize_arm_scalar_outputs_frozen() {
         use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let cases: &[(u32, bool, &str)] = &[
-            (1, false,
-             "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+            (
+                1,
+                false,
+                "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
               serialize: (m, val, dst) => _writeU8(m, dst, val), \
-              deserialize: (m, ptr) => _readU8(m, ptr) }"),
-            (2, false,
-             "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+              deserialize: (m, ptr) => _readU8(m, ptr) }",
+            ),
+            (
+                2,
+                false,
+                "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
               serialize: (m, val, dst) => _writeU16(m, dst, val), \
-              deserialize: (m, ptr) => _readU16(m, ptr) }"),
-            (4, false,
-             "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+              deserialize: (m, ptr) => _readU16(m, ptr) }",
+            ),
+            (
+                4,
+                false,
+                "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
               serialize: (m, val, dst) => _writeU32(m, dst, val), \
-              deserialize: (m, ptr) => _readU32(m, ptr) }"),
-            (4, true,
-             "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+              deserialize: (m, ptr) => _readU32(m, ptr) }",
+            ),
+            (
+                4,
+                true,
+                "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
               serialize: (m, val, dst) => _writeF32(m, dst, val), \
-              deserialize: (m, ptr) => _readF32(m, ptr) }"),
-            (8, false,
-             "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+              deserialize: (m, ptr) => _readF32(m, ptr) }",
+            ),
+            (
+                8,
+                false,
+                "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
               serialize: (m, val, dst) => _writeU64(m, dst, val), \
-              deserialize: (m, ptr) => _readU64(m, ptr) }"),
-            (8, true,
-             "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+              deserialize: (m, ptr) => _readU64(m, ptr) }",
+            ),
+            (
+                8,
+                true,
+                "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
               serialize: (m, val, dst) => _writeF64(m, dst, val), \
-              deserialize: (m, ptr) => _readF64(m, ptr) }"),
+              deserialize: (m, ptr) => _readF64(m, ptr) }",
+            ),
         ];
         for (byte_size, float, expected) in cases {
             let prim = WitPrimType::Scalar {
@@ -7203,8 +7367,7 @@ mod tests {
             "dual-table-migration regressed: `errorContextDebugMessage` method missing"
         );
         assert!(
-            sc.contains("_errCtxTable.get(handle)")
-                && sc.contains("e.instance.message"),
+            sc.contains("_errCtxTable.get(handle)") && sc.contains("e.instance.message"),
             "dual-table-migration regressed: `errorContextDebugMessage` must resolve via \
              unified `_errCtxTable.get(handle).instance.message` (Scenario 3 fix)"
         );
@@ -7226,12 +7389,16 @@ mod tests {
         assert_eq!(count_rt, 1,
             "dual-table-migration regressed: expected exactly one `_errCtxTable = _makeHandleTable()` \
              declaration in JS_RUNTIME, got {count_rt}");
-        assert_eq!(count_wt, 0,
+        assert_eq!(
+            count_wt, 0,
             "dual-table-migration regressed: `_errCtxTable = _makeHandleTable()` leaked into \
-             JS_P3_WAITABLES ({count_wt} matches)");
-        assert_eq!(count_sc, 0,
+             JS_P3_WAITABLES ({count_wt} matches)"
+        );
+        assert_eq!(
+            count_sc, 0,
             "dual-table-migration regressed: `_errCtxTable = _makeHandleTable()` leaked into \
-             JS_P3_SCHEDULER ({count_sc} matches)");
+             JS_P3_SCHEDULER ({count_sc} matches)"
+        );
     }
 
     /// Batch 20 Test 6 — sync-only fixtures (fixture 03-string-in
@@ -7447,9 +7614,8 @@ mod tests {
         .expect("read tests/expected/47-composed-async-record-12-runtime/root.mjs");
         // Scope c0: primary _instances[0] with siblings 1, 2, 3.
         for sib in [1u32, 2, 3] {
-            let line = format!(
-                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));"
-            );
+            let line =
+                format!("_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));");
             assert!(
                 snap.contains(&line),
                 "47-runtime snapshot must alias sibling _instances[{sib}] to scope-c0 primary _instances[0]: expected `{line}`"
@@ -7457,9 +7623,8 @@ mod tests {
         }
         // Scope c1: primary _instances[4] with siblings 5, 6, 7, 8.
         for sib in [5u32, 6, 7, 8] {
-            let line = format!(
-                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));"
-            );
+            let line =
+                format!("_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));");
             assert!(
                 snap.contains(&line),
                 "47-runtime snapshot must alias sibling _instances[{sib}] to scope-c1 primary _instances[4]: expected `{line}`"
@@ -7486,18 +7651,16 @@ mod tests {
         // 1..=3) may alias to the scope-c1 primary (_instances[4]), and
         // vice versa. Locks the per-scope aliasing discipline.
         for sib in [1u32, 2, 3] {
-            let cross = format!(
-                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));"
-            );
+            let cross =
+                format!("_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));");
             assert!(
                 !snap.contains(&cross),
                 "47-runtime snapshot must NOT cross-alias scope-c0 sibling _instances[{sib}] to scope-c1 primary _instances[4]"
             );
         }
         for sib in [5u32, 6, 7, 8] {
-            let cross = format!(
-                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));"
-            );
+            let cross =
+                format!("_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));");
             assert!(
                 !snap.contains(&cross),
                 "47-runtime snapshot must NOT cross-alias scope-c1 sibling _instances[{sib}] to scope-c0 primary _instances[0]"
@@ -7793,9 +7956,7 @@ mod tests {
         );
         // Fail-loud when no sibling qualifies — no silent fallthrough.
         assert!(
-            rt.contains(
-                "no scheduler with matching memory carries a functional realloc"
-            ),
+            rt.contains("no scheduler with matching memory carries a functional realloc"),
             "runtime must fail loud when neither the primary scheduler nor any \
              sibling carries a functional realloc"
         );
@@ -7913,8 +8074,7 @@ mod tests {
                 continue;
             }
             let lineno = idx + 1;
-            let mut on_line: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
+            let mut on_line: std::collections::HashSet<String> = std::collections::HashSet::new();
             for ident in extract_idents(line) {
                 if defined.contains(&ident) {
                     continue;
@@ -7939,7 +8099,7 @@ mod tests {
                    * if the identifier is a legitimate outer-context symbol, ensure\n\
                      the emitter (mod.rs / transpile.rs) mentions it (a string literal\n\
                      inside a Rust format!/write! or a Rust source mention both suffice).\n\n\
-                 Violations (JS_RUNTIME line number, identifier, comment snippet):\n"
+                 Violations (JS_RUNTIME line number, identifier, comment snippet):\n",
             );
             for (lineno, ident, snip) in &violations {
                 msg.push_str(&format!("  L{lineno:>4}  {ident:<28}  |  {snip}\n"));
@@ -7958,8 +8118,10 @@ mod tests {
         // transpile layer per Deliverable 6. The shim seeds a scope
         // with a distinct ty-idx so the map lookup misses.
         let err =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42)
-                .expect_err("expected emit-time Err when walker missed ty-idx 42");
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(
+                3, 42,
+            )
+            .expect_err("expected emit-time Err when walker missed ty-idx 42");
         let msg = err.to_string();
         assert!(
             msg.contains("future.new"),
@@ -7978,8 +8140,10 @@ mod tests {
     #[test]
     fn p3_c6e_stream_new_dispatch_fail_louds_when_walker_misses() {
         let err =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7)
-                .expect_err("expected emit-time Err when walker missed ty-idx 7");
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
+                3, 7,
+            )
+            .expect_err("expected emit-time Err when walker missed ty-idx 7");
         let msg = err.to_string();
         assert!(
             msg.contains("stream.new"),
@@ -8020,7 +8184,12 @@ mod tests {
         let pkg = resolve
             .push_str(Path::new("t.wit"), P3_C7_SYNC_ONLY_WIT)
             .expect("parse WIT");
-        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+        let world = resolve.packages[pkg]
+            .worlds
+            .values()
+            .next()
+            .copied()
+            .unwrap();
 
         let js_default = crate::emit::js::emit_with_options(
             &resolve,
@@ -8045,8 +8214,8 @@ mod tests {
         // Batch 27 — needles sourced from sync_invariant_catalog to
         // participate in canonical-drift meta-witness enforcement.
         use sync_invariant_catalog::{
-            BRIDGE_ENDPOINT, JS_P3_SCHEDULER_TOKEN, JS_P3_WAITABLES_TOKEN,
-            LOOKUP_SCHEDULER, MAKE_SCHEDULER,
+            BRIDGE_ENDPOINT, JS_P3_SCHEDULER_TOKEN, JS_P3_WAITABLES_TOKEN, LOOKUP_SCHEDULER,
+            MAKE_SCHEDULER,
         };
         for needle in [
             BRIDGE_ENDPOINT,
@@ -8071,7 +8240,12 @@ mod tests {
         let pkg = resolve
             .push_str(Path::new("t.wit"), P3_C7_SYNC_ONLY_WIT)
             .expect("parse WIT");
-        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+        let world = resolve.packages[pkg]
+            .worlds
+            .values()
+            .next()
+            .copied()
+            .unwrap();
 
         let mut opts = EmitOptions::default();
         opts.async_abi = AsyncAbi::On;
@@ -8106,7 +8280,12 @@ mod tests {
         let pkg = resolve
             .push_str(Path::new("t.wit"), P3_C7_ASYNC_WIT)
             .expect("parse WIT");
-        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+        let world = resolve.packages[pkg]
+            .worlds
+            .values()
+            .next()
+            .copied()
+            .unwrap();
 
         let mut opts_off = EmitOptions::default();
         opts_off.async_abi = AsyncAbi::Off;
@@ -8141,7 +8320,12 @@ mod tests {
         for wit in [P3_C7_SYNC_ONLY_WIT, P3_C7_ASYNC_WIT] {
             let mut resolve = Resolve::default();
             let pkg = resolve.push_str(Path::new("t.wit"), wit).unwrap();
-            let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+            let world = resolve.packages[pkg]
+                .worlds
+                .values()
+                .next()
+                .copied()
+                .unwrap();
 
             let mut opts = EmitOptions::default();
             opts.async_abi = AsyncAbi::Dual;
@@ -8655,7 +8839,9 @@ mod tests {
         );
         // JS_P3_WAITABLES banner — gated on async_surface_seen; MUST fire.
         assert!(
-            snap.contains("// Phase C P3 waitables (Option A split — gated on async_surface_seen)."),
+            snap.contains(
+                "// Phase C P3 waitables (Option A split — gated on async_surface_seen)."
+            ),
             "fixture 46-runtime snapshot must contain JS_P3_WAITABLES prelude banner \
              (async surface required for future<tuple<u32,u32>>) — got snap of {} bytes",
             snap.len()
@@ -8805,7 +8991,9 @@ mod tests {
         );
         // JS_P3_WAITABLES banner — gated on async_surface_seen; MUST fire.
         assert!(
-            snap.contains("// Phase C P3 waitables (Option A split — gated on async_surface_seen)."),
+            snap.contains(
+                "// Phase C P3 waitables (Option A split — gated on async_surface_seen)."
+            ),
             "fixture 47-runtime snapshot must contain JS_P3_WAITABLES prelude banner \
              (async surface required for future<tuple<u32,u32,u32>>) — got snap of {} bytes",
             snap.len()
@@ -8871,16 +9059,26 @@ mod tests {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::String,
         );
-        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
-                "String must emit copyCross with 6-arg cross-memory signature — got: {pair}");
-        assert!(pair.contains("_copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
-                "String must dispatch copyCross to _copyString — got: {pair}");
-        assert!(pair.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8)"),
-                "String must retain same-memory header copy — got: {pair}");
-        assert!(pair.contains("size: 8, align: 4"),
-                "String must emit size:8/align:4 header layout — got: {pair}");
-        assert!(!pair.contains("copy: () => {}"),
-                "String must not degrade to no-op stub — got: {pair}");
+        assert!(
+            pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
+            "String must emit copyCross with 6-arg cross-memory signature — got: {pair}"
+        );
+        assert!(
+            pair.contains("_copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
+            "String must dispatch copyCross to _copyString — got: {pair}"
+        );
+        assert!(
+            pair.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8)"),
+            "String must retain same-memory header copy — got: {pair}"
+        );
+        assert!(
+            pair.contains("size: 8, align: 4"),
+            "String must emit size:8/align:4 header layout — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copy: () => {}"),
+            "String must not degrade to no-op stub — got: {pair}"
+        );
     }
 
     /// Phase C C6j Test 2 — factory unit: ListPod<u32> emits copyCross
@@ -8888,7 +9086,10 @@ mod tests {
     #[test]
     fn p3_c6j_element_descriptor_pair_for_prim_list_pod_u32_emits_copy_cross() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
-            &crate::emit::transpile::WitPrimType::ListPod { elem_size: 4, elem_align: 4 },
+            &crate::emit::transpile::WitPrimType::ListPod {
+                elem_size: 4,
+                elem_align: 4,
+            },
         );
         assert!(pair.contains("_copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, 4, 4)"),
                 "ListPod<u32> must dispatch copyCross to _copyListPod with elem_size:4/elem_align:4 — got: {pair}");
@@ -8901,14 +9102,22 @@ mod tests {
     fn p3_c6j_element_descriptor_pair_for_prim_result_list_err_emits_copy_cross() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::ResultListErr {
-                elem_size: 1, elem_align: 1, err_size: 4, err_align: 4,
-                size: 12, align: 4, disc_size: 1, payload_off: 4,
+                elem_size: 1,
+                elem_align: 1,
+                err_size: 4,
+                err_align: 4,
+                size: 12,
+                align: 4,
+                disc_size: 1,
+                payload_off: 4,
             },
         );
         assert!(pair.contains("_copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc, 1, 1, 4, 1, 4)"),
                 "ResultListErr must dispatch copyCross with (elem_size:1, elem_align:1, err_size:4, disc_size:1, payload_off:4) — got: {pair}");
-        assert!(pair.contains("size: 12, align: 4"),
-                "ResultListErr must emit outer size:12/align:4 — got: {pair}");
+        assert!(
+            pair.contains("size: 12, align: 4"),
+            "ResultListErr must emit outer size:12/align:4 — got: {pair}"
+        );
     }
 
     /// Phase C C6j Test 4 — factory unit: Scalar arms UNCHANGED
@@ -8918,15 +9127,24 @@ mod tests {
     fn p3_c6j_element_descriptor_pair_for_prim_scalar_u32_no_copy_cross_field() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::Scalar {
-                slots: 1, byte_size: 4, byte_align: 4, float: false,
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
             },
         );
-        assert!(pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
-                "Scalar u32 must retain _writeU32 emission — got: {pair}");
-        assert!(!pair.contains("copyCross"),
-                "Scalar arms must NOT emit copyCross (Fence #7 fixture 45 byte-identity) — got: {pair}");
-        assert!(!pair.contains("size:") && !pair.contains("align:"),
-                "Scalar arms must NOT emit size/align (Fence #7 restated) — got: {pair}");
+        assert!(
+            pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "Scalar u32 must retain _writeU32 emission — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copyCross"),
+            "Scalar arms must NOT emit copyCross (Fence #7 fixture 45 byte-identity) — got: {pair}"
+        );
+        assert!(
+            !pair.contains("size:") && !pair.contains("align:"),
+            "Scalar arms must NOT emit size/align (Fence #7 restated) — got: {pair}"
+        );
     }
 
     /// Phase C C6j Test 5 — factory unit: POD aggregate arms UNCHANGED
@@ -8935,14 +9153,24 @@ mod tests {
     #[test]
     fn p3_c6j_element_descriptor_pair_for_prim_record_pod_8_no_copy_cross_field() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
-            &crate::emit::transpile::WitPrimType::RecordPod { size: 8, align: 4, flat_slots: 2 },
+            &crate::emit::transpile::WitPrimType::RecordPod {
+                size: 8,
+                align: 4,
+                flat_slots: 2,
+            },
         );
-        assert!(pair.contains("_copyBytes(m, src, m, dst, 8)"),
-                "RecordPod{{8}} must retain _copyBytes same-memory copy — got: {pair}");
-        assert!(pair.contains("size: 8, align: 4"),
-                "RecordPod{{8}} must retain C6i size:8/align:4 — got: {pair}");
-        assert!(!pair.contains("copyCross"),
-                "POD aggregate arms must NOT emit copyCross (Fence #6 restated) — got: {pair}");
+        assert!(
+            pair.contains("_copyBytes(m, src, m, dst, 8)"),
+            "RecordPod{{8}} must retain _copyBytes same-memory copy — got: {pair}"
+        );
+        assert!(
+            pair.contains("size: 8, align: 4"),
+            "RecordPod{{8}} must retain C6i size:8/align:4 — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copyCross"),
+            "POD aggregate arms must NOT emit copyCross (Fence #6 restated) — got: {pair}"
+        );
     }
 
     /// Phase C C6j Test 6 — end-to-end: fixture 48's blessed snapshot
@@ -8964,10 +9192,16 @@ mod tests {
                 "fixture 48 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes", snap.len());
         assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
                 "fixture 48 must emit copyCross closure invoking _copyString — got snap of {} bytes", snap.len());
-        assert!(snap.contains("function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
-                "fixture 48 must include _copyString prelude helper — got snap of {} bytes", snap.len());
-        assert!(!snap.contains("copy: () => {}, serialize: () => {}"),
-                "fixture 48 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
+        assert!(
+            snap.contains("function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
+            "fixture 48 must include _copyString prelude helper — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 48 must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
     }
 
     /// Phase C C6j Test 7 — runtime contract: the _bridgeEndpoint pump
@@ -8983,13 +9217,23 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
-        assert!(snap.contains("const srcPtr = srcScheduler.realloc(0, 0, _elAlign, _elSize)"),
-                "pump must allocate srcPtr in srcScheduler.memory — got snap of {} bytes", snap.len());
-        assert!(snap.contains("const dstPtr = dstScheduler.realloc(0, 0, _elAlign, _elSize)"),
-                "pump must allocate dstPtr in dstScheduler.memory — got snap of {} bytes", snap.len());
-        assert!(snap.contains("elemDesc.copyCross"),
-                "pump must consult elemDesc.copyCross — got snap of {} bytes", snap.len());
+        )
+        .expect("fixture 45 snapshot missing");
+        assert!(
+            snap.contains("const srcPtr = srcScheduler.realloc(0, 0, _elAlign, _elSize)"),
+            "pump must allocate srcPtr in srcScheduler.memory — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("const dstPtr = dstScheduler.realloc(0, 0, _elAlign, _elSize)"),
+            "pump must allocate dstPtr in dstScheduler.memory — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("elemDesc.copyCross"),
+            "pump must consult elemDesc.copyCross — got snap of {} bytes",
+            snap.len()
+        );
         assert!(snap.contains("_copyBytes(srcScheduler.memory, srcPtr,"),
                 "pump must fall back to _copyBytes cross-memory memcpy (srcScheduler.memory, srcPtr) when copyCross absent — got snap of {} bytes", snap.len());
         assert!(snap.contains("dstScheduler.memory, dstPtr, _elSize)"),
@@ -9017,19 +9261,31 @@ mod tests {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::ErrorContext,
         );
-        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
-                "ErrorContext must emit copyCross with 6-arg cross-memory signature — got: {pair}");
+        assert!(
+            pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
+            "ErrorContext must emit copyCross with 6-arg cross-memory signature — got: {pair}"
+        );
         let dispatch = format!("{BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
-        assert!(pair.contains(&dispatch),
-                "ErrorContext must dispatch copyCross to {BRIDGE_ERROR_CONTEXT} — got: {pair}");
-        assert!(pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
-                "ErrorContext must retain same-memory u32 memcpy — got: {pair}");
-        assert!(pair.contains("size: 4, align: 4"),
-                "ErrorContext must emit size:4/align:4 (4-byte handle) — got: {pair}");
-        assert!(!pair.contains("size: 8"),
-                "ErrorContext must NOT emit size:8 (would over-allocate scratch) — got: {pair}");
-        assert!(!pair.contains("copy: () => {}"),
-                "ErrorContext must not degrade to no-op stub — got: {pair}");
+        assert!(
+            pair.contains(&dispatch),
+            "ErrorContext must dispatch copyCross to {BRIDGE_ERROR_CONTEXT} — got: {pair}"
+        );
+        assert!(
+            pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "ErrorContext must retain same-memory u32 memcpy — got: {pair}"
+        );
+        assert!(
+            pair.contains("size: 4, align: 4"),
+            "ErrorContext must emit size:4/align:4 (4-byte handle) — got: {pair}"
+        );
+        assert!(
+            !pair.contains("size: 8"),
+            "ErrorContext must NOT emit size:8 (would over-allocate scratch) — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copy: () => {}"),
+            "ErrorContext must not degrade to no-op stub — got: {pair}"
+        );
     }
 
     /// Phase C C6h Test 2 — resolver unit: all four type-to-prim
@@ -9044,8 +9300,10 @@ mod tests {
         // Layer-1 harness helper. Compile-time discipline: the enum
         // variant must exist for the match to compile.
         let ec_variant = WitPrimType::ErrorContext;
-        assert!(matches!(ec_variant, WitPrimType::ErrorContext),
-                "WitPrimType::ErrorContext variant must exist as a zero-field arm");
+        assert!(
+            matches!(ec_variant, WitPrimType::ErrorContext),
+            "WitPrimType::ErrorContext variant must exist as a zero-field arm"
+        );
         // Companion snapshot assertion — the fixture 49 root.mjs surfaces
         // the fully-resolved arm; if any of the four resolvers had failed
         // to widen, the factory would have emitted the no-op stub and the
@@ -9084,13 +9342,20 @@ mod tests {
         );
         assert!(snap.contains(&copy_cross_closure),
                 "fixture 49 must emit copyCross closure invoking {BRIDGE_ERROR_CONTEXT} — got snap of {} bytes", snap.len());
-        let prelude_sig = format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
-        assert!(snap.contains(&prelude_sig),
-                "fixture 49 must include {BRIDGE_ERROR_CONTEXT} prelude helper — got snap of {} bytes", snap.len());
+        let prelude_sig =
+            format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
+        assert!(
+            snap.contains(&prelude_sig),
+            "fixture 49 must include {BRIDGE_ERROR_CONTEXT} prelude helper — got snap of {} bytes",
+            snap.len()
+        );
         assert!(snap.contains("size: 4, align: 4"),
                 "fixture 49 must emit size:4/align:4 on the ErrorContext elemDesc literal — got snap of {} bytes", snap.len());
-        assert!(!snap.contains("copy: () => {}, serialize: () => {}"),
-                "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
     }
 
     /// Phase C C6h Test 4 — runtime contract: the _bridgeErrorContext
@@ -9117,22 +9382,39 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-error-context/root.mjs"),
-        ).expect("fixture 49 snapshot missing");
+        )
+        .expect("fixture 49 snapshot missing");
         // The helper body must read the handle, guard on null, bump
         // refcount, then write. Assert on characteristic substrings.
-        let prelude_sig = format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
+        let prelude_sig =
+            format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
         assert!(snap.contains(&prelude_sig),
                 "helper signature must match copyCross 4-arg contract for {BRIDGE_ERROR_CONTEXT} — got snap of {} bytes", snap.len());
-        assert!(snap.contains("_readU32(srcMem, srcOff)"),
-                "helper must read the handle from srcMem — got snap of {} bytes", snap.len());
-        assert!(snap.contains("_errCtxTable.get("),
-                "helper must consult the unified _errCtxTable — got snap of {} bytes", snap.len());
-        assert!(snap.contains("e.refcount++"),
-                "helper must bump refcount before write — got snap of {} bytes", snap.len());
-        assert!(snap.contains("_writeU32(dstMem, dstOff,"),
-                "helper must write the handle into dstMem — got snap of {} bytes", snap.len());
-        assert!(snap.contains("if (h !== 0)"),
-                "helper must guard on null handle (0 is unset-sentinel) — got snap of {} bytes", snap.len());
+        assert!(
+            snap.contains("_readU32(srcMem, srcOff)"),
+            "helper must read the handle from srcMem — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("_errCtxTable.get("),
+            "helper must consult the unified _errCtxTable — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("e.refcount++"),
+            "helper must bump refcount before write — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("_writeU32(dstMem, dstOff,"),
+            "helper must write the handle into dstMem — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("if (h !== 0)"),
+            "helper must guard on null handle (0 is unset-sentinel) — got snap of {} bytes",
+            snap.len()
+        );
         // Batch 20 dual-table-migration sentinel — the pre-migration
         // name must NOT appear as live code in the snapshot. Comment
         // archaeology mentioning the removed name is allowed.
@@ -9257,8 +9539,11 @@ mod tests {
                 "fixture 49 must include C6l-widened _copyListOfHandleStringTuple prelude helper signature (10 params) — got snap of {} bytes", snap.len());
         assert!(snap.contains("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx"),
                 "fixture 49 helper body must invoke _translateHandle with C6l ?? handleScopeIdx fallback form — got snap of {} bytes", snap.len());
-        assert!(!snap.contains("copy: () => {}, serialize: () => {} }); // future.readable"),
-                "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {} }); // future.readable"),
+            "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
     }
 
     /// Phase C C6k Test 4 — prelude regression: the shared
@@ -9278,11 +9563,14 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
+        )
+        .expect("fixture 45 snapshot missing");
         // Both branches inside the helper body must translate — via
         // the C6l fallback form.
         let translate_count = snap
-            .matches("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx")
+            .matches(
+                "_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx",
+            )
             .count();
         assert!(translate_count >= 2,
                 "prelude _copyListOfHandleStringTuple must call _translateHandle in BOTH handleFirst branches with C6l fallback form (>= 2 occurrences); got {} — snap of {} bytes", translate_count, snap.len());
@@ -9300,7 +9588,8 @@ mod tests {
     /// partial-landing that widens the outer sig without forwarding
     /// or forwards without widening.
     #[test]
-    fn p3_c6l_element_descriptor_pair_for_prim_list_handle_string_widens_closure_sig_and_forwards_scope_args() {
+    fn p3_c6l_element_descriptor_pair_for_prim_list_handle_string_widens_closure_sig_and_forwards_scope_args(
+    ) {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::ListOfHandleStringTuple {
                 handle_borrow: false,
@@ -9315,8 +9604,11 @@ mod tests {
         assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 5, srcScopeIdx, dstScopeIdx)"),
                 "C6l: helper call must widen to 10 args with srcScopeIdx/dstScopeIdx trailing — got: {pair}");
         // Refute the pre-C6l 6-arg closure sig and 8-arg helper call.
-        assert!(!pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) =>"),
-                "C6l: pre-C6l 6-arg closure sig must be GONE — got: {pair}");
+        assert!(
+            !pair
+                .contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) =>"),
+            "C6l: pre-C6l 6-arg closure sig must be GONE — got: {pair}"
+        );
         assert!(!pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 5)"),
                 "C6l: pre-C6l 8-arg helper call must be GONE — got: {pair}");
     }
@@ -9333,7 +9625,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
+        )
+        .expect("fixture 45 snapshot missing");
         // srcIsReadable branch: (srcScheduler.scopeIndex, dstScheduler.scopeIndex).
         assert!(snap.contains("srcScheduler.realloc, dstScheduler.realloc,\n                                           srcScheduler.scopeIndex, dstScheduler.scopeIndex"),
                 "C6l: srcIsReadable pump branch must pass (srcScheduler.scopeIndex, dstScheduler.scopeIndex) — got snap of {} bytes", snap.len());
@@ -9351,7 +9644,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
+        )
+        .expect("fixture 45 snapshot missing");
         assert!(snap.contains("this.scopeIndex       = opts.scopeIndex ?? 0;"),
                 "C6l: Scheduler class must init this.scopeIndex from opts.scopeIndex ?? 0 (Fence #22) — got snap of {} bytes", snap.len());
         assert!(snap.contains("scopeIndex: opts.scopeIndex,"),
@@ -9369,13 +9663,16 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
+        )
+        .expect("fixture 45 snapshot missing");
         // Signature widened to 10 params.
         assert!(snap.contains("function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx, srcScopeIdx, dstScopeIdx)"),
                 "C6l: prelude helper signature must widen to 10 params — got snap of {} bytes", snap.len());
         // Fallback-form translate call must fire on BOTH per-branch invocations.
         let fallback_count = snap
-            .matches("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx")
+            .matches(
+                "_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx",
+            )
             .count();
         assert!(fallback_count >= 2,
                 "C6l: helper body must use ?? handleScopeIdx fallback form in BOTH per-branch invocations (>= 2 occurrences); got {} — snap of {} bytes", fallback_count, snap.len());
@@ -9395,9 +9692,12 @@ mod tests {
             .find("\n}\n")
             .expect("C6l: _copyListOfHandleStringTuple must close with `\\n}\\n`");
         let copy_body = &after[..copy_end_rel];
-        assert!(!copy_body.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
-                "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE \
-                 from the _copyListOfHandleStringTuple helper body — got snap of {} bytes", snap.len());
+        assert!(
+            !copy_body.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
+            "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE \
+                 from the _copyListOfHandleStringTuple helper body — got snap of {} bytes",
+            snap.len()
+        );
     }
 
     /// Phase C C6m Test 1 — positive lock on the new fixture 4A snapshot.
@@ -9418,7 +9718,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
-        ).expect("fixture 4A snapshot missing");
+        )
+        .expect("fixture 4A snapshot missing");
         // Widened 10-arg helper call embedded verbatim in the sig-typed
         // cross-scope trampoline arm. Positional shape locked exactly.
         assert!(snap.contains("_copyListOfHandleStringTuple(dstMem, _dstRetPtr, srcMem, _a0, srcRealloc, true, false, 0, undefined, undefined)"),
@@ -9432,10 +9733,14 @@ mod tests {
         // Refute the pre-C6m inline per-element loop's verbatim handle
         // memcpy literals. Both offset patterns (handle-first at
         // offset 0, handle-second at offset 8) must be absent.
-        assert!(!snap.contains("_writeU32(srcMem, _dstElem + 0, _hIn)"),
-                "C6m: pre-C6m inline handle memcpy (handle-first) must be GONE from the sig-typed arm");
-        assert!(!snap.contains("_writeU32(srcMem, _dstElem + 8, _hIn)"),
-                "C6m: pre-C6m inline handle memcpy (handle-second) must be GONE from the sig-typed arm");
+        assert!(
+            !snap.contains("_writeU32(srcMem, _dstElem + 0, _hIn)"),
+            "C6m: pre-C6m inline handle memcpy (handle-first) must be GONE from the sig-typed arm"
+        );
+        assert!(
+            !snap.contains("_writeU32(srcMem, _dstElem + 8, _hIn)"),
+            "C6m: pre-C6m inline handle memcpy (handle-second) must be GONE from the sig-typed arm"
+        );
         // Sanity: the arm is invoked from an indirect-return cross-
         // scope trampoline (guards against a future
         // `is_indirect_return_type` regression that would route the arm
@@ -9462,7 +9767,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-list-handle-string/root.mjs"),
-        ).expect("fixture 49 snapshot missing");
+        )
+        .expect("fixture 49 snapshot missing");
         // Pump-path closure form (C6l Fence #21) with LIVE srcScopeIdx
         // / dstScopeIdx forwarding — verbatim.
         assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, "),
@@ -9506,7 +9812,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
-        ).expect("fixture 4A snapshot missing");
+        )
+        .expect("fixture 4A snapshot missing");
         // Fixture 4A's `_bag["produce"]` MUST emit the sig-typed
         // trampoline body (the direct-func-import path pre-existed at
         // C6m Step 2 and this fence guards against ordering
@@ -9536,14 +9843,19 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
-        ).expect("fixture 4A snapshot missing");
+        )
+        .expect("fixture 4A snapshot missing");
         // Positive: the sig-typed trampoline body IS emitted and
         // captures scope memory + realloc for both sides (only
         // possible if `boundary_sigs.get("produce")` hit).
-        assert!(snap.contains("const srcMem = _scopeMem[\"c1\"];"),
-                "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c1 srcMem capture)");
-        assert!(snap.contains("const dstMem = _scopeMem[\"c0\"];"),
-                "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c0 dstMem capture)");
+        assert!(
+            snap.contains("const srcMem = _scopeMem[\"c1\"];"),
+            "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c1 srcMem capture)"
+        );
+        assert!(
+            snap.contains("const dstMem = _scopeMem[\"c0\"];"),
+            "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c0 dstMem capture)"
+        );
     }
 
     /// Phase C C6m §Q7 Test 3 — instance-wrapped boundary now
@@ -9563,7 +9875,8 @@ mod tests {
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
-        ).expect("fixture 45 snapshot missing");
+        )
+        .expect("fixture 45 snapshot missing");
         // Positive: sig-typed trampoline body emitted (invokes
         // `_bridgeEndpoint` for the `future<u32>` Endpoint arm).
         assert!(snap.contains("_bag[\"produce\"] = (function"),
@@ -9643,8 +9956,7 @@ mod tests {
                     && bytes[i - 1].is_ascii_digit()
                 {
                     let before_ok = i == 2 || !is_word(bytes[i - 3]);
-                    let after_ok =
-                        i + needle.len() == n || !is_word(bytes[i + needle.len()]);
+                    let after_ok = i + needle.len() == n || !is_word(bytes[i + needle.len()]);
                     if before_ok && after_ok {
                         hits.push((
                             i - 2,
@@ -9830,9 +10142,7 @@ mod tests {
                     // Multi-byte-safe context trim to 120 chars.
                     let trimmed = line.trim();
                     let context: String = trimmed.chars().take(120).collect();
-                    let rel = path
-                        .strip_prefix(&manifest)
-                        .unwrap_or(path.as_path());
+                    let rel = path.strip_prefix(&manifest).unwrap_or(path.as_path());
                     violations.push(format!(
                         "  {}:{}: bare `{}` does not resolve — line: {}",
                         rel.display(),
@@ -11038,7 +11348,8 @@ mod tests {
             match pair.relation {
                 CrossCatalogRelation::Equal => {
                     assert_eq!(
-                        pair.sync_value, pair.async_value,
+                        pair.sync_value,
+                        pair.async_value,
                         "cross-catalog DIVERGE for identifier `{}`: \
                          sync_invariant_catalog::{} = {:?} does not equal \
                          async_present_catalog::{} = {:?}. Both catalogs \
@@ -11114,34 +11425,82 @@ mod tests {
             ("LOOKUP_SCHEDULER", sync_invariant_catalog::LOOKUP_SCHEDULER),
             ("MAKE_SCHEDULER", sync_invariant_catalog::MAKE_SCHEDULER),
             ("SCHEDULERS_MAP", sync_invariant_catalog::SCHEDULERS_MAP),
-            ("JS_P3_WAITABLES_TOKEN", sync_invariant_catalog::JS_P3_WAITABLES_TOKEN),
-            ("JS_P3_SCHEDULER_TOKEN", sync_invariant_catalog::JS_P3_SCHEDULER_TOKEN),
+            (
+                "JS_P3_WAITABLES_TOKEN",
+                sync_invariant_catalog::JS_P3_WAITABLES_TOKEN,
+            ),
+            (
+                "JS_P3_SCHEDULER_TOKEN",
+                sync_invariant_catalog::JS_P3_SCHEDULER_TOKEN,
+            ),
             ("CLASS_SCHEDULER", sync_invariant_catalog::CLASS_SCHEDULER),
-            ("PACK_SUBTASK_RESULT", sync_invariant_catalog::PACK_SUBTASK_RESULT),
-            ("BEGIN_HOST_IMPORT_SUBTASK", sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK),
-            ("INTRINSIC_TASK_RETURN", sync_invariant_catalog::INTRINSIC_TASK_RETURN),
+            (
+                "PACK_SUBTASK_RESULT",
+                sync_invariant_catalog::PACK_SUBTASK_RESULT,
+            ),
+            (
+                "BEGIN_HOST_IMPORT_SUBTASK",
+                sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK,
+            ),
+            (
+                "INTRINSIC_TASK_RETURN",
+                sync_invariant_catalog::INTRINSIC_TASK_RETURN,
+            ),
             // Batch 55 — Cluster N retro-hoist: INTRINSIC_TASK_RETURN_SIG.
             (
                 "INTRINSIC_TASK_RETURN_SIG",
                 sync_invariant_catalog::INTRINSIC_TASK_RETURN_SIG,
             ),
-            ("INTRINSIC_WAITABLE_SET_NEW", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW),
+            (
+                "INTRINSIC_WAITABLE_SET_NEW",
+                sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW,
+            ),
             // Batch 52 — Cluster J bare identifiers.
-            ("INTRINSIC_WAITABLE_SET_DROP", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_DROP),
-            ("INTRINSIC_WAITABLE_JOIN", sync_invariant_catalog::INTRINSIC_WAITABLE_JOIN),
-            ("INTRINSIC_WAITABLE_SET_WAIT", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_WAIT),
-            ("INTRINSIC_WAITABLE_SET_POLL", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_POLL),
-            ("INTRINSIC_SUBTASK_DROP", sync_invariant_catalog::INTRINSIC_SUBTASK_DROP),
+            (
+                "INTRINSIC_WAITABLE_SET_DROP",
+                sync_invariant_catalog::INTRINSIC_WAITABLE_SET_DROP,
+            ),
+            (
+                "INTRINSIC_WAITABLE_JOIN",
+                sync_invariant_catalog::INTRINSIC_WAITABLE_JOIN,
+            ),
+            (
+                "INTRINSIC_WAITABLE_SET_WAIT",
+                sync_invariant_catalog::INTRINSIC_WAITABLE_SET_WAIT,
+            ),
+            (
+                "INTRINSIC_WAITABLE_SET_POLL",
+                sync_invariant_catalog::INTRINSIC_WAITABLE_SET_POLL,
+            ),
+            (
+                "INTRINSIC_SUBTASK_DROP",
+                sync_invariant_catalog::INTRINSIC_SUBTASK_DROP,
+            ),
             (
                 "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY",
                 sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
             ),
             // Batch 55 — Cluster N remaining C6b sibling bare identifiers.
-            ("INTRINSIC_TASK_CANCEL", sync_invariant_catalog::INTRINSIC_TASK_CANCEL),
-            ("INTRINSIC_CONTEXT_GET", sync_invariant_catalog::INTRINSIC_CONTEXT_GET),
-            ("INTRINSIC_CONTEXT_SET", sync_invariant_catalog::INTRINSIC_CONTEXT_SET),
-            ("INTRINSIC_THREAD_YIELD", sync_invariant_catalog::INTRINSIC_THREAD_YIELD),
-            ("INTRINSIC_SUBTASK_CANCEL", sync_invariant_catalog::INTRINSIC_SUBTASK_CANCEL),
+            (
+                "INTRINSIC_TASK_CANCEL",
+                sync_invariant_catalog::INTRINSIC_TASK_CANCEL,
+            ),
+            (
+                "INTRINSIC_CONTEXT_GET",
+                sync_invariant_catalog::INTRINSIC_CONTEXT_GET,
+            ),
+            (
+                "INTRINSIC_CONTEXT_SET",
+                sync_invariant_catalog::INTRINSIC_CONTEXT_SET,
+            ),
+            (
+                "INTRINSIC_THREAD_YIELD",
+                sync_invariant_catalog::INTRINSIC_THREAD_YIELD,
+            ),
+            (
+                "INTRINSIC_SUBTASK_CANCEL",
+                sync_invariant_catalog::INTRINSIC_SUBTASK_CANCEL,
+            ),
             (
                 "INTRINSIC_FUTURE_CANCEL_READ",
                 sync_invariant_catalog::INTRINSIC_FUTURE_CANCEL_READ,
@@ -11154,19 +11513,43 @@ mod tests {
                 "INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY",
                 sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
             ),
-            ("ERROR_CONTEXT_NEW_MSG", sync_invariant_catalog::ERROR_CONTEXT_NEW_MSG),
-            ("ERROR_CONTEXT_DEBUG_MESSAGE", sync_invariant_catalog::ERROR_CONTEXT_DEBUG_MESSAGE),
-            ("ERROR_CONTEXT_DROP", sync_invariant_catalog::ERROR_CONTEXT_DROP),
-            ("ERROR_CONTEXT_INC_REF", sync_invariant_catalog::ERROR_CONTEXT_INC_REF),
-            ("ERR_CTX_REFCOUNT_TABLE_DECL", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_DECL),
-            ("ERR_CTX_REFCOUNT_TABLE_GET", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_GET),
+            (
+                "ERROR_CONTEXT_NEW_MSG",
+                sync_invariant_catalog::ERROR_CONTEXT_NEW_MSG,
+            ),
+            (
+                "ERROR_CONTEXT_DEBUG_MESSAGE",
+                sync_invariant_catalog::ERROR_CONTEXT_DEBUG_MESSAGE,
+            ),
+            (
+                "ERROR_CONTEXT_DROP",
+                sync_invariant_catalog::ERROR_CONTEXT_DROP,
+            ),
+            (
+                "ERROR_CONTEXT_INC_REF",
+                sync_invariant_catalog::ERROR_CONTEXT_INC_REF,
+            ),
+            (
+                "ERR_CTX_REFCOUNT_TABLE_DECL",
+                sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_DECL,
+            ),
+            (
+                "ERR_CTX_REFCOUNT_TABLE_GET",
+                sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_GET,
+            ),
             // Batch 32 — Cluster F′.
-            ("FUTURE_NEW_FROM_PROMISE", sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE),
+            (
+                "FUTURE_NEW_FROM_PROMISE",
+                sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE,
+            ),
             (
                 "STREAM_NEW_FROM_ASYNC_ITERABLE",
                 sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
             ),
-            ("ERROR_CONTEXT_FROM_VALUE", sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE),
+            (
+                "ERROR_CONTEXT_FROM_VALUE",
+                sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE,
+            ),
             // Batch 33 — Cluster G (via catalog_common re-export).
             (
                 "FUTURE_NEW_FROM_PROMISE_SIG",
@@ -11184,21 +11567,51 @@ mod tests {
             //   CLASS_SCHEDULER already enumerated above (Cluster C).
             ("CLASS_TASK", sync_invariant_catalog::CLASS_TASK),
             ("CLASS_WAITABLE", sync_invariant_catalog::CLASS_WAITABLE),
-            ("CLASS_WAITABLE_SET", sync_invariant_catalog::CLASS_WAITABLE_SET),
-            ("SCHEDULER_BANNER_TEXT", sync_invariant_catalog::SCHEDULER_BANNER_TEXT),
-            ("CALLBACK_EXIT_DECL", sync_invariant_catalog::CALLBACK_EXIT_DECL),
+            (
+                "CLASS_WAITABLE_SET",
+                sync_invariant_catalog::CLASS_WAITABLE_SET,
+            ),
+            (
+                "SCHEDULER_BANNER_TEXT",
+                sync_invariant_catalog::SCHEDULER_BANNER_TEXT,
+            ),
+            (
+                "CALLBACK_EXIT_DECL",
+                sync_invariant_catalog::CALLBACK_EXIT_DECL,
+            ),
             // Batch 46 — Cluster H′ (via catalog_common re-export).
             //   PACK_SUBTASK_RESULT already enumerated above (Cluster C
             //   origin at batch 27; catalog_common hoist at batch 46).
-            ("WK_WAITABLE_SET_DECL", sync_invariant_catalog::WK_WAITABLE_SET_DECL),
+            (
+                "WK_WAITABLE_SET_DECL",
+                sync_invariant_catalog::WK_WAITABLE_SET_DECL,
+            ),
             // Batch 48 — Cluster I (via catalog_common re-export).
-            ("MAKE_READABLE_FUTURE", sync_invariant_catalog::MAKE_READABLE_FUTURE),
-            ("MAKE_WRITABLE_FUTURE", sync_invariant_catalog::MAKE_WRITABLE_FUTURE),
-            ("MAKE_READABLE_STREAM", sync_invariant_catalog::MAKE_READABLE_STREAM),
-            ("MAKE_WRITABLE_STREAM", sync_invariant_catalog::MAKE_WRITABLE_STREAM),
-            ("WAITABLES_BANNER_TEXT", sync_invariant_catalog::WAITABLES_BANNER_TEXT),
+            (
+                "MAKE_READABLE_FUTURE",
+                sync_invariant_catalog::MAKE_READABLE_FUTURE,
+            ),
+            (
+                "MAKE_WRITABLE_FUTURE",
+                sync_invariant_catalog::MAKE_WRITABLE_FUTURE,
+            ),
+            (
+                "MAKE_READABLE_STREAM",
+                sync_invariant_catalog::MAKE_READABLE_STREAM,
+            ),
+            (
+                "MAKE_WRITABLE_STREAM",
+                sync_invariant_catalog::MAKE_WRITABLE_STREAM,
+            ),
+            (
+                "WAITABLES_BANNER_TEXT",
+                sync_invariant_catalog::WAITABLES_BANNER_TEXT,
+            ),
             // Batch 53 — Cluster K (via catalog_common re-export).
-            ("BRIDGE_ERROR_CONTEXT", sync_invariant_catalog::BRIDGE_ERROR_CONTEXT),
+            (
+                "BRIDGE_ERROR_CONTEXT",
+                sync_invariant_catalog::BRIDGE_ERROR_CONTEXT,
+            ),
             (
                 "COPY_LIST_OF_ERROR_CONTEXT",
                 sync_invariant_catalog::COPY_LIST_OF_ERROR_CONTEXT,
@@ -11209,7 +11622,10 @@ mod tests {
             ),
         ];
         let async_named: &[(&str, &str)] = &[
-            ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
+            (
+                "BRIDGE_ENDPOINT_TOKEN",
+                async_present_catalog::BRIDGE_ENDPOINT_TOKEN,
+            ),
             (
                 "BRIDGE_ENDPOINT_FN_SIG_MINIMAL",
                 async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
@@ -11218,10 +11634,22 @@ mod tests {
                 "BRIDGE_ENDPOINT_FN_SIG_PREFIX",
                 async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_PREFIX,
             ),
-            ("BRIDGE_ENDPOINT_FN_SIG_FULL", async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_FULL),
-            ("BRIDGE_ENDPOINT_CALL_PREFIX", async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX),
-            ("BRIDGED_CONST_LET", async_present_catalog::BRIDGED_CONST_LET),
-            ("SCHEDULERS_MAP_NEW", async_present_catalog::SCHEDULERS_MAP_NEW),
+            (
+                "BRIDGE_ENDPOINT_FN_SIG_FULL",
+                async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_FULL,
+            ),
+            (
+                "BRIDGE_ENDPOINT_CALL_PREFIX",
+                async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX,
+            ),
+            (
+                "BRIDGED_CONST_LET",
+                async_present_catalog::BRIDGED_CONST_LET,
+            ),
+            (
+                "SCHEDULERS_MAP_NEW",
+                async_present_catalog::SCHEDULERS_MAP_NEW,
+            ),
             (
                 "SCHEDULERS_SET_INSTANCES_PREFIX",
                 async_present_catalog::SCHEDULERS_SET_INSTANCES_PREFIX,
@@ -11246,7 +11674,10 @@ mod tests {
                 "REGISTER_SCHEDULERS_CALL_INDENT4",
                 async_present_catalog::REGISTER_SCHEDULERS_CALL_INDENT4,
             ),
-            ("LOOKUP_SCHEDULER_FN_DECL", async_present_catalog::LOOKUP_SCHEDULER_FN_DECL),
+            (
+                "LOOKUP_SCHEDULER_FN_DECL",
+                async_present_catalog::LOOKUP_SCHEDULER_FN_DECL,
+            ),
             (
                 "LOOKUP_SCHEDULER_CALL_PREFIX",
                 async_present_catalog::LOOKUP_SCHEDULER_CALL_PREFIX,
@@ -11259,12 +11690,18 @@ mod tests {
                 "LOOKUP_TASK_RETURN_DISPATCH_IDX0",
                 async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
             ),
-            ("SYNC_ARROW_PRODUCE_PACK", async_present_catalog::SYNC_ARROW_PRODUCE_PACK),
+            (
+                "SYNC_ARROW_PRODUCE_PACK",
+                async_present_catalog::SYNC_ARROW_PRODUCE_PACK,
+            ),
             (
                 "BEGIN_HOST_IMPORT_ASYNC_ARROW",
                 async_present_catalog::BEGIN_HOST_IMPORT_ASYNC_ARROW,
             ),
-            ("JS_P3_WAITABLES_TOKEN", async_present_catalog::JS_P3_WAITABLES_TOKEN),
+            (
+                "JS_P3_WAITABLES_TOKEN",
+                async_present_catalog::JS_P3_WAITABLES_TOKEN,
+            ),
             // Batch 31 — Cluster F.
             (
                 "SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK",
@@ -11301,21 +11738,51 @@ mod tests {
             ("CLASS_SCHEDULER", async_present_catalog::CLASS_SCHEDULER),
             ("CLASS_TASK", async_present_catalog::CLASS_TASK),
             ("CLASS_WAITABLE", async_present_catalog::CLASS_WAITABLE),
-            ("CLASS_WAITABLE_SET", async_present_catalog::CLASS_WAITABLE_SET),
-            ("SCHEDULER_BANNER_TEXT", async_present_catalog::SCHEDULER_BANNER_TEXT),
-            ("CALLBACK_EXIT_DECL", async_present_catalog::CALLBACK_EXIT_DECL),
+            (
+                "CLASS_WAITABLE_SET",
+                async_present_catalog::CLASS_WAITABLE_SET,
+            ),
+            (
+                "SCHEDULER_BANNER_TEXT",
+                async_present_catalog::SCHEDULER_BANNER_TEXT,
+            ),
+            (
+                "CALLBACK_EXIT_DECL",
+                async_present_catalog::CALLBACK_EXIT_DECL,
+            ),
             ("UNPACK_CALLBACK", async_present_catalog::UNPACK_CALLBACK),
             // Batch 46 — Cluster H′ (via catalog_common re-export +
             //   Q4 workaround retirement + one async-only).
-            ("PACK_SUBTASK_RESULT", async_present_catalog::PACK_SUBTASK_RESULT),
-            ("WK_WAITABLE_SET_DECL", async_present_catalog::WK_WAITABLE_SET_DECL),
+            (
+                "PACK_SUBTASK_RESULT",
+                async_present_catalog::PACK_SUBTASK_RESULT,
+            ),
+            (
+                "WK_WAITABLE_SET_DECL",
+                async_present_catalog::WK_WAITABLE_SET_DECL,
+            ),
             ("EVENT_NONE_DECL", async_present_catalog::EVENT_NONE_DECL),
             // Batch 48 — Cluster I (via catalog_common re-export).
-            ("MAKE_READABLE_FUTURE", async_present_catalog::MAKE_READABLE_FUTURE),
-            ("MAKE_WRITABLE_FUTURE", async_present_catalog::MAKE_WRITABLE_FUTURE),
-            ("MAKE_READABLE_STREAM", async_present_catalog::MAKE_READABLE_STREAM),
-            ("MAKE_WRITABLE_STREAM", async_present_catalog::MAKE_WRITABLE_STREAM),
-            ("WAITABLES_BANNER_TEXT", async_present_catalog::WAITABLES_BANNER_TEXT),
+            (
+                "MAKE_READABLE_FUTURE",
+                async_present_catalog::MAKE_READABLE_FUTURE,
+            ),
+            (
+                "MAKE_WRITABLE_FUTURE",
+                async_present_catalog::MAKE_WRITABLE_FUTURE,
+            ),
+            (
+                "MAKE_READABLE_STREAM",
+                async_present_catalog::MAKE_READABLE_STREAM,
+            ),
+            (
+                "MAKE_WRITABLE_STREAM",
+                async_present_catalog::MAKE_WRITABLE_STREAM,
+            ),
+            (
+                "WAITABLES_BANNER_TEXT",
+                async_present_catalog::WAITABLES_BANNER_TEXT,
+            ),
             // Batch 52 — Cluster J waitable-set method surface SIGs.
             (
                 "INTRINSIC_WAITABLE_SET_NEW_SIG",
@@ -11338,7 +11805,10 @@ mod tests {
                 async_present_catalog::INTRINSIC_WAITABLE_SET_POLL_SIG,
             ),
             // Batch 53 — Cluster K (via catalog_common re-export).
-            ("BRIDGE_ERROR_CONTEXT", async_present_catalog::BRIDGE_ERROR_CONTEXT),
+            (
+                "BRIDGE_ERROR_CONTEXT",
+                async_present_catalog::BRIDGE_ERROR_CONTEXT,
+            ),
             (
                 "COPY_LIST_OF_ERROR_CONTEXT",
                 async_present_catalog::COPY_LIST_OF_ERROR_CONTEXT,
@@ -11433,9 +11903,7 @@ mod tests {
                 };
                 let Some(rel) = detected else { continue };
                 let documented = CROSS_CATALOG_PAIRS.iter().any(|p| {
-                    p.sync_const_name == sn
-                        && p.async_const_name == an
-                        && p.relation == rel
+                    p.sync_const_name == sn && p.async_const_name == an && p.relation == rel
                 });
                 if !documented {
                     undocumented.push(format!(

@@ -170,9 +170,7 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         &self.name
     }
 
-    fn consumer_state_mut(
-        &mut self,
-    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+    fn consumer_state_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.consumer_state.as_deref_mut()
     }
 
@@ -182,12 +180,9 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>> {
         let mut store = self.store.lock().await;
-        let func = self
-            .instance
-            .get_func(&mut *store, name)
-            .ok_or_else(|| {
-                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-            })?;
+        let func = self.instance.get_func(&mut *store, name).ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+        })?;
         let ty = func.ty(&*store);
         let params: Vec<Val> = args.iter().map(core_value_to_wasmtime).collect();
         if params.len() != ty.params().len() {
@@ -204,12 +199,7 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         results.iter().map(wasmtime_val_to_core).collect()
     }
 
-    async fn read_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()> {
+    async fn read_memory(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()> {
         let mut store = self.store.lock().await;
         let mem = self.resolve_memory(&mut *store, name)?;
         let src = mem.data(&*store);
@@ -227,12 +217,7 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         Ok(())
     }
 
-    async fn write_memory(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    async fn write_memory(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         let mut store = self.store.lock().await;
         let mem = self.resolve_memory(&mut *store, name)?;
         let dest = mem.data_mut(&mut *store);
@@ -297,14 +282,12 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
                 "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
             ))
         })?;
-        let func = val
-            .unwrap_func()
-            .ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "call_indirect({table_name:?}, {slot}): table entry is not a funcref \
+        let func = val.unwrap_func().ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "call_indirect({table_name:?}, {slot}): table entry is not a funcref \
                      (or is null)"
-                ))
-            })?;
+            ))
+        })?;
         let func_copy = *func;
         let params: Vec<Val> = args.iter().map(core_value_to_wasmtime).collect();
         let ty = func_copy.ty(&*store);
@@ -322,7 +305,6 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
             .map_err(|e| internal(e, Some("shared-store call_indirect")))?;
         results.iter().map(wasmtime_val_to_core).collect()
     }
-
 }
 
 fn export_memory(
@@ -433,10 +415,7 @@ impl SharedLayout {
     /// `Err` if either side claims more resources than the hard
     /// ceilings allow. Layout is deterministic: peer's mem +
     /// table entries come first, then guest's aligned up.
-    pub(crate) fn plan(
-        peer: &DylinkMetadata,
-        guest: &DylinkMetadata,
-    ) -> RuntimeResult<Self> {
+    pub(crate) fn plan(peer: &DylinkMetadata, guest: &DylinkMetadata) -> RuntimeResult<Self> {
         let _peer_align = align_or_min(peer.mem_info.mem_align);
         let guest_align = align_or_min(guest.mem_info.mem_align);
 
@@ -453,14 +432,14 @@ impl SharedLayout {
                  overflowed u32"
             ))
         })?;
-        let total_bytes = guest_mem_base.checked_add(guest.mem_info.mem_size).ok_or_else(
-            || {
+        let total_bytes = guest_mem_base
+            .checked_add(guest.mem_info.mem_size)
+            .ok_or_else(|| {
                 RuntimeError::msg(format!(
                     "dylink layout: guest_base={guest_mem_base} + guest_size={} overflowed u32",
                     guest.mem_info.mem_size
                 ))
-            },
-        )?;
+            })?;
         // Wasi-sdk PIC needs headroom above the data region for
         // the wasm operand/local stack (`__stack_pointer` starts
         // near the top of linear memory and grows down) plus a
@@ -477,16 +456,16 @@ impl SharedLayout {
         let headroom = DEFAULT_SCRATCH_BYTES
             .checked_add(DEFAULT_STACK_BYTES)
             .ok_or_else(|| {
-                RuntimeError::msg("dylink layout: headroom addition overflow (should be impossible)")
+                RuntimeError::msg(
+                    "dylink layout: headroom addition overflow (should be impossible)",
+                )
             })?;
-        let sized_bytes = total_bytes
-            .checked_add(headroom)
-            .ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "dylink layout: total_bytes={total_bytes} + headroom={headroom} \
+        let sized_bytes = total_bytes.checked_add(headroom).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "dylink layout: total_bytes={total_bytes} + headroom={headroom} \
                      overflowed u32"
-                ))
-            })?;
+            ))
+        })?;
         let mem_pages_initial = bytes_to_pages(sized_bytes.max(WASM_PAGE_SIZE))?;
 
         if mem_pages_initial > MAX_SHARED_MEMORY_PAGES {
@@ -650,8 +629,7 @@ mod tests {
         let peer = meta(0, 0, 0);
         let guest = meta(0, 0, 0);
         let l = SharedLayout::plan(&peer, &guest).unwrap();
-        let expected_pages =
-            (DEFAULT_STACK_BYTES + DEFAULT_SCRATCH_BYTES).div_ceil(WASM_PAGE_SIZE);
+        let expected_pages = (DEFAULT_STACK_BYTES + DEFAULT_SCRATCH_BYTES).div_ceil(WASM_PAGE_SIZE);
         assert_eq!(l.mem_pages_initial, expected_pages);
         assert!(l.mem_pages_initial >= 1, "one-page floor invariant");
     }

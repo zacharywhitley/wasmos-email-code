@@ -57,10 +57,7 @@ pub trait ResultSetBackend: Send + Sync + 'static {
     /// backend is responsible for the design §13 idempotent-exhausted
     /// contract. Outer `None` means "rep not owned here" (router
     /// falls through).
-    fn result_set_next_batch(
-        &self,
-        rep: u32,
-    ) -> Option<Result<Option<Batch>, DatabaseError>>;
+    fn result_set_next_batch(&self, rep: u32) -> Option<Result<Option<Batch>, DatabaseError>>;
 
     /// Notify the backend that the guest dropped this rep. The
     /// backend releases its internal state; the router already
@@ -121,11 +118,7 @@ impl SharedResultSetRouter {
 
     /// Diagnostic: number of live result-sets across all backends.
     pub fn len(&self) -> usize {
-        self.inner
-            .reps
-            .lock()
-            .map(|m| m.len())
-            .unwrap_or_default()
+        self.inner.reps.lock().map(|m| m.len()).unwrap_or_default()
     }
 
     /// Diagnostic: is the router currently empty?
@@ -201,9 +194,7 @@ impl HostCall for SharedResultSetRouter {
                 Some(Ok(Some(batch))) => Ok(vec![Value::Result(Ok(Some(Box::new(
                     Value::Option(Some(Box::new(batch.to_value()))),
                 ))))]),
-                Some(Ok(None)) => {
-                    Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(None)))))])
-                }
+                Some(Ok(None)) => Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(None)))))]),
                 Some(Err(e)) => Ok(vec![Value::Result(Err(Some(Box::new(e.to_value()))))]),
                 None => {
                     let err = DatabaseError::new(
@@ -262,9 +253,11 @@ impl HostCall for SharedResultSetRouter {
             )));
         }
         let owner = {
-            let mut map = self.inner.reps.lock().map_err(|_| {
-                RuntimeError::msg("wasmos-data-router Mutex poisoned on drop")
-            })?;
+            let mut map = self
+                .inner
+                .reps
+                .lock()
+                .map_err(|_| RuntimeError::msg("wasmos-data-router Mutex poisoned on drop"))?;
             map.remove(&rep)
         };
         if let Some(backend) = owner {
@@ -278,8 +271,8 @@ impl HostCall for SharedResultSetRouter {
 mod tests {
     use super::*;
     use crate::{Column, ColumnData, DataType, Value as DataValue};
-    use std::sync::atomic::AtomicUsize;
     use std::collections::HashMap as StdHashMap;
+    use std::sync::atomic::AtomicUsize;
     use wasmos_runtime_api::HostCallCtxImpl;
 
     /// A stub backend that owns some fixed result-set state.
@@ -329,10 +322,7 @@ mod tests {
         fn result_set_schema(&self, rep: u32) -> Option<Schema> {
             self.reps.lock().ok()?.get(&rep).map(|e| e.schema.clone())
         }
-        fn result_set_next_batch(
-            &self,
-            rep: u32,
-        ) -> Option<Result<Option<Batch>, DatabaseError>> {
+        fn result_set_next_batch(&self, rep: u32) -> Option<Result<Option<Batch>, DatabaseError>> {
             let mut map = self.reps.lock().ok()?;
             let entry = map.get_mut(&rep)?;
             if entry.exhausted {
@@ -449,8 +439,7 @@ mod tests {
         assert_eq!(sch_b.columns[0].name, "B_col");
 
         // next-batch dispatch — pops from A, then A returns end, B still has one.
-        let first_a =
-            call_router(&router, &state, "[method]result-set.next-batch", rep_a).await;
+        let first_a = call_router(&router, &state, "[method]result-set.next-batch", rep_a).await;
         match first_a {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {
@@ -461,15 +450,13 @@ mod tests {
             },
             other => panic!("ok(some(batch)) expected, got {other:?}"),
         }
-        let end_a =
-            call_router(&router, &state, "[method]result-set.next-batch", rep_a).await;
+        let end_a = call_router(&router, &state, "[method]result-set.next-batch", rep_a).await;
         assert!(matches!(
             end_a,
             Value::Result(Ok(Some(inner))) if matches!(&*inner, Value::Option(None))
         ));
 
-        let first_b =
-            call_router(&router, &state, "[method]result-set.next-batch", rep_b).await;
+        let first_b = call_router(&router, &state, "[method]result-set.next-batch", rep_b).await;
         match first_b {
             Value::Result(Ok(Some(inner))) => match *inner {
                 Value::Option(Some(bv)) => {

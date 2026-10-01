@@ -166,7 +166,7 @@ mod sdk_mode {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    use super::sdk::{boot_runtime_guest, BootResult, JsDriver, SharedDriver};
+    use super::sdk::{BootResult, JsDriver, SharedDriver, boot_runtime_guest};
 
     /// Boot the runtime-guest and hand back the driver + its
     /// guest memory. Async because `bootRuntimeGuest` returns
@@ -190,22 +190,20 @@ mod sdk_mode {
             &wasm_bindgen::JsValue::from_bool(false),
         )
         .map_err(|e| format!("boot: setting options.jspi=false: {e:?}"))?;
-        let promise = boot_runtime_guest(&arr, options.as_ref())
-            .map_err(|e| format!("boot: {e:?}"))?;
-        let result =
-            JsFuture::from(promise).await.map_err(|e| format!("boot-await: {e:?}"))?;
-        let boot: BootResult = result.dyn_into().map_err(|_| {
-            "boot result is not an Object".to_string()
-        })?;
+        let promise =
+            boot_runtime_guest(&arr, options.as_ref()).map_err(|e| format!("boot: {e:?}"))?;
+        let result = JsFuture::from(promise)
+            .await
+            .map_err(|e| format!("boot-await: {e:?}"))?;
+        let boot: BootResult = result
+            .dyn_into()
+            .map_err(|_| "boot result is not an Object".to_string())?;
         Ok(SharedDriver::new(boot.driver(), boot.memory()))
     }
 
     /// Parse a component blob through the driver. Returns the
     /// component handle (opaque u32).
-    pub(super) fn parse_component(
-        driver: &JsDriver,
-        bytes: Bytes,
-    ) -> Result<u32, String> {
+    pub(super) fn parse_component(driver: &JsDriver, bytes: Bytes) -> Result<u32, String> {
         let arr = Uint8Array::from(bytes.as_ref());
         driver
             .parse_component(&arr)
@@ -336,11 +334,7 @@ mod bridge {
                 .field("instance_handle", &self.instance_handle)
                 .field(
                     "manifest_exports",
-                    &self
-                        .manifest
-                        .as_ref()
-                        .map(|m| m.exports.len())
-                        .unwrap_or(0),
+                    &self.manifest.as_ref().map(|m| m.exports.len()).unwrap_or(0),
                 )
                 .finish_non_exhaustive()
         }
@@ -358,9 +352,8 @@ mod bridge {
             // full canonical-ABI decoder is a follow-on. For
             // now treat any clean return as Ok(()) — trap
             // surfaces via the sdk_mode::call_export Err path.
-            let arg_frame =
-                codec::encode_value_frame_with_memory(&[], &self.driver)
-                    .map_err(RuntimeError::msg)?;
+            let arg_frame = codec::encode_value_frame_with_memory(&[], &self.driver)
+                .map_err(RuntimeError::msg)?;
             let _ = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,
@@ -371,11 +364,7 @@ mod bridge {
             Ok(Ok(()))
         }
 
-        async fn call_export(
-            &mut self,
-            name: &str,
-            args: &[Value],
-        ) -> RuntimeResult<Vec<Value>> {
+        async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
             // Look up the WIT signature from the manifest once
             // — used on both encode + decode when parseable.
             let signature = self.manifest.as_ref().and_then(|m| {
@@ -393,17 +382,10 @@ mod bridge {
             // canonical-ABI-correctly. Falls back to the
             // scalar+String+Bytes-only encoder without.
             let arg_frame = match &signature {
-                Some(sig) => codec::encode_value_frame_typed(
-                    args,
-                    &sig.params,
-                    &self.driver,
-                )
-                .map_err(RuntimeError::msg)?,
-                None => codec::encode_value_frame_with_memory(
-                    args,
-                    &self.driver,
-                )
-                .map_err(RuntimeError::msg)?,
+                Some(sig) => codec::encode_value_frame_typed(args, &sig.params, &self.driver)
+                    .map_err(RuntimeError::msg)?,
+                None => codec::encode_value_frame_with_memory(args, &self.driver)
+                    .map_err(RuntimeError::msg)?,
             };
             let result_bytes = sdk_mode::call_export(
                 self.driver.as_driver(),
@@ -416,14 +398,11 @@ mod bridge {
             // a fully-known result type; otherwise fall back
             // to the untyped decoder (scalar-only).
             match signature.and_then(|s| s.result) {
-                Some(result_ty) => codec::decode_value_frame_typed(
-                    &result_bytes,
-                    &[result_ty],
-                    &self.driver,
-                )
-                .map_err(RuntimeError::msg),
-                None => codec::decode_value_frame(&result_bytes)
-                    .map_err(RuntimeError::msg),
+                Some(result_ty) => {
+                    codec::decode_value_frame_typed(&result_bytes, &[result_ty], &self.driver)
+                        .map_err(RuntimeError::msg)
+                }
+                None => codec::decode_value_frame(&result_bytes).map_err(RuntimeError::msg),
             }
         }
     }
@@ -525,9 +504,7 @@ impl BrowserRuntime {
     /// `browser-sdk` feature — the native rlib carries no driver
     /// path.
     #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
-    pub async fn try_new(
-        runtime_guest_bytes: bytes::Bytes,
-    ) -> RuntimeResult<Self> {
+    pub async fn try_new(runtime_guest_bytes: bytes::Bytes) -> RuntimeResult<Self> {
         let driver = sdk_mode::boot_driver(runtime_guest_bytes)
             .await
             .map_err(RuntimeError::msg)?;
@@ -591,10 +568,7 @@ impl BrowserRuntime {
     /// ```
     #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
     #[must_use]
-    pub fn with_driver<R>(
-        &self,
-        f: impl FnOnce(&sdk::SharedDriver) -> R,
-    ) -> Option<R> {
+    pub fn with_driver<R>(&self, f: impl FnOnce(&sdk::SharedDriver) -> R) -> Option<R> {
         self.driver.as_ref().map(f)
     }
 }
@@ -626,10 +600,9 @@ impl Runtime for BrowserRuntime {
                 .as_ref()
                 .ok_or_else(|| self.unavailable(WASM_COMPONENT_MODEL))?;
             let (bytes, name) = match source {
-                ComponentSource::Bytes { bytes, name } => (
-                    bytes,
-                    name.unwrap_or_else(|| "<unnamed>".to_string()),
-                ),
+                ComponentSource::Bytes { bytes, name } => {
+                    (bytes, name.unwrap_or_else(|| "<unnamed>".to_string()))
+                }
                 ComponentSource::Path { .. } | ComponentSource::Precompiled { .. } => {
                     return Err(RuntimeError::msg(
                         "wasmos-runtime-browser: only ComponentSource::Bytes is \
@@ -640,8 +613,7 @@ impl Runtime for BrowserRuntime {
                 }
             };
             let component_handle =
-                sdk_mode::parse_component(driver.as_driver(), bytes)
-                    .map_err(RuntimeError::msg)?;
+                sdk_mode::parse_component(driver.as_driver(), bytes).map_err(RuntimeError::msg)?;
             // Slice 3.9 Option 1: imported_instance_names starts
             // as None; instantiate() populates it lazily via
             // driver.introspect (which requires an instance
@@ -652,7 +624,9 @@ impl Runtime for BrowserRuntime {
                 driver: driver.clone(),
                 imported_instance_names: std::sync::Mutex::new(None),
             };
-            return Ok(CompiledComponent::from_impl(::std::sync::Arc::new(compiled)));
+            return Ok(CompiledComponent::from_impl(::std::sync::Arc::new(
+                compiled,
+            )));
         }
         #[cfg(not(all(target_arch = "wasm32", feature = "browser-sdk")))]
         {
@@ -726,11 +700,9 @@ impl Runtime for BrowserRuntime {
                      for the pattern.",
                 ));
             }
-            let instance_handle = sdk_mode::instantiate_no_imports(
-                driver.as_driver(),
-                compiled.component_handle,
-            )
-            .map_err(RuntimeError::msg)?;
+            let instance_handle =
+                sdk_mode::instantiate_no_imports(driver.as_driver(), compiled.component_handle)
+                    .map_err(RuntimeError::msg)?;
             // Slice 3.9 Option 1: after instantiate, call
             // driver.introspect(instance_handle) to get the
             // component's WIT manifest. Best-effort — if the

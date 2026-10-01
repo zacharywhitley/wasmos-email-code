@@ -40,9 +40,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use wasmos_data::{Batch, DatabaseError, ErrorCategory, Schema, Value as DataValue};
-use wasmos_runtime_api::{
-    HostCall, HostCallContext, RuntimeError, RuntimeResult, Value,
-};
+use wasmos_runtime_api::{HostCall, HostCallContext, RuntimeError, RuntimeResult, Value};
 
 use crate::conversion::{
     data_value_to_sql_value, database_error_to_sql_error_wire, query_result_to_wire,
@@ -190,11 +188,9 @@ impl WasmosSqlCompatHost {
             Ok((schema, rows, rows_affected)) => {
                 let column_names: Vec<String> =
                     schema.columns.iter().map(|c| c.name.clone()).collect();
-                Ok(vec![Value::Result(Ok(Some(Box::new(query_result_to_wire(
-                    &column_names,
-                    &rows,
-                    rows_affected,
-                )))))])
+                Ok(vec![Value::Result(Ok(Some(Box::new(
+                    query_result_to_wire(&column_names, &rows, rows_affected),
+                ))))])
             }
             Err(e) => Ok(vec![sql_err(&e)]),
         }
@@ -384,11 +380,9 @@ impl WasmosSqlCompatHost {
             Ok((schema, rows, rows_affected)) => {
                 let column_names: Vec<String> =
                     schema.columns.iter().map(|c| c.name.clone()).collect();
-                Ok(vec![Value::Result(Ok(Some(Box::new(query_result_to_wire(
-                    &column_names,
-                    &rows,
-                    rows_affected,
-                )))))])
+                Ok(vec![Value::Result(Ok(Some(Box::new(
+                    query_result_to_wire(&column_names, &rows, rows_affected),
+                ))))])
             }
             Err(e) => Ok(vec![sql_err(&e)]),
         }
@@ -419,10 +413,7 @@ fn other_engine(e: Engine) -> Engine {
     }
 }
 
-fn resolve_by_engine(
-    router: &Router,
-    engine: Engine,
-) -> Result<ResolvedBackend, DatabaseError> {
+fn resolve_by_engine(router: &Router, engine: Engine) -> Result<ResolvedBackend, DatabaseError> {
     // Route by explicit engine — bypassing the SQL-parse path we
     // use in resolve_and_bind. Statements know their engine at
     // prepare time.
@@ -590,7 +581,14 @@ fn schema_from_sql(sql: &str) -> Option<String> {
     // Simple scan: find `FROM `, `INTO `, `JOIN ` keywords and
     // check for `schema.table` immediately after. Case-insensitive.
     let upper: String = sql.chars().map(|c| c.to_ascii_uppercase()).collect();
-    for keyword in [" FROM ", " INTO ", " JOIN ", " UPDATE ", "\nFROM ", "\nUPDATE "] {
+    for keyword in [
+        " FROM ",
+        " INTO ",
+        " JOIN ",
+        " UPDATE ",
+        "\nFROM ",
+        "\nUPDATE ",
+    ] {
         if let Some(pos) = upper.find(keyword) {
             let after = &sql[pos + keyword.len()..];
             let after = after.trim_start();
@@ -612,7 +610,7 @@ fn pick_engine(sql: &str) -> Option<Engine> {
     // schema is present" so resolve_and_bind knows to consult the
     // router with that schema.
     Some(Engine::Sqlite) // placeholder; real resolution happens in
-                        // resolve_and_bind via the router.
+                         // resolve_and_bind via the router.
 }
 
 fn resolve_and_bind(
@@ -632,8 +630,7 @@ fn resolve_and_bind(
     let (engine, resolved) = match already_bound {
         Some(e) => (e, e),
         None => {
-            let key = schema_from_sql(sql)
-                .unwrap_or_else(|| String::new());
+            let key = schema_from_sql(sql).unwrap_or_else(|| String::new());
             let route_engine = router.schema_router().route(&key);
             let resolved_engine = match route_engine {
                 crate::Engine::Sqlite => Engine::Sqlite,
@@ -674,9 +671,7 @@ fn sql_err(err: &DatabaseError) -> Value {
 }
 
 fn poisoned(field: &str) -> RuntimeError {
-    RuntimeError::msg(format!(
-        "wasmos-sql-compat: {field} mutex poisoned"
-    ))
+    RuntimeError::msg(format!("wasmos-sql-compat: {field} mutex poisoned"))
 }
 
 fn poisoned_db(field: &str) -> DatabaseError {

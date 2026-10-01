@@ -48,15 +48,18 @@ impl DeviceHandler for MockDevice {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let comp_path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
-        let mut p = std::env::current_dir().expect("cwd");
-        while !p.join("hwtpm-wasm").exists() {
-            if !p.pop() {
-                break;
+    let comp_path = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let mut p = std::env::current_dir().expect("cwd");
+            while !p.join("hwtpm-wasm").exists() {
+                if !p.pop() {
+                    break;
+                }
             }
-        }
-        p.join("hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm")
-    });
+            p.join("hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm")
+        });
     if !comp_path.exists() {
         return Err(format!(
             "component not found: {}\n\
@@ -69,8 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(&comp_path)?;
 
     println!("[1] load {}", comp_path.display());
-    let runtime = SelectedRuntime::new(RuntimeConfig::default())
-        .map_err(|e| format!("runtime init: {e}"))?;
+    let runtime =
+        SelectedRuntime::new(RuntimeConfig::default()).map_err(|e| format!("runtime init: {e}"))?;
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {

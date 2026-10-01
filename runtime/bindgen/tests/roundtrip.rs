@@ -62,7 +62,11 @@ impl TryFrom<Value> for Point {
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         let fields = match v {
             Value::Record(f) => f,
-            other => return Err(RuntimeError::msg(format!("Point: expected Record, got {other:?}"))),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "Point: expected Record, got {other:?}"
+                )));
+            }
         };
         let x = fields
             .iter()
@@ -71,7 +75,11 @@ impl TryFrom<Value> for Point {
             .ok_or_else(|| RuntimeError::msg("Point: missing field `x`"))?;
         let x = match x {
             Value::U32(n) => n,
-            other => return Err(RuntimeError::msg(format!("Point.x: expected u32, got {other:?}"))),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "Point.x: expected u32, got {other:?}"
+                )));
+            }
         };
         let y = fields
             .iter()
@@ -80,7 +88,11 @@ impl TryFrom<Value> for Point {
             .ok_or_else(|| RuntimeError::msg("Point: missing field `y`"))?;
         let y = match y {
             Value::U32(n) => n,
-            other => return Err(RuntimeError::msg(format!("Point.y: expected u32, got {other:?}"))),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "Point.y: expected u32, got {other:?}"
+                )));
+            }
         };
         Ok(Point { x, y })
     }
@@ -107,17 +119,17 @@ impl TryFrom<Value> for Color {
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         let label = match v {
             Value::Enum(l) => l,
-            other => return Err(RuntimeError::msg(format!("Color: expected Enum, got {other:?}"))),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "Color: expected Enum, got {other:?}"
+                )));
+            }
         };
         Ok(match label.as_str() {
             "red" => Color::Red,
             "green" => Color::Green,
             "blue" => Color::Blue,
-            other => {
-                return Err(RuntimeError::msg(format!(
-                    "Color: unknown label `{other}`"
-                )))
-            }
+            other => return Err(RuntimeError::msg(format!("Color: unknown label `{other}`"))),
         })
     }
 }
@@ -143,7 +155,9 @@ fn emitted() -> String {
         .push_str(std::path::Path::new("test.wit"), WIT_SRC)
         .expect("wit parses");
     let world = resolve.worlds.iter().next().unwrap().0;
-    Bindgen::new(&resolve, world).generate().expect("generate ok")
+    Bindgen::new(&resolve, world)
+        .generate()
+        .expect("generate ok")
 }
 
 #[test]

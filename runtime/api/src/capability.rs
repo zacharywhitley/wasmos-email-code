@@ -222,8 +222,7 @@ pub mod well_known {
     /// `wasmos:data/result-set.stream: func() -> stream<batch>`
     /// method. Adapters without WASI 0.3 concurrency support leave
     /// the trait default (`CapabilityUnavailable`) in place.
-    pub const WASMOS_HOST_STREAM: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:host-stream"));
+    pub const WASMOS_HOST_STREAM: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:host-stream"));
 
     /// Fuel-based execution metering. Placeholder for future
     /// opt-in — callers MUST test
@@ -313,8 +312,7 @@ pub mod well_known {
     /// `&[u8]` / `&mut [u8]` under a borrow lifetime declare this
     /// capability. See
     /// `docs/design/runtime-abstraction/phase-6-13-guest-memory-view.md`.
-    pub const WASMOS_MEMORY_VIEW: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:memory-view"));
+    pub const WASMOS_MEMORY_VIEW: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:memory-view"));
 
     /// Consumer-state carrier on `ModuleInstance` (Phase 6.14).
     /// Adapters that expose `ExecutionContext::consumer_state`
@@ -400,6 +398,5 @@ pub mod well_known {
     /// adapter; consumers never hold cross-instance handles.
     ///
     /// See `docs/design/runtime-abstraction/phase-6-21-dylink-pair.md`.
-    pub const WASMOS_DYLINK_PAIR: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:dylink-pair"));
+    pub const WASMOS_DYLINK_PAIR: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:dylink-pair"));
 }

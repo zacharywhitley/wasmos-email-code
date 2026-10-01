@@ -447,11 +447,13 @@ pub fn call_export_with_resources<S: Send + 'static>(
     let mut wt_args: Vec<Val> = Vec::with_capacity(args.len());
     for (i, v) in args.iter().enumerate() {
         let target = param_types.get(i);
-        wt_args.push(lower_value_with_resources(v, resources, target).map_err(|e| {
-            RuntimeError::msg(format!(
-                "sync_export_bridge: lower arg[{i}] of {method:?} failed: {e}"
-            ))
-        })?);
+        wt_args.push(
+            lower_value_with_resources(v, resources, target).map_err(|e| {
+                RuntimeError::msg(format!(
+                    "sync_export_bridge: lower arg[{i}] of {method:?} failed: {e}"
+                ))
+            })?,
+        );
     }
 
     // Call the function synchronously.
@@ -667,10 +669,7 @@ fn lower_value_with_resources(
 /// variants recurse; `Val::Resource(ra)` registers `ra` into the
 /// table and emits `Value::Resource { store_id: EXPORT_TABLE_STORE_ID,
 /// handle_id }`.
-fn lift_val_with_resources(
-    v: &Val,
-    resources: &mut ExportResourceTable,
-) -> RuntimeResult<Value> {
+fn lift_val_with_resources(v: &Val, resources: &mut ExportResourceTable) -> RuntimeResult<Value> {
     Ok(match v {
         Val::Bool(b) => Value::Bool(*b),
         Val::S8(n) => Value::S8(*n),
@@ -779,6 +778,9 @@ mod tests {
     fn export_table_store_id_distinct_from_other_bridges() {
         // Guards against accidental collision with the two other
         // marker constants in the crate.
-        assert_ne!(EXPORT_TABLE_STORE_ID, crate::sync_bridge_resource::BRIDGE_STORE_ID);
+        assert_ne!(
+            EXPORT_TABLE_STORE_ID,
+            crate::sync_bridge_resource::BRIDGE_STORE_ID
+        );
     }
 }

@@ -409,7 +409,8 @@ impl WasmosImportedRegion {
         let offset = self.allocator.alloc(size, 1)?;
         self.meta.used = self.allocator.used();
         self.allocations.fetch_add(1, Ordering::Relaxed);
-        self.bytes_allocated.fetch_add(size as u64, Ordering::Relaxed);
+        self.bytes_allocated
+            .fetch_add(size as u64, Ordering::Relaxed);
         Ok(Handle {
             region_id: self.meta.id,
             generation: self.meta.generation,
@@ -614,7 +615,11 @@ pub async fn build_wasmos_imported_setup(
     }
 
     let context = ExecutionContext::new().with_shared_memory_imports(imports);
-    Ok(WasmosImportedSetup { context, host, region_ids })
+    Ok(WasmosImportedSetup {
+        context,
+        host,
+        region_ids,
+    })
 }
 
 /// One-call setup with pre-loaded payloads. Async peer of
@@ -746,7 +751,11 @@ mod wasmos_imported_tests {
         let r = region(64);
         // Handle beyond capacity even though the shared memory is
         // sized to a full page.
-        let h = Handle { region_id: 0, generation: 1, offset: 100 };
+        let h = Handle {
+            region_id: 0,
+            generation: 1,
+            offset: 100,
+        };
         let mut buf = [0u8; 4];
         let err = r.read(h, &mut buf).unwrap_err();
         assert!(matches!(err, TvmError::OutOfBounds));
@@ -836,9 +845,11 @@ mod wasmos_imported_tests {
             descriptor: SharedMemoryDescriptor,
         ) -> RuntimeResult<wasmos_runtime_api::SharedMemory> {
             // Return a Vec-backed FakeShared sized to descriptor.min_pages.
-            Ok(wasmos_runtime_api::SharedMemory::from_impl(Arc::new(FakeShared {
-                buf: Mutex::new(vec![0u8; descriptor.min_pages as usize * PAGE]),
-            })))
+            Ok(wasmos_runtime_api::SharedMemory::from_impl(Arc::new(
+                FakeShared {
+                    buf: Mutex::new(vec![0u8; descriptor.min_pages as usize * PAGE]),
+                },
+            )))
         }
     }
 
@@ -852,9 +863,21 @@ mod wasmos_imported_tests {
         assert_eq!(setup.host.wasmos_imported.len(), 3);
         // ExecutionContext carries the three shared-memory imports
         // under names ("tvm", "r0") / ("tvm", "r1") / ("tvm", "r2").
-        assert!(setup.context.shared_memory_imports.get("tvm", "r0").is_some());
-        assert!(setup.context.shared_memory_imports.get("tvm", "r1").is_some());
-        assert!(setup.context.shared_memory_imports.get("tvm", "r2").is_some());
+        assert!(setup
+            .context
+            .shared_memory_imports
+            .get("tvm", "r0")
+            .is_some());
+        assert!(setup
+            .context
+            .shared_memory_imports
+            .get("tvm", "r1")
+            .is_some());
+        assert!(setup
+            .context
+            .shared_memory_imports
+            .get("tvm", "r2")
+            .is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -877,10 +900,14 @@ mod wasmos_imported_tests {
         // the SAME shared memories, so the guest (if instantiated)
         // would see the same bytes.
         let mut buf0 = [0u8; 5];
-        setup.host.wasmos_imported[0].read(handles[0], &mut buf0).unwrap();
+        setup.host.wasmos_imported[0]
+            .read(handles[0], &mut buf0)
+            .unwrap();
         assert_eq!(&buf0, b"hello");
         let mut buf1 = [0u8; 6];
-        setup.host.wasmos_imported[1].read(handles[1], &mut buf1).unwrap();
+        setup.host.wasmos_imported[1]
+            .read(handles[1], &mut buf1)
+            .unwrap();
         assert_eq!(&buf1, b"world!");
     }
 }

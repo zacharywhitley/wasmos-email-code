@@ -172,13 +172,8 @@ pub fn synthesize_adapter_blob_for_pair(
         world_id,
         ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
     );
-    wit_component::embed_component_metadata(
-        &mut module,
-        &resolve,
-        world_id,
-        StringEncoding::UTF8,
-    )
-    .context("embedding component metadata into synthesized adapter core module")?;
+    wit_component::embed_component_metadata(&mut module, &resolve, world_id, StringEncoding::UTF8)
+        .context("embedding component metadata into synthesized adapter core module")?;
 
     let mut encoder = ComponentEncoder::default()
         .validate(true)
@@ -220,8 +215,9 @@ fn find_interface_pair(
     let using = using.ok_or_else(|| {
         anyhow!("using_import `{using_import}` not found among consumer world imports")
     })?;
-    let used = used
-        .ok_or_else(|| anyhow!("used_import `{used_import}` not found among consumer world imports"))?;
+    let used = used.ok_or_else(|| {
+        anyhow!("used_import `{used_import}` not found among consumer world imports")
+    })?;
 
     if using == used {
         return Err(anyhow!(
@@ -314,14 +310,12 @@ pub fn synthesize_cross_version_adapter_blob(
     v1_name: &str,
     v2_name: &str,
 ) -> Result<Vec<u8>> {
-    let (v1_ns, v1_pkg, v1_iface, v1_ver) = parse_versioned_import(v1_name)
-        .with_context(|| format!("parse v1_name `{v1_name}`"))?;
-    let (v2_ns, v2_pkg, v2_iface, v2_ver) = parse_versioned_import(v2_name)
-        .with_context(|| format!("parse v2_name `{v2_name}`"))?;
+    let (v1_ns, v1_pkg, v1_iface, v1_ver) =
+        parse_versioned_import(v1_name).with_context(|| format!("parse v1_name `{v1_name}`"))?;
+    let (v2_ns, v2_pkg, v2_iface, v2_ver) =
+        parse_versioned_import(v2_name).with_context(|| format!("parse v2_name `{v2_name}`"))?;
     if v1_ns != v2_ns || v1_pkg != v2_pkg || v1_iface != v2_iface {
-        bail!(
-            "cross-version synth requires same base name; got `{v1_name}` × `{v2_name}`"
-        );
+        bail!("cross-version synth requires same base name; got `{v1_name}` × `{v2_name}`");
     }
     if v1_ver == v2_ver {
         bail!("cross-version synth requires DIFFERENT versions; got `{v1_ver}` on both sides");
@@ -333,7 +327,9 @@ pub fn synthesize_cross_version_adapter_blob(
     let (resolve, consumer_world) = match decoded {
         wit_parser::decoding::DecodedWasm::Component(r, w) => (r, w),
         wit_parser::decoding::DecodedWasm::WitPackage(_, _) => {
-            return Err(anyhow!("consumer bytes decode as WIT package, not a component"));
+            return Err(anyhow!(
+                "consumer bytes decode as WIT package, not a component"
+            ));
         }
     };
     let world = &resolve.worlds[consumer_world];
@@ -410,8 +406,8 @@ pub fn synthesize_cross_version_adapter_blob(
     } else {
         format!("\n{}", free_fn_lines.join("\n"))
     };
-    let shim_mode = std::env::var("WASMOS_COMPOSE_XVERSION_SHIM_MODE")
-        .unwrap_or_else(|_| "use".to_string());
+    let shim_mode =
+        std::env::var("WASMOS_COMPOSE_XVERSION_SHIM_MODE").unwrap_or_else(|_| "use".to_string());
     let v2_wit = match shim_mode.as_str() {
         "redeclare" => {
             // Full re-declaration of v1's interface body at v2's
@@ -559,8 +555,11 @@ fn emit_wit_type_ref(resolve: &wit_parser::Resolve, ty: &wit_parser::Type) -> Re
                     format!("result<{ok_s}, {err_s}>")
                 }
                 TypeDefKind::Tuple(t) => {
-                    let items: Result<Vec<String>> =
-                        t.types.iter().map(|ty| emit_wit_type_ref(resolve, ty)).collect();
+                    let items: Result<Vec<String>> = t
+                        .types
+                        .iter()
+                        .map(|ty| emit_wit_type_ref(resolve, ty))
+                        .collect();
                     format!("tuple<{}>", items?.join(", "))
                 }
                 TypeDefKind::Type(inner) => emit_wit_type_ref(resolve, inner)?,
@@ -573,10 +572,7 @@ fn emit_wit_type_ref(resolve: &wit_parser::Resolve, ty: &wit_parser::Type) -> Re
                     )
                 }
                 TypeDefKind::FixedLengthList(inner, n) => {
-                    format!(
-                        "list<{}, {n}>",
-                        emit_wit_type_ref(resolve, inner)?,
-                    )
+                    format!("list<{}, {n}>", emit_wit_type_ref(resolve, inner)?,)
                 }
                 TypeDefKind::Future(inner) => match inner {
                     Some(t) => format!("future<{}>", emit_wit_type_ref(resolve, t)?),
@@ -695,10 +691,7 @@ fn emit_wit_type_decl(
                     Ok(format!("        {}: {ty},", f.name))
                 })
                 .collect();
-            format!(
-                "    record {name} {{\n{}\n    }}",
-                fields?.join("\n"),
-            )
+            format!("    record {name} {{\n{}\n    }}", fields?.join("\n"),)
         }
         TypeDefKind::Variant(variant) => {
             let cases: Result<Vec<String>> = variant
@@ -712,10 +705,7 @@ fn emit_wit_type_decl(
                     Ok(format!("        {}{payload},", c.name))
                 })
                 .collect();
-            format!(
-                "    variant {name} {{\n{}\n    }}",
-                cases?.join("\n"),
-            )
+            format!("    variant {name} {{\n{}\n    }}", cases?.join("\n"),)
         }
         TypeDefKind::Enum(enum_) => {
             let cases: Vec<String> = enum_
@@ -723,10 +713,7 @@ fn emit_wit_type_decl(
                 .iter()
                 .map(|c| format!("        {},", c.name))
                 .collect();
-            format!(
-                "    enum {name} {{\n{}\n    }}",
-                cases.join("\n"),
-            )
+            format!("    enum {name} {{\n{}\n    }}", cases.join("\n"),)
         }
         TypeDefKind::Flags(flags) => {
             let flag_names: Vec<String> = flags
@@ -734,10 +721,7 @@ fn emit_wit_type_decl(
                 .iter()
                 .map(|f| format!("        {},", f.name))
                 .collect();
-            format!(
-                "    flags {name} {{\n{}\n    }}",
-                flag_names.join("\n"),
-            )
+            format!("    flags {name} {{\n{}\n    }}", flag_names.join("\n"),)
         }
         TypeDefKind::Resource => {
             // Collect resource methods from iface.functions. Each
@@ -804,13 +788,10 @@ fn emit_wit_type_decl(
         | TypeDefKind::Future(_)
         | TypeDefKind::Stream(_) => {
             // Wrap the whole td.kind as a type-alias body.
-            let synth_ty = wit_parser::Type::Id(
-                iface
-                    .types
-                    .get(name)
-                    .copied()
-                    .ok_or_else(|| anyhow!("container type `{name}` not found in interface types"))?,
-            );
+            let synth_ty =
+                wit_parser::Type::Id(iface.types.get(name).copied().ok_or_else(|| {
+                    anyhow!("container type `{name}` not found in interface types")
+                })?);
             format!(
                 "    type {name} = {};",
                 emit_wit_type_ref(resolve, &synth_ty)?,
@@ -840,14 +821,10 @@ pub fn can_synthesize_bridge_between(v1_name: &str, v2_name: &str) -> Result<()>
     let (v1_ns, v1_pkg, v1_iface, v1_ver) = parse_versioned_import(v1_name)?;
     let (v2_ns, v2_pkg, v2_iface, v2_ver) = parse_versioned_import(v2_name)?;
     if v1_ns != v2_ns || v1_pkg != v2_pkg || v1_iface != v2_iface {
-        bail!(
-            "cross-version bridge requires same base name; got `{v1_name}` × `{v2_name}`"
-        );
+        bail!("cross-version bridge requires same base name; got `{v1_name}` × `{v2_name}`");
     }
     if v1_ver == v2_ver {
-        bail!(
-            "cross-version bridge requires DIFFERENT versions; got `{v1_ver}` on both sides"
-        );
+        bail!("cross-version bridge requires DIFFERENT versions; got `{v1_ver}` on both sides");
     }
     Ok(())
 }
@@ -1023,8 +1000,8 @@ world c {
 
         // Sanity: decode the emitted bridge and confirm it declares
         // both the v1 import and the v2 export.
-        let decoded_bridge = wit_parser::decoding::decode(&bridge)
-            .expect("decode bridge component");
+        let decoded_bridge =
+            wit_parser::decoding::decode(&bridge).expect("decode bridge component");
         let (r2, w2) = match decoded_bridge {
             wit_parser::decoding::DecodedWasm::Component(r, w) => (r, w),
             _ => panic!("bridge decoded as WIT package, not component"),
@@ -1052,43 +1029,31 @@ world c {
 
     #[test]
     fn can_synthesize_bridge_between_accepts_valid_pair() {
-        can_synthesize_bridge_between(
-            "wasi:io/streams@0.2.6",
-            "wasi:io/streams@0.2.8",
-        )
-        .expect("valid version-skew pair should be accepted");
+        can_synthesize_bridge_between("wasi:io/streams@0.2.6", "wasi:io/streams@0.2.8")
+            .expect("valid version-skew pair should be accepted");
     }
 
     #[test]
     fn can_synthesize_bridge_between_rejects_same_version() {
-        let err = can_synthesize_bridge_between(
-            "wasi:io/streams@0.2.6",
-            "wasi:io/streams@0.2.6",
-        )
-        .err()
-        .expect("same version should reject");
+        let err = can_synthesize_bridge_between("wasi:io/streams@0.2.6", "wasi:io/streams@0.2.6")
+            .err()
+            .expect("same version should reject");
         assert!(format!("{err:?}").contains("DIFFERENT versions"));
     }
 
     #[test]
     fn can_synthesize_bridge_between_rejects_different_base() {
-        let err = can_synthesize_bridge_between(
-            "wasi:io/streams@0.2.6",
-            "wasi:cli/stdin@0.2.6",
-        )
-        .err()
-        .expect("mismatched base should reject");
+        let err = can_synthesize_bridge_between("wasi:io/streams@0.2.6", "wasi:cli/stdin@0.2.6")
+            .err()
+            .expect("mismatched base should reject");
         assert!(format!("{err:?}").contains("same base name"));
     }
 
     #[test]
     fn can_synthesize_bridge_between_rejects_missing_version() {
-        let err = can_synthesize_bridge_between(
-            "wasi:io/streams",
-            "wasi:io/streams@0.2.8",
-        )
-        .err()
-        .expect("unversioned name should reject");
+        let err = can_synthesize_bridge_between("wasi:io/streams", "wasi:io/streams@0.2.8")
+            .err()
+            .expect("unversioned name should reject");
         assert!(format!("{err:?}").contains("has no @version suffix"));
     }
 

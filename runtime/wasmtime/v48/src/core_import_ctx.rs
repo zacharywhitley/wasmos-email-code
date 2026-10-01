@@ -255,8 +255,7 @@ where
             // TypeId-checked cast so downcast lands on the correct
             // type rather than the store carrier.
             let data = self.caller.data_mut();
-            let any: &mut (dyn std::any::Any + Send) =
-                data as &mut (dyn std::any::Any + Send);
+            let any: &mut (dyn std::any::Any + Send) = data as &mut (dyn std::any::Any + Send);
             let module_state = any.downcast_mut::<ModuleStoreState>()?;
             return module_state.consumer_state.as_deref_mut();
         }
@@ -295,16 +294,19 @@ where
         // instantiatable into the caller's store (same engine).
         let engine = self.caller.engine().clone();
         let inner_module = wasmtime::Module::new(&engine, module_bytes).map_err(|e| {
-            RuntimeError::msg(format!("compile_module_and_install_into_table: Module::new: {e}"))
+            RuntimeError::msg(format!(
+                "compile_module_and_install_into_table: Module::new: {e}"
+            ))
         })?;
 
         let inner_instance =
-            wasmtime::Instance::new(self.caller.as_context_mut(), &inner_module, &[])
-                .map_err(|e| {
+            wasmtime::Instance::new(self.caller.as_context_mut(), &inner_module, &[]).map_err(
+                |e| {
                     RuntimeError::msg(format!(
                         "compile_module_and_install_into_table: Instance::new: {e}"
                     ))
-                })?;
+                },
+            )?;
 
         let func = inner_instance
             .get_func(self.caller.as_context_mut(), export_func_name)

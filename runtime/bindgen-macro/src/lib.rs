@@ -151,12 +151,14 @@ pub fn bindgen(input: TokenStream) -> TokenStream {
     let world_id = match world_id {
         Some(id) => id,
         None => {
-            let available: Vec<&str> = resolve.worlds.iter().map(|(_, w)| w.name.as_str()).collect();
+            let available: Vec<&str> = resolve
+                .worlds
+                .iter()
+                .map(|(_, w)| w.name.as_str())
+                .collect();
             return compile_error(
                 proc_macro2::Span::call_site(),
-                format!(
-                    "bindgen!: world `{world_name}` not found (available: {available:?})"
-                ),
+                format!("bindgen!: world `{world_name}` not found (available: {available:?})"),
             );
         }
     };

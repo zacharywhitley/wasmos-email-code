@@ -69,8 +69,7 @@ fn kanidm_wasm_slice2b_repro() {
         .expect("kanidm_core_component.wasm fixture");
     let noop = std::fs::read(dir.join("kanidm_plugin_noop.wasm"))
         .expect("kanidm_plugin_noop.wasm fixture");
-    let sqlite = std::fs::read(dir.join("sqlite-core.wasm"))
-        .expect("sqlite-core.wasm fixture");
+    let sqlite = std::fs::read(dir.join("sqlite-core.wasm")).expect("sqlite-core.wasm fixture");
     let core_digest = sha256(&core);
     let noop_digest = sha256(&noop);
     let sqlite_digest = sha256(&sqlite);

@@ -16,8 +16,8 @@ pub mod marshal;
 pub mod names;
 
 pub use component::{walk as walk_component, ComponentTree, WalkError};
-pub use emit::{AsyncAbi, AsyncFallback, AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
+pub use emit::{AsyncAbi, AsyncFallback, AsyncImports, EmitOptions, Role};
 
 // PR3.5c (Option E Phase B) — public library surface for the
 // `prepare-asyncify` CLI subcommand and any downstream caller that
@@ -73,9 +73,9 @@ pub fn load_wit(path: &Path) -> Result<(Resolve, Vec<WorldId>)> {
 
     let mut resolve = Resolve::default();
     let pkg = if path.is_dir() {
-        let (pkg, _sources) = resolve.push_dir(path).with_context(|| {
-            format!("failed to load WIT package directory: {}", path.display())
-        })?;
+        let (pkg, _sources) = resolve
+            .push_dir(path)
+            .with_context(|| format!("failed to load WIT package directory: {}", path.display()))?;
         pkg
     } else {
         let contents = std::fs::read_to_string(path)
@@ -223,8 +223,7 @@ pub fn transpile_component_with_options(
     options: EmitOptions,
 ) -> Result<String> {
     use wit_parser::decoding::{decode, DecodedWasm};
-    let decoded = decode(component_bytes)
-        .context("failed to decode wasm component (transpile)")?;
+    let decoded = decode(component_bytes).context("failed to decode wasm component (transpile)")?;
     let (resolve, world) = match decoded {
         DecodedWasm::Component(resolve, world) => (resolve, world),
         DecodedWasm::WitPackage(_, _) => {

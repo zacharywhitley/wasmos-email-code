@@ -206,8 +206,7 @@ fn from_engine_sync_dispatch_call_export_and_reentrant_share_store() {
         )
         .expect("compile_component");
 
-    let imports =
-        HostImports::new().register_sync("example:target/host", DoublingHandler);
+    let imports = HostImports::new().register_sync("example:target/host", DoublingHandler);
     let mut inst = sync_rt
         .instantiate(
             &compiled,

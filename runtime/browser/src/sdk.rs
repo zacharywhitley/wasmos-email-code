@@ -39,10 +39,7 @@ extern "C" {
     /// default) trips this on those hosts. Forcing sync is
     /// correct; adding JSPI-aware variants is a follow-on.
     #[wasm_bindgen(js_name = "bootRuntimeGuest", catch)]
-    pub fn boot_runtime_guest(
-        bytes: &Uint8Array,
-        options: &JsValue,
-    ) -> Result<Promise, JsValue>;
+    pub fn boot_runtime_guest(bytes: &Uint8Array, options: &JsValue) -> Result<Promise, JsValue>;
 
     /// The boot result — a JS object with `.driver`,
     /// `.transport`, `.backend`, `.jspi`. Structurally-typed via
@@ -78,10 +75,7 @@ extern "C" {
     /// See `RuntimeGuestDriverBase.parseComponent` in the JS
     /// type definitions for the full contract.
     #[wasm_bindgen(method, catch, js_name = "parseComponent")]
-    pub fn parse_component(
-        this: &JsDriver,
-        bytes: &Uint8Array,
-    ) -> Result<u32, JsValue>;
+    pub fn parse_component(this: &JsDriver, bytes: &Uint8Array) -> Result<u32, JsValue>;
 
     /// Instantiate a parsed component, wiring imports to host
     /// providers. The `imports` argument is a JS array of
@@ -109,10 +103,7 @@ extern "C" {
     /// Introspect a parsed component and return its WIT
     /// manifest as a JS object.
     #[wasm_bindgen(method, catch, js_name = "introspect")]
-    pub fn introspect(
-        this: &JsDriver,
-        instance_handle: u32,
-    ) -> Result<JsValue, JsValue>;
+    pub fn introspect(this: &JsDriver, instance_handle: u32) -> Result<JsValue, JsValue>;
 
     /// Task-92 decomposer flow — hand the runtime-guest a
     /// `(hash → host module handle)` pair so
@@ -133,11 +124,7 @@ extern "C" {
     /// allocations through the exposed lifecycle later.
     /// `align` defaults to 1 in the JS binding when omitted.
     #[wasm_bindgen(method, catch, js_name = "alloc")]
-    pub fn alloc(
-        this: &JsDriver,
-        size: u32,
-        align: u32,
-    ) -> Result<u32, JsValue>;
+    pub fn alloc(this: &JsDriver, size: u32, align: u32) -> Result<u32, JsValue>;
 
     /// Slice 3.9(a) — free a scratch buffer previously
     /// returned by `alloc`. Safe with ptr=0.
@@ -333,24 +320,22 @@ impl SharedDriver {
         let handle = self
             .as_driver()
             .register_host_provider(interface_name, num_funcs)
-            .map_err(|e| {
-                format!("registerHostProvider({interface_name},{num_funcs}): {e:?}")
-            })?;
+            .map_err(|e| format!("registerHostProvider({interface_name},{num_funcs}): {e:?}"))?;
         // Wrap the Rust closure in a wasm-bindgen Closure
         // that converts the JS Uint8Array args to a Rust
         // slice + converts the Vec<u8> return back to a
         // fresh Uint8Array.
-        let closure = wasm_bindgen::closure::Closure::wrap(
-            Box::new(move |func_idx: u32, args: js_sys::Uint8Array| -> js_sys::Uint8Array {
+        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(
+            move |func_idx: u32, args: js_sys::Uint8Array| -> js_sys::Uint8Array {
                 let mut args_bytes = vec![0u8; args.length() as usize];
                 args.copy_to(&mut args_bytes);
                 let result = router(func_idx, &args_bytes);
                 let out = js_sys::Uint8Array::new_with_length(result.len() as u32);
                 out.copy_from(&result);
                 out
-            })
-                as Box<dyn FnMut(u32, js_sys::Uint8Array) -> js_sys::Uint8Array>,
-        );
+            },
+        )
+            as Box<dyn FnMut(u32, js_sys::Uint8Array) -> js_sys::Uint8Array>);
         self.as_driver()
             .register_router(handle, closure.as_ref().unchecked_ref())
             .map_err(|e| format!("registerRouter({handle}): {e:?}"))?;
@@ -368,14 +353,14 @@ fn web_sys_console_warn(msg: &str) {
     // `Function::new_with_args + JsValue::from_str` for a
     // minimal wrapper. Best-effort — a failure here shouldn't
     // trap the caller.
-    let _ = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console"))
-        .and_then(|console| {
-            js_sys::Reflect::get(&console, &JsValue::from_str("warn"))
-                .and_then(|warn_fn| {
-                    let f: js_sys::Function = warn_fn.unchecked_into();
-                    f.call1(&console, &JsValue::from_str(msg))
-                })
-        });
+    let _ = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console")).and_then(
+        |console| {
+            js_sys::Reflect::get(&console, &JsValue::from_str("warn")).and_then(|warn_fn| {
+                let f: js_sys::Function = warn_fn.unchecked_into();
+                f.call1(&console, &JsValue::from_str(msg))
+            })
+        },
+    );
 }
 
 impl std::fmt::Debug for SharedDriver {

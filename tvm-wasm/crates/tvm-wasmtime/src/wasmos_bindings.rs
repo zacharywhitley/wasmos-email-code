@@ -34,8 +34,7 @@
 //! `mirror doesn't have the new field` — the mirror gets updated.
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeResult, WitEnum, WitRecord,
-    WitVariant,
+    host_iface, HostCallContext, HostImports, RuntimeResult, WitEnum, WitRecord, WitVariant,
 };
 
 use crate::bindings::tvm::memory::bytes::Host as BgBytesHost;
@@ -139,13 +138,21 @@ pub struct Handle {
 
 impl From<bg::Handle> for Handle {
     fn from(h: bg::Handle) -> Self {
-        Self { region_id: h.region_id, generation: h.generation, offset: h.offset }
+        Self {
+            region_id: h.region_id,
+            generation: h.generation,
+            offset: h.offset,
+        }
     }
 }
 
 impl From<Handle> for bg::Handle {
     fn from(h: Handle) -> Self {
-        Self { region_id: h.region_id, generation: h.generation, offset: h.offset }
+        Self {
+            region_id: h.region_id,
+            generation: h.generation,
+            offset: h.offset,
+        }
     }
 }
 
@@ -365,10 +372,7 @@ pub(crate) enum TvmHostSource {
 /// [`crate::raw_linker_wasmos::TvmHostExtractor`] for the
 /// component-model side.
 pub trait TvmHostExtractor: Send + Sync + 'static {
-    fn extract<'a>(
-        &self,
-        ctx: &'a mut HostCallContext<'_>,
-    ) -> RuntimeResult<&'a mut TvmHost>;
+    fn extract<'a>(&self, ctx: &'a mut HostCallContext<'_>) -> RuntimeResult<&'a mut TvmHost>;
 }
 
 /// D2 Session 4 — monomorphized extractor for any
@@ -380,7 +384,9 @@ pub struct HostAsMutExtractor<T: AsMut<TvmHost> + 'static> {
 
 impl<T: AsMut<TvmHost> + 'static> HostAsMutExtractor<T> {
     pub fn new() -> Self {
-        Self { _marker: std::marker::PhantomData }
+        Self {
+            _marker: std::marker::PhantomData,
+        }
     }
 }
 
@@ -391,10 +397,7 @@ impl<T: AsMut<TvmHost> + 'static> Default for HostAsMutExtractor<T> {
 }
 
 impl<T: AsMut<TvmHost> + 'static> TvmHostExtractor for HostAsMutExtractor<T> {
-    fn extract<'a>(
-        &self,
-        ctx: &'a mut HostCallContext<'_>,
-    ) -> RuntimeResult<&'a mut TvmHost> {
+    fn extract<'a>(&self, ctx: &'a mut HostCallContext<'_>) -> RuntimeResult<&'a mut TvmHost> {
         let state = ctx.consumer_state::<T>().ok_or_else(|| {
             wasmos_runtime_api::RuntimeError::msg(format!(
                 "wasmos_bindings::TvmHostSource::PerActor: no `{}` in \
@@ -437,10 +440,7 @@ impl std::ops::DerefMut for TvmHostGuard<'_> {
 }
 
 impl TvmHostSource {
-    fn lock<'a>(
-        &'a self,
-        ctx: &'a mut HostCallContext<'_>,
-    ) -> RuntimeResult<TvmHostGuard<'a>> {
+    fn lock<'a>(&'a self, ctx: &'a mut HostCallContext<'_>) -> RuntimeResult<TvmHostGuard<'a>> {
         match self {
             TvmHostSource::Shared(shared) => Ok(TvmHostGuard::Shared(shared.lock())),
             TvmHostSource::PerActor(extractor) => {
@@ -463,16 +463,16 @@ pub struct TvmManagerHost {
 impl TvmManagerHost {
     /// D2 Session 3 — shared-concurrency constructor.
     pub fn new(host: SharedTvmHost) -> Self {
-        Self { state: TvmHostSource::Shared(host) }
+        Self {
+            state: TvmHostSource::Shared(host),
+        }
     }
 
     /// D2 Session 4 — per-actor constructor; consumer store data
     /// must implement `AsMut<TvmHost>`.
     pub fn per_actor<T: AsMut<TvmHost> + 'static>() -> Self {
         Self {
-            state: TvmHostSource::PerActor(std::sync::Arc::new(
-                HostAsMutExtractor::<T>::new(),
-            )),
+            state: TvmHostSource::PerActor(std::sync::Arc::new(HostAsMutExtractor::<T>::new())),
         }
     }
 }
@@ -599,10 +599,7 @@ impl TvmManagerHost {
 /// Register the `tvm:memory/manager@0.1.0` interface on the given
 /// [`HostImports`] set. Consumers thread the returned imports
 /// into the wasmos `ExecutionContext` at instantiate time.
-pub fn install_tvm_manager_imports(
-    imports: HostImports,
-    host: SharedTvmHost,
-) -> HostImports {
+pub fn install_tvm_manager_imports(imports: HostImports, host: SharedTvmHost) -> HostImports {
     imports.register_sync("tvm:memory/manager@0.1.0", TvmManagerHost::new(host))
 }
 
@@ -614,13 +611,13 @@ pub struct TvmBytesHost {
 
 impl TvmBytesHost {
     pub fn new(host: SharedTvmHost) -> Self {
-        Self { state: TvmHostSource::Shared(host) }
+        Self {
+            state: TvmHostSource::Shared(host),
+        }
     }
     pub fn per_actor<T: AsMut<TvmHost> + 'static>() -> Self {
         Self {
-            state: TvmHostSource::PerActor(std::sync::Arc::new(
-                HostAsMutExtractor::<T>::new(),
-            )),
+            state: TvmHostSource::PerActor(std::sync::Arc::new(HostAsMutExtractor::<T>::new())),
         }
     }
 }
@@ -667,8 +664,10 @@ impl TvmBytesHost {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut g = self.state.lock(ctx)?;
-        Ok(BgBytesHost::read_into(&mut *g, src.into(), dst_region, dst_offset, len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::read_into(&mut *g, src.into(), dst_region, dst_offset, len)
+                .map_err(Into::into),
+        )
     }
 
     fn write_from(
@@ -680,8 +679,10 @@ impl TvmBytesHost {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut g = self.state.lock(ctx)?;
-        Ok(BgBytesHost::write_from(&mut *g, src_region, src_offset, dst.into(), len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::write_from(&mut *g, src_region, src_offset, dst.into(), len)
+                .map_err(Into::into),
+        )
     }
 
     fn copy_region(
@@ -694,23 +695,15 @@ impl TvmBytesHost {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut g = self.state.lock(ctx)?;
-        Ok(BgBytesHost::copy_region(
-            &mut *g,
-            src_region,
-            src_offset,
-            dst_region,
-            dst_offset,
-            len,
+        Ok(
+            BgBytesHost::copy_region(&mut *g, src_region, src_offset, dst_region, dst_offset, len)
+                .map_err(Into::into),
         )
-        .map_err(Into::into))
     }
 }
 
 /// Register the `tvm:memory/bytes@0.1.0` interface.
-pub fn install_tvm_bytes_imports(
-    imports: HostImports,
-    host: SharedTvmHost,
-) -> HostImports {
+pub fn install_tvm_bytes_imports(imports: HostImports, host: SharedTvmHost) -> HostImports {
     imports.register_sync("tvm:memory/bytes@0.1.0", TvmBytesHost::new(host))
 }
 
@@ -722,23 +715,20 @@ pub struct TvmDiagnosticsHost {
 
 impl TvmDiagnosticsHost {
     pub fn new(host: SharedTvmHost) -> Self {
-        Self { state: TvmHostSource::Shared(host) }
+        Self {
+            state: TvmHostSource::Shared(host),
+        }
     }
     pub fn per_actor<T: AsMut<TvmHost> + 'static>() -> Self {
         Self {
-            state: TvmHostSource::PerActor(std::sync::Arc::new(
-                HostAsMutExtractor::<T>::new(),
-            )),
+            state: TvmHostSource::PerActor(std::sync::Arc::new(HostAsMutExtractor::<T>::new())),
         }
     }
 }
 
 #[host_iface(sync)]
 impl TvmDiagnosticsHost {
-    fn list_regions(
-        &self,
-        ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<RegionInfo>> {
+    fn list_regions(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<RegionInfo>> {
         let mut g = self.state.lock(ctx)?;
         Ok(BgDiagnosticsHost::list_regions(&mut *g)
             .into_iter()
@@ -746,11 +736,7 @@ impl TvmDiagnosticsHost {
             .collect())
     }
 
-    fn fault_count(
-        &self,
-        ctx: &mut HostCallContext<'_>,
-        region_id: u16,
-    ) -> RuntimeResult<u64> {
+    fn fault_count(&self, ctx: &mut HostCallContext<'_>, region_id: u16) -> RuntimeResult<u64> {
         let mut g = self.state.lock(ctx)?;
         Ok(BgDiagnosticsHost::fault_count(&mut *g, region_id))
     }
@@ -795,11 +781,11 @@ impl TvmDiagnosticsHost {
 }
 
 /// Register the `tvm:memory/diagnostics@0.1.0` interface.
-pub fn install_tvm_diagnostics_imports(
-    imports: HostImports,
-    host: SharedTvmHost,
-) -> HostImports {
-    imports.register_sync("tvm:memory/diagnostics@0.1.0", TvmDiagnosticsHost::new(host))
+pub fn install_tvm_diagnostics_imports(imports: HostImports, host: SharedTvmHost) -> HostImports {
+    imports.register_sync(
+        "tvm:memory/diagnostics@0.1.0",
+        TvmDiagnosticsHost::new(host),
+    )
 }
 
 /// One-shot composite that registers all three
@@ -810,10 +796,7 @@ pub fn install_tvm_diagnostics_imports(
 /// Consumers who want to install a subset — e.g. diagnostics-only
 /// probes without giving the guest region-management privileges —
 /// use the per-interface entry points above.
-pub fn install_tvm_imports_shared(
-    imports: HostImports,
-    host: SharedTvmHost,
-) -> HostImports {
+pub fn install_tvm_imports_shared(imports: HostImports, host: SharedTvmHost) -> HostImports {
     let imports = install_tvm_manager_imports(imports, host.clone());
     let imports = install_tvm_bytes_imports(imports, host.clone());
     install_tvm_diagnostics_imports(imports, host)
@@ -832,20 +815,14 @@ pub fn install_tvm_imports_shared(
 pub fn install_tvm_manager_imports_per_actor<T: AsMut<TvmHost> + 'static>(
     imports: HostImports,
 ) -> HostImports {
-    imports.register_sync(
-        "tvm:memory/manager@0.1.0",
-        TvmManagerHost::per_actor::<T>(),
-    )
+    imports.register_sync("tvm:memory/manager@0.1.0", TvmManagerHost::per_actor::<T>())
 }
 
 /// Register `tvm:memory/bytes@0.1.0` in per-actor mode.
 pub fn install_tvm_bytes_imports_per_actor<T: AsMut<TvmHost> + 'static>(
     imports: HostImports,
 ) -> HostImports {
-    imports.register_sync(
-        "tvm:memory/bytes@0.1.0",
-        TvmBytesHost::per_actor::<T>(),
-    )
+    imports.register_sync("tvm:memory/bytes@0.1.0", TvmBytesHost::per_actor::<T>())
 }
 
 /// Register `tvm:memory/diagnostics@0.1.0` in per-actor mode.
@@ -1089,8 +1066,10 @@ impl TvmBytesHostBudget {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::read_into(&mut h, src.into(), dst_region, dst_offset, len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::read_into(&mut h, src.into(), dst_region, dst_offset, len)
+                .map_err(Into::into),
+        )
     }
 
     fn write_from(
@@ -1102,8 +1081,10 @@ impl TvmBytesHostBudget {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::write_from(&mut h, src_region, src_offset, dst.into(), len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::write_from(&mut h, src_region, src_offset, dst.into(), len)
+                .map_err(Into::into),
+        )
     }
 
     fn copy_region(
@@ -1116,8 +1097,10 @@ impl TvmBytesHostBudget {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::copy_region(&mut h, src_region, src_offset, dst_region, dst_offset, len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::copy_region(&mut h, src_region, src_offset, dst_region, dst_offset, len)
+                .map_err(Into::into),
+        )
     }
 }
 
@@ -1144,10 +1127,7 @@ impl TvmDiagnosticsHostBudget {
 
 #[host_iface(sync)]
 impl TvmDiagnosticsHostBudget {
-    fn list_regions(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<RegionInfo>> {
+    fn list_regions(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<RegionInfo>> {
         let mut h = self.host.clone();
         Ok(BgDiagnosticsHost::list_regions(&mut h)
             .into_iter()
@@ -1155,11 +1135,7 @@ impl TvmDiagnosticsHostBudget {
             .collect())
     }
 
-    fn fault_count(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        region_id: u16,
-    ) -> RuntimeResult<u64> {
+    fn fault_count(&self, _ctx: &mut HostCallContext<'_>, region_id: u16) -> RuntimeResult<u64> {
         let mut h = self.host.clone();
         Ok(BgDiagnosticsHost::fault_count(&mut h, region_id))
     }
@@ -1208,7 +1184,10 @@ pub fn install_tvm_diagnostics_imports_per_actor_budget(
     imports: HostImports,
     host: crate::PerActorTvmHost,
 ) -> HostImports {
-    imports.register_sync("tvm:memory/diagnostics@0.1.0", TvmDiagnosticsHostBudget::new(host))
+    imports.register_sync(
+        "tvm:memory/diagnostics@0.1.0",
+        TvmDiagnosticsHostBudget::new(host),
+    )
 }
 
 /// Per-actor-budget composite — one-shot registration of all three
@@ -1381,7 +1360,10 @@ pub fn install_tvm_manager_imports_concurrent(
     imports: HostImports,
     host: crate::ConcurrentTvmHost,
 ) -> HostImports {
-    imports.register_sync("tvm:memory/manager@0.1.0", TvmManagerHostConcurrent::new(host))
+    imports.register_sync(
+        "tvm:memory/manager@0.1.0",
+        TvmManagerHostConcurrent::new(host),
+    )
 }
 
 /// Wasmos-native implementation of `tvm:memory/bytes@0.1.0`
@@ -1439,8 +1421,10 @@ impl TvmBytesHostConcurrent {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::read_into(&mut h, src.into(), dst_region, dst_offset, len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::read_into(&mut h, src.into(), dst_region, dst_offset, len)
+                .map_err(Into::into),
+        )
     }
 
     fn write_from(
@@ -1452,8 +1436,10 @@ impl TvmBytesHostConcurrent {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::write_from(&mut h, src_region, src_offset, dst.into(), len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::write_from(&mut h, src_region, src_offset, dst.into(), len)
+                .map_err(Into::into),
+        )
     }
 
     fn copy_region(
@@ -1466,8 +1452,10 @@ impl TvmBytesHostConcurrent {
         len: u32,
     ) -> RuntimeResult<Result<(), TvmError>> {
         let mut h = self.host.clone();
-        Ok(BgBytesHost::copy_region(&mut h, src_region, src_offset, dst_region, dst_offset, len)
-            .map_err(Into::into))
+        Ok(
+            BgBytesHost::copy_region(&mut h, src_region, src_offset, dst_region, dst_offset, len)
+                .map_err(Into::into),
+        )
     }
 }
 
@@ -1494,10 +1482,7 @@ impl TvmDiagnosticsHostConcurrent {
 
 #[host_iface(sync)]
 impl TvmDiagnosticsHostConcurrent {
-    fn list_regions(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<RegionInfo>> {
+    fn list_regions(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<RegionInfo>> {
         let mut h = self.host.clone();
         Ok(BgDiagnosticsHost::list_regions(&mut h)
             .into_iter()
@@ -1505,11 +1490,7 @@ impl TvmDiagnosticsHostConcurrent {
             .collect())
     }
 
-    fn fault_count(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        region_id: u16,
-    ) -> RuntimeResult<u64> {
+    fn fault_count(&self, _ctx: &mut HostCallContext<'_>, region_id: u16) -> RuntimeResult<u64> {
         let mut h = self.host.clone();
         Ok(BgDiagnosticsHost::fault_count(&mut h, region_id))
     }
@@ -1608,7 +1589,12 @@ mod tests {
 
     #[test]
     fn residency_round_trip_all_arms() {
-        for r in [Residency::Hot, Residency::Warm, Residency::Cold, Residency::External] {
+        for r in [
+            Residency::Hot,
+            Residency::Warm,
+            Residency::Cold,
+            Residency::External,
+        ] {
             let bg: bg::Residency = r.into();
             let m: Residency = bg.into();
             assert_eq!(r, m);
@@ -1617,7 +1603,11 @@ mod tests {
 
     #[test]
     fn handle_round_trip() {
-        let h = Handle { region_id: 42, generation: 7, offset: 1_048_576 };
+        let h = Handle {
+            region_id: 42,
+            generation: 7,
+            offset: 1_048_576,
+        };
         let bg: bg::Handle = h.into();
         let back: Handle = bg.into();
         assert_eq!(h, back);
@@ -1692,7 +1682,11 @@ mod tests {
 
     #[test]
     fn wit_bridge_handle_round_trip() {
-        let h = Handle { region_id: 1, generation: 2, offset: 3 };
+        let h = Handle {
+            region_id: 1,
+            generation: 2,
+            offset: 3,
+        };
         let v = h.to_value();
         let back = Handle::from_value(v).expect("Handle::from_value");
         assert_eq!(h, back);
@@ -1819,7 +1813,9 @@ mod tests {
     fn per_actor_diagnostics_dispatches_through_consumer_state() {
         use wasmos_runtime_api::{SyncHostCall, Value};
 
-        let mut data = MyStoreData { tvm: TvmHost::new() };
+        let mut data = MyStoreData {
+            tvm: TvmHost::new(),
+        };
         let handler = TvmDiagnosticsHost::per_actor::<MyStoreData>();
         let mut inner = PerActorCtx { state: &mut data };
         let mut ctx = HostCallContext::new(&mut inner);
@@ -1900,12 +1896,8 @@ mod tests {
         let inner = SharedTvmHost::new();
         {
             let mut g = inner.lock();
-            <TvmHost as BgManagerHost>::create_region(
-                &mut g,
-                bg::RegionKind::HotHeap,
-                256,
-            )
-            .expect("create_region");
+            <TvmHost as BgManagerHost>::create_region(&mut g, bg::RegionKind::HotHeap, 256)
+                .expect("create_region");
         }
         let host = PerActorTvmHost::new(inner, TvmBudget::outstanding_bytes(32));
 
@@ -1926,15 +1918,15 @@ mod tests {
         // result<handle, tvm-error> tag; second is a variant with
         // "err" discriminant AND the budget-overrun flag is set on
         // the host.
-        let out2_is_err = matches!(
-            out2.as_slice(),
-            [Value::Result(Err(_))]
-        );
+        let out2_is_err = matches!(out2.as_slice(), [Value::Result(Err(_))]);
         assert!(
             out2_is_err,
             "expected Result::Err for over-budget alloc, got {out2:?}"
         );
-        assert!(host.budget_overrun(), "budget_overrun flag must be set after over-budget alloc");
+        assert!(
+            host.budget_overrun(),
+            "budget_overrun flag must be set after over-budget alloc"
+        );
         let _ = out1;
     }
 
@@ -1945,12 +1937,8 @@ mod tests {
         let inner = SharedTvmHost::new();
         {
             let mut g = inner.lock();
-            <TvmHost as BgManagerHost>::create_region(
-                &mut g,
-                bg::RegionKind::HotHeap,
-                256,
-            )
-            .expect("create_region");
+            <TvmHost as BgManagerHost>::create_region(&mut g, bg::RegionKind::HotHeap, 256)
+                .expect("create_region");
         }
         // Budget = 64. Alloc 64, dealloc, alloc 64 again — second
         // alloc succeeds because dealloc returned the budget.
@@ -2008,8 +1996,12 @@ mod tests {
         // are internal.
         {
             let mut h = host.clone();
-            <ConcurrentTvmHost as BgManagerHost>::create_region(&mut h, bg::RegionKind::HotHeap, 256)
-                .expect("create_region");
+            <ConcurrentTvmHost as BgManagerHost>::create_region(
+                &mut h,
+                bg::RegionKind::HotHeap,
+                256,
+            )
+            .expect("create_region");
         }
 
         let manager = TvmManagerHostConcurrent::new(host.clone());
