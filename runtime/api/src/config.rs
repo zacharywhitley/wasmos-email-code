@@ -247,10 +247,11 @@ pub struct RuntimeConfig {
     /// This flag is orthogonal to
     /// [`Self::allow_host_callback_reentry`]: the two knobs address
     /// disjoint reentry shapes and can be enabled independently.
+    #[cfg(feature = "legacy-sync-dispatch")]
     #[serde(default)]
     #[deprecated(
         since = "0.4.0",
-        note = "wasmtime-shaped wire choice; replacement pending — see walkthrough-p2-sync-async.md §9.6"
+        note = "wasmtime-shaped wire choice; P2 Slice 2 auto-derives from registered-import shape — see p2-sync-async-close-plan.md Slice 6"
     )]
     pub sync_dispatch: bool,
 }
@@ -284,6 +285,7 @@ impl Default for RuntimeConfig {
             wasm_multi_memory: false,
             compile_cache: None,
             allow_host_callback_reentry: false,
+            #[cfg(feature = "legacy-sync-dispatch")]
             #[allow(deprecated)]
             sync_dispatch: false,
         }
@@ -399,9 +401,10 @@ impl RuntimeConfig {
     /// wasmtime's async component-model paths on the produced
     /// instances so `SyncInstance::call_export_reentrant` (sync
     /// `Func::call`) works.
+    #[cfg(feature = "legacy-sync-dispatch")]
     #[deprecated(
         since = "0.4.0",
-        note = "wasmtime-shaped wire choice; replacement pending — see walkthrough-p2-sync-async.md §9.6"
+        note = "P2 Slice 2 auto-derives sync wire from register_sync host imports — see p2-sync-async-close-plan.md Slice 6"
     )]
     pub fn with_sync_dispatch(mut self, enable: bool) -> Self {
         #[allow(deprecated)]
@@ -675,13 +678,23 @@ mod tests {
         assert!(c.required_capabilities.is_none());
         assert!(c.epoch_tick_period.is_none());
         assert!(!c.allow_host_callback_reentry);
-        assert!(!c.sync_dispatch);
+        #[cfg(feature = "legacy-sync-dispatch")]
+        {
+            #[allow(deprecated)]
+            {
+                assert!(!c.sync_dispatch);
+            }
+        }
     }
 
+    #[cfg(feature = "legacy-sync-dispatch")]
     #[test]
     fn with_sync_dispatch_sets_the_field() {
-        let c = RuntimeConfig::default().with_sync_dispatch(true);
-        assert!(c.sync_dispatch);
+        #[allow(deprecated)]
+        {
+            let c = RuntimeConfig::default().with_sync_dispatch(true);
+            assert!(c.sync_dispatch);
+        }
     }
 
     #[test]

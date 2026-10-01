@@ -42,6 +42,17 @@
 //!   (Verified indirectly — this test only asserts the sync path
 //!   works; the async default is exercised across the existing
 //!   suite.)
+//!
+//! ## P2 Slice 6 note (2026-10-01)
+//!
+//! All four pre-existing tests still name `.with_sync_dispatch(true)`
+//! on their `RuntimeConfig` for exact-shape regression coverage of
+//! the ORIGINAL fix. Slice 2's auto-derive makes that explicit opt-in
+//! redundant for these cases (every host import is register_sync),
+//! and the new `host_imports_all_sync_auto_derives_sync_wire` test
+//! locks the auto-derive path. The pre-existing tests are preserved
+//! AS-IS to prove the explicit opt-in continues to work through the
+//! deprecation window.
 
 #![cfg(feature = "sync-facade")]
 

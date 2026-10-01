@@ -137,7 +137,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [features]
-default = []
+default = ["legacy-sync-dispatch"]
 
 # Internal-adapter authorisation gate. This crate is an INTERNAL
 # wasmos adapter (ADR-0029 §6.5); direct external depends are
@@ -158,6 +158,14 @@ wasmos-facade-authorized = []
 # Widens the tokio feature set to `rt-multi-thread` + `time` because
 # the wrapper owns a private multi-thread runtime.
 sync-facade = ["tokio/rt-multi-thread", "tokio/time"]
+
+# P2 Slice 6 (2026-10-01) — passthrough gate for the retiring
+# `RuntimeConfig::sync_dispatch` field. When OFF, this adapter's
+# `is_sync_dispatch` reader + the `self.sync_dispatch` field vanish;
+# wire choice is entirely auto-derived from `HostImports.all_sync()`.
+# When ON (default this release), the field is preserved for
+# backward compat. Mirrors the gate on `wasmos-runtime-api`.
+legacy-sync-dispatch = ["wasmos-runtime-api/legacy-sync-dispatch"]
 
 [dev-dependencies]
 # Multi-thread flavor for the async smoke test.

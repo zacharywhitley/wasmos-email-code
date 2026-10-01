@@ -23,6 +23,23 @@ name       = "wasmos_runtime_api"
 path       = "src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+default = ["legacy-sync-dispatch"]
+
+# P2 Slice 6 (2026-10-01) — the `RuntimeConfig::sync_dispatch` field +
+# `with_sync_dispatch` setter + `WasmtimeV48Runtime::is_sync_dispatch`
+# reader are retained ONLY under this feature. The P2 sync/async axis
+# close replaces them with auto-derivation from the registered host
+# imports' body shape (see
+# docs/design/wasmos-api-redesign/p2-sync-async-close-plan.md).
+#
+# ON by default this release so no consumer breaks. Next release flips
+# default-off; one release later the feature + field are removed.
+# External consumers that want to prove they're off the legacy path
+# today can build with `--no-default-features --features ...` and
+# verify a clean compile.
+legacy-sync-dispatch = []
+
 [dependencies]
 # `thiserror` for the RuntimeError taxonomy (matches the rest of the
 # workspace's error-derive convention). No `anyhow` — the api crate MUST

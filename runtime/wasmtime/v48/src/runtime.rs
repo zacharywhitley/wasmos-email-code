@@ -85,6 +85,11 @@ pub struct WasmtimeV48Runtime {
     /// path — keeping the store's `async_required` flag `false`
     /// end-to-end so `SyncInstance::call_export_reentrant` succeeds
     /// on the produced instance.
+    ///
+    /// P2 Slice 6 (2026-10-01) gates the field behind the
+    /// `legacy-sync-dispatch` feature. When OFF, the auto-derive from
+    /// `HostImports.all_sync()` is the sole input to the wire choice.
+    #[cfg(feature = "legacy-sync-dispatch")]
     sync_dispatch: bool,
 }
 
@@ -97,8 +102,19 @@ impl WasmtimeV48Runtime {
     /// enough to make wasmtime-wasi's `in_tokio` reach for it
     /// during a nested reentrant callback and panic with
     /// "Cannot start a runtime from within a runtime").
+    ///
+    /// Returns `false` when the `legacy-sync-dispatch` feature is
+    /// off — the field no longer exists and callers get the
+    /// auto-derive-only shape.
     pub fn is_sync_dispatch(&self) -> bool {
-        self.sync_dispatch
+        #[cfg(feature = "legacy-sync-dispatch")]
+        {
+            self.sync_dispatch
+        }
+        #[cfg(not(feature = "legacy-sync-dispatch"))]
+        {
+            false
+        }
     }
 }
 
@@ -192,6 +208,7 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
+            #[cfg(feature = "legacy-sync-dispatch")]
             sync_dispatch: {
                 #[allow(deprecated)]
                 {
@@ -297,6 +314,7 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
+            #[cfg(feature = "legacy-sync-dispatch")]
             sync_dispatch: {
                 #[allow(deprecated)]
                 {
@@ -981,9 +999,14 @@ impl Runtime for WasmtimeV48Runtime {
         // host imports' body shape. If every registered import is
         // #[host_iface(sync)]-bodied, pick the sync wire automatically.
         // Falls back to the config field for backward compat with
-        // consumers who still name `with_sync_dispatch(true)`.
-        let sync_wire = self.sync_dispatch
-            || (!context.host_imports.is_empty() && context.host_imports.all_sync());
+        // consumers who still name `with_sync_dispatch(true)` (gated
+        // behind `legacy-sync-dispatch` by Slice 6).
+        let auto_sync_wire =
+            !context.host_imports.is_empty() && context.host_imports.all_sync();
+        #[cfg(feature = "legacy-sync-dispatch")]
+        let sync_wire = self.sync_dispatch || auto_sync_wire;
+        #[cfg(not(feature = "legacy-sync-dispatch"))]
+        let sync_wire = auto_sync_wire;
         if sync_wire {
             wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(instantiation)?;
         } else {
