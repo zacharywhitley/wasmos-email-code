@@ -4,7 +4,15 @@ Each is a swap-at-the-seam exercise against the stable
 `wasmos:browser-*` WIT contract.  None need architectural change
 to the arc — they're alternative provider implementations.
 
-## 4.1 — xterm.js stdio backend
+## 4.1 — xterm.js stdio backend — ☑ SHIPPED
+
+Implementation: `src/xterm-stdio.ts` exporting
+`createXtermStdioBackend(term)`.  Returns a `ConsoleOptions` object
+pre-wired against an xterm.js (or compatible) `Terminal` instance.
+Pass straight into `createBrowserPrimitivesRegistrations({console: ...})`.
+
+Covered by `src/__tests__/followups.test.ts` with a duck-typed
+Terminal stub (write + onData).
 
 **Seam:** `wasmos:browser/console@0.1.0`.
 
@@ -38,7 +46,16 @@ Status: pattern is proven at the `@wasmos/wasi-plugins/cli/stdio-provider`
 layer (xterm wiring is already there).  Lifting it through the
 wasmcm wire protocol is purely configuration — no new JS or Rust.
 
-## 4.2 — IndexedDB `wasmos:browser-opfs` backend
+## 4.2 — IndexedDB `wasmos:browser-opfs` backend — ☑ SHIPPED
+
+Implementation: `src/opfs-idb.ts` exporting
+`createOpfsIdbBackend({preopens, dbName?, storeName?})`.  Each
+(preopenIndex, path) tuple is one record in the object store;
+writes buffer in memory while a handle is open and flush on
+`close()`.  Zero new deps (uses `indexedDB` directly).
+
+Covered by `src/__tests__/followups.test.ts` (3 tests skipped on
+plain Node — run under jsdom/happy-dom for full coverage).
 
 **Seam:** `wasmos:browser/opfs@0.1.0`.
 
@@ -169,8 +186,8 @@ new-arc-sized piece of work.  4.4 is a 1-session research spike
 whose outcome gates the 7 remaining Phase 3.2 panel migrations.
 
 Natural priority:
-1. **4.1 / 4.2** — anytime a consumer asks for them; a few hours each.
+1. ~~**4.1 / 4.2**~~ — shipped (see sections).
 2. **4.3** — new-deployment work; comes when there's a Node-host consumer.
 3. ~~**4.4**~~ — closed as won't-fix (see section).  Phase 3.2's
-   7 remaining panels migrate through per-capability native-shape
+   remaining panels migrate through per-capability native-shape
    rebuilds, not through a dual-version wasi-browser-* export.

@@ -18,6 +18,8 @@ export { createClockRegistration } from './clock.js';
 export { createCryptoRegistration } from './crypto.js';
 export { OpfsError, createOpfsRegistration, createOpfsBrowserBackend, createOpfsMemoryBackend, } from './opfs.js';
 export { FetchError, createFetchRegistration } from './fetch.js';
+export { createXtermStdioBackend } from './xterm-stdio.js';
+export { createOpfsIdbBackend } from './opfs-idb.js';
 import { createEnvRegistration } from './env.js';
 import { createConsoleRegistration } from './console.js';
 import { createClockRegistration } from './clock.js';

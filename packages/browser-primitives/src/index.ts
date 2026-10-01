@@ -40,6 +40,11 @@ export {
 
 export { FetchError, createFetchRegistration } from './fetch.js'
 
+export { createXtermStdioBackend } from './xterm-stdio.js'
+
+export type { OpfsIdbOptions } from './opfs-idb.js'
+export { createOpfsIdbBackend } from './opfs-idb.js'
+
 import type { WasmcmRegistration } from './types.js'
 import { createEnvRegistration, type EnvOptions } from './env.js'
 import { createConsoleRegistration, type ConsoleOptions } from './console.js'
