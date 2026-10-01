@@ -100,6 +100,10 @@ struct LaunchedVm {
     #[allow(dead_code)]
     api_socket: PathBuf,
     vsock_cid: u32,
+    /// B1: host-side UDS the Firecracker vsock device exposes.
+    /// Set at launch_vm time; open_vsock opens this path and
+    /// does the "CONNECT <port>" handshake.
+    vsock_uds: PathBuf,
     #[allow(dead_code)]
     rootfs_overlay: PathBuf,
 }
@@ -230,6 +234,7 @@ impl FirecrackerProvider {
             firecracker_pid: pid,
             api_socket,
             vsock_cid: cid,
+            vsock_uds,
             rootfs_overlay,
         })
     }
@@ -255,6 +260,7 @@ impl FirecrackerProvider {
         {
             let _ = tokio::fs::remove_file(&vm.rootfs_overlay).await;
             let _ = tokio::fs::remove_file(&vm.api_socket).await;
+            let _ = tokio::fs::remove_file(&vm.vsock_uds).await;
         }
         tracing::debug!(
             provider = &*self.name,
@@ -333,21 +339,26 @@ impl ExecutionProvider for FirecrackerProvider {
         invocation: Invocation,
     ) -> Result<Execution, BrokerError> {
         // 1) Look up the lease's VM.
-        let vm_cid = {
+        let (vm_cid, vsock_uds) = {
             let g = self.vms.lock().await;
             let vm = g.get(&lease.lease_id).ok_or(BrokerError::UnknownLease {
                 lease: lease.lease_id,
             })?;
-            vm.vsock_cid
+            (vm.vsock_cid, vm.vsock_uds.clone())
         };
 
-        // 2) Open the vsock to the build-agent.
-        let stream = open_vsock(vm_cid).await.map_err(|e| {
-            BrokerError::ProtocolError {
-                provider: self.name.as_ref().into(),
-                reason: format!("vsock connect to CID {vm_cid}: {e}"),
-            }
-        })?;
+        // 2) B1: open UDS to the Firecracker vsock device + CONNECT
+        //    handshake targeting the build-agent's well-known port.
+        let stream =
+            open_vsock(&vsock_uds, BUILD_AGENT_VSOCK_PORT).await.map_err(|e| {
+                BrokerError::ProtocolError {
+                    provider: self.name.as_ref().into(),
+                    reason: format!(
+                        "vsock connect to CID {vm_cid} ({}): {e}",
+                        vsock_uds.display()
+                    ),
+                }
+            })?;
 
         // 3) Lease-authenticated handshake.
         let (events_tx, events_rx) = mpsc::channel::<ExecutionEvent>(64);
@@ -405,27 +416,82 @@ impl ExecutionProvider for FirecrackerProvider {
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn open_vsock(cid: u32) -> std::io::Result<tokio::net::UnixStream> {
-    // Phase 3 placeholder. Linux vsock is `socket(AF_VSOCK, …)`
-    // via libc; tokio has no built-in vsock type yet. The real
-    // impl uses either the `vsock` crate or raw libc + poll-ready
-    // registration. For now we return a NotConnected error so the
-    // scaffold compiles and runtime behavior is honest.
-    let _ = cid;
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "wasmos-exec-provider-firecracker: vsock integration TODO (Phase-3 follow-up)",
-    ))
+/// B1 (honest-limits): open a connection to the build-agent
+/// inside the VM through Firecracker's host-side vsock Unix
+/// domain socket.
+///
+/// Firecracker presents vsock on the host as a UDS, not raw
+/// `AF_VSOCK`. The handshake is:
+///
+/// 1. Connect to `uds_path` (the path we set on `/vsock`).
+/// 2. Write `"CONNECT <port>\n"`.
+/// 3. Read Firecracker's `"OK <port>\n"` response. Any other
+///    response is a protocol error.
+/// 4. From that point the stream is a byte-pipe to the guest's
+///    AF_VSOCK listener on that port.
+///
+/// This is cross-platform code (UDS works on macOS + Linux). The
+/// actual Firecracker VM behind the socket requires Linux + KVM;
+/// the socket end lets integration tests swap in a mock UDS
+/// listener on any OS.
+pub(crate) async fn open_vsock(
+    uds_path: &std::path::Path,
+    guest_port: u32,
+) -> std::io::Result<tokio::net::UnixStream> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::UnixStream::connect(uds_path).await?;
+
+    // 1) handshake out.
+    let hello = format!("CONNECT {guest_port}\n");
+    stream.write_all(hello.as_bytes()).await?;
+    stream.flush().await?;
+
+    // 2) handshake in. Firecracker responds with "OK <port>\n"
+    //    where <port> is the host-side port assigned to this
+    //    stream. We only need to verify it starts with "OK ".
+    let mut buf = [0u8; 64];
+    let mut n = 0;
+    loop {
+        if n >= buf.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "vsock handshake: response too long (>{} bytes, no newline)",
+                    buf.len()
+                ),
+            ));
+        }
+        let r = stream.read(&mut buf[n..]).await?;
+        if r == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "vsock handshake: peer closed before newline",
+            ));
+        }
+        n += r;
+        if buf[..n].contains(&b'\n') {
+            break;
+        }
+    }
+    let line = std::str::from_utf8(&buf[..n]).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("vsock handshake: non-utf8 response: {e}"),
+        )
+    })?;
+    if !line.starts_with("OK ") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            format!("vsock handshake: expected 'OK <port>', got {line:?}"),
+        ));
+    }
+    Ok(stream)
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn open_vsock(_cid: u32) -> std::io::Result<tokio::net::UnixStream> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "vsock requires Linux",
-    ))
-}
+/// Default guest-side port the build-agent listens on.
+/// `wasmos-build-agent` (crate C1) binds to this inside the VM.
+pub const BUILD_AGENT_VSOCK_PORT: u32 = 1024;
 
 #[allow(clippy::too_many_arguments)]
 async fn agent_session<S>(
@@ -595,6 +661,87 @@ fn uuid_like() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B1: mock Firecracker vsock host — a UDS listener that
+    /// expects "CONNECT <port>\n" and responds "OK <port>\n", then
+    /// echoes bytes. Lets us round-trip the handshake on macOS.
+    async fn spawn_mock_vsock_host(
+        uds_path: std::path::PathBuf,
+        expected_port: u32,
+    ) -> tokio::task::JoinHandle<()> {
+        let listener = tokio::net::UnixListener::bind(&uds_path).unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // Read "CONNECT N\n".
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while sock.read_exact(&mut byte).await.is_ok() {
+                line.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            let got = String::from_utf8_lossy(&line);
+            assert!(
+                got.starts_with(&format!("CONNECT {expected_port}")),
+                "mock vsock: expected CONNECT {expected_port}, got {got:?}"
+            );
+            // Respond "OK N\n".
+            sock.write_all(format!("OK {expected_port}\n").as_bytes())
+                .await
+                .unwrap();
+            sock.flush().await.unwrap();
+            // Echo payload until EOF (mock build-agent).
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = sock.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                if sock.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn vsock_handshake_round_trip_against_mock_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let uds_path = dir.path().join("vsock.sock");
+        let _mock = spawn_mock_vsock_host(uds_path.clone(), 1024).await;
+
+        // Give the listener a tick to bind.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let mut stream = open_vsock(&uds_path, 1024).await.unwrap();
+        stream.write_all(b"hello guest\n").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"hello guest\n");
+    }
+
+    #[tokio::test]
+    async fn vsock_handshake_rejects_bad_response() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let uds_path = dir.path().join("vsock.sock");
+        let listener = tokio::net::UnixListener::bind(&uds_path).unwrap();
+        let _mock = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // Don't bother reading CONNECT; just respond with
+            // garbage.
+            sock.write_all(b"NOPE\n").await.unwrap();
+            sock.flush().await.unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let err = open_vsock(&uds_path, 1024).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    }
 
     #[test]
     fn capability_tokens_are_distinct() {
