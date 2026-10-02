@@ -58,6 +58,11 @@ use thiserror::Error;
 use tokio::sync::RwLock;
 use zeroize::Zeroize;
 
+mod credential_store;
+pub use credential_store::{
+    CredentialStore, MemoryStore, PersistedCredential, StoreError, StoreKey,
+};
+
 /// A token value wrapper that never leaks through `Debug`.
 ///
 /// The wrapper's `Debug` prints `SecretString(<redacted len=N>)`.
@@ -108,6 +113,38 @@ impl Clone for SecretString {
         Self(self.0.clone())
     }
 }
+
+/// Serde: deliberately exits the redaction boundary.
+///
+/// Reach for this only when writing to a backing store the
+/// deployment considers trustworthy for secret-at-rest
+/// (`wasmos-credentials-keyring` over the OS secret facility).
+/// Serialising a `SecretString` into unprotected transport
+/// (logs, metrics, generic JSON APIs) is the thing the
+/// redacted `Debug` impl exists to prevent — do not let
+/// `serde` quietly undo that.
+impl serde::Serialize for SecretString {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SecretString {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(SecretString(s))
+    }
+}
+
+impl PartialEq for SecretString {
+    fn eq(&self, other: &Self) -> bool {
+        // Constant-time comparison would be nicer but these are
+        // high-entropy tokens, not passwords — adopt the simple
+        // comparison and keep callers using opaque equality.
+        self.0 == other.0
+    }
+}
+impl Eq for SecretString {}
 
 /// A minted access token as returned by the token endpoint (design
 /// §14 model).

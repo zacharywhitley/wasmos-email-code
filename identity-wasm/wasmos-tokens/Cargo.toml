@@ -14,6 +14,11 @@ path = "src/lib.rs"
 [dependencies]
 async-trait = { workspace = true }
 serde = { workspace = true }
+# Promoted from dev-dep to runtime (Campaign IX Slice 1): the
+# `PersistedCredential::id_token_claims` field is a
+# `serde_json::Value` so the id_token claim shape stays opaque
+# to this crate (the AS / relying party decide).
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 # Slice D.c — the authorization_code trait method takes an
@@ -27,7 +32,6 @@ zeroize = { workspace = true }
 ed25519-dalek = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
-serde_json = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
 wasmos-credentials = { workspace = true }
