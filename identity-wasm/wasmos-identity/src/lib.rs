@@ -23,6 +23,9 @@ pub use iam_types::*;
 mod principal_from_jwt;
 pub use principal_from_jwt::{principal_from_verified_jwt, PrincipalMappingError};
 
+mod deployment_identity;
+pub use deployment_identity::{DeploymentId, DeploymentIdentity, DeploymentIdentityError, NodeId};
+
 tokio::task_local! {
     static CURRENT_IDENTITY: Option<AuthenticatedPrincipal>;
 }
