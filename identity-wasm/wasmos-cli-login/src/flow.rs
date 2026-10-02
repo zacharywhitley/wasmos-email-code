@@ -195,7 +195,7 @@ impl LoginFlow {
         }
 
         // 8 · token exchange
-        let (access_token, id_token_claims) = token_exchange(
+        let (access_token, unverified_claims) = token_exchange(
             &token_endpoint,
             &self.cfg.client_id,
             &redirect_uri,
@@ -212,7 +212,7 @@ impl LoginFlow {
         let persisted = persisted_from(
             &self.cfg,
             &access_token,
-            id_token_claims.clone(),
+            unverified_claims.clone(),
             clock.as_ref(),
         );
         store.put(&store_key, &persisted).await?;
@@ -220,7 +220,7 @@ impl LoginFlow {
         // 10 · outcome
         Ok(LoginOutcome {
             token: access_token,
-            id_token_claims,
+            unverified_id_token_claims: unverified_claims,
             store_key,
         })
     }

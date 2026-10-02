@@ -60,17 +60,40 @@ pub struct LoginConfig {
 
 /// Successful outcome of a login dance.
 ///
-/// `token` is the freshly-minted [`AccessToken`]; `id_token_claims`
-/// is the decoded id-token payload (opaque to this crate — callers
-/// decide which claims matter); `store_key` is what the caller
-/// hands back to `ensure_valid_token` later.
+/// `token` is the freshly-minted [`AccessToken`]. `store_key` is
+/// what the caller hands back to `ensure_valid_token` later.
+///
+/// [`unverified_id_token_claims`] is DELIBERATELY NAMED
+/// "unverified" — the field carries the JWT payload decoded
+/// WITHOUT signature verification. See the field's own docs for
+/// the trust-boundary contract.
+///
+/// [`unverified_id_token_claims`]: LoginOutcome::unverified_id_token_claims
 #[derive(Debug)]
 pub struct LoginOutcome {
     /// The minted access token.
     pub token: AccessToken,
 
-    /// Decoded id-token claims (JWT payload parsed to Value).
-    pub id_token_claims: serde_json::Value,
+    /// JWT payload decoded WITHOUT signature verification.
+    ///
+    /// **TRUST BOUNDARY (sealed Campaign IX invariant)**: these
+    /// claims are UNVERIFIED by this crate. They are suitable
+    /// ONLY as display / convenience metadata (e.g. "logged in
+    /// as alice@example") in the CLI itself. NO authorization
+    /// decision — Cobalt-side, caller-side, or anywhere else —
+    /// may depend on these values.
+    ///
+    /// Signature verification is a Resource Server concern:
+    ///
+    /// ```text
+    /// CLI:    OAuth flow → receives token → stores/presents token
+    /// Server: Bearer token → signature verification → iss / aud / time
+    ///                      → trusted Principal
+    /// ```
+    ///
+    /// The field is named `unverified_` so misuse requires
+    /// typing the word every time.
+    pub unverified_id_token_claims: serde_json::Value,
 
     /// Opaque key for subsequent `ensure_valid_token` calls.
     pub store_key: StoreKey,
@@ -82,6 +105,25 @@ pub struct LoginOutcome {
 /// Deliberately a free function — the storage layer never learns
 /// about this derivation (per the sealed invariant: `StoreKey`
 /// stays opaque to backends; the caller owns namespacing).
+///
+/// ## Assumption worth tracking (per Campaign IX review)
+///
+/// Current derivation uses `issuer + client_id + sorted scopes`
+/// and **deliberately omits `audience`** and the loopback
+/// redirect port. The audience omission is correct TODAY because
+/// the WasmOS IAM substrate we integrate against treats
+/// (issuer, client, scopes) as the credential-identity key —
+/// different audiences come from the SAME credential at request
+/// time.
+///
+/// Falsifier (watch for this in Slice 2+): if a provider we
+/// integrate with can legitimately mint different credentials
+/// for different audiences under otherwise identical (issuer,
+/// client, scopes), those credentials WILL collide under this
+/// key. The fix is additive — fold audience into the key — but
+/// requires a well-defined migration since the key is also the
+/// keychain-entry identifier. Flag this and change deliberately,
+/// not speculatively.
 pub fn derive_store_key(cfg: &LoginConfig) -> StoreKey {
     // Sort scopes to make the key invariant to call-site ordering.
     let mut scopes = cfg.scopes.clone();
