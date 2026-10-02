@@ -14,6 +14,14 @@ path = "src/lib.rs"
 [dependencies]
 iam-types = { workspace = true }
 tokio = { workspace = true }
+# Campaign IX Slice 3 W1: wasmos-identity owns the thin generic
+# adapter mapping wasmos-oidc::VerifiedJwt → iam-types::AuthenticatedPrincipal.
+# The adapter accepts a *verified* JWT only — it cannot be invoked
+# on a raw token — so a Principal cannot structurally emerge
+# downstream of anything other than cryptographic verification.
+wasmos-oidc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -20,6 +20,9 @@ use std::future::Future;
 pub use iam_types::AuthenticatedPrincipal;
 pub use iam_types::*;
 
+mod principal_from_jwt;
+pub use principal_from_jwt::{principal_from_verified_jwt, PrincipalMappingError};
+
 tokio::task_local! {
     static CURRENT_IDENTITY: Option<AuthenticatedPrincipal>;
 }
