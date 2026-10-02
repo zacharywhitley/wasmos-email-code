@@ -25,4 +25,14 @@ wasmos-oidc = { workspace = true, features = ["reqwest"] }
 wasmos-tokens = { workspace = true }
 
 [dev-dependencies]
+# E2E acceptance test deps (Campaign IX Slice 1 commit 4).
+# The mock OIDC AS is a plain axum server; the mock browser
+# is a reqwest client that follows the loopback redirect; PKCE
+# S256 is recomputed with raw sha2 so the mock never shares
+# helper code with the production path.
+axum = { version = "0.7", features = ["json", "query"] }
+base64 = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
+wasmos-credentials-keyring = { workspace = true }

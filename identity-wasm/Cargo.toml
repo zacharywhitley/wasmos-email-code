@@ -78,6 +78,8 @@ wasmos-oidc = { path = "wasmos-oidc", version = "0.1.0" }
 wasmos-tokens = { path = "wasmos-tokens", version = "0.1.0" }
 wasmos-authorization = { path = "wasmos-authorization", version = "0.1.0" }
 wasmos-workload-identity = { path = "wasmos-workload-identity", version = "0.1.0" }
+wasmos-cli-login = { path = "wasmos-cli-login", version = "0.1.0" }
+wasmos-credentials-keyring = { path = "wasmos-credentials-keyring", version = "0.1.0" }
 
 # --- external deps for Slice C -----------------------------------------
 async-trait = "0.1"

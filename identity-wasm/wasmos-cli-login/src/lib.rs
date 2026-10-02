@@ -29,7 +29,8 @@
 //! let store = Arc::new(MemoryStore::new());
 //!
 //! let outcome = login(cfg.clone(), store.clone()).await?;
-//! println!("logged in as {}", outcome.id_token_claims["sub"]);
+//! // The id_token claims are UNVERIFIED — display only, never for auth.
+//! println!("logged in as {}", outcome.unverified_id_token_claims["sub"]);
 //!
 //! // Later / on next invocation of the same CLI:
 //! let token = ensure_valid_token(cfg, store).await?;
@@ -66,3 +67,14 @@ pub use config::{derive_store_key, LoginConfig, LoginOutcome};
 pub use error::LoginError;
 pub use flow::{login, LoginFlow};
 pub use refresh::ensure_valid_token;
+
+/// Test-only re-exports for the Campaign IX Slice 1 acceptance
+/// test crate. The surface here is deliberately named `__for_tests`
+/// so no production consumer accidentally reaches for it. These
+/// helpers skip real OIDC discovery / inject a deterministic clock
+/// — not safe or useful outside the crate's own test harness.
+#[doc(hidden)]
+pub mod __for_tests {
+    #[allow(unreachable_pub)]
+    pub use crate::refresh::{ensure_valid_token_with, ensure_valid_token_with_endpoint};
+}

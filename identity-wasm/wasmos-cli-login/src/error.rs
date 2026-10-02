@@ -8,9 +8,12 @@
 //!   be opened; the authorization URL is included so the CLI can
 //!   fall back to telling the user *"open this URL manually"*
 //!   (sealed design §D6).
-//! - `StateMismatch` / `ReplayRejected` — adversarial-callback
-//!   evidence; the caller should surface these distinctly from
-//!   ordinary transport errors.
+//! - `StateMismatch` — adversarial-callback evidence; the caller
+//!   should surface this distinctly from ordinary transport errors.
+//!   (There is intentionally no `ReplayRejected` variant: the
+//!   loopback listener is destroyed on first success, so a replayed
+//!   browser hit lands on a closed socket, which is an OS-level
+//!   connection-refused — never a reachable application state.)
 //! - `ReLoginRequired(reason)` — refresh produced a terminal
 //!   authentication rejection; the caller MUST re-run `login()`.
 //!   This is NOT a transport failure.
@@ -61,11 +64,6 @@ pub enum LoginError {
     /// attempt; the flow was aborted without exchanging the code.
     #[error("state mismatch")]
     StateMismatch,
-
-    /// A second callback was received after the first had been
-    /// consumed. Possible replay attempt.
-    #[error("duplicate callback / replay rejected")]
-    ReplayRejected,
 
     /// Authorization server returned an explicit `error=` on the
     /// redirect (e.g. `access_denied`).

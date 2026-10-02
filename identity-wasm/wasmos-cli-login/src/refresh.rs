@@ -46,12 +46,42 @@ pub async fn ensure_valid_token(
 }
 
 /// Clock-injectable variant used by the integration tests.
-#[allow(dead_code)]
-pub(crate) async fn ensure_valid_token_with(
+///
+/// Exposed via `wasmos_cli_login::__for_tests::*` only. Marked
+/// `#[doc(hidden)]` + reached through the sentinel module name
+/// so no production consumer accidentally depends on it.
+#[doc(hidden)]
+pub async fn ensure_valid_token_with(
     cfg: LoginConfig,
     store: Arc<dyn CredentialStore>,
     clock: Arc<dyn Clock>,
     skew_seconds: u64,
+) -> Result<AccessToken, LoginError> {
+    ensure_valid_token_inner(cfg, store, clock, skew_seconds, None).await
+}
+
+/// Test-only entrypoint that lets the caller supply an explicit
+/// token endpoint, skipping OIDC discovery. Used by Campaign IX
+/// Slice 1 commit 4's acceptance tests whose mock AS lives on
+/// `http://127.0.0.1:<ephemeral>` and therefore cannot be
+/// discovered through the real `Issuer::parse(https)` path.
+#[doc(hidden)]
+pub async fn ensure_valid_token_with_endpoint(
+    cfg: LoginConfig,
+    store: Arc<dyn CredentialStore>,
+    clock: Arc<dyn Clock>,
+    skew_seconds: u64,
+    token_endpoint: url::Url,
+) -> Result<AccessToken, LoginError> {
+    ensure_valid_token_inner(cfg, store, clock, skew_seconds, Some(token_endpoint)).await
+}
+
+async fn ensure_valid_token_inner(
+    cfg: LoginConfig,
+    store: Arc<dyn CredentialStore>,
+    clock: Arc<dyn Clock>,
+    skew_seconds: u64,
+    token_endpoint_override: Option<url::Url>,
 ) -> Result<AccessToken, LoginError> {
     let key = derive_store_key(&cfg);
     let persisted = store
@@ -82,13 +112,19 @@ pub(crate) async fn ensure_valid_token_with(
     // from the discovery document; a future optimisation could
     // cache it in `PersistedCredential`, but the generic/opaque
     // credential shape (§D3) deliberately does not persist it.
-    let http = wasmos_oidc::ReqwestHttpClient::default();
-    let doc = wasmos_oidc::discover(&cfg.issuer, &http)
-        .await
-        .map_err(|e| LoginError::Discovery(e.to_string()))?;
+    let token_endpoint = match token_endpoint_override {
+        Some(url) => url,
+        None => {
+            let http = wasmos_oidc::ReqwestHttpClient::default();
+            let doc = wasmos_oidc::discover(&cfg.issuer, &http)
+                .await
+                .map_err(|e| LoginError::Discovery(e.to_string()))?;
+            doc.token_endpoint
+        }
+    };
 
     let (new_token, new_claims) = refresh_at_endpoint(
-        &doc.token_endpoint,
+        &token_endpoint,
         &cfg.client_id,
         refresh.as_str(),
         &persisted.scopes,
