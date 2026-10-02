@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-credentials-keyring"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Platform-secure CredentialStore adapter — wraps the cross-platform `keyring` crate over macOS Keychain / Linux Secret Service / Windows Credential Manager. Campaign IX Slice 1 §D4: the OS-keychain backend that satisfies 'no long-lived OAuth credential is persisted in plaintext by the normal login path'. Contains NO OAuth / refresh / login-flow / Cobalt behavior — it is a thin storage adapter."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+# Cross-platform OS secret facility. Default features enable
+# the platform-native backend: Keychain (macOS), Credential
+# Manager (Windows), Secret Service (Linux).
+keyring = "3"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasmos-tokens = { workspace = true }

@@ -51,6 +51,12 @@ members = [
     # lifecycle via wasmos-tokens::CredentialStore). See
     # `wasmos-cli-login/DESIGN.md`.
     "wasmos-cli-login",
+    # Campaign IX Slice 1 §D4 — platform-secure CredentialStore
+    # adapter wrapping the `keyring` crate over macOS Keychain /
+    # Linux Secret Service / Windows Credential Manager. The
+    # normal-login-path persistence backend satisfying "no
+    # long-lived OAuth credential is persisted in plaintext".
+    "wasmos-credentials-keyring",
 ]
 
 [workspace.package]

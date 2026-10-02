@@ -7085,6 +7085,20 @@ name = "wasmos-bootstrap-log"
 version = "0.1.0"
 
 [[package]]
+name = "wasmos-build-agent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wasmos-exec-protocol",
+]
+
+[[package]]
 name = "wasmos-capability"
 version = "0.1.0"
 
@@ -7199,6 +7213,18 @@ dependencies = [
  "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
+]
+
+[[package]]
+name = "wasmos-clang-cli"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wasmos-capability-clang",
+ "wasmos-exec-broker",
+ "wasmos-exec-provider-local",
 ]
 
 [[package]]
@@ -7436,6 +7462,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "wasmos-exec-workspace",
 ]
 
 [[package]]
@@ -7448,6 +7475,13 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "wasmos-exec-metrics"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -7533,6 +7567,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "tempfile",
@@ -7541,6 +7576,7 @@ dependencies = [
  "tracing",
  "wasmos-exec-broker",
  "wasmos-exec-protocol",
+ "wasmos-exec-snapshot",
 ]
 
 [[package]]
@@ -7581,10 +7617,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "libc",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
  "wasmos-exec-broker",
+ "wasmos-exec-workspace",
 ]
 
 [[package]]
@@ -7597,6 +7636,16 @@ dependencies = [
  "tokio",
  "tracing",
  "wasmos-exec-broker",
+]
+
+[[package]]
+name = "wasmos-exec-tunnel"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -7637,6 +7686,18 @@ name = "wasmos-girder-provider"
 version = "0.1.0"
 dependencies = [
  "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-go-cli"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wasmos-capability-go",
+ "wasmos-exec-broker",
+ "wasmos-exec-provider-local",
 ]
 
 [[package]]
@@ -7771,6 +7832,18 @@ dependencies = [
  "wasmos-manifest-codec",
  "wasmos-platform-nanos",
  "wasmos-runtime-provider",
+]
+
+[[package]]
+name = "wasmos-node-cli"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wasmos-capability-node",
+ "wasmos-exec-broker",
+ "wasmos-exec-provider-local",
 ]
 
 [[package]]
