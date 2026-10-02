@@ -1,0 +1,28 @@
+[package]
+name = "wasmos-cli-login"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "End-to-end OAuth/OIDC Authorization Code + PKCE login flow for WasmOS CLIs — loopback redirect listener, browser launch, token exchange, and persistent-token lifecycle via wasmos-tokens::CredentialStore. Campaign IX Slice 1."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+getrandom = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt"] }
+url = { workspace = true }
+wasmos-oidc = { workspace = true, features = ["reqwest"] }
+wasmos-tokens = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

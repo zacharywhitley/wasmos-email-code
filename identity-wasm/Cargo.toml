@@ -45,6 +45,12 @@ members = [
     "wasmos-tokens",
     "wasmos-authorization",
     "wasmos-workload-identity",
+    # Campaign IX Slice 1 — end-to-end CLI OAuth/OIDC
+    # authorization-code+PKCE login flow (loopback listener +
+    # browser launch + token exchange + persistent token
+    # lifecycle via wasmos-tokens::CredentialStore). See
+    # `wasmos-cli-login/DESIGN.md`.
+    "wasmos-cli-login",
 ]
 
 [workspace.package]
