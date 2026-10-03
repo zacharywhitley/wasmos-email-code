@@ -13,10 +13,30 @@ path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }
-# Cross-platform OS secret facility. Default features enable
-# the platform-native backend: Keychain (macOS), Credential
-# Manager (Windows), Secret Service (Linux).
-keyring = "3"
+# Cross-platform OS secret facility. The default feature set
+# does NOT include any platform backend — without an explicit
+# feature pick the crate falls back to a no-op mock whose
+# set/get round-trips in-process but writes nothing to the
+# host keychain. That silently defeats the §D4 sealed criterion
+# ("no long-lived OAuth credential persisted in plaintext") by
+# making persistence appear to succeed while writing to RAM.
+# Enumerate the real native backend for every platform the
+# adapter claims to support.
+#
+# Executable evidence that identified this: Cobalt Campaign IX
+# Slice 4 integration walk 2026-10-03 — `cobalt login` reported
+# "credential persisted" but macOS Keychain had no entry and no
+# permission prompt was ever shown; a two-handle round-trip test
+# (`Entry::new` → `set_password` → fresh `Entry::new` →
+# `get_password`) returned NoEntry; the same test with
+# `apple-native` enabled round-trips correctly AND the entry is
+# visible to `security find-generic-password`.
+keyring = { version = "3", features = [
+    "apple-native",
+    "windows-native",
+    "linux-native-sync-persistent",
+    "sync-secret-service",
+] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 wasmos-tokens = { workspace = true }

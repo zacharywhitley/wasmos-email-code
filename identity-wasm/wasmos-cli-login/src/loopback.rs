@@ -34,16 +34,31 @@ const MAX_QUERY_PARAMS: usize = 32;
 /// that opens a TCP connection then stalls.
 const PER_CONN_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Minimal single-request HTML response. Best-effort self-close.
-const RESPONSE_HTML: &[u8] = b"\
-HTTP/1.1 200 OK\r\n\
-Content-Type: text/html; charset=utf-8\r\n\
-Connection: close\r\n\
-Content-Length: 180\r\n\
-\r\n\
-<!doctype html><html><head><meta charset=\"utf-8\"><title>Signed in</title></head>\
+/// Minimal single-request HTML response body. Best-effort self-close.
+///
+/// Content-Length is computed from this body's actual length rather
+/// than hardcoded — a hardcoded 180 drifted to 202 bytes and Safari
+/// surfaced "cannot parse response" at the loopback callback (Cobalt
+/// Campaign IX Slice 4 walk 2026-10-03). Keep the headers synthesised
+/// from the body so they can never disagree.
+const RESPONSE_BODY: &[u8] = b"<!doctype html><html><head><meta charset=\"utf-8\"><title>Signed in</title></head>\
 <body><p>You can close this tab.</p>\
 <script>setTimeout(function(){try{window.close()}catch(e){}},0)</script></body></html>";
+
+fn response_bytes() -> Vec<u8> {
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Connection: close\r\n\
+         Content-Length: {}\r\n\
+         \r\n",
+        RESPONSE_BODY.len()
+    );
+    let mut out = Vec::with_capacity(headers.len() + RESPONSE_BODY.len());
+    out.extend_from_slice(headers.as_bytes());
+    out.extend_from_slice(RESPONSE_BODY);
+    out
+}
 
 /// A bound loopback listener. The listener is tied to the local
 /// port Tokio allocated; [`LoopbackListener::redirect_uri`] exposes
@@ -147,7 +162,7 @@ impl LoopbackListener {
         // Best-effort reply. If the write fails the dance already
         // succeeded protocol-wise — the user just doesn't see the
         // "you can close this tab" page.
-        let _ = stream.write_all(RESPONSE_HTML).await;
+        let _ = stream.write_all(&response_bytes()).await;
         let _ = stream.shutdown().await;
 
         Ok(callback)
