@@ -164,7 +164,11 @@ impl LoginFlow {
             .state(&state)
             .pkce(challenge);
         if let Some(aud) = &self.cfg.audience {
+            // RFC 8707 — AS pins the resource at authorize time and
+            // uses it as the minted token's `aud`. Legacy `audience`
+            // param kept for AS's that only recognise that spelling.
             builder = builder.extra_param("audience", aud.clone());
+            builder = builder.extra_param("resource", aud.clone());
         }
         let auth_url = builder
             .build()
@@ -258,7 +262,19 @@ pub(crate) async fn token_exchange(
         form.push(("scope", scopes.join(" ")));
     }
     if let Some(aud) = audience {
+        // Send both the legacy `audience` param (what some AS's accept
+        // on token-exchange and auth-code flows) AND RFC 8707
+        // `resource` (what spec-compliant AS's use for AC+PKCE to pin
+        // the minted token's `aud`). Many AS's — including
+        // TegmentumIAM — only use `resource` on authorization-code
+        // flow; sending both maximises interop without widening scope.
+        // Executable evidence: Cobalt Campaign IX Slice 4 walk
+        // 2026-10-03 saw TegmentumIAM mint `aud:[]` on AC+PKCE despite
+        // the client passing `audience`, which caused the resource
+        // server to reject the token with "aud claim does not name
+        // this resource server".
         form.push(("audience", aud.to_string()));
+        form.push(("resource", aud.to_string()));
     }
 
     let resp = reqwest::Client::builder()
