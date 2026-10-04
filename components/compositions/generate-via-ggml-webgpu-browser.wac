@@ -1,0 +1,25 @@
+// Compose text-generation.via-ggml-webgpu.composed.wasm with the
+// wasi-browser-* set.  ggml-webgpu-consumer is Phase B (stubbed
+// inference bodies) today; this composition exists so the lane
+// plumbing is in place when Phase C lands real libllama.a linking.
+//
+// The composed guest also imports cognition:ggml-webgpu-consumer/backend
+// which the browser-side JS lane satisfies at runtime
+// (web/src/runtime/ggml-webgpu-lane.js).
+
+package wasmos:generate-via-ggml-webgpu-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:via-ggml-webgpu-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
