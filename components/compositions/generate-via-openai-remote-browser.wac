@@ -1,0 +1,28 @@
+// Compose text-generation.via-openai-remote.composed.wasm with the
+// wasi-browser-* set INCLUDING wasi-browser-http (which exports
+// wasi:http/{types,outgoing-handler} that the openai-remote
+// satisfier imports).
+//
+// wasi-browser-http uses wasi-browser-io's stream-factory to mint
+// request/response body streams, so wasi-browser-io has to be in the
+// composition alongside wasi-browser-http (and resolve the factory
+// import on http's side).
+
+package wasmos:generate-via-openai-remote-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+let http   = new wasmos:wasi-browser-http { ...io, ... };
+
+let app = new root:via-openai-remote-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...http,
+    ...
+};
+
+export app...;
