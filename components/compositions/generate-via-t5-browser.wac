@@ -1,0 +1,22 @@
+// Compose text-generation.t5.past-kv.composed.wasm with the
+// wasi-browser-* set.  T5 small (encoder-decoder with KV cache
+// across three ORT sessions) through the Wit-components path.
+
+package wasmos:generate-via-t5-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+let rnd    = new wasmos:wasi-browser-random { ... };
+
+let app = new root:via-t5-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...rnd,
+    ...
+};
+
+export app...;
