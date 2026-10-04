@@ -15,8 +15,12 @@ package wasmos:wasi-browser-http@0.1.0;
 world http {
     import wasmos:browser/fetch@0.1.0;
     import wasi:io/streams@0.2.12;
+    // Factory for building wasi:io/streams resources backed by
+    // request-body buffers.  wasi-browser-io owns the stream
+    // resource table; this component imports the factory to mint
+    // streams it then returns through its wasi:http exports.
+    import wasmos:wasi-browser-internal/stream-factory@0.1.0;
 
-    // TODO(2.6): promote to exports when implementation lands.
-    // export wasi:http/types@0.2.12;
-    // export wasi:http/outgoing-handler@0.2.12;
+    export wasi:http/types@0.2.12;
+    export wasi:http/outgoing-handler@0.2.12;
 }
