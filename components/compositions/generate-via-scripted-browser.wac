@@ -1,0 +1,22 @@
+// Compose text-generation.via-scripted.composed.wasm with the
+// wasi-browser-* set.  Scripted satisfier emits a deterministic
+// fixed response (from SCRIPTED_LLM_RESPONSE env, else default).
+// Panel-side second-source illustrating the LLM-engine slot's
+// substitutability (same adapter, different satisfier, same shape).
+
+package wasmos:generate-via-scripted-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:via-scripted-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;

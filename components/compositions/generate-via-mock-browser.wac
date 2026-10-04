@@ -1,0 +1,21 @@
+// Compose text-generation.via-mock.composed.wasm with the
+// wasi-browser-* set.  Mock satisfier echoes the user turn —
+// no model weights, no network.  Panel-side second-source for the
+// text-generation WIT shape alongside the (also-mock) SmolLM lane.
+
+package wasmos:generate-via-mock-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:via-mock-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
