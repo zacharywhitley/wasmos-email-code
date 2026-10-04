@@ -1,0 +1,22 @@
+// Compose palm-detect-litert.composed.wasm with the wasi-browser-*
+// implementor set.  palm-detect-component imports wasi:nn,
+// satisfied by wasi-nn-litert-component (plug'd in the native
+// compose).  Remaining imports: wasi:*/wasi-browser primitives +
+// host:litert-runtime (JS satisfies via makeLiteRtImpls).
+
+package wasmos:palm-detect-litert-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:palm-detect-litert-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
