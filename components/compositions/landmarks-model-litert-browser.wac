@@ -1,0 +1,21 @@
+// Compose landmarks-model-litert.composed.wasm with wasi-browser-*.
+// Hand-landmark model (21 keypoints per detected hand) through
+// landmarks-model-component + wasi-nn-litert-component bridge +
+// browser-side host:litert-runtime (makeLiteRtImpls over @litertjs/core).
+
+package wasmos:landmarks-model-litert-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+
+let app = new root:landmarks-model-litert-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
