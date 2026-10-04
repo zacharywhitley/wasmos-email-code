@@ -46,4 +46,25 @@ interface stream-factory {
     make-fetch-input-stream: func(
         handle: response-handle,
     ) -> input-stream;
+
+    /// Create an output-stream that accumulates writes into an
+    /// in-memory buffer owned by wasi-browser-io, plus a drain token
+    /// the caller later uses to retrieve the accumulated bytes.
+    ///
+    /// Pairs with `drain-http-request-body`.  Used by wasi-browser-http
+    /// to back `wasi:http/types.outgoing-body.write()`'s stream: the
+    /// http consumer writes request-body bytes to the stream, then
+    /// wasi-browser-http drains them on `outgoing-body.finish()` and
+    /// submits via `wasmos:browser/fetch.send-request`.
+    make-http-request-body-stream: func() -> tuple<output-stream, u32>;
+
+    /// Drain + remove the request-body buffer identified by `token`.
+    /// Returns the full accumulated bytes.  Returns an empty list if
+    /// the token is unknown or already drained.  The matching
+    /// output-stream (if still live) continues to accept writes but
+    /// they go to a fresh buffer (behavior intended for correctness —
+    /// callers should drop the stream before draining).
+    drain-http-request-body: func(
+        token: u32,
+    ) -> list<u8>;
 }

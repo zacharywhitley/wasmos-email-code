@@ -6,6 +6,8 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -163,6 +165,11 @@ pub enum OutputSink {
     /// OPFS file-backed write.  Stream owns the file-handle; closes
     /// on drop.  `offset` advances across writes.
     OpfsFile { handle: b_opfs::FileHandle, offset: u64 },
+    /// HTTP request-body accumulator.  The stream appends bytes to
+    /// an in-memory buffer shared with the stream-factory token
+    /// registry; the caller (wasi-browser-http) later drains the
+    /// buffer via `drain-http-request-body` to form the fetch body.
+    HttpRequestBody(Rc<RefCell<Vec<u8>>>),
 }
 
 pub struct OutputStreamResource {
@@ -190,6 +197,10 @@ impl GuestOutputStream for OutputStreamResource {
                 let n = b_opfs::write(handle, *offset, &contents)
                     .map_err(|_| StreamError::Closed)?;
                 *offset += n;
+                Ok(())
+            }
+            OutputSink::HttpRequestBody(buf) => {
+                buf.borrow_mut().extend_from_slice(&contents);
                 Ok(())
             }
         }
@@ -331,6 +342,63 @@ impl exports::wasmos::wasi_browser_internal::stream_factory::Guest for Component
             },
         )
     }
+
+    fn make_http_request_body_stream() -> (
+        exports::wasmos::wasi_browser_internal::stream_factory::OutputStream,
+        u32,
+    ) {
+        let buf = Rc::new(RefCell::new(Vec::new()));
+        let token = http_body_registry().put(buf.clone());
+        (
+            exports::wasmos::wasi_browser_internal::stream_factory::OutputStream::new(
+                OutputStreamResource {
+                    sink: RefCell::new(OutputSink::HttpRequestBody(buf)),
+                },
+            ),
+            token,
+        )
+    }
+
+    fn drain_http_request_body(token: u32) -> Vec<u8> {
+        http_body_registry().drain(token)
+    }
+}
+
+// Per-component registry of HTTP request-body buffers keyed by u32
+// token.  Shared between the output-stream (which appends on each
+// write) and the drain call (which the http impl invokes when
+// `outgoing-body.finish()` lands).  Single-threaded wasm — static
+// mut is safe here; no_std rules out thread_local! / OnceCell.
+struct HttpBodyRegistry {
+    next: u32,
+    bufs: BTreeMap<u32, Rc<RefCell<Vec<u8>>>>,
+}
+
+impl HttpBodyRegistry {
+    const fn new() -> Self {
+        Self { next: 1, bufs: BTreeMap::new() }
+    }
+    fn put(&mut self, buf: Rc<RefCell<Vec<u8>>>) -> u32 {
+        let token = self.next;
+        self.next = self.next.wrapping_add(1).max(1);
+        self.bufs.insert(token, buf);
+        token
+    }
+    fn drain(&mut self, token: u32) -> Vec<u8> {
+        self.bufs
+            .remove(&token)
+            .map(|buf| core::mem::take(&mut *buf.borrow_mut()))
+            .unwrap_or_default()
+    }
+}
+
+static mut HTTP_BODY_REGISTRY: HttpBodyRegistry = HttpBodyRegistry::new();
+
+#[allow(static_mut_refs)]
+fn http_body_registry() -> &'static mut HttpBodyRegistry {
+    // SAFETY: wasm is single-threaded; every caller runs on the one
+    // guest thread.  No concurrent access possible.
+    unsafe { &mut HTTP_BODY_REGISTRY }
 }
 
 export!(Component);
