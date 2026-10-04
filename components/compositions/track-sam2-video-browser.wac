@@ -1,0 +1,24 @@
+// Compose track-sam2-video.composed.wasm with the wasi-browser-* set.
+// Track lane runs the SAM-2 video component with the bbox-from-mask
+// interim substrate (real memory-attention is upstream in SAM-2's
+// own ONNX graph exports; the component is set up to swap into that
+// path once a memory-attention runner lands).
+
+package wasmos:track-sam2-video-browser@0.1.0;
+
+let io     = new wasmos:wasi-browser-io { ... };
+let cli    = new wasmos:wasi-browser-cli { ... };
+let clocks = new wasmos:wasi-browser-clocks { ... };
+let fs     = new wasmos:wasi-browser-fs { ...io, ... };
+let rnd    = new wasmos:wasi-browser-random { ... };
+
+let app = new root:track-sam2-video-composed {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...rnd,
+    ...
+};
+
+export app...;
