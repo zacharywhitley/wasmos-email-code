@@ -14,6 +14,15 @@
 //! handler side (server-mode wasi:http) is not implemented — no
 //! cognition workload needs it.  Trailers are not supported.
 //!
+//! Build note: this component is built with the wasip1 target + the
+//! **proxy** adapter (`wasi_snapshot_preview1.proxy.wasm` from the
+//! `wasi-preview1-component-adapter-provider` 46.0.1 crate), NOT the
+//! reactor adapter.  The reactor adapter injects wasi:filesystem
+//! imports (even when the component doesn't use them) that then
+//! produce resource-identity drift against the wasi-browser-fs
+//! component at `wac compose` time.  The proxy adapter has no
+//! filesystem surface.
+//!
 //! Resource ownership chain:
 //! - Fields owns a Vec<(name, value)>.
 //! - OutgoingRequest owns a Fields + the method/scheme/authority/path.
