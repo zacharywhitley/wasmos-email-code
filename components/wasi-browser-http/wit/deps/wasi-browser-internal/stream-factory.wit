@@ -1,0 +1,70 @@
+// wasmos:wasi-browser-internal/stream-factory — the wiring seam
+// that lets wasi-browser-fs return `wasi:io/streams.input-stream`
+// resources without owning the stream table.
+//
+// wasi-browser-io is the resource-table owner for every stream.
+// Other components (fs, future http) need to produce stream handles
+// but can't construct resources of a type they only import; the
+// resource constructor is private to the owning component.  This
+// internal interface exposes narrow stream-factory calls:
+// io EXPORTS this interface, fs/http IMPORT it, and the returned
+// stream is io's own resource type by construction.
+//
+// Not part of the public wasmos:browser-* primitive set — purely a
+// wasmos-internal composition seam.  Separately-named package so a
+// consumer can tell it apart from the browser primitives at a glance.
+
+package wasmos:wasi-browser-internal@0.1.0;
+
+interface stream-factory {
+    use wasi:io/streams@0.2.12.{input-stream, output-stream};
+    use wasmos:browser/opfs@0.1.0.{file-handle};
+    use wasmos:browser/fetch@0.1.0.{response-handle};
+
+    /// Create an input-stream that reads from an OPFS file-handle
+    /// starting at `offset`.  The stream CONSUMES the handle for
+    /// its lifetime; the handle is closed when the stream drops.
+    /// Callers that need both a long-lived descriptor + a stream
+    /// (e.g. wasi:filesystem's descriptor.read-via-stream) open a
+    /// fresh handle for each stream.  OPFS open is cheap.
+    make-opfs-input-stream: func(
+        handle: file-handle,
+        offset: u64,
+    ) -> input-stream;
+
+    /// Create an output-stream that writes to an OPFS file-handle
+    /// starting at `offset`.  Same consume-semantics as the input
+    /// variant.
+    make-opfs-output-stream: func(
+        handle: file-handle,
+        offset: u64,
+    ) -> output-stream;
+
+    /// Create an input-stream that reads chunks from an in-flight
+    /// browser fetch response.  Consumes the response-handle; the
+    /// response is cancelled when the stream drops before EOF.
+    make-fetch-input-stream: func(
+        handle: response-handle,
+    ) -> input-stream;
+
+    /// Create an output-stream that accumulates writes into an
+    /// in-memory buffer owned by wasi-browser-io, plus a drain token
+    /// the caller later uses to retrieve the accumulated bytes.
+    ///
+    /// Pairs with `drain-http-request-body`.  Used by wasi-browser-http
+    /// to back `wasi:http/types.outgoing-body.write()`'s stream: the
+    /// http consumer writes request-body bytes to the stream, then
+    /// wasi-browser-http drains them on `outgoing-body.finish()` and
+    /// submits via `wasmos:browser/fetch.send-request`.
+    make-http-request-body-stream: func() -> tuple<output-stream, u32>;
+
+    /// Drain + remove the request-body buffer identified by `token`.
+    /// Returns the full accumulated bytes.  Returns an empty list if
+    /// the token is unknown or already drained.  The matching
+    /// output-stream (if still live) continues to accept writes but
+    /// they go to a fresh buffer (behavior intended for correctness —
+    /// callers should drop the stream before draining).
+    drain-http-request-body: func(
+        token: u32,
+    ) -> list<u8>;
+}
