@@ -1,0 +1,14 @@
+[package]
+name = "wasmmachine-inspect-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Agent Environment Inspector Slice 2 — `wasmmachine inspect` CLI. Reads an AuthoritySnapshot (JSON from a file or stdin) and renders the §20 views: full / files / network / tools / secrets / identity / policy / activity. Table output; no external table crate. Proves every grant kind can be represented coherently before the Slice-3 Web UI lands."
+
+[[bin]]
+name = "wasmmachine-inspect"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-authority-model = { path = "../wasmos-authority-model" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

@@ -5,7 +5,9 @@ edition = "2021"
 description = "Agent Environment Inspector Slice 1 — the AuthoritySnapshot data model + effective-authority calculation. Pure Rust types + computation; no GUI, no I/O. Platform adapters contribute PlatformConstraints (or equivalent); FortuneCookie contributes PolicyState; TegmentumIAM contributes IdentityState; the model intersects them into one AuthoritySnapshot that CLIs + the Web UI + the inspection WIT world all consume."
 
 [dependencies]
+serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }

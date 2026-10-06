@@ -50,7 +50,7 @@ use thiserror::Error;
 /// What an agent CAN SEE, DO, AND REACH — the whole product
 /// surface in one struct. The CLI, the Web UI, and the inspect
 /// WIT export all consume this.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuthoritySnapshot {
     pub principal: Principal,
     pub classification: AuthorityClassification,
@@ -133,7 +133,7 @@ impl AuthoritySnapshot {
 /// adapter / policy engine builds one of these and hands it to
 /// [`AuthoritySnapshot::compose`]. The layer's own identity /
 /// policy state is reported separately.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AuthorityContribution {
     pub filesystem: Vec<FilesystemGrant>,
     /// `None` means "I don't speak to network grants" — a layer
@@ -149,7 +149,7 @@ pub struct AuthorityContribution {
 // Principal / identity
 // ---------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Principal {
     /// `agent:claude-code/session/93F...`
     pub urn: String,
@@ -157,7 +157,7 @@ pub struct Principal {
     pub display: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IdentityState {
     pub machine_urn: String,
     pub agent_urn: String,
@@ -168,7 +168,7 @@ pub struct IdentityState {
     pub platform_identity_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attestation {
     pub kind: String,
     pub subject: String,
@@ -179,14 +179,14 @@ pub struct Attestation {
 // Policy state
 // ---------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PolicyState {
     pub engine: String,
     pub status: PolicyStatus,
     pub rules_loaded: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PolicyStatus {
     Enforced,
     PermissiveWarnOnly,
@@ -198,7 +198,7 @@ pub enum PolicyStatus {
 // Grants
 // ---------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FilesystemGrant {
     /// Guest-visible path ("/workspace", "/tmp").
     pub guest_path: String,
@@ -209,7 +209,7 @@ pub struct FilesystemGrant {
     pub granted_by: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Persistence {
     Ephemeral,
     SessionPersistent,
@@ -217,7 +217,7 @@ pub enum Persistence {
     GloballyPersistent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NetworkGrant {
     /// Human-readable form the UI shows ("github.com").
     pub display: String,
@@ -227,7 +227,7 @@ pub struct NetworkGrant {
     pub granted_by: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CapabilityGrant {
     pub name: String,
     pub display: String,
@@ -235,7 +235,7 @@ pub struct CapabilityGrant {
     pub granted_by: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SecretGrant {
     pub name: String,
     pub display: String,
@@ -244,7 +244,7 @@ pub struct SecretGrant {
     pub granted_by: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ComputeGrant {
     pub kind: ComputeKind,
     pub display: String,
@@ -252,7 +252,7 @@ pub struct ComputeGrant {
     pub granted_by: Vec<Layer>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ComputeKind {
     Wasm,
     NativeBuild,
@@ -260,7 +260,7 @@ pub enum ComputeKind {
     Gpu,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ComputeIsolation {
     /// Shares the agent process. UNRESTRICTED-adjacent — review.
     SharedProcess,
@@ -275,7 +275,7 @@ pub enum ComputeIsolation {
 
 /// Which contributing layer attributed a grant. Shown in the
 /// Inspector's provenance view (§14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Layer {
     WasmMachine,
     Platform,
@@ -298,7 +298,7 @@ pub enum Layer {
 /// - `Restricted` is the default when none of the above fire.
 /// - `Custom` is reserved for future opt-in profiles; the model
 ///   never emits it on its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AuthorityClassification {
     Minimal,
     Restricted,
@@ -341,7 +341,7 @@ fn classify(
 /// Capability-oriented runtime event (NOT syscall-oriented).
 /// Drives the Activity view in the Inspector. Downstream code
 /// that doesn't care about events can ignore this type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AuthorityEvent {
     CapabilityInvoked { capability: String, timestamp_ms: u64 },
     FilesystemAccessed {
@@ -367,7 +367,7 @@ pub enum AuthorityEvent {
     WorkloadStopped { timestamp_ms: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FilesystemAccessMode {
     Read,
     Write,
@@ -375,7 +375,7 @@ pub enum FilesystemAccessMode {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PolicyDecision {
     Allow,
     Deny,
