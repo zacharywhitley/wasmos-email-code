@@ -1,5 +1,10 @@
 # Cosmonic deployment artifacts
 
+> **MOTHBALLED 2026-10-06.** Campaign paused. Manifests + the smoke
+> component remain in-tree as a runbook for any future wasmCloud-
+> shaped target. See `docs/research/cosmonic-compatibility-report.md`
+> header for the pause rationale.
+
 **Status:** Cosmonic campaign C2. One canonical application manifest
 + Desktop and Control overlays. The design explicitly promises
 Desktop manifests deploy unchanged to Control; this directory is

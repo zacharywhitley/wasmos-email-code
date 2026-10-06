@@ -1,5 +1,11 @@
 # Cosmonic deployment: architecture
 
+> **MOTHBALLED 2026-10-06.** The layering invariant below still
+> holds — Cosmonic is a deployment target, not a dependency — and
+> the `wasmos-cosmonic-adapter` crate stays because the authority
+> model consumes its platform-neutral types. See the compatibility
+> report header for the pause rationale.
+
 **One-sentence invariant (campaign brief §2.1):**
 
 > Cosmonic is a deployment target for WasmMachine, not an

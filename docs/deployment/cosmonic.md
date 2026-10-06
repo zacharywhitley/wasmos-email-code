@@ -1,5 +1,9 @@
 # Deploying WasmMachine on Cosmonic
 
+> **MOTHBALLED 2026-10-06.** See the compatibility report header
+> for the full rationale. This doc remains in-tree as a runbook
+> an operator can resume from if the campaign is revived.
+
 **Status:** campaign C0-C3 authored; C4-C12 are gated on real
 Cosmonic runs. If a section below is still a template with `TODO`
 markers, nobody has executed that slice yet.

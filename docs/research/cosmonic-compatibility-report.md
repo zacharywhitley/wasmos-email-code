@@ -1,5 +1,24 @@
 # Cosmonic Compatibility Report
 
+> **MOTHBALLED 2026-10-06.** Campaign paused after C0 setup (operator
+> installed Desktop, signed in, reached empty-workspace state).
+> Decision: no business reason to carry Cosmonic forward right now.
+> Revive this document when a specific trigger lands (Cosmonic-side
+> interest, customer deployment demand, or a Level-2 agent-residency
+> argument that only Cosmonic can carry).
+>
+> **Preserved anyway:** the UI lesson. The Agent Environment Inspector
+> work (`wasmos-authority-model`, `wasmmachine-inspect-cli`, the
+> `wasmos-cosmonic-authority` bridge, and the §23 architecture) is
+> independent of Cosmonic and continues as its own campaign. The
+> wasmos-cosmonic-adapter crate stays in-tree because the authority
+> model consumes it platform-neutrally; mothballing the campaign
+> doesn't require ripping out the adapter.
+>
+> **Not mothballed:** the C1 smoke component (`wasmos-cosmonic-smoke`)
+> builds + has a usable OCI artifact; keep as a reference for any
+> future wasmCloud-shaped target.
+
 **Campaign:** adding Cosmonic Desktop + Cosmonic Control as supported
 WasmMachine deployment targets without making Cosmonic an
 architectural dependency.
