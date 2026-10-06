@@ -21,7 +21,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = { workspace = true }
-wit-bindgen-rt = { workspace = true }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 [package.metadata.component]
 package = "wasmos:cosmonic-smoke"
@@ -29,3 +29,11 @@ package = "wasmos:cosmonic-smoke"
 [package.metadata.component.target]
 path = "wit"
 world = "smoke"
+
+[package.metadata.component.target.dependencies]
+"wasi:cli" = { path = "wit/deps/wasi-cli" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+"wasi:filesystem" = { path = "wit/deps/wasi-filesystem" }
+"wasi:io" = { path = "wit/deps/wasi-io" }
+"wasi:random" = { path = "wit/deps/wasi-random" }
+"wasi:sockets" = { path = "wit/deps/wasi-sockets" }
