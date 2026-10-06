@@ -1,0 +1,31 @@
+[package]
+name = "wasmos-cosmonic-smoke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+description = """
+Cosmonic campaign C1 smoke component. Boots, enumerates visible
+WASI interfaces, probes the environment, emits a structured JSON
+result on stdout, exits cleanly. Nothing complicated — the slice
+is 'can WasmOS run inside wasmCloud at all'.
+
+Does NOT depend on any wasmos core crate. Imports only WASI 0.2
+preview-2 interfaces so the operator can slice-C1 the wasmCloud
+runtime without having wasmos's runtime abstraction land first.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
+
+[package.metadata.component]
+package = "wasmos:cosmonic-smoke"
+
+[package.metadata.component.target]
+path = "wit"
+world = "smoke"

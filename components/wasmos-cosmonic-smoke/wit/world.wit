@@ -1,0 +1,21 @@
+// Cosmonic campaign C1 smoke-component world. Imports a narrow
+// slice of WASI 0.2 preview-2 — the stuff that must work for a
+// WasmOS runtime to even consider operating inside wasmCloud.
+//
+// Exports wasi:cli/run.run so wasmCloud can invoke the component
+// as a one-shot command.
+
+package wasmos:cosmonic-smoke;
+
+world smoke {
+    import wasi:cli/environment@0.2.0;
+    import wasi:cli/exit@0.2.0;
+    import wasi:cli/stdout@0.2.0;
+    import wasi:cli/stderr@0.2.0;
+    import wasi:clocks/wall-clock@0.2.0;
+    import wasi:random/random@0.2.0;
+    import wasi:io/streams@0.2.0;
+    import wasi:io/error@0.2.0;
+
+    export wasi:cli/run@0.2.0;
+}

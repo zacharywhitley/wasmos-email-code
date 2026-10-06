@@ -36,6 +36,11 @@ members = [
     "wasi-native-io",
     "wasi-native-fs",
     "wasi-native-http",
+    # Cosmonic campaign C1 smoke component. Imports a narrow WASI
+    # 0.2 preview-2 slice only — no wasmos-core deps — so an
+    # operator can slice-C1 the wasmCloud runtime without having
+    # the full runtime abstraction land first.
+    "wasmos-cosmonic-smoke",
 ]
 
 [workspace.package]

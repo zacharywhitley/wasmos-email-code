@@ -1,0 +1,28 @@
+# Cosmonic campaign C4 test variant: zero allowed hosts.
+#
+# Operator deploys this instead of ../workload.yaml and verifies
+# every outbound HTTP attempt from the smoke fails with the
+# expected "network destination blocked by policy" shape.
+#
+# Compatibility report §6 captures the observed denial path.
+
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: wasmos-cosmonic-smoke-net-denied
+  annotations:
+    version: "0.1.0"
+    description: C4 variant - zero outbound hosts allowed
+spec:
+  components:
+    - name: smoke
+      type: component
+      properties:
+        image: ghcr.io/REPLACE_ME/wasmos-cosmonic-smoke@sha256:REPLACE_ME_WITH_PUSHED_DIGEST
+        # No allowed_hosts entry — Cosmonic's default outbound
+        # policy is deny-by-default (campaign brief §9 cites
+        # Cosmonic's own documentation).
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1

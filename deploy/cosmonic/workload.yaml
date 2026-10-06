@@ -1,0 +1,40 @@
+# Canonical wasmCloud OAM Application manifest for the WasmMachine
+# Cosmonic campaign C1 smoke component.
+#
+# Shared between Desktop and Control. Each env's overlay sits under
+# desktop/ or control/ and sets only the fields that must differ
+# (image registry, resource limits, affinity).
+#
+# apiVersion / kind follow wasmCloud's documented OAM shape;
+# references in the campaign brief point at:
+#   https://wasmcloud.com/docs/concepts/applications
+#
+# Pin by digest, not tag, before production deploys.
+
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: wasmos-cosmonic-smoke
+  annotations:
+    version: "0.1.0"
+    description: >-
+      C1 smoke: boot, enumerate WASI, probe clocks + randomness +
+      env, emit structured JSON on stdout, exit cleanly.
+      Operator consumption: wash app logs wasmos-cosmonic-smoke
+spec:
+  components:
+    - name: smoke
+      type: component
+      properties:
+        # Overridden by desktop/control overlays to a real pinned
+        # digest. This default-tag entry is a review-blocker if it
+        # reaches a production deploy — see README.md pinning
+        # convention.
+        image: ghcr.io/REPLACE_ME/wasmos-cosmonic-smoke:latest
+      traits:
+        # One-shot: wasmCloud invokes wasi:cli/run.run once per
+        # Application deploy. Scale 1 is the natural choice for a
+        # smoke; replace with daemon-mode later components.
+        - type: spreadscaler
+          properties:
+            instances: 1

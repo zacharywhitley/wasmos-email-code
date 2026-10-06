@@ -1,0 +1,38 @@
+# Cosmonic Control overlay for the C1 smoke.
+#
+# Cosmonic Control runs on Kubernetes (k3d/k3s/kind for local,
+# EKS/GKE/AKS for cloud). The campaign brief §16 is explicit that
+# C11 passes IFF this manifest deploys unchanged after the Desktop
+# C9 passes — any substantive difference from desktop/workload.yaml
+# is a portability bug the compatibility-report §18 captures.
+#
+# The HostGroup selector targets which wasmCloud hosts in the
+# Control cluster run this workload. Operator sets `host-group`
+# via `wash` tooling or the Control UI; default is "default".
+
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: wasmos-cosmonic-smoke
+  annotations:
+    version: "0.1.0"
+    description: Control variant of the C1 smoke
+spec:
+  components:
+    - name: smoke
+      type: component
+      properties:
+        # OPERATOR: digest-pin after pushing to the cluster's
+        # configured registry. For GKE this is typically Artifact
+        # Registry; for k3d local a kind-registry works.
+        image: ghcr.io/REPLACE_ME/wasmos-cosmonic-smoke@sha256:REPLACE_ME_WITH_PUSHED_DIGEST
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1
+            spread:
+              - name: default-host-group
+                # Operator sets host-group via wash. Default
+                # placement lets Control pick.
+                requirements:
+                  cosmonic.io/host-group: default

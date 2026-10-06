@@ -1,0 +1,43 @@
+# Cosmonic campaign C4 test variant: one explicit allowed host.
+#
+# Pairs with net-denied.yaml. Operator verifies the smoke CAN
+# reach the allowlisted host and CANNOT reach any other.
+#
+# Allowed host is deliberately `example.com` — stable, benign,
+# unlikely to churn the test. Operators substitute an internal
+# endpoint for real integration.
+
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: wasmos-cosmonic-smoke-net-allowed
+  annotations:
+    version: "0.1.0"
+    description: C4 variant - one explicit outbound host allowed
+spec:
+  components:
+    - name: smoke
+      type: component
+      properties:
+        image: ghcr.io/REPLACE_ME/wasmos-cosmonic-smoke@sha256:REPLACE_ME_WITH_PUSHED_DIGEST
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1
+        # The wasmCloud HTTP capability provider's allowed-hosts
+        # policy. The exact trait key/structure depends on the
+        # wasmCloud version Cosmonic Desktop ships; the
+        # compatibility-report §1.1 pins the version so this test
+        # can be adjusted if the schema moved. Operators update
+        # the trait shape here when their Desktop version differs.
+        - type: link
+          properties:
+            target: http-client
+            namespace: wasi
+            package: http
+            interfaces:
+              - outgoing-handler
+            source_config:
+              - name: allowed-hosts
+                properties:
+                  hosts: "example.com"

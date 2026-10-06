@@ -1,0 +1,9 @@
+[package]
+name = "wasmos-cosmonic-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Cosmonic campaign C3 — the only wasmos crate allowed to name Cosmonic / wasmCloud specifics. Emits platform-neutral PlatformConstraints that the rest of wasmos consumes; the invariant from campaign brief §2.1 (Cosmonic as deployment target, never dependency) depends on this crate being the single boundary. No kube-rs, no wasmCloud control-plane client. The adapter only reads what the running component sees via its own imports."
+
+[dependencies]
+thiserror = { workspace = true }
+tracing = { workspace = true }

@@ -1,0 +1,31 @@
+# Cosmonic Desktop overlay for the C1 smoke.
+#
+# Only fields that must differ from ../workload.yaml live here.
+# The campaign brief promises Desktop ↔ Control parity; keep this
+# overlay minimal.
+#
+# Operator edits the `image` field below to a digest-pinned
+# reference after pushing to their chosen OCI registry; see
+# ../README.md "fresh-machine deploy sequence" for the exact
+# steps.
+
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: wasmos-cosmonic-smoke
+  annotations:
+    version: "0.1.0"
+    description: Desktop variant of the C1 smoke
+spec:
+  components:
+    - name: smoke
+      type: component
+      properties:
+        # OPERATOR: replace the sha256 digest with the one `oras
+        # push` printed. Tag-pinning is review-blocker for
+        # production; local Desktop iteration tolerates it.
+        image: ghcr.io/REPLACE_ME/wasmos-cosmonic-smoke@sha256:REPLACE_ME_WITH_PUSHED_DIGEST
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1
