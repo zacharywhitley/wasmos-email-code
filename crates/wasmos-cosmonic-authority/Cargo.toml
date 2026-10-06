@@ -1,0 +1,9 @@
+[package]
+name = "wasmos-cosmonic-authority"
+version = "0.1.0"
+edition = "2021"
+description = "§23 bridge: wasmos-cosmonic-adapter::PlatformConstraints -> wasmos-authority-model::AuthorityContribution. Neither upstream names the other; this crate is the one place both are mentioned, so a change in either doesn't cascade."
+
+[dependencies]
+wasmos-cosmonic-adapter = { path = "../wasmos-cosmonic-adapter" }
+wasmos-authority-model  = { path = "../wasmos-authority-model" }
