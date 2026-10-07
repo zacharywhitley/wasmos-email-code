@@ -43,6 +43,20 @@ use wasmos_machine_daemon::{
     wire::{MachineState as DaemonMachineState, RuntimeState as DaemonRuntimeState},
 };
 
+mod provision;
+
+use provision::{
+    default_registry, pick_provisioner, CapabilityProvisioner, MachineContext,
+    ProvisionObservation, ProvisionOutcome,
+};
+
+// `CapabilityProvisioner` is bound in a trait object (`&dyn ...`)
+// below, so the import is actually used — the compiler's
+// unused-import pass sometimes misses this. Reference it here
+// explicitly so a careless cleanup pass does not remove it.
+#[allow(dead_code)]
+const _: fn(&dyn CapabilityProvisioner) -> &str = |p| p.name();
+
 const HELP: &str = "\
 wasmmachine — a machine you give an agent instead of your computer
 
@@ -676,12 +690,22 @@ async fn reconcile(
     daemon: &DaemonClient,
 ) -> ReconcileResult {
     let durable_dir = machine_dir.join("durable");
+    let provisioners = default_registry();
     let observed_before =
-        observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
+        observe(&record.spec, machine_dir, &record.machine_id, daemon, &provisioners).await;
     let needs = compute_needs(&record.spec, &observed_before);
-    let actions =
-        attempt_realization(&needs, &record.machine_id, &durable_dir, daemon).await;
-    let observed_after = observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
+    let actions = attempt_realization(
+        &needs,
+        &record.machine_id,
+        &record.name,
+        &durable_dir,
+        daemon,
+        &provisioners,
+        &record.spec,
+    )
+    .await;
+    let observed_after =
+        observe(&record.spec, machine_dir, &record.machine_id, daemon, &provisioners).await;
     let readiness = compute_readiness(&record.spec, &observed_after);
 
     ReconcileResult {
@@ -703,6 +727,7 @@ async fn observe(
     machine_dir: &Path,
     machine_id: &str,
     daemon: &DaemonClient,
+    provisioners: &[Box<dyn CapabilityProvisioner>],
 ) -> MachineObservation {
     // Machine realization: ask the daemon. The daemon probes
     // provider-side liveness (e.g. kill(pid, 0), Firecracker API)
@@ -777,21 +802,57 @@ async fn observe(
         },
     };
 
-    // Per-capability observations: provisioned and running both
-    // require a running instance to probe. Honest answer today:
-    // Unknown. Absent would be a stronger claim than we can make.
+    // Per-capability observations.
+    //
+    // Provisioned (slice 5): consult the matching provisioner,
+    // which reads only machine-durable state. This answer does
+    // NOT depend on whether the realization is currently
+    // running, on the host's PATH, or on any daemon-side
+    // bookkeeping. If no provisioner can handle this
+    // capability, the honest answer is Unknown.
+    //
+    // Running (still slice-6 territory): no capability-level
+    // launcher exists yet, so no probe can return Present.
+    // Honest answer: Unknown.
+    let durable_dir_for_obs = machine_dir.join("durable");
     let mut capabilities: BTreeMap<String, CapabilityObservation> = BTreeMap::new();
-    for (name, decl) in &spec.capabilities {
+    for (name, decl_record) in &spec.capabilities {
         let in_startup = spec.startup.iter().any(|s| s == name);
+        let machine_name = machine_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let ctx = MachineContext {
+            machine_id,
+            machine_name,
+            durable_dir: &durable_dir_for_obs,
+        };
+        let provisioned = match pick_provisioner(provisioners, name) {
+            Some(p) => {
+                let obs: ProvisionObservation = p.observe(&ctx, name, decl_record);
+                if obs.provisioned {
+                    Observed::Present {
+                        note: obs
+                            .evidence
+                            .unwrap_or_else(|| format!("provisioned by {}", p.name())),
+                    }
+                } else {
+                    Observed::Absent
+                }
+            }
+            None => Observed::Unknown {
+                reason: format!(
+                    "no provisioner can realize capability '{name}' (M1-14)"
+                ),
+            },
+        };
         capabilities.insert(
             name.clone(),
             CapabilityObservation {
-                desired: decl.desired.clone(),
-                provisioned: Observed::Unknown {
-                    reason: "no running instance to probe".into(),
-                },
+                desired: decl_record.desired.clone(),
+                provisioned,
                 running: Observed::Unknown {
-                    reason: "no running instance to probe".into(),
+                    reason: "no capability-level launcher (M1-23)".into(),
                 },
                 in_startup,
             },
@@ -851,14 +912,17 @@ fn compute_needs(spec: &MachineSpec, obs: &MachineObservation) -> Vec<Need> {
     needs
 }
 
-/// Attempt realization for each need. Compute and machine-durable
-/// storage route through the shell + daemon (slice 4). Other needs
-/// stay `NoProvider` with substrate-gap cross-references.
+/// Attempt realization for each need. Compute → daemon;
+/// MachineDurableStorage → shell mkdir; Capability → first matching
+/// provisioner from the registry.
 async fn attempt_realization(
     needs: &[Need],
     machine_id: &str,
+    machine_name: &str,
     durable_dir: &Path,
     daemon: &DaemonClient,
+    provisioners: &[Box<dyn CapabilityProvisioner>],
+    spec: &MachineSpec,
 ) -> Vec<ReconcileAction> {
     let mut actions = Vec::with_capacity(needs.len());
     for need in needs.iter().cloned() {
@@ -893,20 +957,48 @@ async fn attempt_realization(
                     .into(),
                 substrate_gap: Some("M1-01".into()),
             },
-            Need::Capability(name) => ActionOutcome::NoProvider {
-                reason: format!(
-                    "no capability-provisioning seam for '{name}'. \
-                     software installation into a durable machine's \
-                     persistent state has no path today."
-                ),
-                substrate_gap: Some("M1-14".into()),
-            },
+            Need::Capability(name) => {
+                let ctx = MachineContext {
+                    machine_id,
+                    machine_name,
+                    durable_dir,
+                };
+                let decl = spec.capabilities.get(name).cloned().unwrap_or(CapabilityDecl {
+                    desired: "present".into(),
+                });
+                match pick_provisioner(provisioners, name) {
+                    Some(p) => match p.provision(&ctx, name, &decl) {
+                        Ok(ProvisionOutcome::Installed { by, note }) => {
+                            ActionOutcome::Realized { by, note }
+                        }
+                        Ok(ProvisionOutcome::AlreadyPresent { by }) => {
+                            ActionOutcome::Realized {
+                                by,
+                                note: "already present in durable state".into(),
+                            }
+                        }
+                        Err(e) => ActionOutcome::AttemptFailed {
+                            by: p.name().to_string(),
+                            reason: e.to_string(),
+                        },
+                    },
+                    None => ActionOutcome::NoProvider {
+                        reason: format!(
+                            "no provisioner can realize capability '{name}'. slice 5 \
+                             ships only `claude-host-copy`; other capabilities are \
+                             later-slice work."
+                        ),
+                        substrate_gap: Some("M1-14".into()),
+                    },
+                }
+            }
             Need::StartupCapability(name) => ActionOutcome::NoProvider {
                 reason: format!(
-                    "'{name}' is not provisioned and no running instance \
-                     exists to launch it in. blocked by prior requirements."
+                    "'{name}' is provisioned (slice 5) but no capability-level \
+                     launcher exists to transition it from Provisioned to \
+                     Running. slice 6 lands this seam."
                 ),
-                substrate_gap: Some("M1-14".into()),
+                substrate_gap: Some("M1-23".into()),
             },
             Need::ConnectionEndpoint => ActionOutcome::NoProvider {
                 reason: "no interaction-surface primitive — `connect` lands \
@@ -973,19 +1065,30 @@ fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness 
             .map(|c| c.running.is_present())
             .unwrap_or(false);
         if !running {
-            unresolved.push(format!("startup capability '{name}' running"));
+            unresolved.push(format!(
+                "startup capability '{name}' running (no capability-level \
+                 launcher — M1-23 open)"
+            ));
         }
     }
     if unresolved.is_empty() {
-        // Slice 4 scope: the realization exists AND is attached
-        // to the machine's durable storage. State survives
-        // realization replacement. The full Campaign-II READY
-        // (full effective-authority enforcement + provisioned
-        // capabilities) is still ahead. Name the scope so READY
-        // cannot silently drift to mean less.
-        Readiness::Ready {
-            scope: "machine-durable".into(),
+        // Scope ladder:
+        //   slice 3  →  "runtime-realization"
+        //   slice 4  →  "machine-durable"
+        //   slice 5  →  "capability-provisioned"
+        // Each is strictly stronger than the previous. A bare
+        // machine with no declared capabilities tops out at
+        // "machine-durable"; a machine with provisioned
+        // capabilities reaches "capability-provisioned". The
+        // full Campaign-II READY still needs startup realization
+        // (slice 6, M1-23).
+        let scope = if spec.capabilities.is_empty() {
+            "machine-durable"
+        } else {
+            "capability-provisioned"
         }
+        .to_string();
+        Readiness::Ready { scope }
     } else {
         Readiness::NotReady { unresolved }
     }
@@ -1131,17 +1234,24 @@ fn render_reconcile_result(r: &ReconcileResult) {
             println!("Result: READY ({scope})");
             println!();
             match scope.as_str() {
+                "capability-provisioned" => {
+                    println!("  Every declared capability is reconciled into");
+                    println!("  machine-owned durable state and independently");
+                    println!("  observed as provisioned. Capability artifacts");
+                    println!("  survive runtime instance replacement.");
+                    println!();
+                    println!("  Scope limits (NOT yet solved in slice 5):");
+                    println!("    M1-23 — no capability-level launcher. Declared");
+                    println!("            startup capabilities remain NOT RUNNING.");
+                    println!("    M1-01 — only the machine-durable grant is in the");
+                    println!("            translator; general authority is open.");
+                    println!("  The full Campaign-II READY lands when these resolve.");
+                }
                 "machine-durable" => {
                     println!("  A daemon-owned realization exists AND is attached");
                     println!("  to the machine's durable storage. State written by");
-                    println!("  one realization survives into the next. machine_id");
-                    println!("  is stable across replacements; instance_id is not.");
-                    println!();
-                    println!("  Scope limits (NOT yet solved in slice 4):");
-                    println!("    M1-01 — only the machine-durable preopen is wired;");
-                    println!("            the general authority translator is open.");
-                    println!("    M1-14 — declared capabilities are NOT provisioned.");
-                    println!("  The full Campaign-II READY lands when these resolve.");
+                    println!("  one realization survives into the next. No");
+                    println!("  capabilities declared.");
                 }
                 "runtime-realization" => {
                     println!("  A daemon-owned realization exists. Its lifetime is");

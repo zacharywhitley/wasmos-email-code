@@ -2121,6 +2121,181 @@ the record. Observations trace to provider-side probes (the
 daemon's `try_wait()`; now also "attached" check against the
 daemon's reported `machine_durable_dir`). No fake implementations.
 
+## Milestone 1 — slice 5 findings (capability provisioning)
+
+Slice 5 is the first slice where a declared capability became
+real in machine-owned durable state. `--with claude` now
+transitions through the same reconciler the earlier slices
+established — Desired → Observe → Diff → `Need::Capability` →
+Provision → Observe — into `Provisioned=Yes` with
+`Running=No` preserved as a distinct state. The claim is:
+
+> A WasmMachine can realize a declared capability into its
+> durable machine state, and that capability remains
+> provisioned across runtime replacement.
+
+The acceptance matrix passed on first green build, including
+the host-disappearance falsifier: with claude's directory
+stripped from `$PATH`, `wasmmachine start dev` observes claude
+Provisioned=Yes anyway, performs no provisioning action, and
+the machine's own 236 MB artifact in durable storage proves
+the claim without consulting the host.
+
+### Resolved
+
+- **M1-14 (capability provisioning seam) — RESOLVED (for
+  slice 5's scope).** The `CapabilityProvisioner` trait in
+  `wasmmachine/src/provision.rs` is the narrow substrate
+  contract: `can_provision`, `provision`, `observe`. The
+  registry is a `Vec<Box<dyn CapabilityProvisioner>>` built
+  per reconciliation; slice 5 ships one entry
+  (`ClaudeHostCopyProvisioner`). Observation reads only
+  durable state, so the "host disappears" falsifier passes.
+  Later slices add more provisioners without touching the
+  seam.
+
+### Partially resolved (unchanged from slice 4)
+
+- **M1-01 — PARTIAL.** The single machine-durable preopen
+  wired in slice 4 is still the only translated grant.
+  Nothing changed here. Named inline in each
+  `effective_authority` observation note.
+
+### Still open
+
+- **M1-23 (NEW, SUBSTRATE-GAP) — startup realization gap.**
+  Expected by the slice-5 brief and surfaced on the first
+  `--with claude --startup claude` run: a capability can
+  live in durable state (Provisioned=Yes), but no
+  capability-shaped mechanism launches a declared startup
+  capability inside the running realization and
+  independently observes it as Running. The reconciler now
+  reports Running=Unknown with "no capability-level
+  launcher (M1-23)" and the readiness list carries "startup
+  capability '<name>' running (no capability-level
+  launcher — M1-23 open)". This is slice 6.
+
+### Readiness scope ladder — upgraded
+
+```
+slice 3  →  "runtime-realization"
+slice 4  →  "machine-durable"
+slice 5  →  "capability-provisioned"
+```
+
+Scope selection rule: a bare machine with no declared
+capabilities stays at `machine-durable`; a machine with
+declared capabilities (all provisioned) reaches
+`capability-provisioned`. The ladder is strictly ascending;
+no scope is both weaker and renamed as a stronger one.
+
+### Shape of the capability-provisioning seam
+
+The trait is deliberately narrow:
+
+```rust
+trait CapabilityProvisioner {
+    fn name(&self) -> &'static str;
+    fn can_provision(&self, capability_id: &str) -> bool;
+    fn provision(&self, ctx: &MachineContext, id: &str, decl: &CapabilityDecl)
+        -> Result<ProvisionOutcome, ProvisionError>;
+    fn observe(&self, ctx: &MachineContext, id: &str, decl: &CapabilityDecl)
+        -> ProvisionObservation;
+}
+```
+
+`MachineContext` carries `machine_id`, `machine_name`, and
+`durable_dir`. `MachineContext::capability_dir(id)` names the
+convention `<durable>/capabilities/<id>/`. The provisioner
+decides what the artifact IS inside that directory; the
+reconciler only cares that `observe()` returns Present.
+
+The slice does NOT add:
+- a package manager / dependency resolver,
+- a version pinner,
+- a capability-registry file (desired is already in
+  `machine.json`, observed is already in durable state),
+- a Claude-specific lifecycle verb anywhere in the reconciler.
+
+### The Claude-host-copy recipe
+
+`ClaudeHostCopyProvisioner::provision` locates host claude
+via `$PATH`, copies the bytes with `std::fs::copy` (resolves
+symlinks, so the machine ends up with a real file), chmods
+0o755, and writes a `manifest.json` recording source path +
+byte count + timestamp. The manifest is metadata; the
+artifact IS the file. Removing the manifest alone would NOT
+revoke provisioning — `observe()` checks the artifact
+directly.
+
+The recipe explicitly violates nothing in the slice-5 brief's
+"do not provision into" list: not daemon-owned ephemeral
+state, not /tmp, not the sentinel, not host-user global
+state, not the runtime boot image. It writes to the
+machine-durable preopen directory established in slice 4.
+
+### Acceptance matrix (end-to-end, macOS)
+
+| Scenario | Expected | Observed |
+|---|---|---|
+| `create bare; start bare` | READY, machine-durable | PASS |
+| `create dev --with claude; start dev` | Provisioned=Yes, Running=No, READY (capability-provisioned) | PASS, 236 MB artifact copied |
+| second `start dev` | no reprovision action | PASS, actions list only shows connection-endpoint NoProvider |
+| kill instance; `start dev` | new instance_id, claude still provisioned, no reprovision | PASS, artifact bytes unchanged |
+| `--with claude --startup claude` | Provisioned=Yes, Running=No, NOT READY on M1-23 | PASS |
+| host claude unreachable after provisioning | Provisioned=Yes stays, no reprovision attempt | PASS, PATH-stripped |
+
+### New findings
+
+#### SUBSTRATE-GAP M1-23 — startup realization gap
+
+**What slice 5 saw.** `--with claude --startup claude` now
+produces Provisioned=Yes but Running=Unknown, with the
+reconciler listing "startup capability 'claude' running (no
+capability-level launcher — M1-23 open)" as the sole
+unresolved. The machine has the capability as a durable
+artifact; what it lacks is a mechanism that transitions
+"artifact present in durable state" → "artifact running
+inside the realization" and an observation surface for that
+Running state.
+
+**Classification.** SUBSTRATE-GAP, slice 6. The capability-
+provisioning seam does not scale into this gap by extension;
+launching is a distinct trait with distinct observation
+semantics (running processes inside a realization, not
+files in durable state).
+
+**How to apply.** Any attempt to collapse provision + launch
+into one trait will collide with the slice-5 invariant
+("Provisioned and Running are observations of different
+things"). Keep them separate.
+
+#### WATCH-ITEM M1-24 — provisioner precedence
+
+**What slice 5 chose.** `pick_provisioner` returns the FIRST
+match. Slice 5 ships one provisioner, so precedence is
+vacuous; later slices will ship multiple provisioners (an
+`NpmInstallClaudeProvisioner` would also claim
+`"claude"`), and the "first match" rule becomes a design
+decision that affects which recipe runs.
+
+**Classification.** WATCH-ITEM. Named now so the next slice
+that adds a second provisioner has it in view: the choice
+is between "first match", "configured preference", or
+"machine spec declares its own provisioner". No action in
+slice 5.
+
+### Scope invariant preserved
+
+The slice did not weaken what the earlier slices established.
+`machine.json` on disk still carries only Desired. The
+provisioner writes to `<durable>/capabilities/claude/`, which
+is machine-owned durable state (slice 4), not daemon-owned.
+Observation is independent of the host and of the daemon.
+`start` does not mutate `machine.json`. The three-class
+storage model (runtime-boot / machine-durable /
+instance-ephemeral) is preserved.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.
