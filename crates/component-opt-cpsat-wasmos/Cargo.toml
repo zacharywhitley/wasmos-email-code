@@ -1,0 +1,27 @@
+[package]
+name = "component-opt-cpsat-wasmos"
+version = "0.1.0"
+edition = "2021"
+description = "CP-SAT backend adapter for component-opt. Layered over wasmos-runtime-api; loads the OR-Tools wasm component from ~/git/or-tools-wasm/ at deployment time (see reference_or_tools_wasm_location memory). Mirrors the FC-0032 Z3 adapter pattern."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-opt = { path = "../component-opt" }
+thiserror = { workspace = true }
+# Item II-1 — wasm roundtrip through the WasmOS runtime. The adapter
+# selector is behind the `wasm-roundtrip` feature so default dev builds
+# don't require a selected backend. Enable with
+# `--features wasm-roundtrip`.
+# NO direct wasmtime::* here. Engine instantiation is
+# wasmos-runtime-api's job per ADR-0029 +
+# feedback_no_direct_wasmtime_in_fortunecookie.
+wasmos-runtime-api = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true }
+
+[features]
+default = []
+wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]

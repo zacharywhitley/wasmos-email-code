@@ -1,0 +1,4705 @@
+; CSIR program
+;   types=2757 resources=165 functions=465 interfaces=94 worlds=0
+;   components=18 instances=17 connections=0 binaries=18 sources=18
+
+sources:
+  src#0  "composed_nested_cm.wasm"  bytes=367129
+  src#1  "<nested@8240>"  bytes=210353
+  src#2  "<nested@199098>"  bytes=434
+  src#3  "<nested@200071>"  bytes=417
+  src#4  "<nested@201949>"  bytes=1748
+  src#5  "<nested@205342>"  bytes=1308
+  src#6  "<nested@207309>"  bytes=627
+  src#7  "<nested@208480>"  bytes=473
+  src#8  "<nested@209355>"  bytes=580
+  src#9  "<nested@219291>"  bytes=147246
+  src#10  "<nested@4628>"  bytes=83589
+  src#11  "<nested@69124>"  bytes=1304
+  src#12  "<nested@71126>"  bytes=260
+  src#13  "<nested@71793>"  bytes=473
+  src#14  "<nested@72581>"  bytes=580
+  src#15  "<nested@73524>"  bytes=626
+  src#16  "<nested@75105>"  bytes=922
+  src#17  "<nested@88573>"  bytes=58255
+
+binaries:
+  bin#0  src#0  len=367129  range=0..367129
+  bin#1  src#1  len=210353  range=0..210353 parent=$c0
+  bin#2  src#2  len=434  range=0..434 parent=$c1
+  bin#3  src#3  len=417  range=0..417 parent=$c1
+  bin#4  src#4  len=1748  range=0..1748 parent=$c1
+  bin#5  src#5  len=1308  range=0..1308 parent=$c1
+  bin#6  src#6  len=627  range=0..627 parent=$c1
+  bin#7  src#7  len=473  range=0..473 parent=$c1
+  bin#8  src#8  len=580  range=0..580 parent=$c1
+  bin#9  src#9  len=147246  range=0..147246 parent=$c0
+  bin#10  src#10  len=83589  range=0..83589 parent=$c9
+  bin#11  src#11  len=1304  range=0..1304 parent=$c10
+  bin#12  src#12  len=260  range=0..260 parent=$c10
+  bin#13  src#13  len=473  range=0..473 parent=$c10
+  bin#14  src#14  len=580  range=0..580 parent=$c10
+  bin#15  src#15  len=626  range=0..626 parent=$c10
+  bin#16  src#16  len=922  range=0..922 parent=$c10
+  bin#17  src#17  len=58255  range=0..58255 parent=$c9
+
+types:
+  %t0 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1 = u32
+  %t2 = alias %t1
+  %t3 = string
+  %t4 = record { category: %t2, message: %t3 }
+  %t5 = u32
+  %t6 = alias %t5
+  %t7 = u32
+  %t8 = string
+  %t9 = string
+  %t10 = tuple(%t8, %t9)
+  %t11 = list %t6
+  %t12 = u32
+  %t13 = alias %t12
+  %t14 = u32
+  %t15 = alias %t14
+  %t16 = u32
+  %t17 = result<_, _>
+  %t18 = u32
+  %t19 = alias %t18
+  %t20 = u32
+  %t21 = u32
+  %t22 = alias %t21
+  %t23 = u32
+  %t24 = u32
+  %t25 = u32
+  %t26 = own #r0
+  %t27 = variant { last-operation-failed(%t22) | closed }
+  %t28 = borrow #r1
+  %t29 = u64
+  %t30 = u32
+  %t31 = alias %t30
+  %t32 = result<%t29, %t31>
+  %t33 = u32
+  %t34 = alias %t33
+  %t35 = u32
+  %t36 = alias %t35
+  %t37 = u8
+  %t38 = list %t37
+  %t39 = u32
+  %t40 = alias %t39
+  %t41 = result<_, %t40>
+  %t42 = u32
+  %t43 = alias %t42
+  %t44 = u32
+  %t45 = alias %t44
+  %t46 = u32
+  %t47 = alias %t46
+  %t48 = u32
+  %t49 = alias %t48
+  %t50 = u32
+  %t51 = alias %t50
+  %t52 = u32
+  %t53 = alias %t52
+  %t54 = u32
+  %t55 = u32
+  %t56 = u32
+  %t57 = own #r2
+  %t58 = u32
+  %t59 = alias %t58
+  %t60 = u32
+  %t61 = u32
+  %t62 = u32
+  %t63 = own #r3
+  %t64 = u32
+  %t65 = alias %t64
+  %t66 = u32
+  %t67 = u32
+  %t68 = u32
+  %t69 = own #r4
+  %t70 = u32
+  %t71 = alias %t70
+  %t72 = u32
+  %t73 = u64
+  %t74 = u32
+  %t75 = record { seconds: %t73, nanoseconds: %t74 }
+  %t76 = u32
+  %t77 = alias %t76
+  %t78 = u32
+  %t79 = u32
+  %t80 = u32
+  %t81 = u32
+  %t82 = u64
+  %t83 = u32
+  %t84 = enum { access, would-block, already, bad-descriptor, busy, deadlock, quota, exist, file-too-large, illegal-byte-sequence, in-progress, interrupted, invalid, io, is-directory, loop, too-many-links, message-size, name-too-long, no-device, no-entry, no-lock, insufficient-memory, insufficient-space, not-directory, not-empty, not-recoverable, unsupported, no-tty, no-such-device, overflow, not-permitted, pipe, read-only, invalid-seek, text-file-busy, cross-device }
+  %t85 = enum { unknown, block-device, character-device, directory, fifo, symbolic-link, regular-file, socket }
+  %t86 = u64
+  %t87 = u32
+  %t88 = option %t77
+  %t89 = record { type: %t61, link-count: %t67, size: %t19, data-access-timestamp: %t79, data-modification-timestamp: %t79, status-change-timestamp: %t79 }
+  %t90 = u32
+  %t91 = borrow #r5
+  %t92 = own #r6
+  %t93 = u32
+  %t94 = alias %t93
+  %t95 = result<%t94, %t55>
+  %t96 = u32
+  %t97 = alias %t96
+  %t98 = u32
+  %t99 = alias %t98
+  %t100 = u32
+  %t101 = alias %t100
+  %t102 = u32
+  %t103 = alias %t102
+  %t104 = result<%t61, %t55>
+  %t105 = u32
+  %t106 = alias %t105
+  %t107 = u32
+  %t108 = alias %t107
+  %t109 = result<%t81, %t55>
+  %t110 = u32
+  %t111 = alias %t110
+  %t112 = u32
+  %t113 = alias %t112
+  %t114 = borrow #r7
+  %t115 = option %t55
+  %t116 = u32
+  %t117 = alias %t116
+  %t118 = u32
+  %t119 = alias %t118
+  %t120 = u32
+  %t121 = alias %t120
+  %t122 = u32
+  %t123 = u32
+  %t124 = u32
+  %t125 = own #r8
+  %t126 = string
+  %t127 = tuple(%t19, %t126)
+  %t128 = list %t22
+  %t129 = u32
+  %t130 = alias %t129
+  %t131 = u32
+  %t132 = u8
+  %t133 = list %t132
+  %t134 = s32
+  %t135 = s64
+  %t136 = f32
+  %t137 = f64
+  %t138 = string
+  %t139 = variant { v-i32(%t134) | v-i64(%t135) | v-f32(%t136) | v-f64(%t137) | v-string(%t138) | v-bytes(%t6) | v-null }
+  %t140 = string
+  %t141 = option %t140
+  %t142 = string
+  %t143 = record { name: %t142, scope: %t22 }
+  %t144 = u32
+  %t145 = alias %t144
+  %t146 = u32
+  %t147 = string
+  %t148 = variant { unreachable | memory-out-of-bounds | table-out-of-bounds | indirect-call-type-mismatch | integer-divide-by-zero | integer-overflow | invalid-conversion-to-integer | null-reference | cast-failure | stack-overflow | interrupted | other(%t147) }
+  %t149 = string
+  %t150 = string
+  %t151 = string
+  %t152 = string
+  %t153 = string
+  %t154 = string
+  %t155 = string
+  %t156 = variant { malformed(%t149) | invalid(%t150) | unlinkable(%t151) | uninstantiable(%t152) | compile(%t153) | trap(%t15) | unsupported-feature(%t154) | invalid-handle | io(%t155) }
+  %t157 = u32
+  %t158 = alias %t157
+  %t159 = u32
+  %t160 = u32
+  %t161 = u32
+  %t162 = u32
+  %t163 = u32
+  %t164 = u32
+  %t165 = u32
+  %t166 = u8
+  %t167 = list %t166
+  %t168 = own #r9
+  %t169 = result<%t65, %t24>
+  %t170 = borrow #r10
+  %t171 = list %t59
+  %t172 = own #r11
+  %t173 = result<%t80, %t24>
+  %t174 = borrow #r12
+  %t175 = list %t19
+  %t176 = result<%t130, %t24>
+  %t177 = string
+  %t178 = string
+  %t179 = list %t178
+  %t180 = u32
+  %t181 = alias %t180
+  %t182 = u32
+  %t183 = u32
+  %t184 = u8
+  %t185 = list %t184
+  %t186 = string
+  %t187 = tuple(%t186, %t6)
+  %t188 = list %t15
+  %t189 = string
+  %t190 = string
+  %t191 = u64
+  %t192 = record { method: %t189, url: %t190, headers: %t19, body: %t6, timeout-ns: %t191 }
+  %t193 = u16
+  %t194 = record { status: %t193, headers: %t19, body: %t6 }
+  %t195 = u32
+  %t196 = result<%t55, %t61>
+  %t197 = u32
+  %t198 = alias %t197
+  %t199 = u32
+  %t200 = u32
+  %t201 = u32
+  %t202 = result<_, %t15>
+  %t203 = u64
+  %t204 = u64
+  %t205 = u32
+  %t206 = alias %t205
+  %t207 = u32
+  %t208 = u32
+  %t209 = u8
+  %t210 = list %t209
+  %t211 = string
+  %t212 = tuple(%t211, %t6)
+  %t213 = list %t15
+  %t214 = string
+  %t215 = string
+  %t216 = u64
+  %t217 = record { method: %t214, url: %t215, headers: %t19, timeout-ns: %t216 }
+  %t218 = u8
+  %t219 = stream %t218
+  %t220 = u16
+  %t221 = record { status: %t220, headers: %t19, body: %t53 }
+  %t222 = u32
+  %t223 = result<%t59, %t65>
+  %t224 = u32
+  %t225 = alias %t224
+  %t226 = u32
+  %t227 = u32
+  %t228 = u32
+  %t229 = u8
+  %t230 = list %t229
+  %t231 = string
+  %t232 = variant { text(%t231) | binary(%t22) }
+  %t233 = string
+  %t234 = list %t233
+  %t235 = option %t55
+  %t236 = string
+  %t237 = tuple(%t236, %t22)
+  %t238 = list %t61
+  %t239 = option %t65
+  %t240 = own #r13
+  %t241 = result<%t71, %t19>
+  %t242 = string
+  %t243 = borrow #r14
+  %t244 = result<_, %t19>
+  %t245 = result<%t53, %t19>
+  %t246 = u16
+  %t247 = option %t246
+  %t248 = string
+  %t249 = option %t248
+  %t250 = u32
+  %t251 = alias %t250
+  %t252 = u32
+  %t253 = enum { stack-overflow, memory-out-of-bounds, heap-misaligned, table-out-of-bounds, indirect-call-to-null, bad-signature, integer-overflow, integer-divide-by-zero, bad-conversion-to-integer, unreachable-code-reached, interrupt, out-of-fuel, atomic-wait-non-shared-memory, other }
+  %t254 = string
+  %t255 = option %t254
+  %t256 = u32
+  %t257 = option %t256
+  %t258 = u32
+  %t259 = record { module-name: %t19, func-index: %t258, func-name: %t19, func-offset: %t22 }
+  %t260 = u32
+  %t261 = alias %t260
+  %t262 = u32
+  %t263 = u32
+  %t264 = u32
+  %t265 = u32
+  %t266 = u32
+  %t267 = option %t15
+  %t268 = list %t22
+  %t269 = option %t53
+  %t270 = string
+  %t271 = record { message: %t270, trap-code: %t24, wasm-backtrace: %t55 }
+  %t272 = enum { i32, i64, f32, f64, v128, funcref, externref, anyref, eqref, i31ref, structref, arrayref, exnref, contref }
+  %t273 = u32
+  %t274 = alias %t273
+  %t275 = u32
+  %t276 = own #r15
+  %t277 = u32
+  %t278 = alias %t277
+  %t279 = u32
+  %t280 = u32
+  %t281 = u32
+  %t282 = u64
+  %t283 = option %t282
+  %t284 = u32
+  %t285 = option %t284
+  %t286 = record { max-memory-size: %t22, max-table-elements: %t22, max-instances: %t24, max-tables: %t24, max-memories: %t24 }
+  %t287 = borrow #r16
+  %t288 = own #r17
+  %t289 = borrow #r18
+  %t290 = u32
+  %t291 = alias %t290
+  %t292 = u32
+  %t293 = u32
+  %t294 = u32
+  %t295 = u32
+  %t296 = u8
+  %t297 = list %t296
+  %t298 = own #r19
+  %t299 = own #r20
+  %t300 = own #r21
+  %t301 = s32
+  %t302 = s64
+  %t303 = f32
+  %t304 = f64
+  %t305 = variant { v-i32(%t301) | v-i64(%t302) | v-f32(%t303) | v-f64(%t304) | v-v128(%t53) | v-funcref(%t55) | v-funcref-null | v-externref(%t59) | v-externref-null | v-anyref(%t61) | v-anyref-null }
+  %t306 = u32
+  %t307 = borrow #r22
+  %t308 = borrow #r23
+  %t309 = list %t67
+  %t310 = result<%t81, %t77>
+  %t311 = u32
+  %t312 = alias %t311
+  %t313 = u32
+  %t314 = u32
+  %t315 = u32
+  %t316 = list %t19
+  %t317 = record { params: %t22, results: %t22 }
+  %t318 = u32
+  %t319 = option %t318
+  %t320 = u32
+  %t321 = record { element: %t19, min: %t320, max: %t55 }
+  %t322 = u64
+  %t323 = option %t322
+  %t324 = u64
+  %t325 = bool
+  %t326 = record { min: %t324, max: %t65, memory64: %t325 }
+  %t327 = bool
+  %t328 = record { content: %t19, mutable: %t327 }
+  %t329 = variant { func(%t53) | table(%t61) | memory(%t71) | global(%t79) }
+  %t330 = string
+  %t331 = record { name: %t330, ty: %t81 }
+  %t332 = borrow #r24
+  %t333 = list %t123
+  %t334 = u32
+  %t335 = alias %t334
+  %t336 = u32
+  %t337 = u32
+  %t338 = u32
+  %t339 = u32
+  %t340 = u32
+  %t341 = u32
+  %t342 = u32
+  %t343 = borrow #r25
+  %t344 = u8
+  %t345 = list %t344
+  %t346 = own #r26
+  %t347 = result<%t61, %t53>
+  %t348 = u32
+  %t349 = alias %t348
+  %t350 = u32
+  %t351 = u32
+  %t352 = u32
+  %t353 = u32
+  %t354 = u32
+  %t355 = u32
+  %t356 = u32
+  %t357 = u32
+  %t358 = u32
+  %t359 = borrow #r27
+  %t360 = borrow #r28
+  %t361 = own #r29
+  %t362 = result<%t77, %t55>
+  %t363 = borrow #r30
+  %t364 = own #r31
+  %t365 = option %t121
+  %t366 = string
+  %t367 = own #r32
+  %t368 = option %t145
+  %t369 = string
+  %t370 = borrow #r33
+  %t371 = u8
+  %t372 = list %t371
+  %t373 = result<%t162, %t55>
+  %t374 = u64
+  %t375 = u64
+  %t376 = result<_, %t55>
+  %t377 = u64
+  %t378 = u32
+  %t379 = alias %t378
+  %t380 = u32
+  %t381 = u32
+  %t382 = u32
+  %t383 = u32
+  %t384 = u32
+  %t385 = u32
+  %t386 = u32
+  %t387 = string
+  %t388 = u32
+  %t389 = record { name: %t387, value: %t388 }
+  %t390 = u32
+  %t391 = option %t390
+  %t392 = string
+  %t393 = record { case: %t392, payload: %t77 }
+  %t394 = u8
+  %t395 = list %t394
+  %t396 = s32
+  %t397 = list %t396
+  %t398 = u32
+  %t399 = list %t398
+  %t400 = s64
+  %t401 = list %t400
+  %t402 = u64
+  %t403 = list %t402
+  %t404 = string
+  %t405 = list %t404
+  %t406 = list %t71
+  %t407 = bool
+  %t408 = s8
+  %t409 = s16
+  %t410 = s32
+  %t411 = s64
+  %t412 = u8
+  %t413 = u16
+  %t414 = u32
+  %t415 = u64
+  %t416 = f32
+  %t417 = f64
+  %t418 = char
+  %t419 = string
+  %t420 = string
+  %t421 = variant { cv-bool(%t407) | cv-s8(%t408) | cv-s16(%t409) | cv-s32(%t410) | cv-s64(%t411) | cv-u8(%t412) | cv-u16(%t413) | cv-u32(%t414) | cv-u64(%t415) | cv-f32(%t416) | cv-f64(%t417) | cv-char(%t418) | cv-string(%t419) | cv-list-u8(%t81) | cv-list-s32(%t121) | cv-list-u32(%t123) | cv-list-s64(%t130) | cv-list-u64(%t145) | cv-list-string(%t158) | cv-kv-strings(%t158) | cv-list(%t123) | cv-tuple(%t123) | cv-record(%t160) | cv-variant(%t80) | cv-option(%t77) | cv-result-ok(%t77) | cv-result-err(%t77) | cv-enum(%t420) | cv-flags(%t158) }
+  %t422 = enum { kind-bool, kind-s8, kind-u8, kind-s16, kind-u16, kind-s32, kind-u32, kind-s64, kind-u64, kind-f32, kind-f64, kind-char, kind-string, kind-other }
+  %t423 = borrow #r34
+  %t424 = own #r35
+  %t425 = result<%t200, %t24>
+  %t426 = own #r36
+  %t427 = borrow #r37
+  %t428 = string
+  %t429 = option %t428
+  %t430 = result<_, %t24>
+  %t431 = string
+  %t432 = borrow #r38
+  %t433 = borrow #r39
+  %t434 = own #r40
+  %t435 = result<%t280, %t24>
+  %t436 = borrow #r41
+  %t437 = own #r42
+  %t438 = option %t312
+  %t439 = string
+  %t440 = string
+  %t441 = string
+  %t442 = borrow #r43
+  %t443 = list %t162
+  %t444 = result<%t339, %t24>
+  %t445 = list %t183
+  %t446 = u32
+  %t447 = alias %t446
+  %t448 = u32
+  %t449 = u32
+  %t450 = u32
+  %t451 = u32
+  %t452 = alias %t451
+  %t453 = u32
+  %t454 = enum { stack-overflow, memory-out-of-bounds, heap-misaligned, table-out-of-bounds, indirect-call-to-null, bad-signature, integer-overflow, integer-divide-by-zero, bad-conversion-to-integer, unreachable-code-reached, interrupt, out-of-fuel, atomic-wait-non-shared-memory, other }
+  %t455 = string
+  %t456 = option %t455
+  %t457 = u32
+  %t458 = option %t457
+  %t459 = u32
+  %t460 = alias %t459
+  %t461 = u32
+  %t462 = u32
+  %t463 = alias %t462
+  %t464 = u32
+  %t465 = alias %t464
+  %t466 = record { module-name: %t460, func-index: %t461, func-name: %t463, func-offset: %t465 }
+  %t467 = u32
+  %t468 = alias %t467
+  %t469 = u32
+  %t470 = u32
+  %t471 = u32
+  %t472 = u32
+  %t473 = u32
+  %t474 = option %t470
+  %t475 = u32
+  %t476 = alias %t475
+  %t477 = list %t476
+  %t478 = u32
+  %t479 = alias %t478
+  %t480 = option %t479
+  %t481 = string
+  %t482 = u32
+  %t483 = alias %t482
+  %t484 = u32
+  %t485 = alias %t484
+  %t486 = record { message: %t481, trap-code: %t483, wasm-backtrace: %t485 }
+  %t487 = enum { i32, i64, f32, f64, v128, funcref, externref, anyref, eqref, i31ref, structref, arrayref, exnref, contref }
+  %t488 = u32
+  %t489 = alias %t488
+  %t490 = u32
+  %t491 = own #r44
+  %t492 = u32
+  %t493 = alias %t492
+  %t494 = u32
+  %t495 = u32
+  %t496 = u32
+  %t497 = u64
+  %t498 = option %t497
+  %t499 = u32
+  %t500 = option %t499
+  %t501 = record { max-memory-size: %t489, max-table-elements: %t489, max-instances: %t493, max-tables: %t493, max-memories: %t493 }
+  %t502 = borrow #r45
+  %t503 = own #r46
+  %t504 = u32
+  %t505 = alias %t504
+  %t506 = u32
+  %t507 = alias %t506
+  %t508 = borrow #r47
+  %t509 = u32
+  %t510 = alias %t509
+  %t511 = u32
+  %t512 = alias %t511
+  %t513 = u32
+  %t514 = alias %t513
+  %t515 = u32
+  %t516 = u32
+  %t517 = u32
+  %t518 = u32
+  %t519 = u8
+  %t520 = list %t519
+  %t521 = own #r48
+  %t522 = own #r49
+  %t523 = own #r50
+  %t524 = s32
+  %t525 = s64
+  %t526 = f32
+  %t527 = f64
+  %t528 = variant { v-i32(%t524) | v-i64(%t525) | v-f32(%t526) | v-f64(%t527) | v-v128(%t495) | v-funcref(%t514) | v-funcref-null | v-externref(%t516) | v-externref-null | v-anyref(%t517) | v-anyref-null }
+  %t529 = u32
+  %t530 = borrow #r51
+  %t531 = borrow #r52
+  %t532 = u32
+  %t533 = alias %t532
+  %t534 = list %t533
+  %t535 = u32
+  %t536 = alias %t535
+  %t537 = u32
+  %t538 = alias %t537
+  %t539 = result<%t536, %t538>
+  %t540 = u32
+  %t541 = alias %t540
+  %t542 = u32
+  %t543 = alias %t542
+  %t544 = u32
+  %t545 = alias %t544
+  %t546 = u32
+  %t547 = alias %t546
+  %t548 = u32
+  %t549 = alias %t548
+  %t550 = u32
+  %t551 = u32
+  %t552 = u32
+  %t553 = list %t471
+  %t554 = record { params: %t489, results: %t489 }
+  %t555 = u32
+  %t556 = option %t555
+  %t557 = u32
+  %t558 = record { element: %t471, min: %t557, max: %t514 }
+  %t559 = u64
+  %t560 = option %t559
+  %t561 = u64
+  %t562 = bool
+  %t563 = record { min: %t561, max: %t549, memory64: %t562 }
+  %t564 = bool
+  %t565 = record { content: %t471, mutable: %t564 }
+  %t566 = u32
+  %t567 = alias %t566
+  %t568 = u32
+  %t569 = alias %t568
+  %t570 = variant { func(%t495) | table(%t517) | memory(%t567) | global(%t569) }
+  %t571 = string
+  %t572 = u32
+  %t573 = alias %t572
+  %t574 = record { name: %t571, ty: %t573 }
+  %t575 = borrow #r53
+  %t576 = u32
+  %t577 = alias %t576
+  %t578 = list %t577
+  %t579 = u32
+  %t580 = alias %t579
+  %t581 = u32
+  %t582 = alias %t581
+  %t583 = u32
+  %t584 = alias %t583
+  %t585 = u32
+  %t586 = u32
+  %t587 = u32
+  %t588 = u32
+  %t589 = u32
+  %t590 = u32
+  %t591 = u32
+  %t592 = borrow #r54
+  %t593 = u8
+  %t594 = list %t593
+  %t595 = own #r55
+  %t596 = result<%t517, %t495>
+  %t597 = u32
+  %t598 = alias %t597
+  %t599 = u32
+  %t600 = u32
+  %t601 = u32
+  %t602 = u32
+  %t603 = u32
+  %t604 = u32
+  %t605 = u32
+  %t606 = u32
+  %t607 = u32
+  %t608 = borrow #r56
+  %t609 = borrow #r57
+  %t610 = own #r58
+  %t611 = result<%t586, %t514>
+  %t612 = borrow #r59
+  %t613 = own #r60
+  %t614 = option %t600
+  %t615 = string
+  %t616 = own #r61
+  %t617 = option %t603
+  %t618 = string
+  %t619 = u32
+  %t620 = alias %t619
+  %t621 = borrow #r62
+  %t622 = u8
+  %t623 = list %t622
+  %t624 = u32
+  %t625 = alias %t624
+  %t626 = result<%t625, %t514>
+  %t627 = u32
+  %t628 = alias %t627
+  %t629 = u64
+  %t630 = u64
+  %t631 = u32
+  %t632 = alias %t631
+  %t633 = result<_, %t514>
+  %t634 = u32
+  %t635 = alias %t634
+  %t636 = u64
+  %t637 = u32
+  %t638 = alias %t637
+  %t639 = u32
+  %t640 = alias %t639
+  %t641 = u32
+  %t642 = alias %t641
+  %t643 = u32
+  %t644 = u32
+  %t645 = u32
+  %t646 = u32
+  %t647 = u32
+  %t648 = u32
+  %t649 = u32
+  %t650 = string
+  %t651 = u32
+  %t652 = record { name: %t650, value: %t651 }
+  %t653 = u32
+  %t654 = option %t653
+  %t655 = string
+  %t656 = record { case: %t655, payload: %t586 }
+  %t657 = u8
+  %t658 = list %t657
+  %t659 = s32
+  %t660 = list %t659
+  %t661 = u32
+  %t662 = list %t661
+  %t663 = s64
+  %t664 = list %t663
+  %t665 = u64
+  %t666 = list %t665
+  %t667 = string
+  %t668 = list %t667
+  %t669 = list %t584
+  %t670 = bool
+  %t671 = s8
+  %t672 = s16
+  %t673 = s32
+  %t674 = s64
+  %t675 = u8
+  %t676 = u16
+  %t677 = u32
+  %t678 = u64
+  %t679 = f32
+  %t680 = f64
+  %t681 = char
+  %t682 = string
+  %t683 = string
+  %t684 = variant { cv-bool(%t670) | cv-s8(%t671) | cv-s16(%t672) | cv-s32(%t673) | cv-s64(%t674) | cv-u8(%t675) | cv-u16(%t676) | cv-u32(%t677) | cv-u64(%t678) | cv-f32(%t679) | cv-f64(%t680) | cv-char(%t681) | cv-string(%t682) | cv-list-u8(%t598) | cv-list-s32(%t600) | cv-list-u32(%t601) | cv-list-s64(%t602) | cv-list-u64(%t603) | cv-list-string(%t642) | cv-kv-strings(%t642) | cv-list(%t601) | cv-tuple(%t601) | cv-record(%t644) | cv-variant(%t588) | cv-option(%t586) | cv-result-ok(%t586) | cv-result-err(%t586) | cv-enum(%t683) | cv-flags(%t642) }
+  %t685 = enum { kind-bool, kind-s8, kind-u8, kind-s16, kind-u16, kind-s32, kind-u32, kind-s64, kind-u64, kind-f32, kind-f64, kind-char, kind-string, kind-other }
+  %t686 = borrow #r63
+  %t687 = own #r64
+  %t688 = u32
+  %t689 = alias %t688
+  %t690 = result<%t689, %t493>
+  %t691 = u32
+  %t692 = alias %t691
+  %t693 = u32
+  %t694 = alias %t693
+  %t695 = own #r65
+  %t696 = u32
+  %t697 = alias %t696
+  %t698 = u32
+  %t699 = alias %t698
+  %t700 = borrow #r66
+  %t701 = string
+  %t702 = option %t701
+  %t703 = result<_, %t493>
+  %t704 = u32
+  %t705 = alias %t704
+  %t706 = string
+  %t707 = u32
+  %t708 = alias %t707
+  %t709 = u32
+  %t710 = alias %t709
+  %t711 = borrow #r67
+  %t712 = borrow #r68
+  %t713 = own #r69
+  %t714 = u32
+  %t715 = alias %t714
+  %t716 = result<%t715, %t493>
+  %t717 = u32
+  %t718 = alias %t717
+  %t719 = u32
+  %t720 = alias %t719
+  %t721 = u32
+  %t722 = alias %t721
+  %t723 = u32
+  %t724 = alias %t723
+  %t725 = borrow #r70
+  %t726 = own #r71
+  %t727 = u32
+  %t728 = alias %t727
+  %t729 = option %t728
+  %t730 = u32
+  %t731 = alias %t730
+  %t732 = u32
+  %t733 = alias %t732
+  %t734 = string
+  %t735 = u32
+  %t736 = alias %t735
+  %t737 = u32
+  %t738 = alias %t737
+  %t739 = u32
+  %t740 = alias %t739
+  %t741 = string
+  %t742 = string
+  %t743 = u32
+  %t744 = alias %t743
+  %t745 = borrow #r72
+  %t746 = list %t646
+  %t747 = u32
+  %t748 = alias %t747
+  %t749 = result<%t748, %t493>
+  %t750 = u32
+  %t751 = alias %t750
+  %t752 = u32
+  %t753 = alias %t752
+  %t754 = u32
+  %t755 = alias %t754
+  %t756 = u32
+  %t757 = alias %t756
+  %t758 = u32
+  %t759 = alias %t758
+  %t760 = list %t759
+  %t761 = u32
+  %t762 = alias %t761
+  %t763 = u32
+  %t764 = alias %t763
+  %t765 = u32
+  %t766 = alias %t765
+  %t767 = u32
+  %t768 = alias %t767
+  %t769 = u32
+  %t770 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t771 = string
+  %t772 = record { category: %t470, message: %t771 }
+  %t773 = u32
+  %t774 = alias %t773
+  %t775 = u32
+  %t776 = u32
+  %t777 = u32
+  %t778 = u32
+  %t779 = alias %t778
+  %t780 = u32
+  %t781 = u32
+  %t782 = u8
+  %t783 = list %t782
+  %t784 = string
+  %t785 = tuple(%t784, %t468)
+  %t786 = list %t470
+  %t787 = string
+  %t788 = string
+  %t789 = u64
+  %t790 = record { method: %t787, url: %t788, headers: %t471, body: %t468, timeout-ns: %t789 }
+  %t791 = u16
+  %t792 = record { status: %t791, headers: %t471, body: %t468 }
+  %t793 = u32
+  %t794 = result<%t514, %t517>
+  %t795 = u32
+  %t796 = alias %t795
+  %t797 = u32
+  %t798 = string
+  %t799 = string
+  %t800 = tuple(%t798, %t799)
+  %t801 = list %t468
+  %t802 = u32
+  %t803 = alias %t802
+  %t804 = u32
+  %t805 = result<_, _>
+  %t806 = u32
+  %t807 = alias %t806
+  %t808 = u32
+  %t809 = u32
+  %t810 = alias %t809
+  %t811 = u32
+  %t812 = u32
+  %t813 = u32
+  %t814 = own #r73
+  %t815 = variant { last-operation-failed(%t489) | closed }
+  %t816 = borrow #r74
+  %t817 = u64
+  %t818 = result<%t817, %t495>
+  %t819 = u8
+  %t820 = list %t819
+  %t821 = result<_, %t495>
+  %t822 = u32
+  %t823 = alias %t822
+  %t824 = u32
+  %t825 = u32
+  %t826 = u32
+  %t827 = own #r75
+  %t828 = u32
+  %t829 = alias %t828
+  %t830 = u32
+  %t831 = u32
+  %t832 = u32
+  %t833 = own #r76
+  %t834 = u32
+  %t835 = alias %t834
+  %t836 = u32
+  %t837 = u32
+  %t838 = u32
+  %t839 = own #r77
+  %t840 = u32
+  %t841 = alias %t840
+  %t842 = u32
+  %t843 = u64
+  %t844 = u32
+  %t845 = record { seconds: %t843, nanoseconds: %t844 }
+  %t846 = u32
+  %t847 = alias %t846
+  %t848 = u32
+  %t849 = u32
+  %t850 = u32
+  %t851 = u32
+  %t852 = u64
+  %t853 = u32
+  %t854 = enum { access, would-block, already, bad-descriptor, busy, deadlock, quota, exist, file-too-large, illegal-byte-sequence, in-progress, interrupted, invalid, io, is-directory, loop, too-many-links, message-size, name-too-long, no-device, no-entry, no-lock, insufficient-memory, insufficient-space, not-directory, not-empty, not-recoverable, unsupported, no-tty, no-such-device, overflow, not-permitted, pipe, read-only, invalid-seek, text-file-busy, cross-device }
+  %t855 = enum { unknown, block-device, character-device, directory, fifo, symbolic-link, regular-file, socket }
+  %t856 = u64
+  %t857 = u32
+  %t858 = option %t586
+  %t859 = record { type: %t517, link-count: %t551, size: %t471, data-access-timestamp: %t587, data-modification-timestamp: %t587, status-change-timestamp: %t587 }
+  %t860 = u32
+  %t861 = borrow #r78
+  %t862 = own #r79
+  %t863 = result<%t603, %t514>
+  %t864 = result<%t517, %t514>
+  %t865 = result<%t598, %t514>
+  %t866 = borrow #r80
+  %t867 = option %t514
+  %t868 = u32
+  %t869 = alias %t868
+  %t870 = u32
+  %t871 = u32
+  %t872 = u32
+  %t873 = own #r81
+  %t874 = string
+  %t875 = tuple(%t471, %t874)
+  %t876 = list %t489
+  %t877 = u32
+  %t878 = alias %t877
+  %t879 = u32
+  %t880 = u32
+  %t881 = u32
+  %t882 = u32
+  %t883 = u32
+  %t884 = u32
+  %t885 = u32
+  %t886 = u32
+  %t887 = u32
+  %t888 = u32
+  %t889 = u32
+  %t890 = u32
+  %t891 = u32
+  %t892 = u32
+  %t893 = u32
+  %t894 = u32
+  %t895 = u32
+  %t896 = u32
+  %t897 = u32
+  %t898 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t899 = u32
+  %t900 = alias %t899
+  %t901 = string
+  %t902 = record { category: %t900, message: %t901 }
+  %t903 = u32
+  %t904 = u32
+  %t905 = u8
+  %t906 = list %t905
+  %t907 = s32
+  %t908 = s64
+  %t909 = f32
+  %t910 = f64
+  %t911 = string
+  %t912 = u32
+  %t913 = alias %t912
+  %t914 = u32
+  %t915 = alias %t914
+  %t916 = variant { v-i32(%t907) | v-i64(%t908) | v-f32(%t909) | v-f64(%t910) | v-string(%t911) | v-bytes(%t913) | v-null | v-canonical(%t915) }
+  %t917 = u32
+  %t918 = string
+  %t919 = option %t918
+  %t920 = string
+  %t921 = u32
+  %t922 = alias %t921
+  %t923 = record { name: %t920, scope: %t922 }
+  %t924 = u32
+  %t925 = u64
+  %t926 = option %t925
+  %t927 = u32
+  %t928 = alias %t927
+  %t929 = u32
+  %t930 = alias %t929
+  %t931 = record { max-memory-bytes: %t928, cycle-budget: %t930 }
+  %t932 = u32
+  %t933 = u32
+  %t934 = string
+  %t935 = list %t934
+  %t936 = string
+  %t937 = string
+  %t938 = record { name: %t936, version: %t937, features: %t935 }
+  %t939 = string
+  %t940 = bool
+  %t941 = string
+  %t942 = option %t941
+  %t943 = string
+  %t944 = string
+  %t945 = list %t944
+  %t946 = string
+  %t947 = string
+  %t948 = record { name: %t946, version: %t947, features: %t945 }
+  %t949 = u32
+  %t950 = alias %t949
+  %t951 = u32
+  %t952 = string
+  %t953 = bool
+  %t954 = u32
+  %t955 = u32
+  %t956 = u32
+  %t957 = string
+  %t958 = option %t957
+  %t959 = string
+  %t960 = u32
+  %t961 = alias %t960
+  %t962 = u32
+  %t963 = string
+  %t964 = list %t963
+  %t965 = string
+  %t966 = string
+  %t967 = u32
+  %t968 = alias %t967
+  %t969 = record { name: %t965, version: %t966, features: %t968 }
+  %t970 = u32
+  %t971 = u32
+  %t972 = alias %t971
+  %t973 = u32
+  %t974 = string
+  %t975 = bool
+  %t976 = u32
+  %t977 = u32
+  %t978 = u32
+  %t979 = string
+  %t980 = option %t979
+  %t981 = string
+  %t982 = u32
+  %t983 = alias %t982
+  %t984 = u32
+  %t985 = u32
+  %t986 = u32
+  %t987 = own #r82
+  %t988 = borrow #r82
+  %t989 = u8
+  %t990 = list %t989
+  %t991 = own #r83
+  %t992 = u32
+  %t993 = result<%t991, %t992>
+  %t994 = borrow #r83
+  %t995 = string
+  %t996 = list %t995
+  %t997 = u32
+  %t998 = list %t997
+  %t999 = own #r84
+  %t1000 = result<%t999, %t992>
+  %t1001 = borrow #r84
+  %t1002 = u32
+  %t1003 = list %t1002
+  %t1004 = result<%t1003, %t992>
+  %t1005 = string
+  %t1006 = result<%t990, %t992>
+  %t1007 = u32
+  %t1008 = u32
+  %t1009 = u32
+  %t1010 = result<%t1009, %t992>
+  %t1011 = u32
+  %t1012 = u8
+  %t1013 = list %t1012
+  %t1014 = s32
+  %t1015 = s64
+  %t1016 = f32
+  %t1017 = f64
+  %t1018 = string
+  %t1019 = variant { v-i32(%t1014) | v-i64(%t1015) | v-f32(%t1016) | v-f64(%t1017) | v-string(%t1018) | v-bytes(%t1013) | v-null | v-canonical(%t1013) }
+  %t1020 = string
+  %t1021 = option %t1020
+  %t1022 = string
+  %t1023 = u32
+  %t1024 = alias %t1023
+  %t1025 = record { name: %t1022, scope: %t1024 }
+  %t1026 = u32
+  %t1027 = u64
+  %t1028 = option %t1027
+  %t1029 = u32
+  %t1030 = alias %t1029
+  %t1031 = u32
+  %t1032 = alias %t1031
+  %t1033 = record { max-memory-bytes: %t1030, cycle-budget: %t1032 }
+  %t1034 = u32
+  %t1035 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1036 = u32
+  %t1037 = u32
+  %t1038 = alias %t1037
+  %t1039 = string
+  %t1040 = record { category: %t1038, message: %t1039 }
+  %t1041 = u32
+  %t1042 = u32
+  %t1043 = u32
+  %t1044 = u32
+  %t1045 = u32
+  %t1046 = u32
+  %t1047 = own #r87
+  %t1048 = u32
+  %t1049 = alias %t1048
+  %t1050 = u32
+  %t1051 = alias %t1050
+  %t1052 = u32
+  %t1053 = borrow #r88
+  %t1054 = u8
+  %t1055 = list %t1054
+  %t1056 = own #r89
+  %t1057 = u32
+  %t1058 = u32
+  %t1059 = alias %t1058
+  %t1060 = u32
+  %t1061 = alias %t1060
+  %t1062 = result<%t1059, %t1061>
+  %t1063 = u32
+  %t1064 = alias %t1063
+  %t1065 = u32
+  %t1066 = alias %t1065
+  %t1067 = u32
+  %t1068 = alias %t1067
+  %t1069 = u32
+  %t1070 = borrow #r90
+  %t1071 = string
+  %t1072 = list %t1071
+  %t1073 = u32
+  %t1074 = alias %t1073
+  %t1075 = u32
+  %t1076 = alias %t1075
+  %t1077 = u32
+  %t1078 = u32
+  %t1079 = alias %t1078
+  %t1080 = list %t1079
+  %t1081 = own #r91
+  %t1082 = u32
+  %t1083 = alias %t1082
+  %t1084 = u32
+  %t1085 = alias %t1084
+  %t1086 = result<%t1083, %t1085>
+  %t1087 = u32
+  %t1088 = alias %t1087
+  %t1089 = u32
+  %t1090 = alias %t1089
+  %t1091 = u32
+  %t1092 = alias %t1091
+  %t1093 = u32
+  %t1094 = borrow #r92
+  %t1095 = u32
+  %t1096 = alias %t1095
+  %t1097 = list %t1096
+  %t1098 = u32
+  %t1099 = alias %t1098
+  %t1100 = result<%t1099, %t1097>
+  %t1101 = u32
+  %t1102 = alias %t1101
+  %t1103 = string
+  %t1104 = u32
+  %t1105 = alias %t1104
+  %t1106 = u32
+  %t1107 = alias %t1106
+  %t1108 = u32
+  %t1109 = u32
+  %t1110 = alias %t1109
+  %t1111 = result<%t1110, %t1097>
+  %t1112 = u32
+  %t1113 = alias %t1112
+  %t1114 = u32
+  %t1115 = u32
+  %t1116 = u32
+  %t1117 = alias %t1116
+  %t1118 = u32
+  %t1119 = u32
+  %t1120 = result<%t1119, %t1097>
+  %t1121 = u32
+  %t1122 = alias %t1121
+  %t1123 = u32
+  %t1124 = u32
+  %t1125 = alias %t1124
+  %t1126 = u32
+  %t1127 = alias %t1126
+  %t1128 = u32
+  %t1129 = own #r93
+  %t1130 = u32
+  %t1131 = alias %t1130
+  %t1132 = u32
+  %t1133 = alias %t1132
+  %t1134 = u32
+  %t1135 = borrow #r94
+  %t1136 = u8
+  %t1137 = list %t1136
+  %t1138 = own #r95
+  %t1139 = u32
+  %t1140 = alias %t1139
+  %t1141 = u32
+  %t1142 = alias %t1141
+  %t1143 = result<%t1140, %t1142>
+  %t1144 = u32
+  %t1145 = alias %t1144
+  %t1146 = u32
+  %t1147 = alias %t1146
+  %t1148 = u32
+  %t1149 = alias %t1148
+  %t1150 = u32
+  %t1151 = borrow #r96
+  %t1152 = string
+  %t1153 = list %t1152
+  %t1154 = u32
+  %t1155 = alias %t1154
+  %t1156 = u32
+  %t1157 = alias %t1156
+  %t1158 = u32
+  %t1159 = u32
+  %t1160 = alias %t1159
+  %t1161 = list %t1160
+  %t1162 = own #r97
+  %t1163 = u32
+  %t1164 = alias %t1163
+  %t1165 = u32
+  %t1166 = alias %t1165
+  %t1167 = result<%t1164, %t1166>
+  %t1168 = u32
+  %t1169 = alias %t1168
+  %t1170 = u32
+  %t1171 = alias %t1170
+  %t1172 = u32
+  %t1173 = alias %t1172
+  %t1174 = u32
+  %t1175 = alias %t1174
+  %t1176 = u32
+  %t1177 = borrow #r98
+  %t1178 = u32
+  %t1179 = alias %t1178
+  %t1180 = list %t1179
+  %t1181 = u32
+  %t1182 = alias %t1181
+  %t1183 = u32
+  %t1184 = alias %t1183
+  %t1185 = result<%t1182, %t1184>
+  %t1186 = u32
+  %t1187 = alias %t1186
+  %t1188 = string
+  %t1189 = u32
+  %t1190 = alias %t1189
+  %t1191 = u32
+  %t1192 = alias %t1191
+  %t1193 = u32
+  %t1194 = u32
+  %t1195 = alias %t1194
+  %t1196 = result<%t1195, %t1185>
+  %t1197 = u32
+  %t1198 = alias %t1197
+  %t1199 = u32
+  %t1200 = u32
+  %t1201 = u32
+  %t1202 = alias %t1201
+  %t1203 = u32
+  %t1204 = u32
+  %t1205 = result<%t1204, %t1185>
+  %t1206 = u32
+  %t1207 = alias %t1206
+  %t1208 = u32
+  %t1209 = u32
+  %t1210 = alias %t1209
+  %t1211 = u32
+  %t1212 = alias %t1211
+  %t1213 = u32
+  %t1214 = u32
+  %t1215 = u32
+  %t1216 = borrow #r99
+  %t1217 = u8
+  %t1218 = list %t1217
+  %t1219 = own #r85
+  %t1220 = result<%t1219, %t992>
+  %t1221 = borrow #r85
+  %t1222 = string
+  %t1223 = list %t1222
+  %t1224 = list %t997
+  %t1225 = own #r86
+  %t1226 = result<%t1225, %t992>
+  %t1227 = borrow #r86
+  %t1228 = list %t1002
+  %t1229 = result<%t1228, %t992>
+  %t1230 = string
+  %t1231 = u8
+  %t1232 = list %t1231
+  %t1233 = s32
+  %t1234 = s64
+  %t1235 = f32
+  %t1236 = f64
+  %t1237 = string
+  %t1238 = variant { v-i32(%t1233) | v-i64(%t1234) | v-f32(%t1235) | v-f64(%t1236) | v-string(%t1237) | v-bytes(%t1232) | v-null | v-canonical(%t1232) }
+  %t1239 = string
+  %t1240 = option %t1239
+  %t1241 = string
+  %t1242 = u32
+  %t1243 = alias %t1242
+  %t1244 = record { name: %t1241, scope: %t1243 }
+  %t1245 = u32
+  %t1246 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1247 = u32
+  %t1248 = u32
+  %t1249 = alias %t1248
+  %t1250 = string
+  %t1251 = record { category: %t1249, message: %t1250 }
+  %t1252 = u32
+  %t1253 = u32
+  %t1254 = u32
+  %t1255 = u32
+  %t1256 = u32
+  %t1257 = u32
+  %t1258 = borrow #r100
+  %t1259 = u8
+  %t1260 = list %t1259
+  %t1261 = own #r101
+  %t1262 = u32
+  %t1263 = u32
+  %t1264 = alias %t1263
+  %t1265 = u32
+  %t1266 = alias %t1265
+  %t1267 = result<%t1264, %t1266>
+  %t1268 = u32
+  %t1269 = alias %t1268
+  %t1270 = u32
+  %t1271 = alias %t1270
+  %t1272 = u32
+  %t1273 = alias %t1272
+  %t1274 = u32
+  %t1275 = borrow #r102
+  %t1276 = string
+  %t1277 = list %t1276
+  %t1278 = u32
+  %t1279 = alias %t1278
+  %t1280 = u32
+  %t1281 = alias %t1280
+  %t1282 = u32
+  %t1283 = u32
+  %t1284 = alias %t1283
+  %t1285 = list %t1284
+  %t1286 = own #r103
+  %t1287 = u32
+  %t1288 = alias %t1287
+  %t1289 = u32
+  %t1290 = alias %t1289
+  %t1291 = result<%t1288, %t1290>
+  %t1292 = u32
+  %t1293 = alias %t1292
+  %t1294 = u32
+  %t1295 = alias %t1294
+  %t1296 = u32
+  %t1297 = alias %t1296
+  %t1298 = u32
+  %t1299 = borrow #r104
+  %t1300 = u32
+  %t1301 = alias %t1300
+  %t1302 = list %t1301
+  %t1303 = u32
+  %t1304 = alias %t1303
+  %t1305 = result<%t1304, %t1299>
+  %t1306 = u32
+  %t1307 = alias %t1306
+  %t1308 = string
+  %t1309 = u32
+  %t1310 = alias %t1309
+  %t1311 = u32
+  %t1312 = alias %t1311
+  %t1313 = u32
+  %t1314 = u32
+  %t1315 = borrow #r105
+  %t1316 = u8
+  %t1317 = list %t1316
+  %t1318 = own #r106
+  %t1319 = u32
+  %t1320 = alias %t1319
+  %t1321 = u32
+  %t1322 = alias %t1321
+  %t1323 = result<%t1320, %t1322>
+  %t1324 = u32
+  %t1325 = alias %t1324
+  %t1326 = u32
+  %t1327 = alias %t1326
+  %t1328 = u32
+  %t1329 = alias %t1328
+  %t1330 = u32
+  %t1331 = borrow #r107
+  %t1332 = string
+  %t1333 = list %t1332
+  %t1334 = u32
+  %t1335 = alias %t1334
+  %t1336 = u32
+  %t1337 = alias %t1336
+  %t1338 = u32
+  %t1339 = u32
+  %t1340 = alias %t1339
+  %t1341 = list %t1340
+  %t1342 = own #r108
+  %t1343 = u32
+  %t1344 = alias %t1343
+  %t1345 = u32
+  %t1346 = alias %t1345
+  %t1347 = result<%t1344, %t1346>
+  %t1348 = u32
+  %t1349 = alias %t1348
+  %t1350 = u32
+  %t1351 = alias %t1350
+  %t1352 = u32
+  %t1353 = alias %t1352
+  %t1354 = u32
+  %t1355 = alias %t1354
+  %t1356 = u32
+  %t1357 = borrow #r109
+  %t1358 = list %t1357
+  %t1359 = u32
+  %t1360 = alias %t1359
+  %t1361 = u32
+  %t1362 = alias %t1361
+  %t1363 = result<%t1360, %t1362>
+  %t1364 = u32
+  %t1365 = alias %t1364
+  %t1366 = string
+  %t1367 = u32
+  %t1368 = alias %t1367
+  %t1369 = u32
+  %t1370 = alias %t1369
+  %t1371 = u32
+  %t1372 = u32
+  %t1373 = u32
+  %t1374 = u8
+  %t1375 = list %t1374
+  %t1376 = list %t997
+  %t1377 = result<%t1002, %t992>
+  %t1378 = string
+  %t1379 = option %t1378
+  %t1380 = string
+  %t1381 = record { name: %t1380, scope: %t1379 }
+  %t1382 = u8
+  %t1383 = list %t1382
+  %t1384 = s32
+  %t1385 = s64
+  %t1386 = f32
+  %t1387 = f64
+  %t1388 = string
+  %t1389 = u32
+  %t1390 = alias %t1389
+  %t1391 = u32
+  %t1392 = alias %t1391
+  %t1393 = variant { v-i32(%t1384) | v-i64(%t1385) | v-f32(%t1386) | v-f64(%t1387) | v-string(%t1388) | v-bytes(%t1390) | v-null | v-canonical(%t1392) }
+  %t1394 = u32
+  %t1395 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1396 = u32
+  %t1397 = u32
+  %t1398 = alias %t1397
+  %t1399 = string
+  %t1400 = record { category: %t1398, message: %t1399 }
+  %t1401 = u32
+  %t1402 = u32
+  %t1403 = u8
+  %t1404 = list %t1403
+  %t1405 = u32
+  %t1406 = alias %t1405
+  %t1407 = list %t1406
+  %t1408 = u32
+  %t1409 = u32
+  %t1410 = alias %t1409
+  %t1411 = u32
+  %t1412 = alias %t1411
+  %t1413 = result<%t1410, %t1412>
+  %t1414 = u32
+  %t1415 = alias %t1414
+  %t1416 = u32
+  %t1417 = alias %t1416
+  %t1418 = u32
+  %t1419 = alias %t1418
+  %t1420 = u32
+  %t1421 = u32
+  %t1422 = u8
+  %t1423 = list %t1422
+  %t1424 = u32
+  %t1425 = alias %t1424
+  %t1426 = list %t1425
+  %t1427 = u32
+  %t1428 = alias %t1427
+  %t1429 = u32
+  %t1430 = alias %t1429
+  %t1431 = result<%t1428, %t1430>
+  %t1432 = u32
+  %t1433 = alias %t1432
+  %t1434 = u32
+  %t1435 = alias %t1434
+  %t1436 = u32
+  %t1437 = alias %t1436
+  %t1438 = u32
+  %t1439 = u32
+  %t1440 = result<_, %t992>
+  %t1441 = u64
+  %t1442 = u64
+  %t1443 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1444 = u32
+  %t1445 = alias %t1444
+  %t1446 = string
+  %t1447 = record { category: %t1445, message: %t1446 }
+  %t1448 = u32
+  %t1449 = u32
+  %t1450 = u32
+  %t1451 = u32
+  %t1452 = alias %t1451
+  %t1453 = result<_, %t1452>
+  %t1454 = u64
+  %t1455 = u32
+  %t1456 = alias %t1455
+  %t1457 = u32
+  %t1458 = u64
+  %t1459 = u32
+  %t1460 = alias %t1459
+  %t1461 = u32
+  %t1462 = u32
+  %t1463 = alias %t1462
+  %t1464 = result<_, %t1463>
+  %t1465 = u64
+  %t1466 = u32
+  %t1467 = alias %t1466
+  %t1468 = u32
+  %t1469 = u64
+  %t1470 = u32
+  %t1471 = alias %t1470
+  %t1472 = u32
+  %t1473 = u32
+  %t1474 = u8
+  %t1475 = list %t1474
+  %t1476 = string
+  %t1477 = tuple(%t1476, %t1475)
+  %t1478 = list %t1477
+  %t1479 = string
+  %t1480 = string
+  %t1481 = u64
+  %t1482 = record { method: %t1479, url: %t1480, headers: %t1478, body: %t1475, timeout-ns: %t1481 }
+  %t1483 = u16
+  %t1484 = record { status: %t1483, headers: %t1478, body: %t1475 }
+  %t1485 = result<%t1484, %t992>
+  %t1486 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1487 = u32
+  %t1488 = alias %t1487
+  %t1489 = string
+  %t1490 = record { category: %t1488, message: %t1489 }
+  %t1491 = u32
+  %t1492 = u32
+  %t1493 = u8
+  %t1494 = list %t1493
+  %t1495 = string
+  %t1496 = u32
+  %t1497 = alias %t1496
+  %t1498 = tuple(%t1495, %t1497)
+  %t1499 = u32
+  %t1500 = alias %t1499
+  %t1501 = list %t1500
+  %t1502 = string
+  %t1503 = string
+  %t1504 = u32
+  %t1505 = alias %t1504
+  %t1506 = u32
+  %t1507 = alias %t1506
+  %t1508 = u64
+  %t1509 = record { method: %t1502, url: %t1503, headers: %t1505, body: %t1507, timeout-ns: %t1508 }
+  %t1510 = u32
+  %t1511 = u16
+  %t1512 = u32
+  %t1513 = alias %t1512
+  %t1514 = record { status: %t1511, headers: %t1513, body: %t1509 }
+  %t1515 = u32
+  %t1516 = u32
+  %t1517 = alias %t1516
+  %t1518 = u32
+  %t1519 = alias %t1518
+  %t1520 = result<%t1517, %t1519>
+  %t1521 = u32
+  %t1522 = alias %t1521
+  %t1523 = u32
+  %t1524 = alias %t1523
+  %t1525 = u32
+  %t1526 = u8
+  %t1527 = list %t1526
+  %t1528 = string
+  %t1529 = u32
+  %t1530 = alias %t1529
+  %t1531 = tuple(%t1528, %t1530)
+  %t1532 = u32
+  %t1533 = alias %t1532
+  %t1534 = list %t1533
+  %t1535 = string
+  %t1536 = string
+  %t1537 = u32
+  %t1538 = alias %t1537
+  %t1539 = u32
+  %t1540 = alias %t1539
+  %t1541 = u64
+  %t1542 = record { method: %t1535, url: %t1536, headers: %t1538, body: %t1540, timeout-ns: %t1541 }
+  %t1543 = u32
+  %t1544 = u16
+  %t1545 = u32
+  %t1546 = alias %t1545
+  %t1547 = u32
+  %t1548 = alias %t1547
+  %t1549 = record { status: %t1544, headers: %t1546, body: %t1548 }
+  %t1550 = u32
+  %t1551 = u32
+  %t1552 = alias %t1551
+  %t1553 = u32
+  %t1554 = alias %t1553
+  %t1555 = result<%t1552, %t1554>
+  %t1556 = u32
+  %t1557 = alias %t1556
+  %t1558 = u32
+  %t1559 = alias %t1558
+  %t1560 = u32
+  %t1561 = u32
+  %t1562 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1563 = u32
+  %t1564 = alias %t1563
+  %t1565 = string
+  %t1566 = record { category: %t1564, message: %t1565 }
+  %t1567 = u32
+  %t1568 = alias %t1567
+  %t1569 = u32
+  %t1570 = u32
+  %t1571 = u64
+  %t1572 = option %t1571
+  %t1573 = record { max-memory-bytes: %t1568, cycle-budget: %t1568 }
+  %t1574 = u32
+  %t1575 = string
+  %t1576 = option %t1575
+  %t1577 = string
+  %t1578 = u32
+  %t1579 = alias %t1578
+  %t1580 = record { name: %t1577, scope: %t1579 }
+  %t1581 = u8
+  %t1582 = list %t1581
+  %t1583 = s32
+  %t1584 = s64
+  %t1585 = f32
+  %t1586 = f64
+  %t1587 = string
+  %t1588 = u32
+  %t1589 = alias %t1588
+  %t1590 = u32
+  %t1591 = alias %t1590
+  %t1592 = variant { v-i32(%t1583) | v-i64(%t1584) | v-f32(%t1585) | v-f64(%t1586) | v-string(%t1587) | v-bytes(%t1589) | v-null | v-canonical(%t1591) }
+  %t1593 = u32
+  %t1594 = alias %t1593
+  %t1595 = u32
+  %t1596 = u32
+  %t1597 = u32
+  %t1598 = own #r110
+  %t1599 = u32
+  %t1600 = alias %t1599
+  %t1601 = u32
+  %t1602 = string
+  %t1603 = string
+  %t1604 = tuple(%t1602, %t1603)
+  %t1605 = list %t1568
+  %t1606 = u32
+  %t1607 = alias %t1606
+  %t1608 = u32
+  %t1609 = result<_, _>
+  %t1610 = u32
+  %t1611 = alias %t1610
+  %t1612 = u32
+  %t1613 = u32
+  %t1614 = alias %t1613
+  %t1615 = u32
+  %t1616 = u32
+  %t1617 = u32
+  %t1618 = own #r111
+  %t1619 = variant { last-operation-failed(%t1596) | closed }
+  %t1620 = borrow #r112
+  %t1621 = u64
+  %t1622 = result<%t1621, %t1607>
+  %t1623 = u8
+  %t1624 = list %t1623
+  %t1625 = result<_, %t1607>
+  %t1626 = u32
+  %t1627 = alias %t1626
+  %t1628 = u32
+  %t1629 = alias %t1628
+  %t1630 = u32
+  %t1631 = alias %t1630
+  %t1632 = u32
+  %t1633 = alias %t1632
+  %t1634 = u32
+  %t1635 = u32
+  %t1636 = u32
+  %t1637 = own #r113
+  %t1638 = u32
+  %t1639 = alias %t1638
+  %t1640 = u32
+  %t1641 = u32
+  %t1642 = u32
+  %t1643 = own #r114
+  %t1644 = u32
+  %t1645 = alias %t1644
+  %t1646 = u32
+  %t1647 = u32
+  %t1648 = u32
+  %t1649 = own #r115
+  %t1650 = u32
+  %t1651 = alias %t1650
+  %t1652 = u32
+  %t1653 = u64
+  %t1654 = u32
+  %t1655 = record { seconds: %t1653, nanoseconds: %t1654 }
+  %t1656 = u32
+  %t1657 = alias %t1656
+  %t1658 = u32
+  %t1659 = u32
+  %t1660 = u32
+  %t1661 = u32
+  %t1662 = u64
+  %t1663 = u32
+  %t1664 = enum { access, would-block, already, bad-descriptor, busy, deadlock, quota, exist, file-too-large, illegal-byte-sequence, in-progress, interrupted, invalid, io, is-directory, loop, too-many-links, message-size, name-too-long, no-device, no-entry, no-lock, insufficient-memory, insufficient-space, not-directory, not-empty, not-recoverable, unsupported, no-tty, no-such-device, overflow, not-permitted, pipe, read-only, invalid-seek, text-file-busy, cross-device }
+  %t1665 = enum { unknown, block-device, character-device, directory, fifo, symbolic-link, regular-file, socket }
+  %t1666 = u64
+  %t1667 = u32
+  %t1668 = option %t1641
+  %t1669 = record { type: %t1616, link-count: %t1635, size: %t1594, data-access-timestamp: %t1645, data-modification-timestamp: %t1645, status-change-timestamp: %t1645 }
+  %t1670 = u32
+  %t1671 = borrow #r116
+  %t1672 = own #r117
+  %t1673 = result<%t1661, %t1611>
+  %t1674 = u32
+  %t1675 = alias %t1674
+  %t1676 = u32
+  %t1677 = alias %t1676
+  %t1678 = result<%t1616, %t1611>
+  %t1679 = u32
+  %t1680 = alias %t1679
+  %t1681 = result<%t1651, %t1611>
+  %t1682 = u32
+  %t1683 = alias %t1682
+  %t1684 = borrow #r118
+  %t1685 = option %t1611
+  %t1686 = u32
+  %t1687 = alias %t1686
+  %t1688 = u32
+  %t1689 = alias %t1688
+  %t1690 = u32
+  %t1691 = alias %t1690
+  %t1692 = u32
+  %t1693 = u32
+  %t1694 = u32
+  %t1695 = own #r119
+  %t1696 = string
+  %t1697 = tuple(%t1594, %t1696)
+  %t1698 = list %t1596
+  %t1699 = u32
+  %t1700 = alias %t1699
+  %t1701 = u32
+  %t1702 = u8
+  %t1703 = list %t1702
+  %t1704 = s32
+  %t1705 = s64
+  %t1706 = f32
+  %t1707 = f64
+  %t1708 = string
+  %t1709 = variant { v-i32(%t1704) | v-i64(%t1705) | v-f32(%t1706) | v-f64(%t1707) | v-string(%t1708) | v-bytes(%t1568) | v-null }
+  %t1710 = string
+  %t1711 = option %t1710
+  %t1712 = string
+  %t1713 = record { name: %t1712, scope: %t1596 }
+  %t1714 = u32
+  %t1715 = alias %t1714
+  %t1716 = u32
+  %t1717 = string
+  %t1718 = variant { unreachable | memory-out-of-bounds | table-out-of-bounds | indirect-call-type-mismatch | integer-divide-by-zero | integer-overflow | invalid-conversion-to-integer | null-reference | cast-failure | stack-overflow | interrupted | other(%t1717) }
+  %t1719 = string
+  %t1720 = string
+  %t1721 = string
+  %t1722 = string
+  %t1723 = string
+  %t1724 = string
+  %t1725 = string
+  %t1726 = variant { malformed(%t1719) | invalid(%t1720) | unlinkable(%t1721) | uninstantiable(%t1722) | compile(%t1723) | trap(%t1570) | unsupported-feature(%t1724) | invalid-handle | io(%t1725) }
+  %t1727 = u32
+  %t1728 = alias %t1727
+  %t1729 = u32
+  %t1730 = u32
+  %t1731 = u32
+  %t1732 = u32
+  %t1733 = u32
+  %t1734 = u32
+  %t1735 = u32
+  %t1736 = u8
+  %t1737 = list %t1736
+  %t1738 = own #r120
+  %t1739 = result<%t1633, %t1600>
+  %t1740 = borrow #r121
+  %t1741 = list %t1614
+  %t1742 = own #r122
+  %t1743 = result<%t1647, %t1600>
+  %t1744 = borrow #r123
+  %t1745 = list %t1594
+  %t1746 = result<%t1660, %t1600>
+  %t1747 = string
+  %t1748 = string
+  %t1749 = list %t1748
+  %t1750 = u32
+  %t1751 = alias %t1750
+  %t1752 = u32
+  %t1753 = u32
+  %t1754 = u8
+  %t1755 = list %t1754
+  %t1756 = string
+  %t1757 = tuple(%t1756, %t1568)
+  %t1758 = list %t1570
+  %t1759 = string
+  %t1760 = string
+  %t1761 = u64
+  %t1762 = record { method: %t1759, url: %t1760, headers: %t1594, body: %t1568, timeout-ns: %t1761 }
+  %t1763 = u16
+  %t1764 = record { status: %t1763, headers: %t1594, body: %t1568 }
+  %t1765 = u32
+  %t1766 = result<%t1611, %t1616>
+  %t1767 = u32
+  %t1768 = alias %t1767
+  %t1769 = u32
+  %t1770 = u32
+  %t1771 = u32
+  %t1772 = result<_, %t1570>
+  %t1773 = u64
+  %t1774 = u64
+  %t1775 = u32
+  %t1776 = alias %t1775
+  %t1777 = u32
+  %t1778 = u32
+  %t1779 = u8
+  %t1780 = list %t1779
+  %t1781 = string
+  %t1782 = tuple(%t1781, %t1568)
+  %t1783 = list %t1570
+  %t1784 = string
+  %t1785 = string
+  %t1786 = u64
+  %t1787 = record { method: %t1784, url: %t1785, headers: %t1594, timeout-ns: %t1786 }
+  %t1788 = u8
+  %t1789 = stream %t1788
+  %t1790 = u16
+  %t1791 = record { status: %t1790, headers: %t1594, body: %t1607 }
+  %t1792 = u32
+  %t1793 = result<%t1614, %t1633>
+  %t1794 = u32
+  %t1795 = alias %t1794
+  %t1796 = u32
+  %t1797 = u32
+  %t1798 = u32
+  %t1799 = u8
+  %t1800 = list %t1799
+  %t1801 = string
+  %t1802 = variant { text(%t1801) | binary(%t1596) }
+  %t1803 = string
+  %t1804 = list %t1803
+  %t1805 = option %t1611
+  %t1806 = string
+  %t1807 = tuple(%t1806, %t1596)
+  %t1808 = list %t1616
+  %t1809 = option %t1633
+  %t1810 = own #r124
+  %t1811 = result<%t1639, %t1594>
+  %t1812 = string
+  %t1813 = borrow #r125
+  %t1814 = result<_, %t1594>
+  %t1815 = result<%t1607, %t1594>
+  %t1816 = u16
+  %t1817 = option %t1816
+  %t1818 = string
+  %t1819 = option %t1818
+  %t1820 = u32
+  %t1821 = alias %t1820
+  %t1822 = u32
+  %t1823 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t1824 = u32
+  %t1825 = alias %t1824
+  %t1826 = string
+  %t1827 = record { category: %t1825, message: %t1826 }
+  %t1828 = u32
+  %t1829 = alias %t1828
+  %t1830 = u32
+  %t1831 = u32
+  %t1832 = u32
+  %t1833 = u8
+  %t1834 = list %t1833
+  %t1835 = s32
+  %t1836 = s64
+  %t1837 = f32
+  %t1838 = f64
+  %t1839 = string
+  %t1840 = u32
+  %t1841 = alias %t1840
+  %t1842 = u32
+  %t1843 = alias %t1842
+  %t1844 = variant { v-i32(%t1835) | v-i64(%t1836) | v-f32(%t1837) | v-f64(%t1838) | v-string(%t1839) | v-bytes(%t1841) | v-null | v-canonical(%t1843) }
+  %t1845 = string
+  %t1846 = option %t1845
+  %t1847 = string
+  %t1848 = u32
+  %t1849 = alias %t1848
+  %t1850 = record { name: %t1847, scope: %t1849 }
+  %t1851 = u32
+  %t1852 = alias %t1851
+  %t1853 = u32
+  %t1854 = u32
+  %t1855 = alias %t1854
+  %t1856 = u32
+  %t1857 = u8
+  %t1858 = list %t1857
+  %t1859 = s32
+  %t1860 = s64
+  %t1861 = f32
+  %t1862 = f64
+  %t1863 = string
+  %t1864 = variant { v-i32(%t1859) | v-i64(%t1860) | v-f32(%t1861) | v-f64(%t1862) | v-string(%t1863) | v-bytes(%t1829) | v-null }
+  %t1865 = string
+  %t1866 = option %t1865
+  %t1867 = string
+  %t1868 = record { name: %t1867, scope: %t1855 }
+  %t1869 = u32
+  %t1870 = alias %t1869
+  %t1871 = u32
+  %t1872 = string
+  %t1873 = variant { unreachable | memory-out-of-bounds | table-out-of-bounds | indirect-call-type-mismatch | integer-divide-by-zero | integer-overflow | invalid-conversion-to-integer | null-reference | cast-failure | stack-overflow | interrupted | other(%t1872) }
+  %t1874 = string
+  %t1875 = string
+  %t1876 = string
+  %t1877 = string
+  %t1878 = string
+  %t1879 = string
+  %t1880 = string
+  %t1881 = variant { malformed(%t1874) | invalid(%t1875) | unlinkable(%t1876) | uninstantiable(%t1877) | compile(%t1878) | trap(%t1831) | unsupported-feature(%t1879) | invalid-handle | io(%t1880) }
+  %t1882 = u32
+  %t1883 = alias %t1882
+  %t1884 = u32
+  %t1885 = u32
+  %t1886 = u32
+  %t1887 = u32
+  %t1888 = u32
+  %t1889 = u32
+  %t1890 = u32
+  %t1891 = u8
+  %t1892 = list %t1891
+  %t1893 = own #r126
+  %t1894 = u32
+  %t1895 = alias %t1894
+  %t1896 = result<%t1895, %t1870>
+  %t1897 = u32
+  %t1898 = alias %t1897
+  %t1899 = borrow #r127
+  %t1900 = list %t1886
+  %t1901 = own #r128
+  %t1902 = u32
+  %t1903 = alias %t1902
+  %t1904 = result<%t1903, %t1870>
+  %t1905 = u32
+  %t1906 = alias %t1905
+  %t1907 = u32
+  %t1908 = alias %t1907
+  %t1909 = u32
+  %t1910 = alias %t1909
+  %t1911 = borrow #r129
+  %t1912 = list %t1852
+  %t1913 = u32
+  %t1914 = alias %t1913
+  %t1915 = result<%t1914, %t1870>
+  %t1916 = u32
+  %t1917 = alias %t1916
+  %t1918 = string
+  %t1919 = u32
+  %t1920 = alias %t1919
+  %t1921 = u32
+  %t1922 = alias %t1921
+  %t1923 = string
+  %t1924 = list %t1923
+  %t1925 = u32
+  %t1926 = alias %t1925
+  %t1927 = u32
+  %t1928 = alias %t1927
+  %t1929 = u32
+  %t1930 = alias %t1929
+  %t1931 = u32
+  %t1932 = u32
+  %t1933 = u8
+  %t1934 = list %t1933
+  %t1935 = string
+  %t1936 = tuple(%t1935, %t1829)
+  %t1937 = list %t1831
+  %t1938 = string
+  %t1939 = string
+  %t1940 = u64
+  %t1941 = record { method: %t1938, url: %t1939, headers: %t1852, body: %t1829, timeout-ns: %t1940 }
+  %t1942 = u16
+  %t1943 = record { status: %t1942, headers: %t1852, body: %t1829 }
+  %t1944 = u32
+  %t1945 = result<%t1885, %t1887>
+  %t1946 = u32
+  %t1947 = alias %t1946
+  %t1948 = u32
+  %t1949 = u32
+  %t1950 = u32
+  %t1951 = result<_, %t1831>
+  %t1952 = u64
+  %t1953 = u64
+  %t1954 = u32
+  %t1955 = alias %t1954
+  %t1956 = u32
+  %t1957 = u32
+  %t1958 = u8
+  %t1959 = list %t1958
+  %t1960 = string
+  %t1961 = tuple(%t1960, %t1829)
+  %t1962 = list %t1831
+  %t1963 = string
+  %t1964 = string
+  %t1965 = u64
+  %t1966 = record { method: %t1963, url: %t1964, headers: %t1852, timeout-ns: %t1965 }
+  %t1967 = u8
+  %t1968 = stream %t1967
+  %t1969 = u16
+  %t1970 = record { status: %t1969, headers: %t1852, body: %t1883 }
+  %t1971 = u32
+  %t1972 = result<%t1886, %t1930>
+  %t1973 = u32
+  %t1974 = alias %t1973
+  %t1975 = u32
+  %t1976 = u32
+  %t1977 = u32
+  %t1978 = u8
+  %t1979 = list %t1978
+  %t1980 = string
+  %t1981 = variant { text(%t1980) | binary(%t1855) }
+  %t1982 = string
+  %t1983 = list %t1982
+  %t1984 = option %t1885
+  %t1985 = string
+  %t1986 = tuple(%t1985, %t1855)
+  %t1987 = list %t1887
+  %t1988 = option %t1930
+  %t1989 = own #r130
+  %t1990 = result<%t1947, %t1852>
+  %t1991 = string
+  %t1992 = borrow #r131
+  %t1993 = result<_, %t1852>
+  %t1994 = result<%t1883, %t1852>
+  %t1995 = u32
+  %t1996 = alias %t1995
+  %t1997 = u16
+  %t1998 = option %t1997
+  %t1999 = string
+  %t2000 = option %t1999
+  %t2001 = u32
+  %t2002 = alias %t2001
+  %t2003 = u32
+  %t2004 = alias %t2003
+  %t2005 = u32
+  %t2006 = alias %t2005
+  %t2007 = u32
+  %t2008 = u32
+  %t2009 = u32
+  %t2010 = u32
+  %t2011 = u32
+  %t2012 = string
+  %t2013 = list %t2012
+  %t2014 = string
+  %t2015 = string
+  %t2016 = record { name: %t2014, version: %t2015, features: %t2013 }
+  %t2017 = u8
+  %t2018 = list %t2017
+  %t2019 = string
+  %t2020 = tuple(%t2019, %t2018)
+  %t2021 = list %t2020
+  %t2022 = string
+  %t2023 = string
+  %t2024 = u64
+  %t2025 = record { method: %t2022, url: %t2023, headers: %t2021, body: %t2018, timeout-ns: %t2024 }
+  %t2026 = u16
+  %t2027 = record { status: %t2026, headers: %t2021, body: %t2018 }
+  %t2028 = string
+  %t2029 = tuple(%t2028, %t2018)
+  %t2030 = list %t2029
+  %t2031 = string
+  %t2032 = string
+  %t2033 = u64
+  %t2034 = record { method: %t2031, url: %t2032, headers: %t2030, timeout-ns: %t2033 }
+  %t2035 = u8
+  %t2036 = stream %t2035
+  %t2037 = u16
+  %t2038 = record { status: %t2037, headers: %t2030, body: %t2036 }
+  %t2039 = string
+  %t2040 = variant { text(%t2039) | binary(%t2018) }
+  %t2041 = u32
+  %t2042 = u32
+  %t2043 = u32
+  %t2044 = u32
+  %t2045 = result<%t2038, %t2010>
+  %t2046 = borrow #r135
+  %t2047 = own #r132
+  %t2048 = result<%t2047, %t2010>
+  %t2049 = borrow #r132
+  %t2050 = list %t2009
+  %t2051 = own #r133
+  %t2052 = result<%t2051, %t2010>
+  %t2053 = borrow #r133
+  %t2054 = list %t2008
+  %t2055 = result<%t2054, %t2010>
+  %t2056 = string
+  %t2057 = u32
+  %t2058 = u32
+  %t2059 = u8
+  %t2060 = list %t2059
+  %t2061 = s32
+  %t2062 = s64
+  %t2063 = f32
+  %t2064 = f64
+  %t2065 = string
+  %t2066 = variant { v-i32(%t2061) | v-i64(%t2062) | v-f32(%t2063) | v-f64(%t2064) | v-string(%t2065) | v-bytes(%t2060) | v-null | v-canonical(%t2060) }
+  %t2067 = string
+  %t2068 = option %t2067
+  %t2069 = string
+  %t2070 = u32
+  %t2071 = alias %t2070
+  %t2072 = record { name: %t2069, scope: %t2071 }
+  %t2073 = u32
+  %t2074 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2075 = u32
+  %t2076 = u32
+  %t2077 = alias %t2076
+  %t2078 = string
+  %t2079 = record { category: %t2077, message: %t2078 }
+  %t2080 = u32
+  %t2081 = u32
+  %t2082 = u32
+  %t2083 = u32
+  %t2084 = u32
+  %t2085 = u32
+  %t2086 = borrow #r136
+  %t2087 = own #r137
+  %t2088 = u32
+  %t2089 = u32
+  %t2090 = alias %t2089
+  %t2091 = u32
+  %t2092 = alias %t2091
+  %t2093 = result<%t2090, %t2092>
+  %t2094 = u32
+  %t2095 = alias %t2094
+  %t2096 = u32
+  %t2097 = alias %t2096
+  %t2098 = u32
+  %t2099 = borrow #r138
+  %t2100 = string
+  %t2101 = list %t2100
+  %t2102 = u32
+  %t2103 = alias %t2102
+  %t2104 = u32
+  %t2105 = alias %t2104
+  %t2106 = u32
+  %t2107 = u32
+  %t2108 = alias %t2107
+  %t2109 = list %t2108
+  %t2110 = own #r139
+  %t2111 = u32
+  %t2112 = alias %t2111
+  %t2113 = u32
+  %t2114 = alias %t2113
+  %t2115 = result<%t2112, %t2114>
+  %t2116 = u32
+  %t2117 = alias %t2116
+  %t2118 = u32
+  %t2119 = alias %t2118
+  %t2120 = u32
+  %t2121 = alias %t2120
+  %t2122 = u32
+  %t2123 = borrow #r140
+  %t2124 = u32
+  %t2125 = alias %t2124
+  %t2126 = list %t2125
+  %t2127 = u32
+  %t2128 = alias %t2127
+  %t2129 = result<%t2128, %t2123>
+  %t2130 = u32
+  %t2131 = alias %t2130
+  %t2132 = string
+  %t2133 = u32
+  %t2134 = alias %t2133
+  %t2135 = u32
+  %t2136 = alias %t2135
+  %t2137 = u32
+  %t2138 = u32
+  %t2139 = borrow #r141
+  %t2140 = own #r142
+  %t2141 = u32
+  %t2142 = alias %t2141
+  %t2143 = u32
+  %t2144 = alias %t2143
+  %t2145 = result<%t2142, %t2144>
+  %t2146 = u32
+  %t2147 = alias %t2146
+  %t2148 = u32
+  %t2149 = alias %t2148
+  %t2150 = u32
+  %t2151 = borrow #r143
+  %t2152 = string
+  %t2153 = list %t2152
+  %t2154 = u32
+  %t2155 = alias %t2154
+  %t2156 = u32
+  %t2157 = alias %t2156
+  %t2158 = u32
+  %t2159 = u32
+  %t2160 = alias %t2159
+  %t2161 = list %t2160
+  %t2162 = own #r144
+  %t2163 = u32
+  %t2164 = alias %t2163
+  %t2165 = u32
+  %t2166 = alias %t2165
+  %t2167 = result<%t2164, %t2166>
+  %t2168 = u32
+  %t2169 = alias %t2168
+  %t2170 = u32
+  %t2171 = alias %t2170
+  %t2172 = u32
+  %t2173 = alias %t2172
+  %t2174 = u32
+  %t2175 = alias %t2174
+  %t2176 = u32
+  %t2177 = borrow #r145
+  %t2178 = u32
+  %t2179 = alias %t2178
+  %t2180 = list %t2179
+  %t2181 = u32
+  %t2182 = alias %t2181
+  %t2183 = u32
+  %t2184 = alias %t2183
+  %t2185 = result<%t2182, %t2184>
+  %t2186 = u32
+  %t2187 = alias %t2186
+  %t2188 = string
+  %t2189 = u32
+  %t2190 = alias %t2189
+  %t2191 = u32
+  %t2192 = alias %t2191
+  %t2193 = u32
+  %t2194 = u32
+  %t2195 = u32
+  %t2196 = string
+  %t2197 = bool
+  %t2198 = string
+  %t2199 = list %t2198
+  %t2200 = string
+  %t2201 = string
+  %t2202 = record { name: %t2200, version: %t2201, features: %t2199 }
+  %t2203 = u32
+  %t2204 = alias %t2203
+  %t2205 = u32
+  %t2206 = string
+  %t2207 = bool
+  %t2208 = u32
+  %t2209 = string
+  %t2210 = list %t2209
+  %t2211 = string
+  %t2212 = string
+  %t2213 = u32
+  %t2214 = alias %t2213
+  %t2215 = record { name: %t2211, version: %t2212, features: %t2214 }
+  %t2216 = u32
+  %t2217 = u32
+  %t2218 = alias %t2217
+  %t2219 = u32
+  %t2220 = string
+  %t2221 = bool
+  %t2222 = u32
+  %t2223 = u32
+  %t2224 = result<_, %t2010>
+  %t2225 = u64
+  %t2226 = u64
+  %t2227 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2228 = u32
+  %t2229 = alias %t2228
+  %t2230 = string
+  %t2231 = record { category: %t2229, message: %t2230 }
+  %t2232 = u32
+  %t2233 = u32
+  %t2234 = u32
+  %t2235 = u32
+  %t2236 = alias %t2235
+  %t2237 = result<_, %t2236>
+  %t2238 = u64
+  %t2239 = u32
+  %t2240 = alias %t2239
+  %t2241 = u32
+  %t2242 = u64
+  %t2243 = u32
+  %t2244 = alias %t2243
+  %t2245 = u32
+  %t2246 = u32
+  %t2247 = alias %t2246
+  %t2248 = result<_, %t2247>
+  %t2249 = u64
+  %t2250 = u32
+  %t2251 = alias %t2250
+  %t2252 = u32
+  %t2253 = u64
+  %t2254 = u32
+  %t2255 = alias %t2254
+  %t2256 = u32
+  %t2257 = u32
+  %t2258 = result<%t2027, %t2010>
+  %t2259 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2260 = u32
+  %t2261 = alias %t2260
+  %t2262 = string
+  %t2263 = record { category: %t2261, message: %t2262 }
+  %t2264 = u32
+  %t2265 = u32
+  %t2266 = u8
+  %t2267 = list %t2266
+  %t2268 = string
+  %t2269 = u32
+  %t2270 = alias %t2269
+  %t2271 = tuple(%t2268, %t2270)
+  %t2272 = u32
+  %t2273 = alias %t2272
+  %t2274 = list %t2273
+  %t2275 = string
+  %t2276 = string
+  %t2277 = u32
+  %t2278 = alias %t2277
+  %t2279 = u32
+  %t2280 = alias %t2279
+  %t2281 = u64
+  %t2282 = record { method: %t2275, url: %t2276, headers: %t2278, body: %t2280, timeout-ns: %t2281 }
+  %t2283 = u32
+  %t2284 = u16
+  %t2285 = u32
+  %t2286 = alias %t2285
+  %t2287 = record { status: %t2284, headers: %t2286, body: %t2282 }
+  %t2288 = u32
+  %t2289 = u32
+  %t2290 = alias %t2289
+  %t2291 = u32
+  %t2292 = alias %t2291
+  %t2293 = result<%t2290, %t2292>
+  %t2294 = u32
+  %t2295 = alias %t2294
+  %t2296 = u32
+  %t2297 = alias %t2296
+  %t2298 = u32
+  %t2299 = u8
+  %t2300 = list %t2299
+  %t2301 = string
+  %t2302 = u32
+  %t2303 = alias %t2302
+  %t2304 = tuple(%t2301, %t2303)
+  %t2305 = u32
+  %t2306 = alias %t2305
+  %t2307 = list %t2306
+  %t2308 = string
+  %t2309 = string
+  %t2310 = u32
+  %t2311 = alias %t2310
+  %t2312 = u32
+  %t2313 = alias %t2312
+  %t2314 = u64
+  %t2315 = record { method: %t2308, url: %t2309, headers: %t2311, body: %t2313, timeout-ns: %t2314 }
+  %t2316 = u32
+  %t2317 = u16
+  %t2318 = u32
+  %t2319 = alias %t2318
+  %t2320 = u32
+  %t2321 = alias %t2320
+  %t2322 = record { status: %t2317, headers: %t2319, body: %t2321 }
+  %t2323 = u32
+  %t2324 = u32
+  %t2325 = alias %t2324
+  %t2326 = u32
+  %t2327 = alias %t2326
+  %t2328 = result<%t2325, %t2327>
+  %t2329 = u32
+  %t2330 = alias %t2329
+  %t2331 = u32
+  %t2332 = alias %t2331
+  %t2333 = u32
+  %t2334 = u32
+  %t2335 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2336 = u32
+  %t2337 = alias %t2336
+  %t2338 = string
+  %t2339 = record { category: %t2337, message: %t2338 }
+  %t2340 = u32
+  %t2341 = u32
+  %t2342 = u8
+  %t2343 = list %t2342
+  %t2344 = string
+  %t2345 = u32
+  %t2346 = alias %t2345
+  %t2347 = tuple(%t2344, %t2346)
+  %t2348 = u32
+  %t2349 = alias %t2348
+  %t2350 = list %t2349
+  %t2351 = string
+  %t2352 = string
+  %t2353 = u32
+  %t2354 = alias %t2353
+  %t2355 = u64
+  %t2356 = record { method: %t2351, url: %t2352, headers: %t2354, timeout-ns: %t2355 }
+  %t2357 = u32
+  %t2358 = u8
+  %t2359 = stream %t2358
+  %t2360 = u16
+  %t2361 = u32
+  %t2362 = alias %t2361
+  %t2363 = u32
+  %t2364 = alias %t2363
+  %t2365 = record { status: %t2360, headers: %t2362, body: %t2364 }
+  %t2366 = u32
+  %t2367 = u32
+  %t2368 = alias %t2367
+  %t2369 = u32
+  %t2370 = alias %t2369
+  %t2371 = result<%t2368, %t2370>
+  %t2372 = u32
+  %t2373 = alias %t2372
+  %t2374 = u32
+  %t2375 = alias %t2374
+  %t2376 = u32
+  %t2377 = alias %t2376
+  %t2378 = u32
+  %t2379 = u8
+  %t2380 = list %t2379
+  %t2381 = string
+  %t2382 = u32
+  %t2383 = alias %t2382
+  %t2384 = tuple(%t2381, %t2383)
+  %t2385 = u32
+  %t2386 = alias %t2385
+  %t2387 = list %t2386
+  %t2388 = string
+  %t2389 = string
+  %t2390 = u32
+  %t2391 = alias %t2390
+  %t2392 = u64
+  %t2393 = record { method: %t2388, url: %t2389, headers: %t2391, timeout-ns: %t2392 }
+  %t2394 = u32
+  %t2395 = u8
+  %t2396 = stream %t2395
+  %t2397 = u16
+  %t2398 = u32
+  %t2399 = alias %t2398
+  %t2400 = u32
+  %t2401 = alias %t2400
+  %t2402 = record { status: %t2397, headers: %t2399, body: %t2401 }
+  %t2403 = u32
+  %t2404 = u32
+  %t2405 = alias %t2404
+  %t2406 = u32
+  %t2407 = alias %t2406
+  %t2408 = result<%t2405, %t2407>
+  %t2409 = u32
+  %t2410 = alias %t2409
+  %t2411 = u32
+  %t2412 = alias %t2411
+  %t2413 = u32
+  %t2414 = alias %t2413
+  %t2415 = u32
+  %t2416 = u32
+  %t2417 = option %t2013
+  %t2418 = string
+  %t2419 = tuple(%t2418, %t2018)
+  %t2420 = list %t2419
+  %t2421 = option %t2420
+  %t2422 = own #r134
+  %t2423 = result<%t2422, %t2010>
+  %t2424 = string
+  %t2425 = borrow #r134
+  %t2426 = result<_, %t2010>
+  %t2427 = result<%t2040, %t2010>
+  %t2428 = u16
+  %t2429 = option %t2428
+  %t2430 = string
+  %t2431 = option %t2430
+  %t2432 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2433 = u32
+  %t2434 = alias %t2433
+  %t2435 = string
+  %t2436 = record { category: %t2434, message: %t2435 }
+  %t2437 = u32
+  %t2438 = u32
+  %t2439 = u32
+  %t2440 = string
+  %t2441 = list %t2440
+  %t2442 = u32
+  %t2443 = alias %t2442
+  %t2444 = option %t2443
+  %t2445 = u8
+  %t2446 = list %t2445
+  %t2447 = string
+  %t2448 = u32
+  %t2449 = alias %t2448
+  %t2450 = tuple(%t2447, %t2449)
+  %t2451 = u32
+  %t2452 = alias %t2451
+  %t2453 = list %t2452
+  %t2454 = u32
+  %t2455 = alias %t2454
+  %t2456 = option %t2455
+  %t2457 = own #r146
+  %t2458 = u32
+  %t2459 = alias %t2458
+  %t2460 = u32
+  %t2461 = alias %t2460
+  %t2462 = result<%t2459, %t2461>
+  %t2463 = string
+  %t2464 = u32
+  %t2465 = alias %t2464
+  %t2466 = u32
+  %t2467 = alias %t2466
+  %t2468 = u32
+  %t2469 = borrow #r147
+  %t2470 = string
+  %t2471 = variant { text(%t2470) | binary(%t2457) }
+  %t2472 = u32
+  %t2473 = u32
+  %t2474 = alias %t2473
+  %t2475 = result<_, %t2474>
+  %t2476 = u32
+  %t2477 = alias %t2476
+  %t2478 = u32
+  %t2479 = alias %t2478
+  %t2480 = u32
+  %t2481 = alias %t2480
+  %t2482 = u32
+  %t2483 = u32
+  %t2484 = alias %t2483
+  %t2485 = result<%t2484, %t2475>
+  %t2486 = u32
+  %t2487 = alias %t2486
+  %t2488 = u32
+  %t2489 = alias %t2488
+  %t2490 = u32
+  %t2491 = u16
+  %t2492 = option %t2491
+  %t2493 = string
+  %t2494 = option %t2493
+  %t2495 = u32
+  %t2496 = alias %t2495
+  %t2497 = u32
+  %t2498 = alias %t2497
+  %t2499 = u32
+  %t2500 = alias %t2499
+  %t2501 = u32
+  %t2502 = alias %t2501
+  %t2503 = u32
+  %t2504 = u8
+  %t2505 = list %t2504
+  %t2506 = string
+  %t2507 = u32
+  %t2508 = alias %t2507
+  %t2509 = variant { text(%t2506) | binary(%t2508) }
+  %t2510 = u32
+  %t2511 = string
+  %t2512 = list %t2511
+  %t2513 = u32
+  %t2514 = alias %t2513
+  %t2515 = option %t2514
+  %t2516 = string
+  %t2517 = u32
+  %t2518 = alias %t2517
+  %t2519 = tuple(%t2516, %t2518)
+  %t2520 = u32
+  %t2521 = alias %t2520
+  %t2522 = list %t2521
+  %t2523 = u32
+  %t2524 = alias %t2523
+  %t2525 = option %t2524
+  %t2526 = own #r148
+  %t2527 = u32
+  %t2528 = alias %t2527
+  %t2529 = result<%t2528, %t2525>
+  %t2530 = string
+  %t2531 = u32
+  %t2532 = alias %t2531
+  %t2533 = u32
+  %t2534 = alias %t2533
+  %t2535 = u32
+  %t2536 = alias %t2535
+  %t2537 = u32
+  %t2538 = borrow #r149
+  %t2539 = result<_, %t2525>
+  %t2540 = u32
+  %t2541 = alias %t2540
+  %t2542 = u32
+  %t2543 = alias %t2542
+  %t2544 = u32
+  %t2545 = alias %t2544
+  %t2546 = u32
+  %t2547 = u32
+  %t2548 = alias %t2547
+  %t2549 = result<%t2548, %t2525>
+  %t2550 = u32
+  %t2551 = alias %t2550
+  %t2552 = u32
+  %t2553 = alias %t2552
+  %t2554 = u32
+  %t2555 = u16
+  %t2556 = option %t2555
+  %t2557 = string
+  %t2558 = option %t2557
+  %t2559 = u32
+  %t2560 = alias %t2559
+  %t2561 = u32
+  %t2562 = alias %t2561
+  %t2563 = u32
+  %t2564 = alias %t2563
+  %t2565 = u32
+  %t2566 = alias %t2565
+  %t2567 = u32
+  %t2568 = u32
+  %t2569 = enum { not-found, already-exists, permission-denied, invalid-argument, resource-exhausted, io, unsupported, internal }
+  %t2570 = u32
+  %t2571 = alias %t2570
+  %t2572 = string
+  %t2573 = record { category: %t2571, message: %t2572 }
+  %t2574 = u32
+  %t2575 = alias %t2574
+  %t2576 = u32
+  %t2577 = u32
+  %t2578 = u64
+  %t2579 = option %t2578
+  %t2580 = record { max-memory-bytes: %t2575, cycle-budget: %t2575 }
+  %t2581 = u32
+  %t2582 = string
+  %t2583 = option %t2582
+  %t2584 = string
+  %t2585 = u32
+  %t2586 = alias %t2585
+  %t2587 = record { name: %t2584, scope: %t2586 }
+  %t2588 = u8
+  %t2589 = list %t2588
+  %t2590 = s32
+  %t2591 = s64
+  %t2592 = f32
+  %t2593 = f64
+  %t2594 = string
+  %t2595 = u32
+  %t2596 = alias %t2595
+  %t2597 = u32
+  %t2598 = alias %t2597
+  %t2599 = variant { v-i32(%t2590) | v-i64(%t2591) | v-f32(%t2592) | v-f64(%t2593) | v-string(%t2594) | v-bytes(%t2596) | v-null | v-canonical(%t2598) }
+  %t2600 = u32
+  %t2601 = alias %t2600
+  %t2602 = u32
+  %t2603 = u32
+  %t2604 = u32
+  %t2605 = own #r150
+  %t2606 = u32
+  %t2607 = alias %t2606
+  %t2608 = u32
+  %t2609 = u32
+  %t2610 = u32
+  %t2611 = u32
+  %t2612 = u32
+  %t2613 = u32
+  %t2614 = u32
+  %t2615 = u32
+  %t2616 = u32
+  %t2617 = borrow #r151
+  %t2618 = u8
+  %t2619 = list %t2618
+  %t2620 = own #r152
+  %t2621 = u32
+  %t2622 = alias %t2621
+  %t2623 = result<%t2622, %t2607>
+  %t2624 = u32
+  %t2625 = alias %t2624
+  %t2626 = u32
+  %t2627 = alias %t2626
+  %t2628 = u32
+  %t2629 = alias %t2628
+  %t2630 = borrow #r153
+  %t2631 = list %t2611
+  %t2632 = own #r154
+  %t2633 = u32
+  %t2634 = alias %t2633
+  %t2635 = result<%t2634, %t2607>
+  %t2636 = u32
+  %t2637 = alias %t2636
+  %t2638 = u32
+  %t2639 = alias %t2638
+  %t2640 = u32
+  %t2641 = alias %t2640
+  %t2642 = u32
+  %t2643 = alias %t2642
+  %t2644 = borrow #r155
+  %t2645 = u32
+  %t2646 = alias %t2645
+  %t2647 = list %t2646
+  %t2648 = u32
+  %t2649 = alias %t2648
+  %t2650 = result<%t2649, %t2607>
+  %t2651 = u32
+  %t2652 = alias %t2651
+  %t2653 = string
+  %t2654 = u32
+  %t2655 = alias %t2654
+  %t2656 = u32
+  %t2657 = alias %t2656
+  %t2658 = u32
+  %t2659 = alias %t2658
+  %t2660 = u32
+  %t2661 = string
+  %t2662 = string
+  %t2663 = tuple(%t2661, %t2662)
+  %t2664 = list %t2575
+  %t2665 = u32
+  %t2666 = alias %t2665
+  %t2667 = u32
+  %t2668 = result<_, _>
+  %t2669 = u32
+  %t2670 = alias %t2669
+  %t2671 = u32
+  %t2672 = u32
+  %t2673 = alias %t2672
+  %t2674 = u32
+  %t2675 = u32
+  %t2676 = u32
+  %t2677 = own #r156
+  %t2678 = variant { last-operation-failed(%t2603) | closed }
+  %t2679 = borrow #r157
+  %t2680 = u64
+  %t2681 = result<%t2680, %t2609>
+  %t2682 = u8
+  %t2683 = list %t2682
+  %t2684 = result<_, %t2609>
+  %t2685 = u32
+  %t2686 = alias %t2685
+  %t2687 = u32
+  %t2688 = u32
+  %t2689 = u32
+  %t2690 = own #r158
+  %t2691 = u32
+  %t2692 = alias %t2691
+  %t2693 = u32
+  %t2694 = u32
+  %t2695 = u32
+  %t2696 = own #r159
+  %t2697 = u32
+  %t2698 = alias %t2697
+  %t2699 = u32
+  %t2700 = u32
+  %t2701 = u32
+  %t2702 = own #r160
+  %t2703 = u32
+  %t2704 = alias %t2703
+  %t2705 = u32
+  %t2706 = u64
+  %t2707 = u32
+  %t2708 = record { seconds: %t2706, nanoseconds: %t2707 }
+  %t2709 = u32
+  %t2710 = alias %t2709
+  %t2711 = u32
+  %t2712 = u32
+  %t2713 = u32
+  %t2714 = u32
+  %t2715 = u64
+  %t2716 = u32
+  %t2717 = enum { access, would-block, already, bad-descriptor, busy, deadlock, quota, exist, file-too-large, illegal-byte-sequence, in-progress, interrupted, invalid, io, is-directory, loop, too-many-links, message-size, name-too-long, no-device, no-entry, no-lock, insufficient-memory, insufficient-space, not-directory, not-empty, not-recoverable, unsupported, no-tty, no-such-device, overflow, not-permitted, pipe, read-only, invalid-seek, text-file-busy, cross-device }
+  %t2718 = enum { unknown, block-device, character-device, directory, fifo, symbolic-link, regular-file, socket }
+  %t2719 = u64
+  %t2720 = u32
+  %t2721 = option %t2673
+  %t2722 = record { type: %t2612, link-count: %t2666, size: %t2601, data-access-timestamp: %t2675, data-modification-timestamp: %t2675, status-change-timestamp: %t2675 }
+  %t2723 = u32
+  %t2724 = borrow #r161
+  %t2725 = own #r162
+  %t2726 = result<%t2700, %t2610>
+  %t2727 = result<%t2612, %t2610>
+  %t2728 = result<%t2688, %t2610>
+  %t2729 = u32
+  %t2730 = alias %t2729
+  %t2731 = borrow #r163
+  %t2732 = option %t2610
+  %t2733 = u32
+  %t2734 = alias %t2733
+  %t2735 = u32
+  %t2736 = alias %t2735
+  %t2737 = u32
+  %t2738 = alias %t2737
+  %t2739 = u32
+  %t2740 = u32
+  %t2741 = u32
+  %t2742 = own #r164
+  %t2743 = string
+  %t2744 = tuple(%t2601, %t2743)
+  %t2745 = list %t2603
+  %t2746 = u32
+  %t2747 = alias %t2746
+  %t2748 = u32
+  %t2749 = u32
+  %t2750 = u32
+  %t2751 = u32
+  %t2752 = u32
+  %t2753 = u32
+  %t2754 = u32
+  %t2755 = u32
+  %t2756 = s32
+
+resources:
+  #r0
+  #r1
+  #r2
+  #r3
+  #r4
+  #r5
+  #r6
+  #r7
+  #r8
+  #r9
+  #r10
+  #r11
+  #r12
+  #r13
+  #r14
+  #r15
+  #r16
+  #r17
+  #r18
+  #r19
+  #r20
+  #r21
+  #r22
+  #r23
+  #r24
+  #r25
+  #r26
+  #r27
+  #r28
+  #r29
+  #r30
+  #r31
+  #r32
+  #r33
+  #r34
+  #r35
+  #r36
+  #r37
+  #r38
+  #r39
+  #r40
+  #r41
+  #r42
+  #r43
+  #r44
+  #r45
+  #r46
+  #r47
+  #r48
+  #r49
+  #r50
+  #r51
+  #r52
+  #r53
+  #r54
+  #r55
+  #r56
+  #r57
+  #r58
+  #r59
+  #r60
+  #r61
+  #r62
+  #r63
+  #r64
+  #r65
+  #r66
+  #r67
+  #r68
+  #r69
+  #r70
+  #r71
+  #r72
+  #r73
+  #r74
+  #r75
+  #r76
+  #r77
+  #r78
+  #r79
+  #r80
+  #r81
+  #r82 rep=i32
+  #r83 rep=i32
+  #r84 rep=i32
+  #r85 rep=i32
+  #r86 rep=i32
+  #r87
+  #r88
+  #r89
+  #r90
+  #r91
+  #r92
+  #r93
+  #r94
+  #r95
+  #r96
+  #r97
+  #r98
+  #r99
+  #r100
+  #r101
+  #r102
+  #r103
+  #r104
+  #r105
+  #r106
+  #r107
+  #r108
+  #r109
+  #r110
+  #r111
+  #r112
+  #r113
+  #r114
+  #r115
+  #r116
+  #r117
+  #r118
+  #r119
+  #r120
+  #r121
+  #r122
+  #r123
+  #r124
+  #r125
+  #r126
+  #r127
+  #r128
+  #r129
+  #r130
+  #r131
+  #r132 rep=i32
+  #r133 rep=i32
+  #r134 rep=i32
+  #r135
+  #r136
+  #r137
+  #r138
+  #r139
+  #r140
+  #r141
+  #r142
+  #r143
+  #r144
+  #r145
+  #r146
+  #r147
+  #r148
+  #r149
+  #r150
+  #r151
+  #r152
+  #r153
+  #r154
+  #r155
+  #r156
+  #r157
+  #r158
+  #r159
+  #r160
+  #r161
+  #r162
+  #r163
+  #r164
+
+functions:
+  %f0 = func @() -> (%t13)
+  %f1 = func @(status: %t6)
+  %f2 = func @(self: %t34) -> (%t36)
+  %f3 = func @(self: %t43, contents: %t45) -> (%t47)
+  %f4 = func @(self: %t49) -> (%t51)
+  %f5 = func @() -> (%t19)
+  %f6 = func @() -> (%t19)
+  %f7 = func @() -> (%t19)
+  %f8 = func @(self: %t97, offset: %t19) -> (%t99)
+  %f9 = func @(self: %t101) -> (%t103)
+  %f10 = func @(self: %t106) -> (%t108)
+  %f11 = func @(self: %t111) -> (%t113)
+  %f12 = func @(err: %t117) -> (%t119)
+  %f13 = func @() -> (%t24)
+  %f14 = func @(bytes: %t61) -> (%t67)
+  %f15 = func @(c: %t77, caps: %t79) -> (%t81)
+  %f16 = func @(i: %t123, export-name: %t177, args: %t130) -> (%t145)
+  %f17 = func @(c: %t77) -> (%t160)
+  %f18 = func @(req: %t24) -> (%t65)
+  %f19 = func @(nanos: %t203) -> (%t19)
+  %f20 = func @(deadline-monotonic-ns: %t204) -> (%t19)
+  %f21 = func @(req: %t24, body: %t53) -> (%t67)
+  %f22 = func @(url: %t242, subprotocols: %t59, headers: %t67) -> (%t77)
+  %f23 = func @(self: %t80, f: %t53) -> (%t81)
+  %f24 = func @(self: %t80) -> (%t123)
+  %f25 = func @(self: %t80, code: %t145, reason: %t158) -> (%t81)
+  %f26 = func @() -> (%t15)
+  %f27 = func @(engine: %t59) -> (%t61)
+  %f28 = func @(self: %t67, limits: %t55)
+  %f29 = func @(self: %t79, store: %t80, args: %t81) -> (%t121)
+  %f30 = func @(self: %t130) -> (%t145)
+  %f31 = func @(engine: %t55, bytes: %t59) -> (%t65)
+  %f32 = func @(store: %t67, module: %t71) -> (%t79)
+  %f33 = func @(self: %t81, store: %t67, name: %t366) -> (%t123)
+  %f34 = func @(self: %t81, store: %t67, name: %t369) -> (%t158)
+  %f35 = func @(self: %t161, store: %t67, offset: %t374, length: %t375) -> (%t181)
+  %f36 = func @(self: %t161, store: %t67, offset: %t377, data: %t162) -> (%t198)
+  %f37 = func @(engine: %t198, bytes: %t81) -> (%t206)
+  %f38 = func @(engine: %t198) -> (%t225)
+  %f39 = func @(self: %t251, name: %t431, scope: %t261) -> (%t263)
+  %f40 = func @(self: %t251, store: %t274, comp: %t278) -> (%t291)
+  %f41 = func @(self: %t294, store: %t274, name: %t439) -> (%t314)
+  %f42 = func @(self: %t294, store: %t274, iface-name: %t440, func-name: %t441) -> (%t314)
+  %f43 = func @(self: %t338, store: %t274, args: %t339) -> (%t349)
+  %f44 = func @(self: %t338, store: %t274) -> (%t352)
+  %f45 = func @() -> (%t470)
+  %f46 = func @(engine: %t505) -> (%t507)
+  %f47 = func @(self: %t510, limits: %t512)
+  %f48 = func @(self: %t541, store: %t543, args: %t545) -> (%t547)
+  %f49 = func @(self: %t580) -> (%t582)
+  %f50 = func @(engine: %t514, bytes: %t516) -> (%t549)
+  %f51 = func @(store: %t551, module: %t584) -> (%t587)
+  %f52 = func @(self: %t598, store: %t551, name: %t615) -> (%t601)
+  %f53 = func @(self: %t598, store: %t551, name: %t618) -> (%t620)
+  %f54 = func @(self: %t628, store: %t551, offset: %t629, length: %t630) -> (%t632)
+  %f55 = func @(self: %t635, store: %t551, offset: %t636, data: %t638) -> (%t640)
+  %f56 = func @(engine: %t692, bytes: %t598) -> (%t694)
+  %f57 = func @(engine: %t697) -> (%t699)
+  %f58 = func @(self: %t705, name: %t706, scope: %t708) -> (%t710)
+  %f59 = func @(self: %t718, store: %t720, comp: %t722) -> (%t724)
+  %f60 = func @(self: %t731, store: %t733, name: %t734) -> (%t736)
+  %f61 = func @(self: %t738, store: %t740, iface-name: %t741, func-name: %t742) -> (%t744)
+  %f62 = func @(self: %t751, store: %t753, args: %t755) -> (%t757)
+  %f63 = func @(self: %t762, store: %t764) -> (%t766)
+  %f64 = func @(req: %t493) -> (%t549)
+  %f65 = func @() -> (%t470)
+  %f66 = func @(status: %t468)
+  %f67 = func @(self: %t516) -> (%t517)
+  %f68 = func @(self: %t516, contents: %t551) -> (%t584)
+  %f69 = func @(self: %t516) -> (%t584)
+  %f70 = func @() -> (%t471)
+  %f71 = func @() -> (%t471)
+  %f72 = func @() -> (%t471)
+  %f73 = func @(self: %t602, offset: %t471) -> (%t642)
+  %f74 = func @(self: %t602) -> (%t642)
+  %f75 = func @(self: %t602) -> (%t646)
+  %f76 = func @(self: %t602) -> (%t774)
+  %f77 = func @(err: %t779) -> (%t781)
+  %f78 = func @() -> (%t493)
+  %f79 = func @()
+    abi: string=utf8
+  %f80 = func @()
+    abi: string=utf8
+  %f81 = func @()
+    abi: string=utf8
+  %f82 = func @()
+    abi: string=utf8
+  %f83 = func @()
+    abi: string=utf8
+  %f84 = func @()
+    abi: string=utf8
+  %f85 = func @()
+  %f86 = func @()
+    abi: string=utf8
+  %f87 = func @()
+    abi: string=utf8
+  %f88 = func @()
+    abi: string=utf8
+  %f89 = func @()
+  %f90 = func @()
+    abi: string=utf8
+  %f91 = func @()
+  %f92 = func @()
+    abi: string=utf8
+  %f93 = func @()
+    abi: string=utf8
+  %f94 = func @()
+  %f95 = func @()
+    abi: string=utf8
+  %f96 = func @()
+    abi: string=utf8
+  %f97 = func @()
+    abi: string=utf8
+  %f98 = func @()
+    abi: string=utf8
+  %f99 = func @()
+    abi: string=utf8
+  %f100 = func @()
+    abi: string=utf8
+  %f101 = func @()
+    abi: string=utf8
+  %f102 = func @()
+    abi: string=utf8
+  %f103 = func @()
+    abi: string=utf8
+  %f104 = func @()
+    abi: string=utf8
+  %f105 = func @()
+    abi: string=utf8
+  %f106 = func @()
+    abi: string=utf8
+  %f107 = func @()
+    abi: string=utf8
+  %f108 = func @()
+    abi: string=utf8
+  %f109 = func @()
+    abi: string=utf8
+  %f110 = func @()
+    abi: string=utf8
+  %f111 = func @()
+    abi: string=utf8
+  %f112 = func @()
+    abi: string=utf8
+  %f113 = func @()
+  %f114 = func @()
+    abi: string=utf8
+  %f115 = func @()
+  %f116 = func @()
+    abi: string=utf8
+  %f117 = func @()
+  %f118 = func @()
+    abi: string=utf8
+  %f119 = func @()
+  %f120 = func @()
+    abi: string=utf8
+  %f121 = func @()
+  %f122 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f123 = func @()
+  %f124 = func @()
+    abi: string=utf8 memory=core#0
+  %f125 = func @()
+  %f126 = func @()
+    abi: string=utf8 memory=core#0
+  %f127 = func @()
+  %f128 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f129 = func @()
+  %f130 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f131 = func @()
+  %f132 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f133 = func @()
+  %f134 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f135 = func @()
+  %f136 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f137 = func @()
+  %f138 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f139 = func @()
+  %f140 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f141 = func @()
+  %f142 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f143 = func @()
+  %f144 = func @()
+    abi: string=utf8 memory=core#0
+  %f145 = func @()
+  %f146 = func @()
+    abi: string=utf8 memory=core#0
+  %f147 = func @()
+  %f148 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f149 = func @()
+  %f150 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f151 = func @()
+  %f152 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f153 = func @()
+  %f154 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f155 = func @()
+  %f156 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f157 = func @()
+  %f158 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#100
+  %f159 = func @()
+  %f160 = func @()
+    abi: string=utf8 memory=core#0
+  %f161 = func @()
+  %f162 = func @()
+    abi: string=utf8 memory=core#0
+  %f163 = func @()
+  %f164 = func @()
+    abi: string=utf8 memory=core#0
+  %f165 = func @()
+  %f166 = func @()
+    abi: string=utf8 memory=core#0
+  %f167 = func @()
+  %f168 = func @()
+    abi: string=utf8 memory=core#0
+  %f169 = func @()
+  %f170 = func @()
+    abi: string=utf8 memory=core#0
+  %f171 = func @()
+  %f172 = func @()
+    abi: string=utf8 memory=core#0
+  %f173 = func @()
+  %f174 = func @()
+    abi: string=utf8 memory=core#0
+  %f175 = func @()
+  %f176 = func @()
+    abi: string=utf8 memory=core#0
+  %f177 = func @()
+  %f178 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#100
+  %f179 = func @() -> (%t938)
+  %f180 = func @() -> (%t938)
+    abi: string=utf8 memory=core#0 post-return=core#113
+  %f181 = func @(feature: %t939) -> (%t940)
+  %f182 = func @(feature: %t939) -> (%t940)
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f183 = func @(feature: %t939) -> (%t940)
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f184 = func @(feature: %t939) -> (%t940)
+    abi: string=utf8 memory=core#0 realloc=core#67
+  %f185 = func @(feature: %t943) -> (%t942)
+  %f186 = func @(feature: %t943) -> (%t942)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#118
+  %f187 = func @() -> (%t950)
+  %f188 = func @(feature: %t952) -> (%t953)
+  %f189 = func @(feature: %t959) -> (%t961)
+  %f190 = func @() -> (%t972)
+  %f191 = func @(feature: %t974) -> (%t975)
+  %f192 = func @(feature: %t981) -> (%t983)
+  %f193 = func @(limits: %t986) -> (%t987)
+  %f194 = func @(limits: %t986) -> (%t987)
+    abi: string=utf8
+  %f195 = func @(runtime: %t988, bytes: %t990) -> (%t993)
+  %f196 = func @(runtime: %t988, bytes: %t990) -> (%t993)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#121
+  %f197 = func @(self: %t994) -> (%t996)
+  %f198 = func @(self: %t994) -> (%t996)
+    abi: string=utf8 memory=core#0 post-return=core#123
+  %f199 = func @(runtime: %t988, module: %t994, caps: %t998) -> (%t1000)
+  %f200 = func @(runtime: %t988, module: %t994, caps: %t998) -> (%t1000)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#125
+  %f201 = func @(self: %t1001, export-name: %t1005, args: %t1003) -> (%t1004)
+  %f202 = func @(self: %t1001, export-name: %t1005, args: %t1003) -> (%t1004)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#127
+  %f203 = func @(self: %t1001, offset: %t1007, len: %t1008) -> (%t1006)
+  %f204 = func @(self: %t1001, offset: %t1007, len: %t1008) -> (%t1006)
+    abi: string=utf8 memory=core#0 post-return=core#129
+  %f205 = func @(self: %t1001, offset: %t1011, bytes: %t990) -> (%t1010)
+  %f206 = func @(self: %t1001, offset: %t1011, bytes: %t990) -> (%t1010)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#131
+  %f207 = func @(limits: %t1049) -> (%t1051)
+  %f208 = func @(runtime: %t1064, bytes: %t1066) -> (%t1068)
+  %f209 = func @(self: %t1074) -> (%t1076)
+  %f210 = func @(runtime: %t1086, module: %t1088, caps: %t1090) -> (%t1092)
+  %f211 = func @(self: %t1102, export-name: %t1103, args: %t1105) -> (%t1107)
+  %f212 = func @(self: %t1113, offset: %t1114, len: %t1115) -> (%t1117)
+  %f213 = func @(self: %t1122, offset: %t1123, bytes: %t1125) -> (%t1127)
+  %f214 = func @(limits: %t1131) -> (%t1133)
+  %f215 = func @(runtime: %t1145, bytes: %t1147) -> (%t1149)
+  %f216 = func @(self: %t1155) -> (%t1157)
+  %f217 = func @(runtime: %t1169, module: %t1171, caps: %t1173) -> (%t1175)
+  %f218 = func @(self: %t1187, export-name: %t1188, args: %t1190) -> (%t1192)
+  %f219 = func @(self: %t1198, offset: %t1199, len: %t1200) -> (%t1202)
+  %f220 = func @(self: %t1207, offset: %t1208, bytes: %t1210) -> (%t1212)
+  %f221 = func @(runtime: %t1216, bytes: %t1218) -> (%t1220)
+  %f222 = func @(runtime: %t1216, bytes: %t1218) -> (%t1220)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#133
+  %f223 = func @(self: %t1221) -> (%t1223)
+  %f224 = func @(self: %t1221) -> (%t1223)
+    abi: string=utf8 memory=core#0 post-return=core#135
+  %f225 = func @(runtime: %t1216, component: %t1221, caps: %t1224) -> (%t1226)
+  %f226 = func @(runtime: %t1216, component: %t1221, caps: %t1224) -> (%t1226)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#137
+  %f227 = func @(self: %t1227, export-name: %t1230, args: %t1228) -> (%t1229)
+  %f228 = func @(self: %t1227, export-name: %t1230, args: %t1228) -> (%t1229)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#139
+  %f229 = func @(self: %t1227, export-name: %t1230, args: %t1228) -> (%t1229)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#141
+  %f230 = func @(runtime: %t1269, bytes: %t1271) -> (%t1273)
+  %f231 = func @(self: %t1279) -> (%t1281)
+  %f232 = func @(runtime: %t1286, component: %t1293, caps: %t1295) -> (%t1297)
+  %f233 = func @(self: %t1307, export-name: %t1308, args: %t1310) -> (%t1312)
+  %f234 = func @(runtime: %t1325, bytes: %t1327) -> (%t1329)
+  %f235 = func @(self: %t1335) -> (%t1337)
+  %f236 = func @(runtime: %t1349, component: %t1351, caps: %t1353) -> (%t1355)
+  %f237 = func @(self: %t1365, export-name: %t1366, args: %t1368) -> (%t1370)
+  %f238 = func @(component-bytes: %t1375, caps: %t1376) -> (%t1377)
+  %f239 = func @(component-bytes: %t1375, caps: %t1376) -> (%t1377)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#143
+  %f240 = func @(component-bytes: %t1415, caps: %t1417) -> (%t1419)
+  %f241 = func @(component-bytes: %t1433, caps: %t1435) -> (%t1437)
+  %f242 = func @(nanos: %t1441) -> (%t1440)
+  %f243 = func @(nanos: %t1441) -> (%t1440)
+    abi: string=utf8 memory=core#0 post-return=core#145
+  %f244 = func @(deadline-monotonic-ns: %t1442) -> (%t1440)
+  %f245 = func @(deadline-monotonic-ns: %t1442) -> (%t1440)
+    abi: string=utf8 memory=core#0 post-return=core#147
+  %f246 = func @(nanos: %t1454) -> (%t1456)
+  %f247 = func @(deadline-monotonic-ns: %t1458) -> (%t1460)
+  %f248 = func @(nanos: %t1465) -> (%t1467)
+  %f249 = func @(deadline-monotonic-ns: %t1469) -> (%t1471)
+  %f250 = func @(req: %t1482) -> (%t1485)
+  %f251 = func @(req: %t1482) -> (%t1485)
+    abi: string=utf8 memory=core#0 realloc=core#67 post-return=core#149
+  %f252 = func @(req: %t1522) -> (%t1524)
+  %f253 = func @(req: %t1557) -> (%t1559)
+  %f254 = func @(limits: %t1570) -> (%t1596)
+  %f255 = func @() -> (%t1570)
+  %f256 = func @(status: %t1568)
+  %f257 = func @(self: %t1614) -> (%t1616)
+  %f258 = func @(self: %t1614, contents: %t1627) -> (%t1629)
+  %f259 = func @(self: %t1614) -> (%t1631)
+  %f260 = func @() -> (%t1594)
+  %f261 = func @() -> (%t1594)
+  %f262 = func @() -> (%t1594)
+  %f263 = func @(self: %t1660, offset: %t1594) -> (%t1675)
+  %f264 = func @(self: %t1660) -> (%t1677)
+  %f265 = func @(self: %t1660) -> (%t1680)
+  %f266 = func @(self: %t1660) -> (%t1683)
+  %f267 = func @(err: %t1687) -> (%t1689)
+  %f268 = func @() -> (%t1600)
+  %f269 = func @(bytes: %t1616) -> (%t1635)
+  %f270 = func @(c: %t1641, caps: %t1645) -> (%t1651)
+  %f271 = func @(i: %t1659, export-name: %t1747, args: %t1660) -> (%t1661)
+  %f272 = func @(c: %t1641) -> (%t1693)
+  %f273 = func @(req: %t1600) -> (%t1633)
+  %f274 = func @(nanos: %t1773) -> (%t1594)
+  %f275 = func @(deadline-monotonic-ns: %t1774) -> (%t1594)
+  %f276 = func @(req: %t1600, body: %t1607) -> (%t1635)
+  %f277 = func @(url: %t1812, subprotocols: %t1614, headers: %t1635) -> (%t1641)
+  %f278 = func @(self: %t1647, f: %t1607) -> (%t1651)
+  %f279 = func @(self: %t1647) -> (%t1659)
+  %f280 = func @(self: %t1647, code: %t1661, reason: %t1691) -> (%t1651)
+  %f281 = func @(bytes: %t1887) -> (%t1898)
+  %f282 = func @(c: %t1906, caps: %t1908) -> (%t1910)
+  %f283 = func @(i: %t1917, export-name: %t1918, args: %t1920) -> (%t1922)
+  %f284 = func @(c: %t1926) -> (%t1928)
+  %f285 = func @(req: %t1870) -> (%t1930)
+  %f286 = func @(nanos: %t1952) -> (%t1852)
+  %f287 = func @(deadline-monotonic-ns: %t1953) -> (%t1852)
+  %f288 = func @(req: %t1870, body: %t1883) -> (%t1932)
+  %f289 = func @(url: %t1991, subprotocols: %t1886, headers: %t1932) -> (%t1949)
+  %f290 = func @(self: %t1957, f: %t1883) -> (%t1974)
+  %f291 = func @(self: %t1957) -> (%t1996)
+  %f292 = func @(self: %t1957, code: %t2002, reason: %t2004) -> (%t1974)
+  %f293 = func @()
+    abi: string=utf8
+  %f294 = func @()
+    abi: string=utf8
+  %f295 = func @()
+    abi: string=utf8
+  %f296 = func @()
+    abi: string=utf8
+  %f297 = func @()
+    abi: string=utf8
+  %f298 = func @()
+    abi: string=utf8
+  %f299 = func @()
+    abi: string=utf8
+  %f300 = func @()
+    abi: string=utf8
+  %f301 = func @()
+    abi: string=utf8
+  %f302 = func @()
+    abi: string=utf8
+  %f303 = func @()
+    abi: string=utf8
+  %f304 = func @()
+    abi: string=utf8
+  %f305 = func @()
+    abi: string=utf8
+  %f306 = func @()
+    abi: string=utf8
+  %f307 = func @()
+    abi: string=utf8
+  %f308 = func @()
+    abi: string=utf8
+  %f309 = func @()
+    abi: string=utf8
+  %f310 = func @()
+    abi: string=utf8
+  %f311 = func @()
+    abi: string=utf8
+  %f312 = func @()
+    abi: string=utf8
+  %f313 = func @()
+    abi: string=utf8
+  %f314 = func @()
+  %f315 = async-func @()
+    abi: string=utf8 memory=core#0 realloc=core#40 async
+  %f316 = func @()
+    abi: string=utf8
+  %f317 = func @()
+    abi: string=utf8
+  %f318 = func @()
+    abi: string=utf8
+  %f319 = func @()
+  %f320 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f321 = func @()
+  %f322 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f323 = func @()
+  %f324 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f325 = func @()
+  %f326 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f327 = func @()
+  %f328 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f329 = func @()
+  %f330 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f331 = func @()
+  %f332 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f333 = func @()
+  %f334 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f335 = func @()
+  %f336 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f337 = func @()
+  %f338 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f339 = func @()
+  %f340 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f341 = func @(runtime: %t2046, bytes: %t2018) -> (%t2048)
+  %f342 = func @(runtime: %t2046, bytes: %t2018) -> (%t2048)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#60
+  %f343 = func @(self: %t2049) -> (%t2013)
+  %f344 = func @(self: %t2049) -> (%t2013)
+    abi: string=utf8 memory=core#0 post-return=core#62
+  %f345 = func @(runtime: %t2046, component: %t2049, caps: %t2050) -> (%t2052)
+  %f346 = func @(runtime: %t2046, component: %t2049, caps: %t2050) -> (%t2052)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#64
+  %f347 = func @(self: %t2053, export-name: %t2056, args: %t2054) -> (%t2055)
+  %f348 = func @(self: %t2053, export-name: %t2056, args: %t2054) -> (%t2055)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#66
+  %f349 = func @(self: %t2053, export-name: %t2056, args: %t2054) -> (%t2055)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#68
+  %f350 = func @(runtime: %t2095, bytes: %t2060) -> (%t2097)
+  %f351 = func @(self: %t2103) -> (%t2105)
+  %f352 = func @(runtime: %t2115, component: %t2117, caps: %t2119) -> (%t2121)
+  %f353 = func @(self: %t2131, export-name: %t2132, args: %t2134) -> (%t2136)
+  %f354 = func @(runtime: %t2147, bytes: %t2060) -> (%t2149)
+  %f355 = func @(self: %t2155) -> (%t2157)
+  %f356 = func @(runtime: %t2169, component: %t2171, caps: %t2173) -> (%t2175)
+  %f357 = func @(self: %t2187, export-name: %t2188, args: %t2190) -> (%t2192)
+  %f358 = func @() -> (%t2016)
+  %f359 = func @() -> (%t2016)
+    abi: string=utf8 memory=core#0 post-return=core#70
+  %f360 = func @(feature: %t2196) -> (%t2197)
+  %f361 = func @(feature: %t2196) -> (%t2197)
+    abi: string=utf8 memory=core#0 realloc=core#40
+  %f362 = func @() -> (%t2204)
+  %f363 = func @(feature: %t2206) -> (%t2207)
+  %f364 = func @() -> (%t2218)
+  %f365 = func @(feature: %t2220) -> (%t2221)
+  %f366 = func @(nanos: %t2225) -> (%t2224)
+  %f367 = func @(nanos: %t2225) -> (%t2224)
+    abi: string=utf8 memory=core#0 post-return=core#73
+  %f368 = func @(deadline-monotonic-ns: %t2226) -> (%t2224)
+  %f369 = func @(deadline-monotonic-ns: %t2226) -> (%t2224)
+    abi: string=utf8 memory=core#0 post-return=core#75
+  %f370 = func @(nanos: %t2238) -> (%t2240)
+  %f371 = func @(deadline-monotonic-ns: %t2242) -> (%t2244)
+  %f372 = func @(nanos: %t2249) -> (%t2251)
+  %f373 = func @(deadline-monotonic-ns: %t2253) -> (%t2255)
+  %f374 = func @(req: %t2025) -> (%t2258)
+  %f375 = func @(req: %t2025) -> (%t2258)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#77
+  %f376 = func @(req: %t2295) -> (%t2297)
+  %f377 = func @(req: %t2330) -> (%t2332)
+  %f378 = func @(req: %t2034, body: %t2036) -> (%t2045)
+  %f379 = async-func @(req: %t2034, body: %t2036) -> (%t2045)
+    abi: string=utf8 memory=core#0 realloc=core#40 callback=core#79 async
+  %f380 = func @(req: %t2373, body: %t2375) -> (%t2377)
+  %f381 = func @(req: %t2410, body: %t2412) -> (%t2414)
+  %f382 = func @(url: %t2424, subprotocols: %t2417, headers: %t2421) -> (%t2423)
+  %f383 = func @(url: %t2424, subprotocols: %t2417, headers: %t2421) -> (%t2423)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#81
+  %f384 = func @(self: %t2425, f: %t2040) -> (%t2426)
+  %f385 = func @(self: %t2425, f: %t2040) -> (%t2426)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#83
+  %f386 = func @(self: %t2425) -> (%t2427)
+  %f387 = func @(self: %t2425) -> (%t2427)
+    abi: string=utf8 memory=core#0 post-return=core#85
+  %f388 = func @(self: %t2425, code: %t2429, reason: %t2431) -> (%t2426)
+  %f389 = func @(self: %t2425, code: %t2429, reason: %t2431) -> (%t2426)
+    abi: string=utf8 memory=core#0 realloc=core#40 post-return=core#87
+  %f390 = func @(url: %t2463, subprotocols: %t2456, headers: %t2465) -> (%t2467)
+  %f391 = func @(self: %t2477, f: %t2479) -> (%t2481)
+  %f392 = func @(self: %t2487) -> (%t2489)
+  %f393 = func @(self: %t2496, code: %t2498, reason: %t2500) -> (%t2502)
+  %f394 = func @(url: %t2530, subprotocols: %t2532, headers: %t2534) -> (%t2536)
+  %f395 = func @(self: %t2541, f: %t2543) -> (%t2545)
+  %f396 = func @(self: %t2551) -> (%t2553)
+  %f397 = func @(self: %t2560, code: %t2562, reason: %t2564) -> (%t2566)
+  %f398 = func @(limits: %t2577) -> (%t2603)
+  %f399 = func @(runtime: %t2625, bytes: %t2627) -> (%t2629)
+  %f400 = func @(runtime: %t2637, component: %t2639, caps: %t2641) -> (%t2643)
+  %f401 = func @(self: %t2652, export-name: %t2653, args: %t2655) -> (%t2657)
+  %f402 = func @() -> (%t2577)
+  %f403 = func @(status: %t2575)
+  %f404 = func @(self: %t2611) -> (%t2612)
+  %f405 = func @(self: %t2611, contents: %t2666) -> (%t2670)
+  %f406 = func @(self: %t2611) -> (%t2670)
+  %f407 = func @() -> (%t2601)
+  %f408 = func @() -> (%t2601)
+  %f409 = func @() -> (%t2601)
+  %f410 = func @(self: %t2698, offset: %t2601) -> (%t2704)
+  %f411 = func @(self: %t2698) -> (%t2704)
+  %f412 = func @(self: %t2698) -> (%t2713)
+  %f413 = func @(self: %t2698) -> (%t2730)
+  %f414 = func @(err: %t2734) -> (%t2736)
+  %f415 = func @() -> (%t2607)
+  %f416 = func @()
+  %f417 = func @()
+    abi: string=utf8
+  %f418 = func @()
+    abi: string=utf8
+  %f419 = func @()
+    abi: string=utf8
+  %f420 = func @()
+    abi: string=utf8
+  %f421 = func @()
+    abi: string=utf8
+  %f422 = func @()
+    abi: string=utf8
+  %f423 = func @()
+    abi: string=utf8
+  %f424 = func @()
+    abi: string=utf8
+  %f425 = func @()
+  %f426 = func @()
+    abi: string=utf8
+  %f427 = func @()
+  %f428 = func @()
+    abi: string=utf8
+  %f429 = func @()
+  %f430 = func @()
+    abi: string=utf8
+  %f431 = func @()
+  %f432 = func @()
+    abi: string=utf8
+  %f433 = func @()
+  %f434 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#25
+  %f435 = func @()
+  %f436 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#25
+  %f437 = func @()
+  %f438 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#25
+  %f439 = func @()
+  %f440 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#38
+  %f441 = func @()
+  %f442 = func @()
+    abi: string=utf8 memory=core#0
+  %f443 = func @()
+  %f444 = func @()
+    abi: string=utf8 memory=core#0
+  %f445 = func @()
+  %f446 = func @()
+    abi: string=utf8 memory=core#0
+  %f447 = func @()
+  %f448 = func @()
+    abi: string=utf8 memory=core#0
+  %f449 = func @()
+  %f450 = func @()
+    abi: string=utf8 memory=core#0
+  %f451 = func @()
+  %f452 = func @()
+    abi: string=utf8 memory=core#0
+  %f453 = func @()
+  %f454 = func @()
+    abi: string=utf8 memory=core#0
+  %f455 = func @()
+  %f456 = func @()
+    abi: string=utf8 memory=core#0
+  %f457 = func @()
+  %f458 = func @()
+    abi: string=utf8 memory=core#0
+  %f459 = func @()
+  %f460 = func @()
+    abi: string=utf8 memory=core#0 realloc=core#38
+  %f461 = func @() -> (%t2756)
+  %f462 = func @() -> (%t2756)
+    abi: string=utf8
+  %f463 = func @()
+  %f464 = func @()
+
+interfaces:
+  @i0
+    type %t0
+    type %t4
+  @i1
+    func %f0
+    type %t10
+    type %t11
+  @i2
+    func %f1
+    type %t17
+  @i3
+  @i4
+    func %f2
+    func %f3
+    func %f4
+    type %t26
+    type %t27
+    type %t28
+    type %t32
+    type %t38
+    type %t41
+  @i5
+    func %f5
+    type %t57
+  @i6
+    func %f6
+    type %t63
+  @i7
+    func %f7
+    type %t69
+  @i8
+    type %t75
+  @i9
+    func %f8
+    func %f9
+    func %f10
+    func %f11
+    func %f12
+    type %t82
+    type %t84
+    type %t85
+    type %t86
+    type %t88
+    type %t89
+    type %t91
+    type %t92
+    type %t95
+    type %t104
+    type %t109
+    type %t114
+    type %t115
+  @i10
+    func %f13
+    type %t125
+    type %t127
+    type %t128
+  @i11
+    type %t133
+    type %t139
+    type %t141
+    type %t143
+  @i12
+    type %t148
+    type %t156
+  @i13
+    func %f14
+    func %f15
+    func %f16
+    func %f17
+    type %t167
+    type %t168
+    type %t169
+    type %t170
+    type %t171
+    type %t172
+    type %t173
+    type %t174
+    type %t175
+    type %t176
+    type %t179
+  @i14
+    func %f18
+    type %t185
+    type %t187
+    type %t188
+    type %t192
+    type %t194
+    type %t196
+  @i15
+    func %f19
+    func %f20
+    type %t202
+  @i16
+    func %f21
+    type %t210
+    type %t212
+    type %t213
+    type %t217
+    type %t219
+    type %t221
+    type %t223
+  @i17
+    func %f22
+    func %f23
+    func %f24
+    func %f25
+    type %t230
+    type %t232
+    type %t234
+    type %t235
+    type %t237
+    type %t238
+    type %t239
+    type %t240
+    type %t241
+    type %t243
+    type %t244
+    type %t245
+    type %t247
+    type %t249
+  @i18
+    type %t253
+    type %t255
+    type %t257
+    type %t259
+  @i19
+    type %t267
+    type %t268
+    type %t269
+    type %t271
+    type %t272
+  @i20
+    func %f26
+    type %t276
+  @i21
+    func %f27
+    func %f28
+    type %t283
+    type %t285
+    type %t286
+    type %t287
+    type %t288
+    type %t289
+  @i22
+    func %f29
+    type %t297
+    type %t298
+    type %t299
+    type %t300
+    type %t305
+    type %t307
+    type %t308
+    type %t309
+    type %t310
+  @i23
+    func %f30
+    type %t316
+    type %t317
+    type %t319
+    type %t321
+    type %t323
+    type %t326
+    type %t328
+    type %t329
+    type %t331
+    type %t332
+    type %t333
+  @i24
+    func %f31
+    type %t343
+    type %t345
+    type %t346
+    type %t347
+  @i25
+    func %f32
+    func %f33
+    func %f34
+    func %f35
+    func %f36
+    type %t359
+    type %t360
+    type %t361
+    type %t362
+    type %t363
+    type %t364
+    type %t365
+    type %t367
+    type %t368
+    type %t370
+    type %t372
+    type %t373
+    type %t376
+  @i26
+    func %f37
+    func %f38
+    func %f39
+    func %f40
+    func %f41
+    func %f42
+    func %f43
+    func %f44
+    type %t389
+    type %t391
+    type %t393
+    type %t395
+    type %t397
+    type %t399
+    type %t401
+    type %t403
+    type %t405
+    type %t406
+    type %t421
+    type %t422
+    type %t423
+    type %t424
+    type %t425
+    type %t426
+    type %t427
+    type %t429
+    type %t430
+    type %t432
+    type %t433
+    type %t434
+    type %t435
+    type %t436
+    type %t437
+    type %t438
+    type %t442
+    type %t443
+    type %t444
+    type %t445
+  @i27
+  @i28
+    type %t454
+    type %t456
+    type %t458
+    type %t466
+  @i29
+    type %t474
+    type %t477
+    type %t480
+    type %t486
+    type %t487
+  @i30
+    func %f45
+    type %t491
+  @i31
+    func %f46
+    func %f47
+    type %t498
+    type %t500
+    type %t501
+    type %t502
+    type %t503
+    type %t508
+  @i32
+    func %f48
+    type %t520
+    type %t521
+    type %t522
+    type %t523
+    type %t528
+    type %t530
+    type %t531
+    type %t534
+    type %t539
+  @i33
+    func %f49
+    type %t553
+    type %t554
+    type %t556
+    type %t558
+    type %t560
+    type %t563
+    type %t565
+    type %t570
+    type %t574
+    type %t575
+    type %t578
+  @i34
+    func %f50
+    type %t592
+    type %t594
+    type %t595
+    type %t596
+  @i35
+    func %f51
+    func %f52
+    func %f53
+    func %f54
+    func %f55
+    type %t608
+    type %t609
+    type %t610
+    type %t611
+    type %t612
+    type %t613
+    type %t614
+    type %t616
+    type %t617
+    type %t621
+    type %t623
+    type %t626
+    type %t633
+  @i36
+    func %f56
+    func %f57
+    func %f58
+    func %f59
+    func %f60
+    func %f61
+    func %f62
+    func %f63
+    type %t652
+    type %t654
+    type %t656
+    type %t658
+    type %t660
+    type %t662
+    type %t664
+    type %t666
+    type %t668
+    type %t669
+    type %t684
+    type %t685
+    type %t686
+    type %t687
+    type %t690
+    type %t695
+    type %t700
+    type %t702
+    type %t703
+    type %t711
+    type %t712
+    type %t713
+    type %t716
+    type %t725
+    type %t726
+    type %t729
+    type %t745
+    type %t746
+    type %t749
+    type %t760
+  @i37
+    type %t770
+    type %t772
+  @i38
+  @i39
+    func %f64
+    type %t783
+    type %t785
+    type %t786
+    type %t790
+    type %t792
+    type %t794
+  @i40
+    func %f65
+    type %t800
+    type %t801
+  @i41
+    func %f66
+    type %t805
+  @i42
+  @i43
+    func %f67
+    func %f68
+    func %f69
+    type %t814
+    type %t815
+    type %t816
+    type %t818
+    type %t820
+    type %t821
+  @i44
+    func %f70
+    type %t827
+  @i45
+    func %f71
+    type %t833
+  @i46
+    func %f72
+    type %t839
+  @i47
+    type %t845
+  @i48
+    func %f73
+    func %f74
+    func %f75
+    func %f76
+    func %f77
+    type %t852
+    type %t854
+    type %t855
+    type %t856
+    type %t858
+    type %t859
+    type %t861
+    type %t862
+    type %t863
+    type %t864
+    type %t865
+    type %t866
+    type %t867
+  @i49
+    func %f78
+    type %t873
+    type %t875
+    type %t876
+  @i50
+    type %t1562
+    type %t1566
+  @i51
+    type %t1572
+    type %t1573
+    type %t1576
+    type %t1580
+    type %t1582
+    type %t1592
+  @i52
+    func %f254
+    type %t1598
+  @i53
+    func %f255
+    type %t1604
+    type %t1605
+  @i54
+    func %f256
+    type %t1609
+  @i55
+  @i56
+    func %f257
+    func %f258
+    func %f259
+    type %t1618
+    type %t1619
+    type %t1620
+    type %t1622
+    type %t1624
+    type %t1625
+  @i57
+    func %f260
+    type %t1637
+  @i58
+    func %f261
+    type %t1643
+  @i59
+    func %f262
+    type %t1649
+  @i60
+    type %t1655
+  @i61
+    func %f263
+    func %f264
+    func %f265
+    func %f266
+    func %f267
+    type %t1662
+    type %t1664
+    type %t1665
+    type %t1666
+    type %t1668
+    type %t1669
+    type %t1671
+    type %t1672
+    type %t1673
+    type %t1678
+    type %t1681
+    type %t1684
+    type %t1685
+  @i62
+    func %f268
+    type %t1695
+    type %t1697
+    type %t1698
+  @i63
+    type %t1703
+    type %t1709
+    type %t1711
+    type %t1713
+  @i64
+    type %t1718
+    type %t1726
+  @i65
+    func %f269
+    func %f270
+    func %f271
+    func %f272
+    type %t1737
+    type %t1738
+    type %t1739
+    type %t1740
+    type %t1741
+    type %t1742
+    type %t1743
+    type %t1744
+    type %t1745
+    type %t1746
+    type %t1749
+  @i66
+    func %f273
+    type %t1755
+    type %t1757
+    type %t1758
+    type %t1762
+    type %t1764
+    type %t1766
+  @i67
+    func %f274
+    func %f275
+    type %t1772
+  @i68
+    func %f276
+    type %t1780
+    type %t1782
+    type %t1783
+    type %t1787
+    type %t1789
+    type %t1791
+    type %t1793
+  @i69
+    func %f277
+    func %f278
+    func %f279
+    func %f280
+    type %t1800
+    type %t1802
+    type %t1804
+    type %t1805
+    type %t1807
+    type %t1808
+    type %t1809
+    type %t1810
+    type %t1811
+    type %t1813
+    type %t1814
+    type %t1815
+    type %t1817
+    type %t1819
+  @i70
+    type %t1823
+    type %t1827
+  @i71
+    type %t1834
+    type %t1844
+    type %t1846
+    type %t1850
+  @i72
+  @i73
+    type %t1858
+    type %t1864
+    type %t1866
+    type %t1868
+  @i74
+    type %t1873
+    type %t1881
+  @i75
+    func %f281
+    func %f282
+    func %f283
+    func %f284
+    type %t1892
+    type %t1893
+    type %t1896
+    type %t1899
+    type %t1900
+    type %t1901
+    type %t1904
+    type %t1911
+    type %t1912
+    type %t1915
+    type %t1924
+  @i76
+    func %f285
+    type %t1934
+    type %t1936
+    type %t1937
+    type %t1941
+    type %t1943
+    type %t1945
+  @i77
+    func %f286
+    func %f287
+    type %t1951
+  @i78
+    func %f288
+    type %t1959
+    type %t1961
+    type %t1962
+    type %t1966
+    type %t1968
+    type %t1970
+    type %t1972
+  @i79
+    func %f289
+    func %f290
+    func %f291
+    func %f292
+    type %t1979
+    type %t1981
+    type %t1983
+    type %t1984
+    type %t1986
+    type %t1987
+    type %t1988
+    type %t1989
+    type %t1990
+    type %t1992
+    type %t1993
+    type %t1994
+    type %t1998
+    type %t2000
+  @i80
+    type %t2569
+    type %t2573
+  @i81
+    type %t2579
+    type %t2580
+    type %t2583
+    type %t2587
+    type %t2589
+    type %t2599
+  @i82
+    func %f398
+    type %t2605
+  @i83
+    func %f399
+    func %f400
+    func %f401
+    type %t2617
+    type %t2619
+    type %t2620
+    type %t2623
+    type %t2630
+    type %t2631
+    type %t2632
+    type %t2635
+    type %t2644
+    type %t2647
+    type %t2650
+  @i84
+    func %f402
+    type %t2663
+    type %t2664
+  @i85
+    func %f403
+    type %t2668
+  @i86
+  @i87
+    func %f404
+    func %f405
+    func %f406
+    type %t2677
+    type %t2678
+    type %t2679
+    type %t2681
+    type %t2683
+    type %t2684
+  @i88
+    func %f407
+    type %t2690
+  @i89
+    func %f408
+    type %t2696
+  @i90
+    func %f409
+    type %t2702
+  @i91
+    type %t2708
+  @i92
+    func %f410
+    func %f411
+    func %f412
+    func %f413
+    func %f414
+    type %t2715
+    type %t2717
+    type %t2718
+    type %t2719
+    type %t2721
+    type %t2722
+    type %t2724
+    type %t2725
+    type %t2726
+    type %t2727
+    type %t2728
+    type %t2731
+    type %t2732
+  @i93
+    func %f415
+    type %t2742
+    type %t2744
+    type %t2745
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: resources streams nested-components
+    import port#0 "tegmentum:common/errors@0.1.0" = type %t7
+    import port#1 "wasi:cli/environment@0.2.3" = type %t16
+    import port#2 "wasi:cli/exit@0.2.3" = type %t20
+    import port#3 "wasi:io/error@0.2.3" = type %t23
+    import port#4 "wasi:io/streams@0.2.3" = type %t54
+    import port#5 "wasi:cli/stdin@0.2.3" = type %t60
+    import port#6 "wasi:cli/stdout@0.2.3" = type %t66
+    import port#7 "wasi:cli/stderr@0.2.3" = type %t72
+    import port#8 "wasi:clocks/wall-clock@0.2.3" = type %t78
+    import port#9 "wasi:filesystem/types@0.2.3" = type %t122
+    import port#10 "wasi:filesystem/preopens@0.2.3" = type %t131
+    import port#11 "wasmcm:host/types@0.1.0" = type %t146
+    import port#12 "wasmcm:host/core-engine@0.1.0" = type %t159
+    import port#13 "wasmcm:host/component-runtime@0.1.0" = type %t182
+    import port#14 "wasmos:host/http@0.1.0" = type %t199
+    import port#15 "wasmos:host/timers@0.1.0" = type %t207
+    import port#16 "wasmos:host/http-streaming@0.1.0" = type %t226
+    import port#17 "wasmos:host/websocket@0.1.0" = type %t252
+    import port#18 "host:wasmtime/trap@0.10.0" = type %t262
+    import port#19 "host:wasmtime/types@0.10.0" = type %t275
+    import port#20 "host:wasmtime/engine@0.10.0" = type %t279
+    import port#21 "host:wasmtime/store@0.10.0" = type %t292
+    import port#22 "host:wasmtime/refs@0.10.0" = type %t313
+    import port#23 "host:wasmtime/module@0.10.0" = type %t336
+    import port#24 "host:wasmtime/module-compile@0.10.0" = type %t350
+    import port#25 "host:wasmtime/instance@0.10.0" = type %t380
+    import port#26 "host:wasmtime/component@0.10.0" = type %t448
+    import port#27 "wasmos:runtime/types@0.3.0" = type %t453
+    export port#28 "run" = func %f464
+    nested $c1
+    nested $c9
+  $c1
+    implementation: binary bin#1
+    features: resources nested-components custom-sections post-return
+    import port#0 "host:wasmtime/trap@0.10.0" = type %t469
+    import port#1 "host:wasmtime/types@0.10.0" = type %t490
+    import port#2 "host:wasmtime/engine@0.10.0" = type %t494
+    import port#3 "host:wasmtime/store@0.10.0" = type %t515
+    import port#4 "host:wasmtime/refs@0.10.0" = type %t550
+    import port#5 "host:wasmtime/module@0.10.0" = type %t585
+    import port#6 "host:wasmtime/module-compile@0.10.0" = type %t599
+    import port#7 "host:wasmtime/instance@0.10.0" = type %t643
+    import port#8 "host:wasmtime/component@0.10.0" = type %t769
+    import port#9 "tegmentum:common/errors@0.1.0" = type %t775
+    import port#10 "wasmos:runtime/types@0.3.0" = type %t780
+    import port#11 "wasmos:host/http@0.1.0" = type %t797
+    import port#12 "wasi:cli/environment@0.2.3" = type %t804
+    import port#13 "wasi:cli/exit@0.2.3" = type %t808
+    import port#14 "wasi:io/error@0.2.3" = type %t811
+    import port#15 "wasi:io/streams@0.2.3" = type %t824
+    import port#16 "wasi:cli/stdin@0.2.3" = type %t830
+    import port#17 "wasi:cli/stdout@0.2.3" = type %t836
+    import port#18 "wasi:cli/stderr@0.2.3" = type %t842
+    import port#19 "wasi:clocks/wall-clock@0.2.3" = type %t848
+    import port#20 "wasi:filesystem/types@0.2.3" = type %t870
+    import port#21 "wasi:filesystem/preopens@0.2.3" = type %t879
+    export port#22 "wasmos:runtime/types@0.3.0" = type %t933
+    export port#23 "wasmos:runtime/info@0.3.0" = type %t985
+    export port#24 "wasmos:runtime/core@0.3.0" = type %t1214
+    export port#25 "wasmos:runtime/component-model@0.3.0" = type %t1373
+    export port#26 "wasmos:runtime/run@0.3.0" = type %t1439
+    export port#27 "wasmos:runtime/timers@0.3.0" = type %t1473
+    export port#28 "wasmos:runtime/http@0.3.0" = type %t1561
+    section core-module range=6582..178038
+    section core-module range=178041..189918
+    section core-module range=189921..193138
+    section core-module range=193141..193625
+    section custom "producers" range=210146..210222
+    section custom "component-name" range=210239..210258
+    section custom "description" range=210272..210338
+    section custom "version" range=210348..210353
+    nested $c2
+    nested $c3
+    nested $c4
+    nested $c5
+    nested $c6
+    nested $c7
+    nested $c8
+  $c2
+    implementation: binary bin#2
+    import port#0 "import-type-error-category" = type %t898
+    import port#1 "import-type-error" = type %t903
+    export port#2 "error" = type %t904
+    export port#3 "error-category" = type %t902
+    export port#4 "value" = type %t917
+    export port#5 "capability" = type %t924
+    export port#6 "resource-limits" = type %t932
+  $c3
+    implementation: binary bin#3
+    import port#0 "import-type-runtime-info" = type %t948
+    import port#1 "import-func-get-info" = value %t951
+    import port#2 "import-func-supports" = value %t954
+    import port#3 "import-func-native" = value %t955
+    import port#4 "import-func-available" = value %t956
+    import port#5 "import-func-provider" = value %t962
+    export port#6 "runtime-info" = type %t970
+    export port#7 "get-info" = value %t973
+    export port#8 "supports" = value %t976
+    export port#9 "native" = value %t977
+    export port#10 "available" = value %t978
+    export port#11 "provider" = value %t984
+  $c4
+    implementation: binary bin#4
+    features: resources
+    import port#0 "import-type-value" = type %t1019
+    import port#1 "import-type-capability" = type %t1026
+    import port#2 "import-type-resource-limits" = type %t1034
+    import port#3 "import-type-error-category" = type %t1036
+    import port#4 "import-type-error" = type %t1041
+    import port#5 "import-type-error0" = type %t1042
+    import port#6 "import-type-runtime" = type %t1043
+    import port#7 "import-type-module" = type %t1044
+    import port#8 "import-type-core-instance" = type %t1045
+    import port#9 "import-type-resource-limits0" = type %t1046
+    import port#10 "import-constructor-runtime" = value %t1052
+    import port#11 "import-type-error01" = type %t1057
+    import port#12 "import-static-module-from-bytes" = value %t1069
+    import port#13 "import-method-module-export-names" = value %t1077
+    import port#14 "import-type-capability0" = type %t1033
+    import port#15 "import-static-core-instance-from-module" = value %t1093
+    import port#16 "import-type-value0" = type %t1021
+    import port#17 "import-method-core-instance-invoke" = value %t1108
+    import port#18 "import-method-core-instance-read-memory" = value %t1118
+    import port#19 "import-method-core-instance-write-memory" = value %t1128
+    export port#20 "value" = type %t1021
+    export port#21 "capability" = type %t1033
+    export port#22 "resource-limits" = type %t1047
+    export port#23 "error" = type %t1062
+    export port#24 "runtime" = func %f208
+    export port#25 "module" = type %t1070
+    export port#26 "core-instance" = type %t1072
+    export port#27 "[constructor]runtime" = value %t1134
+    export port#28 "[static]module.from-bytes" = value %t1150
+    export port#29 "[method]module.export-names" = value %t1158
+    export port#30 "[static]core-instance.from-module" = value %t1176
+    export port#31 "[method]core-instance.invoke" = value %t1193
+    export port#32 "[method]core-instance.read-memory" = value %t1203
+    export port#33 "[method]core-instance.write-memory" = value %t1213
+  $c5
+    implementation: binary bin#5
+    features: resources
+    import port#0 "import-type-value" = type %t1238
+    import port#1 "import-type-capability" = type %t1245
+    import port#2 "import-type-error-category" = type %t1247
+    import port#3 "import-type-error" = type %t1252
+    import port#4 "import-type-error0" = type %t1253
+    import port#5 "import-type-runtime" = type %t1254
+    import port#6 "import-type-component" = type %t1255
+    import port#7 "import-type-instance" = type %t1256
+    import port#8 "import-type-runtime0" = type %t1257
+    import port#9 "import-type-error01" = type %t1262
+    import port#10 "import-static-component-from-bytes" = value %t1274
+    import port#11 "import-method-component-export-names" = value %t1282
+    import port#12 "import-type-capability0" = type %t1251
+    import port#13 "import-static-instance-from-component" = value %t1298
+    import port#14 "import-type-value0" = type %t1240
+    import port#15 "import-method-instance-invoke" = value %t1313
+    import port#16 "import-method-instance-invoke-async" = value %t1314
+    export port#17 "value" = type %t1240
+    export port#18 "capability" = type %t1251
+    export port#19 "error" = func %f230
+    export port#20 "runtime" = type %t1275
+    export port#21 "component" = type %t1277
+    export port#22 "instance" = func %f231
+    export port#23 "[static]component.from-bytes" = value %t1330
+    export port#24 "[method]component.export-names" = value %t1338
+    export port#25 "[static]instance.from-component" = value %t1356
+    export port#26 "[method]instance.invoke" = value %t1371
+    export port#27 "[method]instance.invoke-async" = value %t1372
+  $c6
+    implementation: binary bin#6
+    import port#0 "import-type-capability" = type %t1381
+    import port#1 "import-type-value" = type %t1394
+    import port#2 "import-type-error-category" = type %t1396
+    import port#3 "import-type-error" = type %t1401
+    import port#4 "import-type-error0" = type %t1402
+    import port#5 "import-type-capability0" = type %t1383
+    import port#6 "import-type-value0" = type %t1400
+    import port#7 "import-type-error01" = type %t1408
+    import port#8 "import-func-exec" = value %t1420
+    export port#9 "capability" = type %t1383
+    export port#10 "value" = type %t1400
+    export port#11 "error" = type %t1421
+    export port#12 "exec" = value %t1438
+  $c7
+    implementation: binary bin#7
+    import port#0 "import-type-error-category" = type %t1443
+    import port#1 "import-type-error" = type %t1448
+    import port#2 "import-type-error0" = type %t1449
+    import port#3 "import-type-error01" = type %t1450
+    import port#4 "import-func-wait-for-nanos" = value %t1457
+    import port#5 "import-func-wait-until-nanos" = value %t1461
+    export port#6 "error" = func %f247
+    export port#7 "wait-for-nanos" = value %t1468
+    export port#8 "wait-until-nanos" = value %t1472
+  $c8
+    implementation: binary bin#8
+    import port#0 "import-type-error-category" = type %t1486
+    import port#1 "import-type-error" = type %t1491
+    import port#2 "import-type-error0" = type %t1492
+    import port#3 "import-type-request" = type %t1510
+    import port#4 "import-type-response" = type %t1515
+    import port#5 "import-type-error01" = type %t1501
+    import port#6 "import-func-fetch" = value %t1525
+    export port#7 "error" = type %t1501
+    export port#8 "request" = type %t1543
+    export port#9 "response" = type %t1550
+    export port#10 "fetch" = value %t1560
+  $c9
+    implementation: binary bin#9
+    features: resources streams nested-components
+    import port#0 "tegmentum:common/errors@0.1.0" = type %t1569
+    import port#1 "wasmos:runtime/types@0.3.0" = type %t1595
+    import port#2 "wasmos:runtime/core@0.3.0" = type %t1601
+    import port#3 "wasi:cli/environment@0.2.3" = type %t1608
+    import port#4 "wasi:cli/exit@0.2.3" = type %t1612
+    import port#5 "wasi:io/error@0.2.3" = type %t1615
+    import port#6 "wasi:io/streams@0.2.3" = type %t1634
+    import port#7 "wasi:cli/stdin@0.2.3" = type %t1640
+    import port#8 "wasi:cli/stdout@0.2.3" = type %t1646
+    import port#9 "wasi:cli/stderr@0.2.3" = type %t1652
+    import port#10 "wasi:clocks/wall-clock@0.2.3" = type %t1658
+    import port#11 "wasi:filesystem/types@0.2.3" = type %t1692
+    import port#12 "wasi:filesystem/preopens@0.2.3" = type %t1701
+    import port#13 "wasmcm:host/types@0.1.0" = type %t1716
+    import port#14 "wasmcm:host/core-engine@0.1.0" = type %t1729
+    import port#15 "wasmcm:host/component-runtime@0.1.0" = type %t1752
+    import port#16 "wasmos:host/http@0.1.0" = type %t1769
+    import port#17 "wasmos:host/timers@0.1.0" = type %t1777
+    import port#18 "wasmos:host/http-streaming@0.1.0" = type %t1796
+    import port#19 "wasmos:host/websocket@0.1.0" = type %t1822
+    export port#20 "run" = func %f463
+    nested $c10
+    nested $c17
+  $c10
+    implementation: binary bin#10
+    features: resources async streams nested-components custom-sections post-return callback
+    import port#0 "tegmentum:common/errors@0.1.0" = type %t1830
+    import port#1 "wasmos:runtime/types@0.3.0" = type %t1853
+    import port#2 "wasmos:runtime/core@0.3.0" = type %t1856
+    import port#3 "wasmcm:host/types@0.1.0" = type %t1871
+    import port#4 "wasmcm:host/core-engine@0.1.0" = type %t1884
+    import port#5 "wasmcm:host/component-runtime@0.1.0" = type %t1931
+    import port#6 "wasmos:host/http@0.1.0" = type %t1948
+    import port#7 "wasmos:host/timers@0.1.0" = type %t1956
+    import port#8 "wasmos:host/http-streaming@0.1.0" = type %t1975
+    import port#9 "wasmos:host/websocket@0.1.0" = type %t2007
+    export port#10 "wasmos:runtime/component-model@0.3.0" = type %t2195
+    export port#11 "wasmos:runtime/info@0.3.0" = type %t2223
+    export port#12 "wasmos:runtime/timers@0.3.0" = type %t2257
+    export port#13 "wasmos:runtime/http@0.3.0" = type %t2334
+    export port#14 "wasmos:runtime/http-streaming@0.3.0" = type %t2416
+    export port#15 "wasmos:runtime/websocket@0.3.0" = type %t2568
+    section core-module range=2318..64659
+    section core-module range=64662..65252
+    section core-module range=65255..65570
+    section custom "component-name" range=76356..83540
+    section custom "producers" range=83552..83589
+    nested $c11
+    nested $c12
+    nested $c13
+    nested $c14
+    nested $c15
+    nested $c16
+  $c11
+    implementation: binary bin#11
+    features: resources
+    import port#0 "import-type-value" = type %t2066
+    import port#1 "import-type-capability" = type %t2073
+    import port#2 "import-type-error-category" = type %t2075
+    import port#3 "import-type-error" = type %t2080
+    import port#4 "import-type-error0" = type %t2081
+    import port#5 "import-type-runtime" = type %t2082
+    import port#6 "import-type-component" = type %t2083
+    import port#7 "import-type-instance" = type %t2084
+    import port#8 "import-type-runtime0" = type %t2085
+    import port#9 "import-type-error01" = type %t2088
+    import port#10 "import-static-component-from-bytes" = value %t2098
+    import port#11 "import-method-component-export-names" = value %t2106
+    import port#12 "import-type-capability0" = type %t2079
+    import port#13 "import-static-instance-from-component" = value %t2122
+    import port#14 "import-type-value0" = type %t2068
+    import port#15 "import-method-instance-invoke" = value %t2137
+    import port#16 "import-method-instance-invoke-async" = value %t2138
+    export port#17 "value" = type %t2068
+    export port#18 "capability" = type %t2079
+    export port#19 "error" = type %t2099
+    export port#20 "runtime" = type %t2101
+    export port#21 "component" = func %f351
+    export port#22 "instance" = type %t2109
+    export port#23 "[static]component.from-bytes" = value %t2150
+    export port#24 "[method]component.export-names" = value %t2158
+    export port#25 "[static]instance.from-component" = value %t2176
+    export port#26 "[method]instance.invoke" = value %t2193
+    export port#27 "[method]instance.invoke-async" = value %t2194
+  $c12
+    implementation: binary bin#12
+    import port#0 "import-type-runtime-info" = type %t2202
+    import port#1 "import-func-get-info" = value %t2205
+    import port#2 "import-func-supports" = value %t2208
+    export port#3 "runtime-info" = type %t2216
+    export port#4 "get-info" = value %t2219
+    export port#5 "supports" = value %t2222
+  $c13
+    implementation: binary bin#13
+    import port#0 "import-type-error-category" = type %t2227
+    import port#1 "import-type-error" = type %t2232
+    import port#2 "import-type-error0" = type %t2233
+    import port#3 "import-type-error01" = type %t2234
+    import port#4 "import-func-wait-for-nanos" = value %t2241
+    import port#5 "import-func-wait-until-nanos" = value %t2245
+    export port#6 "error" = func %f371
+    export port#7 "wait-for-nanos" = value %t2252
+    export port#8 "wait-until-nanos" = value %t2256
+  $c14
+    implementation: binary bin#14
+    import port#0 "import-type-error-category" = type %t2259
+    import port#1 "import-type-error" = type %t2264
+    import port#2 "import-type-error0" = type %t2265
+    import port#3 "import-type-request" = type %t2283
+    import port#4 "import-type-response" = type %t2288
+    import port#5 "import-type-error01" = type %t2274
+    import port#6 "import-func-fetch" = value %t2298
+    export port#7 "error" = type %t2274
+    export port#8 "request" = type %t2316
+    export port#9 "response" = type %t2323
+    export port#10 "fetch" = value %t2333
+  $c15
+    implementation: binary bin#15
+    features: streams
+    import port#0 "import-type-error-category" = type %t2335
+    import port#1 "import-type-error" = type %t2340
+    import port#2 "import-type-error0" = type %t2341
+    import port#3 "import-type-streaming-request" = type %t2357
+    import port#4 "import-type-streaming-response" = type %t2366
+    import port#5 "import-type-error01" = type %t2350
+    import port#6 "import-func-fetch" = value %t2378
+    export port#7 "error" = type %t2350
+    export port#8 "streaming-request" = type %t2394
+    export port#9 "streaming-response" = type %t2403
+    export port#10 "fetch" = value %t2415
+  $c16
+    implementation: binary bin#16
+    features: resources
+    import port#0 "import-type-error-category" = type %t2432
+    import port#1 "import-type-error" = type %t2437
+    import port#2 "import-type-error0" = type %t2438
+    import port#3 "import-type-connection" = type %t2439
+    import port#4 "import-type-error01" = type %t2446
+    import port#5 "import-static-connection-open" = value %t2468
+    import port#6 "import-type-frame" = type %t2472
+    import port#7 "import-method-connection-send" = value %t2482
+    import port#8 "import-method-connection-recv" = value %t2490
+    import port#9 "import-method-connection-close" = value %t2503
+    export port#10 "error" = type %t2446
+    export port#11 "frame" = type %t2510
+    export port#12 "connection" = type %t2450
+    export port#13 "[static]connection.open" = value %t2537
+    export port#14 "[method]connection.send" = value %t2546
+    export port#15 "[method]connection.recv" = value %t2554
+    export port#16 "[method]connection.close" = value %t2567
+  $c17
+    implementation: binary bin#17
+    features: resources custom-sections
+    import port#0 "tegmentum:common/errors@0.1.0" = type %t2576
+    import port#1 "wasmos:runtime/types@0.3.0" = type %t2602
+    import port#2 "wasmos:runtime/core@0.3.0" = type %t2608
+    import port#3 "wasmos:runtime/component-model@0.3.0" = type %t2660
+    import port#4 "wasi:cli/environment@0.2.3" = type %t2667
+    import port#5 "wasi:cli/exit@0.2.3" = type %t2671
+    import port#6 "wasi:io/error@0.2.3" = type %t2674
+    import port#7 "wasi:io/streams@0.2.3" = type %t2687
+    import port#8 "wasi:cli/stdin@0.2.3" = type %t2693
+    import port#9 "wasi:cli/stdout@0.2.3" = type %t2699
+    import port#10 "wasi:cli/stderr@0.2.3" = type %t2705
+    import port#11 "wasi:clocks/wall-clock@0.2.3" = type %t2711
+    import port#12 "wasi:filesystem/types@0.2.3" = type %t2739
+    import port#13 "wasi:filesystem/preopens@0.2.3" = type %t2748
+    export port#14 "run" = func %f435
+    section core-module range=3188..41631
+    section core-module range=41634..53511
+    section core-module range=53514..55148
+    section core-module range=55151..55440
+    section custom "producers" range=57975..58051
+    section custom "component-name" range=58068..58091
+    section custom "description" range=58106..58240
+    section custom "version" range=58250..58255
+
+instances:
+  %i0 = instantiate $c2
+  %i1 = instantiate $c3
+  %i2 = instantiate $c4
+  %i3 = instantiate $c5
+  %i4 = instantiate $c6
+  %i5 = instantiate $c7
+  %i6 = instantiate $c8
+  %i7 = instantiate $c1
+  %i8 = instantiate $c11
+  %i9 = instantiate $c12
+  %i10 = instantiate $c13
+  %i11 = instantiate $c14
+  %i12 = instantiate $c15
+  %i13 = instantiate $c16
+  %i14 = instantiate $c10
+  %i15 = instantiate $c17
+  %i16 = instantiate $c9
+
+root: $c0

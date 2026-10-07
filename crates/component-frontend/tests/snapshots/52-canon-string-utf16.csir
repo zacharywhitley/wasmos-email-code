@@ -1,0 +1,27 @@
+; CSIR program
+;   types=1 resources=0 functions=2 interfaces=0 worlds=0
+;   components=1 instances=0 connections=0 binaries=1 sources=1
+
+sources:
+  src#0  "52-canon-string-utf16.wasm"  bytes=266
+
+binaries:
+  bin#0  src#0  len=266  range=0..266
+
+types:
+  %t0 = string
+
+functions:
+  %f0 = func @() -> (%t0)
+  %f1 = func @() -> (%t0)
+    abi: string=utf16 memory=core#0 realloc=core#1
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: custom-sections utf16
+    export port#0 "f" = func %f1
+    section core-module range=10..113
+    section custom "component-name" range=202..266
+
+root: $c0

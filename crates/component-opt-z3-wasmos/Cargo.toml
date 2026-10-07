@@ -1,0 +1,24 @@
+[package]
+name = "component-opt-z3-wasmos"
+version = "0.1.0"
+edition = "2021"
+description = "Z3 semantic checker for component-opt. Layered over wasmos-runtime-api; loads the Z3 wasm component from ~/git/z3-wasm/ at deployment time (see reference_z3_wasm_location memory). Mirrors FC-0032's security-model-verifier-z3-wasmos pattern."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-opt = { path = "../component-opt" }
+thiserror = { workspace = true }
+# Item II-2 — wasm roundtrip through the WasmOS runtime. Behind
+# `wasm-roundtrip` feature so default dev builds don't require a
+# selected backend.
+# NO direct wasmtime::* here per ADR-0029.
+wasmos-runtime-api = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true }
+
+[features]
+default = []
+wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]

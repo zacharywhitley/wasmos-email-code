@@ -1,0 +1,20 @@
+[package]
+name = "component-frontend"
+version = "0.1.0"
+edition = "2021"
+description = "Front-ends that lower source inputs (component binaries today; WIT and WAC later) into Component Semantic IR (CSIR). Phase 1 implements only the binary front-end."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+wasmparser = { workspace = true }
+# Item 3 — standalone WIT ingestion. Pulled from the same tegmentum
+# fork as wasmparser / wasm-encoder so the whole chain shares one
+# type graph.
+wit-parser = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "wasmos/component-instantiate-exports-0.253" }
+thiserror = { workspace = true }
+
+[dev-dependencies]

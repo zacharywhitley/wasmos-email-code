@@ -1,0 +1,17 @@
+[package]
+name = "component-opt"
+version = "0.1.0"
+edition = "2021"
+description = "Pass manager, analysis manager, deterministic passes, and (Phase 8+) solver-guided optimization planner for the Component-Opt compiler."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-middle = { path = "../component-middle" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+component-frontend = { path = "../component-frontend" }

@@ -1,0 +1,27 @@
+; CSIR program
+;   types=1 resources=0 functions=2 interfaces=0 worlds=0
+;   components=1 instances=0 connections=0 binaries=1 sources=1
+
+sources:
+  src#0  "inner-noop.component.wasm"  bytes=145
+
+binaries:
+  bin#0  src#0  len=145  range=0..145
+
+types:
+  %t0 = s32
+
+functions:
+  %f0 = func @() -> (%t0)
+  %f1 = func @() -> (%t0)
+    abi: string=utf8
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: custom-sections
+    export port#0 "answer" = func %f1
+    section core-module range=10..60
+    section custom "component-name" range=126..145
+
+root: $c0

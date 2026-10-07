@@ -988,6 +988,10 @@ wasmos-workflow              = { path = "crates/wasmos-workflow",              v
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
+# Item II-10 — regression guard. Enables `cargo check --workspace`
+# to flag drift as warnings. Keeps the new-chain crates clean while
+# tolerating `wasmos-compose`'s pre-existing dead-code warnings.
+unused = { level = "warn", priority = -1 }
 
 # Fail `cargo doc` on any `[SomeType]` intra-doc link that no longer
 # resolves. Without this, a renamed/removed type silently renders as

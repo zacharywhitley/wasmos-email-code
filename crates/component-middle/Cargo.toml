@@ -1,0 +1,13 @@
+[package]
+name = "component-middle"
+version = "0.1.0"
+edition = "2021"
+description = "Component Execution IR (CEIR) — the execution-level IR produced by lowering CSIR. Phase 2 scope: Op/OpKind arena, CanonicalOptionBundle, csir → ceir lowering."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+thiserror = { workspace = true }

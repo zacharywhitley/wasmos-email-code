@@ -1,0 +1,73 @@
+; CSIR program
+;   types=8 resources=0 functions=20 interfaces=0 worlds=0
+;   components=1 instances=0 connections=0 binaries=1 sources=1
+
+sources:
+  src#0  "wasmos_runtime_fixture_p3.component.wasm"  bytes=49905
+
+binaries:
+  bin#0  src#0  len=49905  range=0..49905
+
+types:
+  %t0 = u32
+  %t1 = future %t0
+  %t2 = u8
+  %t3 = stream %t2
+  %t4 = string
+  %t5 = u32
+  %t6 = tuple(%t4, %t5)
+  %t7 = list %t6
+
+functions:
+  %f0 = func @()
+    abi: string=utf8
+  %f1 = func @()
+    abi: string=utf8
+  %f2 = func @()
+    abi: string=utf8
+  %f3 = func @()
+    abi: string=utf8
+  %f4 = func @()
+    abi: string=utf8
+  %f5 = func @()
+    abi: string=utf8
+  %f6 = func @()
+    abi: string=utf8
+  %f7 = func @()
+    abi: string=utf8
+  %f8 = func @()
+    abi: string=utf8
+  %f9 = func @()
+    abi: string=utf8
+  %f10 = func @()
+    abi: string=utf8
+  %f11 = func @()
+    abi: string=utf8
+  %f12 = func @()
+    abi: string=utf8
+  %f13 = func @()
+    abi: string=utf8
+  %f14 = func @() -> (%t7)
+  %f15 = func @() -> (%t7)
+    abi: string=utf8 memory=core#0 post-return=core#20
+  %f16 = func @() -> (%t1)
+  %f17 = func @() -> (%t1)
+    abi: string=utf8
+  %f18 = func @() -> (%t3)
+  %f19 = func @() -> (%t3)
+    abi: string=utf8
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: async streams futures custom-sections post-return
+    export port#0 "prime-ordinals" = func %f0
+    export port#1 "answered-future" = func %f2
+    export port#2 "short-stream" = func %f4
+    section core-module range=12..47769
+    section core-module range=47772..47944
+    section core-module range=47946..48069
+    section custom "component-name" range=49079..49856
+    section custom "producers" range=49868..49905
+
+root: $c0

@@ -1,0 +1,85 @@
+; CSIR program
+;   types=24 resources=4 functions=8 interfaces=1 worlds=0
+;   components=2 instances=1 connections=0 binaries=2 sources=2
+
+sources:
+  src#0  "82-imported-resource.wasm"  bytes=1223
+  src#1  "<nested@549>"  bytes=135
+
+binaries:
+  bin#0  src#0  len=1223  range=0..1223
+  bin#1  src#1  len=135  range=0..135 parent=$c0
+
+types:
+  %t0 = borrow #r0
+  %t1 = u32
+  %t2 = alias %t1
+  %t3 = u32
+  %t4 = u32
+  %t5 = alias %t4
+  %t6 = u32
+  %t7 = u32
+  %t8 = u32
+  %t9 = borrow #r1
+  %t10 = u32
+  %t11 = u32
+  %t12 = u32
+  %t13 = borrow #r2
+  %t14 = u32
+  %t15 = alias %t14
+  %t16 = u32
+  %t17 = u32
+  %t18 = borrow #r3
+  %t19 = u32
+  %t20 = alias %t19
+  %t21 = u32
+  %t22 = u32
+  %t23 = u32
+
+resources:
+  #r0
+  #r1
+  #r2
+  #r3
+
+functions:
+  %f0 = func @(self: %t2) -> (%t3)
+  %f1 = func @()
+  %f2 = func @()
+    abi: string=utf8
+  %f3 = func @()
+    abi: string=utf8
+  %f4 = func @(h: %t9) -> (%t10)
+  %f5 = func @(h: %t9) -> (%t10)
+    abi: string=utf8
+  %f6 = func @(h: %t15) -> (%t16)
+  %f7 = func @(h: %t20) -> (%t21)
+
+interfaces:
+  @i0
+    func %f0
+    type %t0
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: resources nested-components custom-sections
+    import port#0 "local:demo/counter" = type %t6
+    export port#1 "local:demo/app" = type %t23
+    section core-module range=97..334
+    section custom "component-name" range=794..1174
+    section custom "producers" range=1186..1223
+    nested $c1
+  $c1
+    implementation: binary bin#1
+    features: resources
+    import port#0 "import-type-session" = type %t11
+    import port#1 "import-type-session0" = type %t12
+    import port#2 "import-func-tick" = value %t17
+    export port#3 "session" = type %t13
+    export port#4 "tick" = value %t22
+
+instances:
+  %i0 = instantiate $c1
+
+root: $c0

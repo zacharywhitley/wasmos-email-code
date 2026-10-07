@@ -1,0 +1,17 @@
+[package]
+name = "wasmos-component"
+version = "0.1.0"
+edition = "2021"
+description = "WasmOS annotation layer over Component IR: capabilities, authority domains, policy barriers, and the capability-minimization pass. The ONLY crate in the component-opt chain allowed to carry WasmOS-specific concepts."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-opt = { path = "../component-opt" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+component-frontend = { path = "../component-frontend" }

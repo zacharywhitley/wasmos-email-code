@@ -1,0 +1,35 @@
+; CSIR program
+;   types=7 resources=0 functions=0 interfaces=0 worlds=2
+;   components=1 instances=0 connections=0 binaries=1 sources=1
+
+sources:
+  src#0  "61-counter-resource.wasm"  bytes=540
+
+binaries:
+  bin#0  src#0  len=540  range=0..540
+
+types:
+  %t0 = u32
+  %t1 = u32
+  %t2 = alias %t1
+  %t3 = u32
+  %t4 = u32
+  %t5 = alias %t4
+  %t6 = u32
+
+worlds:
+  @w0
+    export "local:demo/counters" = type %t0
+  @w1
+    export "local:demo/w" = type %t3
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: custom-sections
+    export port#0 "counters" = type %t2
+    export port#1 "w" = type %t6
+    section custom "package-docs" range=404..491
+    section custom "producers" range=503..540
+
+root: $c0

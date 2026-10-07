@@ -1,0 +1,12 @@
+[package]
+name = "component-ir"
+version = "0.1.0"
+edition = "2021"
+description = "Component Semantic IR (CSIR) — the semantic-level data model for the component-model compiler chain (component-ir + component-middle + component-backend + component-opt). See docs/design/component-opt-roadmap.md for CSIR vs CEIR separation."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = { workspace = true }

@@ -1,0 +1,27 @@
+; CSIR program
+;   types=1 resources=0 functions=2 interfaces=0 worlds=0
+;   components=1 instances=0 connections=0 binaries=1 sources=1
+
+sources:
+  src#0  "50-canon-post-return.wasm"  bytes=314
+
+binaries:
+  bin#0  src#0  len=314  range=0..314
+
+types:
+  %t0 = u32
+
+functions:
+  %f0 = func @() -> (%t0)
+  %f1 = func @() -> (%t0)
+    abi: string=utf8 memory=core#0 realloc=core#2 post-return=core#1
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: custom-sections post-return
+    export port#0 "f" = func %f1
+    section core-module range=11..140
+    section custom "component-name" range=246..314
+
+root: $c0

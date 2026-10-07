@@ -1,0 +1,19 @@
+[package]
+name = "component-compose"
+version = "0.1.0"
+edition = "2021"
+description = "Composition driver: assemble multiple CSIR Components into a composed Program via an explicit connection plan. Phase 3.2 programmatic API; Phase 3.3 adds the WAC front-end."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-frontend = { path = "../component-frontend" }
+# Item 4 — composition delegates to wasmos-compose. The F1/F2/F3
+# arcs' redeclare-mode shim, bundled adapters, cross-version bridges,
+# and 103 lib tests all live there. No direct `wac-parser` dep
+# anywhere in `component-compose`.
+wasmos-compose = { path = "../wasmos-compose" }
+thiserror = { workspace = true }

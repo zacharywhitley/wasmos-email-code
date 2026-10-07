@@ -1,0 +1,24 @@
+[package]
+name = "component-core-opt"
+version = "0.1.0"
+edition = "2021"
+description = "Binaryen core-module optimizer for the Component-Opt new chain. Runs embedded core modules through the Binaryen wasm component via wasmos-runtime-api (no direct wasmtime)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-opt = { path = "../component-opt" }
+wasmos-binaryen-component-embed = { path = "../wasmos-binaryen-component-embed" }
+thiserror = { workspace = true }
+# NO direct wasmtime::* here. Engine instantiation routes through
+# wasmos-runtime-api per ADR-0029. The feature gate exists so default
+# dev builds don't require a selected adapter.
+wasmos-runtime-api = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true }
+
+[features]
+default = []
+runtime = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]

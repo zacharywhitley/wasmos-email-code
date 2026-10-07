@@ -1,0 +1,42 @@
+[package]
+name = "component-backend"
+version = "0.1.0"
+edition = "2021"
+description = "Binary emission from Component Execution IR (CEIR) to wasm component bytes. Phase 2.3 — byte-identical pass-through for inputs whose CSIR has not been edited; wasm-encoder path for synthesized/edited components lands in later slices."
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+component-ir = { path = "../component-ir" }
+component-middle = { path = "../component-middle" }
+# Phase 11 real emission path. We take wasm-encoder from the
+# tegmentum fork of wasm-tools so the whole workspace shares one
+# wasm-encoder / wasmparser type graph.
+wasm-encoder = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "wasmos/component-instantiate-exports-0.253" }
+wasmparser = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+component-frontend = { path = "../component-frontend" }
+component-opt = { path = "../component-opt" }
+wasmparser = { workspace = true }
+# Item 2 — randomized component generation. Pinned to 0.253 so it
+# unifies with the wasmparser + wasm-encoder versions the workspace
+# already uses. Gated behind the `smith-fuzz` feature below.
+# `component-model` feature exposes `wasm_smith::Component`.
+wasm-smith = { version = "0.253", features = ["component-model"] }
+arbitrary = "1"
+
+[features]
+default = []
+# Item 1 — enables the runtime-oracle module in
+# differential_oracle.rs. The oracle MUST go through
+# wasmos-runtime-api + wasmos-runtime-select per ADR-0029; this crate
+# depends on them unconditionally as a dev-only path so the gate is
+# purely module-compilation. When off, the always-on fingerprint
+# oracle still runs.
+runtime-oracle = []
+# Item 2 — enables wasm-smith randomized fuzz coverage.
+smith-fuzz = []

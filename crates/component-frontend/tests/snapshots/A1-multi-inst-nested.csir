@@ -1,0 +1,70 @@
+; CSIR program
+;   types=16 resources=0 functions=8 interfaces=3 worlds=0
+;   components=2 instances=2 connections=0 binaries=2 sources=2
+
+sources:
+  src#0  "A1-multi-inst-nested.wasm"  bytes=671
+  src#1  "<nested@107>"  bytes=363
+
+binaries:
+  bin#0  src#0  len=671  range=0..671
+  bin#1  src#1  len=363  range=0..363 parent=$c0
+
+types:
+  %t0 = u32
+  %t1 = u32
+  %t2 = u32
+  %t3 = alias %t2
+  %t4 = u32
+  %t5 = u32
+  %t6 = u32
+  %t7 = alias %t6
+  %t8 = u32
+  %t9 = u32
+  %t10 = u32
+  %t11 = u32
+  %t12 = alias %t11
+  %t13 = u32
+  %t14 = u32
+  %t15 = u32
+
+functions:
+  %f0 = func @(n: %t0)
+  %f1 = func @(n: %t9)
+  %f2 = func @()
+  %f3 = func @()
+    abi: string=utf8
+  %f4 = func @(x: %t14) -> (%t15)
+  %f5 = func @(x: %t14) -> (%t15)
+    abi: string=utf8 memory=core#0
+  %f6 = func @()
+  %f7 = func @()
+
+interfaces:
+  @i0
+  @i1
+  @i2
+
+components:
+  $c0
+    implementation: binary bin#0
+    features: nested-components custom-sections
+    import port#0 "local:demo/log-sync" = type %t4
+    import port#1 "local:demo/log-async" = type %t8
+    export port#2 "run-via-sync" = func %f6
+    export port#3 "run-via-async" = func %f7
+    section custom "component-name" range=565..671
+    nested $c1
+  $c1
+    implementation: binary bin#1
+    features: custom-sections
+    import port#0 "host" = type %t13
+    export port#1 "run" = func %f3
+    section core-module range=74..171
+    section custom "component-name" range=254..363
+
+instances:
+  %i0 = instantiate $c1
+  %i1 = instantiate $c1
+
+root: $c0

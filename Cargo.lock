@@ -1382,11 +1382,37 @@ dependencies = [
 name = "component-backend"
 version = "0.1.0"
 dependencies = [
+ "arbitrary",
  "component-frontend",
  "component-ir",
  "component-middle",
+ "component-opt",
  "thiserror 2.0.20",
+ "wasm-encoder 0.253.0",
+ "wasm-smith",
  "wasmparser 0.253.0",
+]
+
+[[package]]
+name = "component-compose"
+version = "0.1.0"
+dependencies = [
+ "component-frontend",
+ "component-ir",
+ "thiserror 2.0.20",
+ "wasmos-compose",
+]
+
+[[package]]
+name = "component-core-opt"
+version = "0.1.0"
+dependencies = [
+ "component-ir",
+ "component-opt",
+ "thiserror 2.0.20",
+ "wasmos-binaryen-component-embed",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -1396,6 +1422,7 @@ dependencies = [
  "component-ir",
  "thiserror 2.0.20",
  "wasmparser 0.253.0",
+ "wit-parser 0.253.0 (git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253)",
 ]
 
 [[package]]
@@ -1411,6 +1438,38 @@ version = "0.1.0"
 dependencies = [
  "component-ir",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "component-opt"
+version = "0.1.0"
+dependencies = [
+ "component-frontend",
+ "component-ir",
+ "component-middle",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "component-opt-cpsat-wasmos"
+version = "0.1.0"
+dependencies = [
+ "component-ir",
+ "component-opt",
+ "thiserror 2.0.20",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
+]
+
+[[package]]
+name = "component-opt-z3-wasmos"
+version = "0.1.0"
+dependencies = [
+ "component-ir",
+ "component-opt",
+ "thiserror 2.0.20",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -7020,7 +7079,9 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tokio",
  "wasmos-authority-model",
+ "wasmos-machine-daemon",
 ]
 
 [[package]]
@@ -7138,8 +7199,8 @@ name = "wasmos-binaryen-component-embed"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "component-core-opt",
  "wasm-encoder 0.253.0",
- "wasmos-component-opt",
  "wasmprinter 0.253.0",
 ]
 
@@ -7320,6 +7381,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-component"
+version = "0.1.0"
+dependencies = [
+ "component-frontend",
+ "component-ir",
+ "component-opt",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "wasmos-component-manager"
 version = "0.1.0"
 dependencies = [
@@ -7343,30 +7414,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmos-component-opt"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arbitrary",
- "clap",
- "serde",
- "serde_json",
- "wasm-encoder 0.253.0",
- "wasm-smith",
- "wasmparser 0.253.0",
- "wasmprinter 0.253.0",
- "wasmtime 48.0.1",
- "wasmtime-wasi 48.0.1",
-]
-
-[[package]]
 name = "wasmos-componentc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "component-backend",
+ "component-compose",
  "component-frontend",
  "component-ir",
+ "component-middle",
+ "component-opt",
 ]
 
 [[package]]
@@ -7384,7 +7442,7 @@ dependencies = [
  "wasmparser 0.253.0",
  "wat 1.258.0",
  "wit-component 0.253.0",
- "wit-parser 0.253.0",
+ "wit-parser 0.253.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -7886,6 +7944,24 @@ name = "wasmos-machine"
 version = "0.1.0"
 dependencies = [
  "wasmos-bootstrap-log",
+]
+
+[[package]]
+name = "wasmos-machine-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nix 0.29.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -9818,7 +9894,7 @@ dependencies = [
  "wasm-metadata 0.253.0",
  "wasmparser 0.253.0",
  "wat 1.258.0",
- "wit-parser 0.253.0",
+ "wit-parser 0.253.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -9880,6 +9956,24 @@ name = "wit-parser"
 version = "0.253.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d997b8e5920fcbeec742b58e583325d6419a6aca617ae8075c406a61c65ba8a"
+dependencies = [
+ "anyhow",
+ "hashbrown 0.17.1",
+ "id-arena",
+ "indexmap 2.14.0",
+ "log",
+ "semver",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "unicode-ident",
+ "wasmparser 0.253.0",
+]
+
+[[package]]
+name = "wit-parser"
+version = "0.253.0"
+source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#6e10ce44d701af902794fb14c04f2de6323f5a5f"
 dependencies = [
  "anyhow",
  "hashbrown 0.17.1",
