@@ -1,0 +1,84 @@
+{
+  "principal": {
+    "urn": "agent:claude-code/session/example",
+    "display": "Claude Code"
+  },
+  "classification": "Restricted",
+  "filesystem": [
+    {
+      "guest_path": "/workspace",
+      "read": true,
+      "write": true,
+      "persistence": "MachinePersistent",
+      "backing_label": "zerofs",
+      "granted_by": ["WasmMachine", "Platform"]
+    },
+    {
+      "guest_path": "/tmp",
+      "read": true,
+      "write": true,
+      "persistence": "Ephemeral",
+      "backing_label": "tmpfs",
+      "granted_by": ["WasmMachine"]
+    }
+  ],
+  "network": [
+    {
+      "display": "github.com",
+      "host_match": "github.com",
+      "ports": [443],
+      "granted_by": ["WasmMachine", "Policy"]
+    },
+    {
+      "display": "crates.io",
+      "host_match": "crates.io",
+      "ports": [443],
+      "granted_by": ["WasmMachine"]
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "git",
+      "display": "Git",
+      "provider_label": "wasmos-git",
+      "granted_by": ["WasmMachine"]
+    },
+    {
+      "name": "cargo",
+      "display": "Cargo",
+      "provider_label": "wasmos-cargo",
+      "granted_by": ["WasmMachine"]
+    }
+  ],
+  "secrets": [
+    {
+      "name": "GH_TOKEN",
+      "display": "GitHub token",
+      "scope_hint": "machine",
+      "granted_by": ["Identity"]
+    }
+  ],
+  "compute": [
+    {
+      "kind": "Wasm",
+      "display": "WasmMachine runtime",
+      "isolation": "EphemeralVm",
+      "granted_by": ["WasmMachine"]
+    }
+  ],
+  "identity": {
+    "machine_urn": "wasmmachine:example",
+    "agent_urn": "agent:claude-code",
+    "session_urn": "session:example",
+    "attestations": [
+      { "kind": "image", "subject": "wasmmachine:example", "ok": true }
+    ],
+    "platform_identity_hint": "workload=claude-smoke"
+  },
+  "policy": {
+    "engine": "fortunecookie",
+    "status": "Enforced",
+    "rules_loaded": 42
+  },
+  "platform_label": "cosmonic-desktop"
+}

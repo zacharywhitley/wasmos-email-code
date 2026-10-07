@@ -1,0 +1,20 @@
+[package]
+name = "wasmmachine-inspect-web"
+version = "0.1.0"
+edition = "2021"
+description = "Agent Environment Inspector Slice 3 — browser-based view of an AuthoritySnapshot. Vanilla HTML+CSS+JS bundled into one standalone HTML file via `include_str!`; a tiny loopback-only HTTP/1.1 server built on std::net::TcpListener serves it locally. Honest-limits: the Web UI consumes the same JSON the CLI does; no live wasmos integration here. The live link lands in a later slice."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasmmachine-inspect-web"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-authority-model = { path = "../wasmos-authority-model" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+wasmos-authority-model = { path = "../wasmos-authority-model" }
+serde_json = { workspace = true }

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Environment Inspector</title>
+<style>__INSPECTOR_CSS__</style>
+</head>
+<body>
+<header class="banner">
+  <div class="banner-row">
+    <div class="banner-id">
+      <h1 id="principal-display"></h1>
+      <code id="principal-urn"></code>
+    </div>
+    <div class="banner-badge">
+      <span class="classification-badge" id="classification"></span>
+      <div class="classification-why" id="classification-why"></div>
+    </div>
+  </div>
+  <dl class="meta">
+    <dt>Platform</dt><dd id="platform-label"></dd>
+    <dt>Policy</dt><dd id="policy-summary"></dd>
+    <dt>Identity</dt><dd id="identity-summary"></dd>
+  </dl>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="files" role="tab">Files</button>
+  <button class="tab" data-tab="network" role="tab">Network</button>
+  <button class="tab" data-tab="tools" role="tab">Tools</button>
+  <button class="tab" data-tab="secrets" role="tab">Secrets</button>
+  <button class="tab" data-tab="compute" role="tab">Compute</button>
+  <button class="tab" data-tab="identity" role="tab">Identity</button>
+  <button class="tab" data-tab="policy" role="tab">Policy</button>
+  <button class="tab" data-tab="activity" role="tab">Activity</button>
+</nav>
+
+<main>
+  <section class="panel active" id="panel-files">
+    <h2>Filesystem grants</h2>
+    <p class="hint">What this agent can read and write. Paths are guest-visible — not host paths. Classification tightens when more roots become writable.</p>
+    <table class="grants" id="files-table">
+      <thead><tr><th>Path</th><th>Mode</th><th>Persistence</th><th>Backing</th><th>Granted&nbsp;by</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty-note" id="files-empty" hidden>No filesystem grants.</p>
+  </section>
+
+  <section class="panel" id="panel-network">
+    <h2>Network destinations</h2>
+    <p class="hint">Where this agent can reach. An empty list is deny-all — the component may still boot and run offline. Hosts listed here passed intersection across every contributing layer.</p>
+    <table class="grants" id="network-table">
+      <thead><tr><th>Destination</th><th>Ports</th><th>Granted&nbsp;by</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty-note" id="network-empty" hidden>Deny-all: no outbound network destinations are reachable.</p>
+  </section>
+
+  <section class="panel" id="panel-tools">
+    <h2>Tools (capabilities)</h2>
+    <p class="hint">What this agent can do. Each row is a capability-oriented grant — the Inspector hides which syscalls or WIT interfaces back it; capability-first by design.</p>
+    <table class="grants" id="tools-table">
+      <thead><tr><th>Tool</th><th>Provider</th><th>Granted&nbsp;by</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty-note" id="tools-empty" hidden>No capabilities granted.</p>
+  </section>
+
+  <section class="panel" id="panel-secrets">
+    <h2>Secret availability</h2>
+    <p class="hint">Which named secrets this agent can request. Values are never shown — the Inspector only ever sees metadata.</p>
+    <table class="grants" id="secrets-table">
+      <thead><tr><th>Name</th><th>Scope</th><th>Granted&nbsp;by</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty-note" id="secrets-empty" hidden>No secrets available to this agent.</p>
+  </section>
+
+  <section class="panel" id="panel-compute">
+    <h2>Compute grants</h2>
+    <p class="hint">What execution surfaces this agent can reach. <strong>HostAmbient</strong> isolation forces an UNRESTRICTED classification — it is a native host shell, not a sandbox.</p>
+    <table class="grants" id="compute-table">
+      <thead><tr><th>Compute</th><th>Kind</th><th>Isolation</th><th>Granted&nbsp;by</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty-note" id="compute-empty" hidden>No compute grants.</p>
+  </section>
+
+  <section class="panel" id="panel-identity">
+    <h2>Identity</h2>
+    <dl class="kv" id="identity-kv"></dl>
+    <h3>Attestations</h3>
+    <ul class="attestations" id="attestations-list"></ul>
+  </section>
+
+  <section class="panel" id="panel-policy">
+    <h2>Policy</h2>
+    <dl class="kv" id="policy-kv"></dl>
+    <p class="hint">Live policy evaluation + explain lands in Inspector Slice 5. Current view: engine + status + rule count only.</p>
+  </section>
+
+  <section class="panel" id="panel-activity">
+    <h2>Activity</h2>
+    <p class="hint">Capability-oriented event stream — Inspector Slice 4. This snapshot does not carry historical events; a live wasmos connection emits <code>AuthorityEvent</code>s onto this view when the integration lands.</p>
+    <div class="stub-pane">Stub — awaiting Slice 4.</div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Agent Environment Inspector · Slice 3 · WasmMachine</span>
+  <span class="muted" id="snapshot-hash"></span>
+</footer>
+
+<script>window.__SNAPSHOT__ = __INSPECTOR_SNAPSHOT_JSON__;</script>
+<script>__INSPECTOR_JS__</script>
+</body>
+</html>
