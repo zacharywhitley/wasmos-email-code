@@ -18,7 +18,7 @@ pub struct DaemonMeta {
     pub started_at_unix: u64,
 }
 
-pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v2";
+pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v3";
 
 /// Request body for `POST /machines/:urn/realize`.
 ///
@@ -86,4 +86,30 @@ pub struct DaemonError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub substrate_gap: Option<String>,
+}
+
+// ----------------------------------------------------------------
+// Capability-startup wire types — slice 6.
+// ----------------------------------------------------------------
+
+/// Request body for `POST /machines/:urn/capabilities/:cap/start`.
+///
+/// The artifact path is machine-owned (slice 5 wrote it); the
+/// daemon does NOT discover artifacts on its own.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct StartCapabilityRequest {
+    pub artifact_path: String,
+}
+
+/// Response for both `POST .../start` and `GET .../capabilities/:cap`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CapabilityInstanceState {
+    pub machine_urn: String,
+    pub capability_id: String,
+    pub instance_id: String,
+    pub provider: String,
+    pub state: RuntimeState,
+    pub pid: Option<i32>,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }

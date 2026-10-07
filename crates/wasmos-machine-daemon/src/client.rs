@@ -22,7 +22,10 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 
-use crate::wire::{DaemonMeta, MachineState, RealizeRequest};
+use crate::wire::{
+    CapabilityInstanceState, DaemonMeta, MachineState, RealizeRequest,
+    StartCapabilityRequest,
+};
 
 /// Default state subpath where the daemon's socket + pid live.
 pub const DAEMON_SOCK_FILE: &str = "daemon.sock";
@@ -90,6 +93,51 @@ impl DaemonClient {
         match self.get(&path).await {
             Ok(body) => Ok(Some(serde_json::from_slice(&body).map_err(|e| {
                 ClientError::Other(format!("decode machine state: {e}"))
+            })?)),
+            Err(ClientError::Status {
+                status: StatusCode::NOT_FOUND,
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn start_capability(
+        &self,
+        urn: &str,
+        capability_id: &str,
+        artifact_path: &Path,
+    ) -> Result<CapabilityInstanceState, ClientError> {
+        let path = format!(
+            "/machines/{}/capabilities/{}/start",
+            url_escape(urn),
+            url_escape(capability_id)
+        );
+        let req = StartCapabilityRequest {
+            artifact_path: artifact_path.display().to_string(),
+        };
+        let body_bytes = serde_json::to_vec(&req).map_err(|e| {
+            ClientError::Other(format!("encode start-capability: {e}"))
+        })?;
+        let body = self.post(&path, &body_bytes).await?;
+        serde_json::from_slice(&body).map_err(|e| {
+            ClientError::Other(format!("decode capability state: {e}"))
+        })
+    }
+
+    pub async fn observe_capability(
+        &self,
+        urn: &str,
+        capability_id: &str,
+    ) -> Result<Option<CapabilityInstanceState>, ClientError> {
+        let path = format!(
+            "/machines/{}/capabilities/{}",
+            url_escape(urn),
+            url_escape(capability_id)
+        );
+        match self.get(&path).await {
+            Ok(body) => Ok(Some(serde_json::from_slice(&body).map_err(|e| {
+                ClientError::Other(format!("decode capability state: {e}"))
             })?)),
             Err(ClientError::Status {
                 status: StatusCode::NOT_FOUND,

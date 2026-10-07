@@ -2296,6 +2296,198 @@ Observation is independent of the host and of the daemon.
 storage model (runtime-boot / machine-durable /
 instance-ephemeral) is preserved.
 
+## Milestone 1 — slice 6 findings (capability startup)
+
+Slice 6 closes the last gap in the M1-23 isolation diagram:
+
+```
+Desired=Present  →  Provisioned=Yes  →  Startup=Enabled  →  Running=Yes
+```
+
+The product can now launch a provisioned capability inside its
+runtime realization and independently observe it as Running,
+all without changing anything about the earlier scopes.
+
+The money test — kill the machine instance, start again, get a
+new instance_id, same machine_id, new capability instance, and
+NO reprovision — passed on first green build. Artifact size on
+disk is byte-identical across replacement.
+
+### The capability-runtime seam
+
+New in `crates/wasmos-machine-daemon/src/runtime/`:
+
+```rust
+trait CapabilityRuntime {
+    fn name(&self) -> &'static str;
+    fn can_run(&self, capability_id: &str) -> bool;
+    async fn start(
+        &self,
+        machine_urn: &str,
+        capability_id: &str,
+        artifact_path: &Path,
+        machine_durable_dir: &Path,
+        realization_state_dir: &Path,
+    ) -> Result<CapabilityInstance, CapabilityRuntimeError>;
+}
+```
+
+Deliberately parallel to `MachineRuntime`. Each
+`CapabilityInstance` has its own `CapabilityInstanceInner`
+(probe + teardown). The daemon stores capability instances
+inside their parent `Realization` — this is where the
+ownership tree lives.
+
+### Ownership tree in the model
+
+```
+Daemon
+  └── Realization (machine)
+         └── CapabilityInstance (claude)
+```
+
+`Realization.capabilities: HashMap<CapabilityId, CapabilityInstance>`.
+`teardown_realization()` tears down capability children BEFORE
+tearing down the machine itself (ownership-tree ordering). On
+macOS this is a modeled relationship — both machine and
+capability are native children of the daemon as sibling
+processes — but the daemon's data structures enforce the
+semantic: killing the machine kills its capabilities. On
+Firecracker (slice 3b) this becomes real guest-containment.
+
+Named inline in the capability's notes: `note: slice-6 macOS
+exec is modeled containment, not sandboxed; real isolation
+lands on Firecracker`.
+
+### Resolved
+
+- **M1-23 (startup realization gap) — RESOLVED (for slice-6
+  scope).** The reconciler's `Need::StartupCapability` now
+  dispatches to `daemon.start_capability(urn, cap_id,
+  artifact_path)`. The artifact path is machine-owned (slice 5
+  wrote it); the daemon does not discover artifacts on its
+  own, and the shell resolves the path by asking the SAME
+  provisioner that owns `observe()`. One capability runtime
+  ships in slice 6: `ClaudeExecCapabilityRuntime`.
+
+### Readiness scope ladder — upgraded
+
+```
+slice 3  →  "runtime-realization"
+slice 4  →  "machine-durable"
+slice 5  →  "capability-provisioned"
+slice 6  →  "startup-realized"
+```
+
+Scope selection: a bare machine (no capabilities) stays at
+`machine-durable`; a machine with capabilities declared but no
+startup reaches `capability-provisioned`; a machine with
+every startup-enabled capability independently observed
+Running reaches `startup-realized`.
+
+### Daemon wire — bumped
+
+`SCHEMA_VERSION = "wasmos.machine.daemon.v3"`. Two new types,
+two new endpoints:
+
+- `POST /machines/:urn/capabilities/:cap/start`
+  — body: `{ artifact_path: String }`, response: `CapabilityInstanceState`.
+- `GET /machines/:urn/capabilities/:cap`
+  — response: `CapabilityInstanceState` with provider-side probed `state`.
+
+The daemon still does no discovery. The shell holds the
+authority of "where artifacts live".
+
+### Acceptance proven (end-to-end, macOS)
+
+| Scenario | Result |
+|---|---|
+| `create bare; start bare` | READY (machine-durable) |
+| `create dev --with claude; start dev` | READY (capability-provisioned), Running=No |
+| `create devs --with claude --startup claude; start devs` | READY (startup-realized), claude pid alive |
+| second `start devs` | idempotent — same capability instance |
+| kill capability only; `start devs` | machine unchanged, capability restarted (new pid) |
+| kill machine; `start devs` | new machine instance, new capability instance, no reprovision |
+| host claude removed; `start devs` | READY (startup-realized), machine-owned artifact |
+
+The kill-capability-only test is the strongest proof of the
+ownership tree distinguishing "machine healthy / capability
+missing" from "machine missing".
+
+### Still open
+
+- **M1-01 (effective authority) — PARTIAL.** Unchanged. Only
+  the machine-durable grant is in the translator.
+- **M1-25 (NEW, INTERACTION-GAP) — no attachable interaction
+  surface.** The capability runs, but the human cannot yet
+  connect to it. Named in slice-6 output; this is slice 7.
+
+### New findings
+
+#### INTERACTION-GAP M1-25 — no attachable interaction surface
+
+**What slice 6 saw.** `claude` runs under slice 6 with piped
+stdin held open by the daemon and stdout/stderr captured to a
+log file. It stays alive and is independently observable, but
+the human cannot actually use it: no PTY attached, no shell
+multiplexing, no stdin passthrough from a CLI client, no way
+to see the capability's TUI. The daemon owns the stdin pipe
+(by design — that is what keeps the sentinel pattern honest);
+the client has no path to that pipe.
+
+**Classification.** INTERACTION-GAP, slice 7. This is the
+first gap that is purely about human-in-the-loop rather than
+substrate shape. Named explicitly so slice 7 can be defined
+by what trying to run real claude demands: PTY? session
+multiplexing? transport? Some combination?
+
+**How to apply.** Any `connect` design must be driven by what
+the slice-6 claude capability actually needs, not by a
+pre-decided transport. The product is now ready to tell us
+what connect means instead of us deciding.
+
+#### WATCH-ITEM M1-26 — capability stdout/stderr log can appear empty under test
+
+**What slice 6 saw.** Scenario-3 test invoked
+`cat "$LOG"` on the capability-claude.log file about 500ms
+after start; the file was empty despite claude having written
+to stderr. The file WAS created, had a valid fd, but was
+either not yet flushed or claude's stderr was redirected
+differently. The capability was running correctly (pid
+visible) regardless.
+
+**Classification.** WATCH-ITEM. Likely stdio buffering on the
+Rust side (`Stdio::from(log_err)` wraps a `File` whose writes
+may be buffered until the process group terminates). Observable
+behavior correct; log tooling may need tweaking later. No
+action in slice 6.
+
+### Scope invariants preserved
+
+- `machine.json` on disk still carries only Desired.
+- Capability processes are children of the daemon, keyed by
+  machine URN, modeled as children of the machine Realization.
+- Observation of Running is provider-side `try_wait()` — not a
+  marker file, not daemon-local bookkeeping.
+- Machine-owned artifact drives execution; host unreachable
+  does not revoke a running capability.
+- The three-class storage model is intact; `/machine` is still
+  the only wired preopen into the sentinel.
+- No sentinel enhancements; no PTY design; no credentials
+  wiring; no init manager; no restart policies.
+
+### Where we are on the campaign map
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ← next
+```
+
+M1-25 names exactly what slice 7 must address.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

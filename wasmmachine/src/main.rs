@@ -40,7 +40,10 @@ use wasmos_authority_model::{
 use wasmos_machine_daemon::{
     client::{self as daemon_client, DaemonClient},
     find_daemon_binary,
-    wire::{MachineState as DaemonMachineState, RuntimeState as DaemonRuntimeState},
+    wire::{
+        CapabilityInstanceState as DaemonCapabilityState,
+        MachineState as DaemonMachineState, RuntimeState as DaemonRuntimeState,
+    },
 };
 
 mod provision;
@@ -846,14 +849,33 @@ async fn observe(
                 ),
             },
         };
+        // Slice 6: Running comes from the daemon's capability
+        // observer, which probes the capability's child liveness.
+        // Independent of provisioned state and of the host.
+        let running = match daemon.observe_capability(machine_id, name).await {
+            Ok(Some(cs)) => match cs.state {
+                DaemonRuntimeState::Running => Observed::Present {
+                    note: format!(
+                        "{} instance {} (pid={})",
+                        cs.provider,
+                        cs.instance_id,
+                        cs.pid.unwrap_or(0),
+                    ),
+                },
+                DaemonRuntimeState::Dead => Observed::Absent,
+                DaemonRuntimeState::Absent => Observed::Absent,
+            },
+            Ok(None) => Observed::Absent,
+            Err(e) => Observed::Unknown {
+                reason: format!("daemon not reachable: {e}"),
+            },
+        };
         capabilities.insert(
             name.clone(),
             CapabilityObservation {
                 desired: decl_record.desired.clone(),
                 provisioned,
-                running: Observed::Unknown {
-                    reason: "no capability-level launcher (M1-23)".into(),
-                },
+                running,
                 in_startup,
             },
         );
@@ -992,14 +1014,72 @@ async fn attempt_realization(
                     },
                 }
             }
-            Need::StartupCapability(name) => ActionOutcome::NoProvider {
-                reason: format!(
-                    "'{name}' is provisioned (slice 5) but no capability-level \
-                     launcher exists to transition it from Provisioned to \
-                     Running. slice 6 lands this seam."
-                ),
-                substrate_gap: Some("M1-23".into()),
-            },
+            Need::StartupCapability(name) => {
+                // Resolve the machine-owned artifact via the same
+                // provisioner that owns observe(). The daemon
+                // never discovers artifacts on its own — the
+                // artifact is already in machine-durable state
+                // (slice 5); the shell tells the daemon where.
+                let ctx = MachineContext {
+                    machine_id,
+                    machine_name,
+                    durable_dir,
+                };
+                let decl = spec.capabilities.get(name).cloned().unwrap_or(CapabilityDecl {
+                    desired: "present".into(),
+                });
+                let p = pick_provisioner(provisioners, name);
+                let artifact = p
+                    .and_then(|p| p.observe(&ctx, name, &decl).evidence)
+                    // Evidence is e.g. "artifact at <path>". Strip
+                    // the prefix to recover a path.
+                    .map(|s| {
+                        s.strip_prefix("artifact at ")
+                            .map(|t| t.to_string())
+                            .unwrap_or(s)
+                    });
+                match artifact {
+                    Some(path) => match daemon
+                        .start_capability(machine_id, name, std::path::Path::new(&path))
+                        .await
+                    {
+                        Ok(cs) => match cs.state {
+                            DaemonRuntimeState::Running => ActionOutcome::Realized {
+                                by: format!(
+                                    "wasmos-machine-daemon ({})",
+                                    cs.provider
+                                ),
+                                note: format!(
+                                    "capability instance {} (pid={})",
+                                    cs.instance_id,
+                                    cs.pid.unwrap_or(0)
+                                ),
+                            },
+                            other => ActionOutcome::AttemptFailed {
+                                by: format!(
+                                    "wasmos-machine-daemon ({})",
+                                    cs.provider
+                                ),
+                                reason: format!(
+                                    "launched but immediately observed {other:?}"
+                                ),
+                            },
+                        },
+                        Err(e) => ActionOutcome::AttemptFailed {
+                            by: "wasmos-machine-daemon".into(),
+                            reason: format!("start capability '{name}': {e}"),
+                        },
+                    },
+                    None => ActionOutcome::NoProvider {
+                        reason: format!(
+                            "no provisioned artifact for '{name}' — slice-5 \
+                             provisioning did not complete, so slice-6 cannot \
+                             launch it. blocked by prior requirements."
+                        ),
+                        substrate_gap: None,
+                    },
+                }
+            }
             Need::ConnectionEndpoint => ActionOutcome::NoProvider {
                 reason: "no interaction-surface primitive — `connect` lands \
                          in a later slice."
@@ -1076,16 +1156,21 @@ fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness 
         //   slice 3  →  "runtime-realization"
         //   slice 4  →  "machine-durable"
         //   slice 5  →  "capability-provisioned"
-        // Each is strictly stronger than the previous. A bare
-        // machine with no declared capabilities tops out at
-        // "machine-durable"; a machine with provisioned
-        // capabilities reaches "capability-provisioned". The
-        // full Campaign-II READY still needs startup realization
-        // (slice 6, M1-23).
+        //   slice 6  →  "startup-realized"
+        //
+        // Each is strictly stronger than the previous. Scope
+        // selection: a bare machine stays at "machine-durable";
+        // a machine with capabilities but no startup declared
+        // reaches "capability-provisioned"; a machine whose every
+        // declared startup capability is observed Running reaches
+        // "startup-realized". Full Campaign-II READY remains
+        // higher (connect/interaction belongs to slice 7+).
         let scope = if spec.capabilities.is_empty() {
             "machine-durable"
-        } else {
+        } else if spec.startup.is_empty() {
             "capability-provisioned"
+        } else {
+            "startup-realized"
         }
         .to_string();
         Readiness::Ready { scope }
@@ -1234,6 +1319,22 @@ fn render_reconcile_result(r: &ReconcileResult) {
             println!("Result: READY ({scope})");
             println!();
             match scope.as_str() {
+                "startup-realized" => {
+                    println!("  Every declared startup capability is independently");
+                    println!("  observed as Running, launched from a machine-owned");
+                    println!("  artifact. Capability instances are owned by the");
+                    println!("  machine realization; destroying the realization");
+                    println!("  destroys them; destroying a capability leaves the");
+                    println!("  realization intact.");
+                    println!();
+                    println!("  Scope limits (NOT yet solved in slice 6):");
+                    println!("    M1-25 — no attachable interaction surface. The");
+                    println!("            capability runs; the human cannot yet");
+                    println!("            connect to it. Slice 7.");
+                    println!("    M1-01 — only the machine-durable grant is in the");
+                    println!("            translator; general authority is open.");
+                    println!("  The full Campaign-II READY lands when these resolve.");
+                }
                 "capability-provisioned" => {
                     println!("  Every declared capability is reconciled into");
                     println!("  machine-owned durable state and independently");

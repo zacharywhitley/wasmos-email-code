@@ -76,7 +76,12 @@ pub async fn run_daemon(state_root: PathBuf) -> Result<(), DaemonBootError> {
 
     tracing::info!("runtime provider: {}", runtime.name());
 
-    let manager = Arc::new(Manager::new(state_root.clone(), runtime));
+    let capability_runtimes = runtime::default_capability_registry();
+    let manager = Arc::new(Manager::new(
+        state_root.clone(),
+        runtime,
+        capability_runtimes,
+    ));
     let started_at = now_unix();
     let daemon_pid = std::process::id() as i32;
 

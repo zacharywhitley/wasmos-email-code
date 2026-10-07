@@ -151,6 +151,7 @@ impl MachineRuntime for WasmtimeChildRuntime {
             pid,
             provider: "wasmtime",
             machine_durable_dir: machine_durable_dir.map(PathBuf::from),
+            realization_state_dir: state_dir.to_path_buf(),
             notes,
             inner: Box::new(WasmtimeInner {
                 _machine_urn: machine_urn.to_string(),
@@ -158,6 +159,7 @@ impl MachineRuntime for WasmtimeChildRuntime {
                 _stdin: stdin,
                 sentinel_path,
             }),
+            capabilities: std::collections::HashMap::new(),
         })
     }
 }

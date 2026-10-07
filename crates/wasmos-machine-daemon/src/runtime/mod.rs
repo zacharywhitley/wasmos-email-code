@@ -1,14 +1,20 @@
-//! `MachineRuntime` — the pluggable ownership shape.
+//! `MachineRuntime` and `CapabilityRuntime` — the pluggable
+//! ownership shapes.
 //!
-//! A runtime realizes a machine URN into a running thing whose
-//! lifetime is bound to the daemon (and NOT to any CLI client),
-//! and offers an independent liveness probe for later observation.
+//! `MachineRuntime` realizes a machine URN into a running thing
+//! whose lifetime is bound to the daemon (and NOT to any CLI
+//! client), and offers an independent liveness probe.
 //!
-//! The trait is deliberately narrow for slice 3: realize, probe,
-//! release. No stop semantics. No capability provisioning. No
-//! connect. Those are later slices and will be added by
-//! extending the trait, not by widening what Slice 3 asked for.
+//! `CapabilityRuntime` (slice 6) launches a provisioned
+//! capability inside an existing machine realization, keyed by
+//! machine URN + capability id. The daemon models ownership as
+//! a tree — a `Realization` owns its `CapabilityInstance`s and
+//! tears them down when the machine itself is torn down. On
+//! macOS this ownership is modeled in the data structures only;
+//! both machine and capability are native sibling processes.
+//! On Firecracker (slice 3b) it becomes real containment.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -24,8 +30,12 @@ pub struct Realization {
     pub pid: Option<i32>,
     pub provider: &'static str,
     pub machine_durable_dir: Option<std::path::PathBuf>,
+    pub realization_state_dir: std::path::PathBuf,
     pub inner: Box<dyn RealizationInner>,
     pub notes: Vec<String>,
+    /// Capability instances launched inside this realization.
+    /// Teardown of the realization MUST teardown every entry here.
+    pub capabilities: HashMap<String, CapabilityInstance>,
 }
 
 /// Provider-private realization state. `probe` is the independent
@@ -74,7 +84,85 @@ pub enum RealizeError {
     Other(String),
 }
 
+// ----------------------------------------------------------------
+// Capability runtime — slice 6.
+// ----------------------------------------------------------------
+
+/// A long-running capability process the daemon owns, launched
+/// inside a specific machine realization. Teardown of the parent
+/// `Realization` tears this down too (ownership tree).
+pub struct CapabilityInstance {
+    pub capability_id: String,
+    pub instance_id: String,
+    pub pid: Option<i32>,
+    pub provider: &'static str,
+    pub inner: Box<dyn CapabilityInstanceInner>,
+    pub notes: Vec<String>,
+}
+
+#[async_trait]
+pub trait CapabilityInstanceInner: Send + Sync {
+    async fn probe(&mut self) -> RuntimeState;
+    async fn teardown(&mut self);
+}
+
+#[async_trait]
+pub trait CapabilityRuntime: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    fn can_run(&self, capability_id: &str) -> bool;
+
+    /// Launch the capability from a machine-owned artifact path.
+    /// `realization_state_dir` is the daemon-owned transient
+    /// directory for THIS realization — used for the capability's
+    /// log file. `machine_durable_dir` is the machine's durable
+    /// storage; the capability's cwd. The capability process must
+    /// be spawned so that:
+    ///   - it is a direct child of the daemon (so it survives the
+    ///     CLI client),
+    ///   - the daemon owns the Child handle (so teardown is explicit),
+    ///   - its stdin is a kept-open pipe held by the daemon (same
+    ///     pattern as the machine sentinel — EOF kills the child),
+    ///   - its stdout/stderr are captured to a log in the
+    ///     realization state dir.
+    async fn start(
+        &self,
+        machine_urn: &str,
+        capability_id: &str,
+        artifact_path: &Path,
+        machine_durable_dir: &Path,
+        realization_state_dir: &Path,
+    ) -> Result<CapabilityInstance, CapabilityRuntimeError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CapabilityRuntimeError {
+    #[error("no capability runtime for '{0}'")]
+    NoRuntime(String),
+    #[error("artifact missing: {0}")]
+    ArtifactMissing(String),
+    #[error("spawn failed: {0}")]
+    Spawn(#[from] std::io::Error),
+    #[error("other: {0}")]
+    Other(String),
+}
+
+pub fn pick_capability_runtime<'a>(
+    registry: &'a [Box<dyn CapabilityRuntime>],
+    capability_id: &str,
+) -> Option<&'a dyn CapabilityRuntime> {
+    registry
+        .iter()
+        .find(|p| p.can_run(capability_id))
+        .map(|b| b.as_ref())
+}
+
+pub fn default_capability_registry() -> Vec<Box<dyn CapabilityRuntime>> {
+    vec![Box::new(claude_exec::ClaudeExecCapabilityRuntime::new())]
+}
+
 pub mod wasmtime_child;
+pub mod claude_exec;
 
 #[cfg(target_os = "linux")]
 pub mod firecracker;

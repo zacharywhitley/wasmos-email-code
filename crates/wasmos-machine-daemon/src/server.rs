@@ -18,7 +18,10 @@ use axum::{
 };
 
 use crate::manager::Manager;
-use crate::wire::{DaemonError, DaemonMeta, MachineState, RealizeRequest, SCHEMA_VERSION};
+use crate::wire::{
+    DaemonError, DaemonMeta, MachineState, RealizeRequest,
+    StartCapabilityRequest, SCHEMA_VERSION,
+};
 
 pub struct ServerState {
     pub manager: Arc<Manager>,
@@ -32,6 +35,14 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route("/_meta", get(get_meta))
         .route("/machines/{urn}/realize", post(post_realize))
         .route("/machines/{urn}", get(get_machine))
+        .route(
+            "/machines/{urn}/capabilities/{cap}/start",
+            post(post_start_capability),
+        )
+        .route(
+            "/machines/{urn}/capabilities/{cap}",
+            get(get_capability),
+        )
         .with_state(state)
 }
 
@@ -67,6 +78,35 @@ async fn get_machine(
         None => err_response(
             StatusCode::NOT_FOUND,
             format!("no live realization for '{urn}'"),
+        ),
+    }
+}
+
+async fn post_start_capability(
+    State(state): State<Arc<ServerState>>,
+    Path((urn, cap)): Path<(String, String)>,
+    Json(req): Json<StartCapabilityRequest>,
+) -> Response {
+    let artifact = std::path::Path::new(&req.artifact_path);
+    match state
+        .manager
+        .start_capability(&urn, &cap, artifact)
+        .await
+    {
+        Ok(cs) => (StatusCode::OK, Json(cs)).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_capability(
+    State(state): State<Arc<ServerState>>,
+    Path((urn, cap)): Path<(String, String)>,
+) -> Response {
+    match state.manager.observe_capability(&urn, &cap).await {
+        Some(cs) => (StatusCode::OK, Json(cs)).into_response(),
+        None => err_response(
+            StatusCode::NOT_FOUND,
+            format!("no capability '{cap}' in realization of '{urn}'"),
         ),
     }
 }
