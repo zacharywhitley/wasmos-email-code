@@ -18,19 +18,27 @@ pub struct DaemonMeta {
     pub started_at_unix: u64,
 }
 
-pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v1";
+pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v2";
 
 /// Request body for `POST /machines/:urn/realize`.
 ///
-/// Deliberately spare for slice 3. A machine is identified by
-/// URN only; the daemon does not accept the full `MachineSpec`
-/// here because it owns the realization, not the spec.
+/// A machine is identified by URN only; the daemon owns the
+/// realization, not the spec. Slice 4 adds the machine's durable
+/// storage directory — a path on the host, owned by the machine
+/// (NOT the realization), that outlives any one realization. The
+/// daemon mounts it into the guest as a single WASI preopen
+/// grant (hard-wired, used solely to validate M1-13; the general
+/// `AuthoritySnapshot → provider` translator remains open).
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct RealizeRequest {
     /// Optional provider hint. If omitted, the daemon picks a
-    /// provider by platform (Firecracker on Linux, Wasmtime
-    /// elsewhere). Explicit values: `"wasmtime"`, `"firecracker"`.
+    /// provider by platform.
     pub provider_hint: Option<String>,
+    /// Absolute host path to the machine's durable storage
+    /// directory. The daemon exposes it to the realization as
+    /// a single preopen; the directory itself is NOT owned or
+    /// managed by the daemon.
+    pub machine_durable_dir: Option<String>,
 }
 
 /// Response body for `POST /machines/:urn/realize` and
@@ -47,6 +55,11 @@ pub struct MachineState {
     pub provider: String,
     pub state: RuntimeState,
     pub pid: Option<i32>,
+    /// The host-side durable storage directory the realization
+    /// is attached to, if any. Mirrors the request field so the
+    /// reconciler can report "machine-durable storage attached
+    /// at <path>" as an observation.
+    pub machine_durable_dir: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
 }

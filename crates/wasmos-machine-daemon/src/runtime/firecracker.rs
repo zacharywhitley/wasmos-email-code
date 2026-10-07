@@ -55,6 +55,7 @@ impl MachineRuntime for FirecrackerRuntime {
         &self,
         _machine_urn: &str,
         _state_dir: &Path,
+        _machine_durable_dir: Option<&Path>,
     ) -> Result<Realization, RealizeError> {
         Err(RealizeError::Unavailable(
             "firecracker runtime is a slice-3 scaffold; the launch \

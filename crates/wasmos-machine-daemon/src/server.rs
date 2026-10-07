@@ -50,8 +50,9 @@ async fn post_realize(
     Path(urn): Path<String>,
     body: Option<Json<RealizeRequest>>,
 ) -> Response {
-    let _req = body.map(|b| b.0).unwrap_or_default();
-    match state.manager.realize(&urn).await {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let durable = req.machine_durable_dir.as_deref().map(std::path::Path::new);
+    match state.manager.realize(&urn, durable).await {
         Ok(ms) => (StatusCode::OK, Json(ms)).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

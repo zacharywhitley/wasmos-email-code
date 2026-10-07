@@ -41,6 +41,7 @@ impl Manager {
     pub async fn realize(
         &self,
         machine_urn: &str,
+        machine_durable_dir: Option<&std::path::Path>,
     ) -> Result<MachineState, RealizeFault> {
         let mut live = self.live.lock().await;
 
@@ -57,7 +58,7 @@ impl Manager {
         let state_dir = self.realization_state_dir(machine_urn);
         let realization = self
             .runtime
-            .realize(machine_urn, &state_dir)
+            .realize(machine_urn, &state_dir, machine_durable_dir)
             .await
             .map_err(RealizeFault::from)?;
 
@@ -103,6 +104,10 @@ fn machine_state_from(
         provider: r.provider.to_string(),
         state,
         pid: r.pid,
+        machine_durable_dir: r
+            .machine_durable_dir
+            .as_ref()
+            .map(|p| p.display().to_string()),
         notes: r.notes.clone(),
     }
 }

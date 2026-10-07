@@ -58,6 +58,7 @@ impl MachineRuntime for WasmtimeChildRuntime {
         &self,
         machine_urn: &str,
         state_dir: &Path,
+        machine_durable_dir: Option<&Path>,
     ) -> Result<Realization, RealizeError> {
         tokio::fs::create_dir_all(state_dir).await?;
 
@@ -82,8 +83,16 @@ impl MachineRuntime for WasmtimeChildRuntime {
         })?;
 
         let mut cmd = Command::new(&bin);
-        cmd.arg("run")
-            .arg(&sentinel_path)
+        cmd.arg("run");
+
+        // Slice 4 M1-01 PARTIAL seam: ONE hard-wired preopen.
+        // `--dir host::guest` lands at WASI fd 3 inside the guest.
+        // The guest's sentinel path_opens "marker" relative to it.
+        if let Some(durable) = machine_durable_dir {
+            cmd.arg("--dir").arg(format!("{}::/machine", durable.display()));
+        }
+
+        cmd.arg(&sentinel_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -125,16 +134,23 @@ impl MachineRuntime for WasmtimeChildRuntime {
             now_unix()
         );
 
-        let notes = vec![
+        let mut notes = vec![
             "provider=wasmtime (not-a-vm; proves daemon shape only)".to_string(),
             format!("sentinel-wat: {}", sentinel_path.display()),
             format!("runtime-log: {}", log_path.display()),
         ];
+        if let Some(d) = machine_durable_dir {
+            notes.push(format!(
+                "machine-durable preopen: host {} -> guest /machine",
+                d.display()
+            ));
+        }
 
         Ok(Realization {
             instance_id,
             pid,
             provider: "wasmtime",
+            machine_durable_dir: machine_durable_dir.map(PathBuf::from),
             notes,
             inner: Box::new(WasmtimeInner {
                 _machine_urn: machine_urn.to_string(),

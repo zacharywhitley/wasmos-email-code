@@ -142,7 +142,14 @@ struct CapabilityObservation {
 #[derive(Serialize, Clone)]
 struct MachineObservation {
     machine_realization: Observed,
-    persistent_storage: Observed,
+    /// Machine-owned persistent state. Lives at
+    /// `<state>/machines/<name>/durable/` on the host, mounted
+    /// into the realization as a hard-wired WASI preopen at
+    /// `/machine`. Named "machine-durable" (not "rootfs") because
+    /// Slice 4 does not yet decide filesystem semantics inside
+    /// the realization — only that machine state is distinct
+    /// from any one realization's state.
+    machine_durable_storage: Observed,
     effective_authority: Observed,
     capabilities: BTreeMap<String, CapabilityObservation>,
     connection_endpoints: Observed,
@@ -152,7 +159,7 @@ struct MachineObservation {
 #[serde(rename_all = "kebab-case")]
 enum Need {
     Compute,
-    PersistentFilesystem,
+    MachineDurableStorage,
     EffectiveAuthority,
     Capability(String),
     StartupCapability(String),
@@ -163,7 +170,7 @@ impl Need {
     fn label(&self) -> String {
         match self {
             Need::Compute => "compute".into(),
-            Need::PersistentFilesystem => "persistent-filesystem".into(),
+            Need::MachineDurableStorage => "machine-durable-storage".into(),
             Need::EffectiveAuthority => "effective-authority".into(),
             Need::Capability(n) => format!("capability:{n}"),
             Need::StartupCapability(n) => format!("startup-capability:{n}"),
@@ -433,6 +440,16 @@ fn create(args: CreateArgs) -> Result<ExitCode, String> {
     fs::create_dir_all(&machine_dir)
         .map_err(|e| format!("create {}: {e}", machine_dir.display()))?;
 
+    // Slice 4: machine-durable storage is a directory owned by the
+    // machine (NOT by any realization) at <machine_dir>/durable/.
+    // Created empty here. The realization (slice-3 daemon) will mount
+    // it into the guest as a WASI preopen at /machine. The directory
+    // outlives any single realization — it is the sentinel's answer
+    // to "where is my stuff?"
+    let durable_dir = machine_dir.join("durable");
+    fs::create_dir_all(&durable_dir)
+        .map_err(|e| format!("create {}: {e}", durable_dir.display()))?;
+
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -658,9 +675,12 @@ async fn reconcile(
     machine_dir: &Path,
     daemon: &DaemonClient,
 ) -> ReconcileResult {
-    let observed_before = observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
+    let durable_dir = machine_dir.join("durable");
+    let observed_before =
+        observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
     let needs = compute_needs(&record.spec, &observed_before);
-    let actions = attempt_realization(&needs, &record.machine_id, daemon).await;
+    let actions =
+        attempt_realization(&needs, &record.machine_id, &durable_dir, daemon).await;
     let observed_after = observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
     let readiness = compute_readiness(&record.spec, &observed_after);
 
@@ -713,36 +733,44 @@ async fn observe(
             ),
         };
 
-    // Persistent storage. Slice 3 does NOT solve M1-13; the daemon's
-    // realization carries a substrate-owned boot filesystem (if any),
-    // which is deliberately distinct from the machine's durable
-    // filesystem. We observe "runtime-boot sufficient" when the
-    // realization exists, and remain honest that this is NOT
-    // machine-persistent storage.
-    let persistent_storage = match &daemon_state {
-        Some(ms) if matches!(ms.state, DaemonRuntimeState::Running) => Observed::Present {
-            note: "runtime-boot sufficient (not durable machine storage — M1-13 open)"
-                .to_string(),
+    // Machine-durable storage. Slice 4 realizes this as a
+    // host directory at <machine_dir>/durable/, mounted into the
+    // realization as a WASI preopen at /machine. The observation
+    // is Present when BOTH the directory exists on disk AND the
+    // daemon reports it is attached to the current realization —
+    // either half alone is a weaker claim than the product makes.
+    let durable_dir = machine_dir.join("durable");
+    let durable_on_disk = durable_dir.is_dir();
+    let durable_attached = daemon_state
+        .as_ref()
+        .and_then(|ms| ms.machine_durable_dir.as_deref())
+        .map(|p| std::path::Path::new(p) == durable_dir.as_path())
+        .unwrap_or(false);
+    let machine_durable_storage = match (durable_on_disk, durable_attached) {
+        (true, true) => Observed::Present {
+            note: format!(
+                "attached at host {} -> guest /machine",
+                durable_dir.display()
+            ),
         },
-        _ => {
-            let rootfs_path = machine_dir.join("rootfs");
-            if rootfs_path.is_dir() {
-                Observed::Present {
-                    note: format!("rootfs at {}", rootfs_path.display()),
-                }
-            } else {
-                Observed::Absent
-            }
-        }
+        (true, false) => Observed::Present {
+            note: format!(
+                "exists on host at {} but no realization has attached it yet",
+                durable_dir.display()
+            ),
+        },
+        (false, _) => Observed::Absent,
     };
 
-    // Effective authority. Slice 3 does NOT solve M1-01; a running
-    // realization boots under the minimum authority necessary for
-    // realization, which is sufficient to exist but NOT the fully
-    // enforced effective authority of the declared spec.
+    // Effective authority. Slice 4 wires exactly ONE grant from
+    // the declared authority (the machine-durable preopen); the
+    // rest of the AuthoritySnapshot is not yet translated into
+    // runtime constraints. M1-01 is PARTIAL, not resolved.
     let effective_authority = match &daemon_state {
         Some(ms) if matches!(ms.state, DaemonRuntimeState::Running) => Observed::Present {
-            note: "minimum authority — translator not implemented (M1-01 open)".to_string(),
+            note: "one grant translated (machine-durable); general translator \
+                   open (M1-01 PARTIAL)"
+                .to_string(),
         },
         _ => Observed::Unknown {
             reason: "no running instance to probe".into(),
@@ -775,7 +803,7 @@ async fn observe(
 
     MachineObservation {
         machine_realization,
-        persistent_storage,
+        machine_durable_storage,
         effective_authority,
         capabilities,
         connection_endpoints,
@@ -791,8 +819,8 @@ fn compute_needs(spec: &MachineSpec, obs: &MachineObservation) -> Vec<Need> {
     if !obs.machine_realization.is_present() {
         needs.push(Need::Compute);
     }
-    if !obs.persistent_storage.is_present() {
-        needs.push(Need::PersistentFilesystem);
+    if !obs.machine_durable_storage.is_present() {
+        needs.push(Need::MachineDurableStorage);
     }
     if !obs.effective_authority.is_present() {
         needs.push(Need::EffectiveAuthority);
@@ -823,36 +851,45 @@ fn compute_needs(spec: &MachineSpec, obs: &MachineObservation) -> Vec<Need> {
     needs
 }
 
-/// Attempt realization for each need. Compute now routes to the
-/// daemon, which owns the live-realization index. Other needs
-/// remain `NoProvider` with substrate-gap cross-references; those
-/// are later slices.
+/// Attempt realization for each need. Compute and machine-durable
+/// storage route through the shell + daemon (slice 4). Other needs
+/// stay `NoProvider` with substrate-gap cross-references.
 async fn attempt_realization(
     needs: &[Need],
     machine_id: &str,
+    durable_dir: &Path,
     daemon: &DaemonClient,
 ) -> Vec<ReconcileAction> {
     let mut actions = Vec::with_capacity(needs.len());
     for need in needs.iter().cloned() {
         let outcome = match &need {
-            Need::Compute => match daemon.realize(machine_id).await {
+            Need::Compute => match daemon.realize(machine_id, Some(durable_dir)).await {
                 Ok(ms) => action_outcome_from_daemon(ms),
                 Err(e) => ActionOutcome::AttemptFailed {
                     by: "wasmos-machine-daemon".into(),
                     reason: format!("realize: {e}"),
                 },
             },
-            Need::PersistentFilesystem => ActionOutcome::NoProvider {
-                reason: "no durable, re-attachable rootfs provider. slice 3 \
-                         uses only runtime-boot filesystem, which is NOT the \
-                         machine's durable storage."
-                    .into(),
-                substrate_gap: Some("M1-13".into()),
-            },
+            Need::MachineDurableStorage => {
+                // Idempotent mkdir. The directory was created at
+                // `create` time; this exists so a user who manually
+                // removes it can repair by re-running `start`.
+                match fs::create_dir_all(durable_dir) {
+                    Ok(()) => ActionOutcome::Realized {
+                        by: "wasmmachine (shell-side)".into(),
+                        note: format!("mkdir -p {}", durable_dir.display()),
+                    },
+                    Err(e) => ActionOutcome::AttemptFailed {
+                        by: "wasmmachine (shell-side)".into(),
+                        reason: format!("mkdir {}: {e}", durable_dir.display()),
+                    },
+                }
+            }
             Need::EffectiveAuthority => ActionOutcome::NoProvider {
-                reason: "no translator from declared authority to enforced \
-                         runtime constraints. slice 3 boots under minimum \
-                         authority only."
+                reason: "no general translator from declared authority to \
+                         enforced runtime constraints. slice 4 wires exactly \
+                         one hard-wired preopen (machine-durable at /machine) \
+                         — M1-01 PARTIAL. the full translator is a later slice."
                     .into(),
                 substrate_gap: Some("M1-01".into()),
             },
@@ -913,8 +950,8 @@ fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness 
     if !obs.machine_realization.is_present() {
         unresolved.push("machine realization".into());
     }
-    if !obs.persistent_storage.is_present() {
-        unresolved.push("persistent storage".into());
+    if !obs.machine_durable_storage.is_present() {
+        unresolved.push("machine-durable storage".into());
     }
     if !obs.effective_authority.is_present() {
         unresolved.push("effective authority".into());
@@ -940,14 +977,14 @@ fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness 
         }
     }
     if unresolved.is_empty() {
-        // Slice 3 scope: the realization exists under minimum
-        // authority and runtime-boot storage. The full
-        // Campaign-II READY (effective authority enforcement +
-        // durable filesystem + provisioned capabilities)
-        // remains ahead of us. Name the scope explicitly so
-        // READY cannot silently drift to mean less.
+        // Slice 4 scope: the realization exists AND is attached
+        // to the machine's durable storage. State survives
+        // realization replacement. The full Campaign-II READY
+        // (full effective-authority enforcement + provisioned
+        // capabilities) is still ahead. Name the scope so READY
+        // cannot silently drift to mean less.
         Readiness::Ready {
-            scope: "runtime-realization".into(),
+            scope: "machine-durable".into(),
         }
     } else {
         Readiness::NotReady { unresolved }
@@ -1094,17 +1131,22 @@ fn render_reconcile_result(r: &ReconcileResult) {
             println!("Result: READY ({scope})");
             println!();
             match scope.as_str() {
+                "machine-durable" => {
+                    println!("  A daemon-owned realization exists AND is attached");
+                    println!("  to the machine's durable storage. State written by");
+                    println!("  one realization survives into the next. machine_id");
+                    println!("  is stable across replacements; instance_id is not.");
+                    println!();
+                    println!("  Scope limits (NOT yet solved in slice 4):");
+                    println!("    M1-01 — only the machine-durable preopen is wired;");
+                    println!("            the general authority translator is open.");
+                    println!("    M1-14 — declared capabilities are NOT provisioned.");
+                    println!("  The full Campaign-II READY lands when these resolve.");
+                }
                 "runtime-realization" => {
                     println!("  A daemon-owned realization exists. Its lifetime is");
                     println!("  independent of this CLI invocation; a fresh `start`");
                     println!("  will observe it rather than create a new one.");
-                    println!();
-                    println!("  Scope limits (NOT yet solved in slice 3):");
-                    println!("    M1-01 — declared authority is NOT fully enforced.");
-                    println!("    M1-13 — the runtime-boot filesystem is NOT durable");
-                    println!("            machine storage.");
-                    println!("    M1-14 — declared capabilities are NOT provisioned.");
-                    println!("  The full Campaign-II READY lands when these resolve.");
                 }
                 other => {
                     println!("  Readiness scope: {other}");
@@ -1128,18 +1170,18 @@ fn render_reconcile_result(r: &ReconcileResult) {
 }
 
 fn render_observation(obs: &MachineObservation, prefix: &str) {
-    println!("{prefix}Machine realization   {}", observed_label(&obs.machine_realization));
-    println!("{prefix}Persistent storage    {}", observed_label(&obs.persistent_storage));
-    println!("{prefix}Effective authority   {}", observed_label(&obs.effective_authority));
+    println!("{prefix}Machine realization      {}", observed_label(&obs.machine_realization));
+    println!("{prefix}Machine-durable storage  {}", observed_label(&obs.machine_durable_storage));
+    println!("{prefix}Effective authority      {}", observed_label(&obs.effective_authority));
     for (name, c) in &obs.capabilities {
         let startup = if c.in_startup { "  startup=enabled" } else { "" };
         println!(
-            "{prefix}Capability {name}  provisioned={}  running={}{startup}",
+            "{prefix}Capability {name}     provisioned={}  running={}{startup}",
             observed_label(&c.provisioned),
             observed_label(&c.running),
         );
     }
-    println!("{prefix}Connection endpoints  {}", observed_label(&obs.connection_endpoints));
+    println!("{prefix}Connection endpoints     {}", observed_label(&obs.connection_endpoints));
 }
 
 fn observed_label(o: &Observed) -> String {
@@ -1152,7 +1194,7 @@ fn observed_label(o: &Observed) -> String {
 
 fn observations_differ(a: &MachineObservation, b: &MachineObservation) -> bool {
     observed_json(&a.machine_realization) != observed_json(&b.machine_realization)
-        || observed_json(&a.persistent_storage) != observed_json(&b.persistent_storage)
+        || observed_json(&a.machine_durable_storage) != observed_json(&b.machine_durable_storage)
         || observed_json(&a.effective_authority) != observed_json(&b.effective_authority)
         || observed_json(&a.connection_endpoints) != observed_json(&b.connection_endpoints)
         || cap_obs_different(&a.capabilities, &b.capabilities)

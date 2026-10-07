@@ -1954,6 +1954,173 @@ output is traceable to a provider that was asked, probed, and
 answered. "No fake implementations" survives contact with real
 realization code.
 
+## Milestone 1 — slice 4 findings (durable machine storage)
+
+Slice 4 answers the question the product started asking after
+Slice 3: "Fine. My machine is running. Where is my stuff?"
+The claim is strong — not just that a directory on the host
+survives a process, but that **machine state belongs to the
+durable machine, not its current runtime realization** AND
+is reachable from inside the realization. The acceptance
+test proves all three facts in one shape (A writes, A dies,
+B reads/writes same state).
+
+### Three storage classes, named
+
+Slice 4 fixes a term the earlier slices leaned on vaguely
+("persistent storage"). The product now has three distinct
+storage classes with different lifetimes and ownership:
+
+| Class                 | Owned by     | Survives    | Slice 4 status                    |
+|-----------------------|--------------|-------------|-----------------------------------|
+| runtime-boot          | substrate    | one realization | implementation detail; not observed  |
+| machine-durable       | machine      | many realizations | realized at `<state>/machines/<n>/durable/`, mounted at guest `/machine` |
+| instance-ephemeral    | realization  | one realization | modeled via `Persistence::Ephemeral`; not realized yet |
+
+The observation field previously called `persistent_storage`
+is renamed `machine_durable_storage`. The slice-3 note
+"runtime-boot sufficient (not durable machine storage)" is
+retired — slice 4 does not conflate the two.
+
+### Resolved
+
+- **M1-13 (durable persistent filesystem) — RESOLVED (for
+  slice 4's scope).** Machine-durable storage lives at
+  `<state_root>/machines/<name>/durable/` on the host. It is
+  created at `create` time, outside the daemon's realization
+  dir on purpose (daemon crash loses the realization, must
+  not lose durable state). The reconciler's new
+  `Need::MachineDurableStorage` idempotently mkdirs the
+  directory if missing. Future slices decide whether this
+  manifests inside the realization as `/`, a block device, an
+  overlay, or something else; the semantic lifetime claim is
+  what slice 4 proves.
+
+- **M1-01 (effective authority) — PARTIAL.** The slice wires
+  exactly ONE grant from the declared `AuthoritySnapshot`
+  into enforced runtime constraints: the machine-durable
+  directory is mounted into the realization as a WASI preopen
+  at `/machine` by passing `--dir <host>::/machine` to
+  `wasmtime run`. The sentinel guest actively consumes the
+  preopen (path_opens `marker` with APPEND, writes a line,
+  logs to stdout). This is a hard-wired translator **used
+  solely to validate M1-13**; the general `AuthoritySnapshot
+  → provider` translator remains open. The reconciler's
+  `effective_authority` observation now reports "one grant
+  translated (machine-durable); general translator open
+  (M1-01 PARTIAL)" to prevent silent drift of what READY
+  means.
+
+### Readiness scope — upgraded
+
+Slice 3 produced `Ready { scope: "runtime-realization" }`.
+Slice 4 produces `Ready { scope: "machine-durable" }` — a
+strictly higher scope: the realization not only exists but
+is attached to the machine's durable storage, and that storage
+is observed Present only when it is BOTH on disk AND attached
+by the current realization. The full Campaign-II READY still
+needs M1-14 (capability provisioning); that is the next slice.
+
+### Acceptance proven (end-to-end, macOS, wasmtime provider)
+
+```
+wasmmachine create dev          → mkdir durable/
+wasmmachine start dev           → instance A, pid 21753
+                                  guest wrote "ping\n" to /machine/marker
+kill 21753                      → daemon's probe sees Dead, tears down
+wasmmachine start dev           → instance B, pid 21774
+                                  guest wrote second "ping\n" to same marker
+
+cat durable/marker              → "ping\nping\n" (2 lines)
+machine_id(A) == machine_id(B)  (urn:wasmmachine:local:dev)
+instance_id(A) != instance_id(B)
+```
+
+Three facts proven simultaneously, as stated in the slice-4 brief:
+
+- machine durable state ≠ host-side bookkeeping (it's a real
+  directory with real guest-written content, not just a daemon
+  map entry)
+- machine durable state ≠ runtime instance (survived kill +
+  re-realize)
+- machine durable state is actually available inside the
+  realization (instance B's guest wrote line 2 via the preopen)
+
+### Still open
+
+- **M1-14 (capability provisioning).** Unchanged. `--with
+  claude --startup claude` still produces NOT READY on
+  capability:claude + startup-capability:claude. Slice 5.
+- **M1-01 (effective authority) — general translator.** One
+  grant is wired; `/tmp` (declared with
+  `Persistence::Ephemeral` since slice 1) is NOT yet realized,
+  nor is the deny-all network, nor the policy status. These
+  land when the general translator does.
+
+### New findings surfaced during slice 4
+
+#### SUBSTRATE-GAP M1-20 — `wasmtime` CLI as a dev-host dependency
+
+**What slice 4 saw.** `WasmtimeChildRuntime::realize` resolves
+the `wasmtime` binary via PATH if `wasmtime_bin` is unset. The
+daemon's realize fails loudly if `wasmtime` is absent, with no
+in-crate fallback. For the dev-host target (macOS, Linux
+without KVM) this is fine — Homebrew's `wasmtime` is on PATH
+and matches the slice-3 reference. For CI and reproducibility,
+this is a sharp edge: the daemon binary is useless without a
+sibling CLI.
+
+**Classification.** SUBSTRATE-GAP, deferred. Slice 4 does not
+fix this; the honest fix is a build-time option to embed
+`wasmtime` as a library and run the sentinel in-process (losing
+the "daemon owns a child process" story) or vendor a known
+`wasmtime` binary. Flag only.
+
+#### DISCOVERABILITY-INTEGRATION-GAP M1-21 — the sentinel is now a product-visible artifact
+
+**What slice 4 changed.** Slice 3's sentinel was a block-on-
+stdin WAT that proved only the daemon shape. Slice 4's
+sentinel writes to the machine's durable storage. It is no
+longer purely substrate-owned — it participates in a product
+claim ("the realization reaches its own storage"). The WAT
+file is still generated by the daemon per-realization under
+`<state>/daemon-realizations/<urn>/sentinel.wat`, but its
+behavior is now observable in the product's output.
+
+**Classification.** DISCOVERABILITY-INTEGRATION-GAP. The
+Wasmtime provider is a slice-3-era not-a-VM; promoting its
+guest to "the thing that writes to machine state" risks the
+sentinel becoming load-bearing for a semantic claim it was
+not designed to carry. Future slices that bring real
+workloads (claude) replace the sentinel; until then, the
+sentinel must stay narrowly scoped. Named here so slice 5
+has it in view.
+
+#### WATCH-ITEM M1-22 — the sentinel's APPEND open is not read-first
+
+**What slice 4 proved and what it did NOT.** The sentinel
+calls `path_open("marker", OFLAGS_CREAT | FDFLAG_APPEND)`
+and writes "ping\n". It never reads what's there. The
+acceptance test's "guest reaches its own storage" proof is
+limited to WRITE access; the "guest can see prior state"
+claim is proven indirectly (the second guest wrote a second
+line via the same preopen, so it had read + create authority
+on the preopen). A later variant — before claude lands — may
+want a sentinel that also reads and logs prior content, to
+make the three-fact proof direct rather than indirect. For
+slice 4 the indirect proof is sufficient; naming for
+visibility, no action.
+
+### Scope invariant preserved
+
+The slice did not weaken what slice 2 established. `machine.json`
+on disk remains the only authoritative Desired. The daemon's
+HashMap<MachineUrn, Realization> is still the live-realization
+index, not a machine registry. `start` still does not mutate
+the record. Observations trace to provider-side probes (the
+daemon's `try_wait()`; now also "attached" check against the
+daemon's reported `machine_durable_dir`). No fake implementations.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

@@ -22,7 +22,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 
-use crate::wire::{DaemonMeta, MachineState};
+use crate::wire::{DaemonMeta, MachineState, RealizeRequest};
 
 /// Default state subpath where the daemon's socket + pid live.
 pub const DAEMON_SOCK_FILE: &str = "daemon.sock";
@@ -65,9 +65,20 @@ impl DaemonClient {
             .map_err(|e| ClientError::Other(format!("decode meta: {e}")))
     }
 
-    pub async fn realize(&self, urn: &str) -> Result<MachineState, ClientError> {
+    pub async fn realize(
+        &self,
+        urn: &str,
+        machine_durable_dir: Option<&Path>,
+    ) -> Result<MachineState, ClientError> {
         let path = format!("/machines/{}/realize", url_escape(urn));
-        let body = self.post(&path, b"{}").await?;
+        let req = RealizeRequest {
+            provider_hint: None,
+            machine_durable_dir: machine_durable_dir
+                .map(|p| p.display().to_string()),
+        };
+        let body_bytes = serde_json::to_vec(&req)
+            .map_err(|e| ClientError::Other(format!("encode realize request: {e}")))?;
+        let body = self.post(&path, &body_bytes).await?;
         serde_json::from_slice(&body)
             .map_err(|e| ClientError::Other(format!("decode machine state: {e}")))
     }

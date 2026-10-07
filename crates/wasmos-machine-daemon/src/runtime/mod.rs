@@ -23,6 +23,7 @@ pub struct Realization {
     pub instance_id: String,
     pub pid: Option<i32>,
     pub provider: &'static str,
+    pub machine_durable_dir: Option<std::path::PathBuf>,
     pub inner: Box<dyn RealizationInner>,
     pub notes: Vec<String>,
 }
@@ -47,14 +48,19 @@ pub trait MachineRuntime: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Build a realization for this URN. `state_dir` is the
-    /// daemon-owned directory the runtime may use for its own
-    /// transient state (sockets, pid files, boot filesystems).
-    /// This is NOT the machine's durable filesystem — Slice 3
-    /// does not solve M1-13.
+    /// daemon-owned transient directory the runtime may use for
+    /// its own ephemeral state (sockets, logs, boot filesystems).
+    /// `machine_durable_dir`, when provided, is a host path owned
+    /// by the machine (not by the daemon or the realization); the
+    /// provider mounts it into the realization as a hard-wired
+    /// WASI preopen at `/machine` — the slice-4 M1-01 PARTIAL
+    /// seam. Everything else about declared authority remains
+    /// unenforced.
     async fn realize(
         &self,
         machine_urn: &str,
         state_dir: &Path,
+        machine_durable_dir: Option<&Path>,
     ) -> Result<Realization, RealizeError>;
 }
 
