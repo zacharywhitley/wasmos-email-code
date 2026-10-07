@@ -1808,6 +1808,152 @@ is a different entry into the same loop with a different
 Desired. Milestone 1's remaining lifecycle verbs do not need
 new scaffolding; they need the substrate seams named above.
 
+## Milestone 1 — slice 3 findings (durable-machine realization)
+
+Slice 3 built the ownership root the earlier slices named without:
+a long-running wasmmachine-local daemon that owns runtime
+realizations, keyed by machine URN, with a UDS HTTP boundary at
+`<state>/daemon.sock`. The reconciler of slice 2 is unchanged in
+shape; its `Need::Compute` now routes to the daemon, and its
+`observe()` consults the daemon rather than synthesizing
+`Unknown`. The campaign invariant (Desired on disk, Provisioned
+and Running are observations) survives this round unchanged.
+
+### Partially resolved
+
+- **M1-12 (durable-machine realization primitive) — PARTIAL.**
+  The daemon crate `wasmos-machine-daemon` is the new primitive.
+  It owns a `HashMap<MachineUrn, Realization>` live index that
+  is explicitly NOT an authoritative machine registry
+  (`machine.json` on disk remains authoritative Desired; daemon
+  crash means the index is lost, next `start` observes `Absent`
+  and re-realizes). The `WasmtimeChildRuntime` backend
+  (cross-platform) spawns `wasmtime run sentinel.wat` with
+  stdin held open by the daemon; the sentinel blocks in
+  `fd_read` and dies with the pipe. Lifetime falsifier: a
+  second `wasmmachine start bare` from a fresh shell observes
+  the same instance_id and PID that the first created. The
+  FirecrackerRuntime (Linux-only) is a scaffold with explicit
+  `Unavailable` return — slice 3b lands the honest wrapper on
+  a Linux + KVM host.
+
+- **M1-15 (observation API) — PARTIAL.** `GET /machines/:urn`
+  on the daemon's UDS answers from provider-side liveness,
+  not from in-memory bookkeeping alone: `WasmtimeChildRuntime`
+  calls `try_wait()`, `FirecrackerRuntime` (slice 3b) will
+  `GET /` on the Firecracker API UDS. The schema is stable
+  (`wasmos.machine.daemon.v1`). The daemon returns 404 when
+  it has no record of a URN — that is the honest `Absent`
+  the reconciler consumes.
+
+### Still open
+
+- **M1-01 (effective authority) — OPEN.** The slice-3
+  realization boots under minimum authority sufficient for
+  realization only; `machine_realization=Present` is paired
+  with a note that effective authority is not fully enforced.
+  The reconciler's `effective_authority` observation now
+  reports `Present (minimum authority — translator not
+  implemented)` when a realization exists, with the M1-01
+  cross-reference preserved in the output. The translator
+  itself lives in a future slice.
+
+- **M1-13 (durable persistent filesystem) — OPEN.** The
+  wasmtime sentinel does not use a filesystem; the Firecracker
+  scaffold explicitly separates `runtime-boot-rootfs`
+  (substrate-owned, non-persistent) from the machine's durable
+  filesystem (unsolved). `persistent_storage=Present` in
+  slice-3 output carries the note "runtime-boot sufficient
+  (not durable machine storage — M1-13 open)". Named as scope
+  so the next slice has a hole to fill, not a renamed success.
+
+- **M1-14 (capability provisioning) — OPEN.** Unchanged from
+  slice 2. A `--with claude --startup claude` machine still
+  fails readiness because capability:claude and
+  startup-capability:claude have no provider.
+
+### Readiness scope — new
+
+`Readiness::Ready` now carries a `scope` string. Slice 3
+produces `Ready { scope: "runtime-realization" }` when every
+observation necessary for a running realization is Present
+but at least one of M1-01, M1-13, M1-14 is unresolved. The
+full Campaign-II READY is a strictly higher scope that lands
+once those three resolve. The output lists the open gaps
+inline so a reader cannot mistake "READY (runtime-realization)"
+for "READY (campaign-ii-complete)."
+
+### New findings surfaced during slice 3
+
+#### SUBSTRATE-GAP M1-17 — Unix-domain socket path-length limit
+
+**What slice 3 saw.** The daemon's socket lives at
+`<state_root>/daemon.sock`. On macOS the sockaddr_un path limit
+is 104 bytes; on Linux 108. State roots deeper than ~90
+characters cause `bind` to fail with `path must be shorter than
+SUN_LEN`. The default resolution (`$HOME/.local/state/wasmmachine/`)
+fits comfortably on both; the sharp edge is reached by
+test-harness scratch paths (e.g. the per-session scratchpad
+under `/private/tmp/claude-501/...`).
+
+**Classification.** SUBSTRATE-GAP, low priority. Not a correctness
+problem for real users; a sharp edge for CI and nested dev
+containers. Mitigation options when it bites: a short-path
+indirection file (`<state_root>/daemon-sock-path` pointing at
+`/tmp/wmd-<hash>.sock`), or binding relative to a chdir into
+`state_root`. Deferred — flag only, no code.
+
+#### SUBSTRATE-GAP M1-18 — latent `kill_on_drop` + Child-drop in Firecracker provider
+
+**What recon surfaced.** `crates/wasmos-exec-provider-firecracker/
+src/lib.rs:811` spawns Firecracker with `kill_on_drop(true)`.
+`launch_vm` then drops the resulting `Child` handle at the end
+of the function without taking care to prevent the kill. Reading
+tokio's `Child::drop` carefully, this should SIGKILL Firecracker
+immediately after launch returns; the broker's current behavior
+suggests either the test coverage never exercises the window
+or something keeps the handle alive that the audit did not spot.
+
+**Classification.** SUBSTRATE-GAP in `wasmos-exec-provider-firecracker`.
+Slice 3b must own the `Child` in the daemon's `Realization` and
+either set `kill_on_drop(false)` or ensure the handle lives for
+the realization's full lifetime.
+
+**How to apply.** Any slice-3b change that re-uses `launch_vm`
+unmodified propagates this issue. The honest fix is to decompose
+the launch into the eight steps named in the recon and hold the
+`Child` ourselves.
+
+#### DISCOVERABILITY-INTEGRATION-GAP M1-19 — in-memory daemon index
+
+**What slice 3 chose.** The daemon's `HashMap<MachineUrn,
+Realization>` lives only in memory. A daemon crash drops the
+whole index; the next `wasmmachine start` autostarts a fresh
+daemon that sees `Absent` and re-realizes. For slice 3 this is
+*correct* behavior — Desired is authoritative, Observations
+are observations, and losing one does not imply losing the
+other. But a daemon crash in the middle of a long-lived
+machine's lifetime silently drops its realization.
+
+**Classification.** DISCOVERABILITY-INTEGRATION-GAP, scheduled
+for after slice 3b. A tiny on-disk journal keyed by machine_urn
+(pid + instance_id + provider + spawn time) would let a fresh
+daemon reclaim ownership of still-live children on startup.
+Out of slice-3 scope; named here so the next slice has it in
+view and the design does not calcify around "crash = re-realize
+is fine."
+
+### Scope invariant preserved
+
+The slice did not weaken what Slice 2 established. `machine.json`
+remains the only durable authoritative state. The daemon's
+index is observations; `start` still does not write to the
+record on failure or success. The reconciler never flipped an
+observation to true from desire — every `Present` in slice-3
+output is traceable to a provider that was asked, probed, and
+answered. "No fake implementations" survives contact with real
+realization code.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

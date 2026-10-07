@@ -1,0 +1,41 @@
+[package]
+name = "wasmos-machine-daemon"
+version = "0.1.0"
+edition = "2021"
+description = """
+WasmMachine control plane — Campaign II milestone 1 slice 3.
+
+Long-running ownership root for durable machine realizations.
+UDS-local axum server. The daemon owns a live-realization
+index keyed by machine URN; it does NOT own the authoritative
+machine registry (`machine.json` on disk is Desired, outside
+the daemon's authority).
+
+Pluggable `MachineRuntime` trait. `WasmtimeChildRuntime` is
+cross-platform (spawns `wasmtime run` with a sentinel wat).
+`FirecrackerRuntime` is Linux-only and reuses the launch
+mechanism from `wasmos-exec-provider-firecracker`.
+
+See docs/research/campaign-ii-product-spine.md.
+"""
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasmos-machine-daemon"
+path = "src/bin/wasmos-machine-daemon.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "process", "io-util", "sync", "signal", "time", "fs"] }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio", "http1"] }
+http-body-util = "0.1"
+axum = "0.8"
+tracing = "0.1"
+nix = { version = "0.29", features = ["process"] }

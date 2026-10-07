@@ -30,12 +30,17 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use wasmos_authority_model::{
     Attestation, AuthorityClassification, AuthorityContribution, AuthoritySnapshot,
     FilesystemGrant, IdentityState, Layer, Persistence, PolicyState, PolicyStatus, Principal,
+};
+use wasmos_machine_daemon::{
+    client::{self as daemon_client, DaemonClient},
+    find_daemon_binary,
+    wire::{MachineState as DaemonMachineState, RuntimeState as DaemonRuntimeState},
 };
 
 const HELP: &str = "\
@@ -200,8 +205,18 @@ struct ReconcileAction {
 #[derive(Serialize, Clone)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Readiness {
-    Ready,
-    NotReady { unresolved: Vec<String> },
+    /// `scope` names what the current providers can honestly
+    /// claim about the realization. Slice 3 introduces
+    /// `"runtime-realization"` — the machine has a daemon-owned
+    /// runtime whose lifetime is independent of the invoking
+    /// CLI, but the full Campaign-II definition of READY
+    /// (effective authority enforcement, durable filesystem,
+    /// capability provisioning) is not yet solved. Later slices
+    /// upgrade the scope.
+    Ready { scope: String },
+    NotReady {
+        unresolved: Vec<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -219,7 +234,8 @@ struct ReconcileResult {
 // Entry.
 // -----------------------------------------------------------------
 
-fn main() -> ExitCode {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let mut it = args.iter().skip(1).map(String::as_str);
     let sub = match it.next() {
@@ -255,7 +271,7 @@ fn main() -> ExitCode {
             }
         },
         "start" => match parse_start(it) {
-            Ok(a) => match start(a) {
+            Ok(a) => match start(a).await {
                 Ok(code) => code,
                 Err(e) => {
                     eprintln!("wasmmachine: {e}");
@@ -546,7 +562,7 @@ fn parse_start<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<StartArgs, S
     Ok(StartArgs { name, emit_json })
 }
 
-fn start(args: StartArgs) -> Result<ExitCode, String> {
+async fn start(args: StartArgs) -> Result<ExitCode, String> {
     let state_root = state_root()?;
     let machine_dir = state_root.join("machines").join(&args.name);
     let record_path = machine_dir.join("machine.json");
@@ -592,12 +608,17 @@ fn start(args: StartArgs) -> Result<ExitCode, String> {
         }
     }
 
+    // Ensure the control daemon is up. Asymmetric autostart —
+    // only commands that require the control plane (like `start`)
+    // ensure its existence. Pure-inspection commands do not.
+    let daemon = ensure_daemon(&state_root).await?;
+
     // Reconcile: observe, diff, realize, observe. The reconciler is
-    // read-only w.r.t. the authoritative record. Any realization it
-    // succeeds at lands as filesystem state the SECOND observation
-    // will see — that is where idempotence lives.
-    let result = reconcile(&record, &machine_dir);
-    let ready = matches!(result.readiness, Readiness::Ready);
+    // read-only w.r.t. the authoritative record. Realization now
+    // routes through the daemon; the daemon owns the live-realization
+    // index. `machine.json` on disk remains the authoritative Desired.
+    let result = reconcile(&record, &machine_dir, &daemon).await;
+    let ready = matches!(result.readiness, Readiness::Ready { .. });
 
     if args.emit_json {
         let out = serde_json::to_string_pretty(&result)
@@ -614,15 +635,33 @@ fn start(args: StartArgs) -> Result<ExitCode, String> {
     }
 }
 
+async fn ensure_daemon(state_root: &Path) -> Result<DaemonClient, String> {
+    let bin = find_daemon_binary().map_err(|e| {
+        format!(
+            "{e}\n\
+             (Expected a sibling-installed `wasmos-machine-daemon` next to\n\
+             `wasmmachine`, or one on $PATH. Build it with:\n\
+                 cargo build -p wasmos-machine-daemon)"
+        )
+    })?;
+    daemon_client::ensure(state_root, &bin, Duration::from_secs(5))
+        .await
+        .map_err(|e| format!("could not ensure daemon: {e}"))
+}
+
 // -----------------------------------------------------------------
 // Reconciler.
 // -----------------------------------------------------------------
 
-fn reconcile(record: &MachineRecord, machine_dir: &Path) -> ReconcileResult {
-    let observed_before = observe(&record.spec, machine_dir);
+async fn reconcile(
+    record: &MachineRecord,
+    machine_dir: &Path,
+    daemon: &DaemonClient,
+) -> ReconcileResult {
+    let observed_before = observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
     let needs = compute_needs(&record.spec, &observed_before);
-    let actions = attempt_realization(&needs);
-    let observed_after = observe(&record.spec, machine_dir);
+    let actions = attempt_realization(&needs, &record.machine_id, daemon).await;
+    let observed_after = observe(&record.spec, machine_dir, &record.machine_id, daemon).await;
     let readiness = compute_readiness(&record.spec, &observed_after);
 
     ReconcileResult {
@@ -639,31 +678,75 @@ fn reconcile(record: &MachineRecord, machine_dir: &Path) -> ReconcileResult {
 /// Observe reality. Honest about what we can and cannot see today.
 /// NEVER infers "desired X implies observed X". A record on disk
 /// does not imply a running machine.
-fn observe(spec: &MachineSpec, machine_dir: &Path) -> MachineObservation {
-    // Machine realization: a durable running thing addressable by
-    // machine_id. The substrate has no such primitive today, so no
-    // probe can return Present. Honest answer: Absent.
-    let machine_realization = Observed::Absent;
+async fn observe(
+    spec: &MachineSpec,
+    machine_dir: &Path,
+    machine_id: &str,
+    daemon: &DaemonClient,
+) -> MachineObservation {
+    // Machine realization: ask the daemon. The daemon probes
+    // provider-side liveness (e.g. kill(pid, 0), Firecracker API)
+    // before answering — this is the M1-15 observation primitive.
+    let (machine_realization, daemon_state) =
+        match daemon.observe(machine_id).await {
+            Ok(Some(ms)) => match ms.state {
+                DaemonRuntimeState::Running => (
+                    Observed::Present {
+                        note: format!(
+                            "{} instance {} (pid={})",
+                            ms.provider,
+                            ms.instance_id,
+                            ms.pid.unwrap_or(0),
+                        ),
+                    },
+                    Some(ms),
+                ),
+                DaemonRuntimeState::Dead => (Observed::Absent, Some(ms)),
+                DaemonRuntimeState::Absent => (Observed::Absent, None),
+            },
+            Ok(None) => (Observed::Absent, None),
+            Err(e) => (
+                Observed::Unknown {
+                    reason: format!("daemon not reachable: {e}"),
+                },
+                None,
+            ),
+        };
 
-    // Persistent storage: look for the only shell-side evidence
-    // reconciliation could ever leave — a materialized rootfs under
-    // the machine's state directory. For slice 2 the reconciler
-    // never creates one; this will always observe Absent. The probe
-    // exists so a future provider that does realize storage would
-    // be detected idempotently on the next start.
-    let rootfs_path = machine_dir.join("rootfs");
-    let persistent_storage = if rootfs_path.is_dir() {
-        Observed::Present {
-            note: format!("rootfs at {}", rootfs_path.display()),
+    // Persistent storage. Slice 3 does NOT solve M1-13; the daemon's
+    // realization carries a substrate-owned boot filesystem (if any),
+    // which is deliberately distinct from the machine's durable
+    // filesystem. We observe "runtime-boot sufficient" when the
+    // realization exists, and remain honest that this is NOT
+    // machine-persistent storage.
+    let persistent_storage = match &daemon_state {
+        Some(ms) if matches!(ms.state, DaemonRuntimeState::Running) => Observed::Present {
+            note: "runtime-boot sufficient (not durable machine storage — M1-13 open)"
+                .to_string(),
+        },
+        _ => {
+            let rootfs_path = machine_dir.join("rootfs");
+            if rootfs_path.is_dir() {
+                Observed::Present {
+                    note: format!("rootfs at {}", rootfs_path.display()),
+                }
+            } else {
+                Observed::Absent
+            }
         }
-    } else {
-        Observed::Absent
     };
 
-    // Effective authority: cannot be observed without a running
-    // instance to probe. We refuse to answer this from the record.
-    let effective_authority = Observed::Unknown {
-        reason: "no running instance to probe".into(),
+    // Effective authority. Slice 3 does NOT solve M1-01; a running
+    // realization boots under the minimum authority necessary for
+    // realization, which is sufficient to exist but NOT the fully
+    // enforced effective authority of the declared spec.
+    let effective_authority = match &daemon_state {
+        Some(ms) if matches!(ms.state, DaemonRuntimeState::Running) => Observed::Present {
+            note: "minimum authority — translator not implemented (M1-01 open)".to_string(),
+        },
+        _ => Observed::Unknown {
+            reason: "no running instance to probe".into(),
+        },
     };
 
     // Per-capability observations: provisioned and running both
@@ -740,60 +823,85 @@ fn compute_needs(spec: &MachineSpec, obs: &MachineObservation) -> Vec<Need> {
     needs
 }
 
-/// Attempt realization for each need. For slice 2 there is NO
-/// in-tree substrate provider for any of the capability-shaped
-/// needs of a durable machine. Each attempt returns NoProvider
-/// with a cross-reference to the SUBSTRATE-GAP the campaign log
-/// records. **No fake implementations.**
-fn attempt_realization(needs: &[Need]) -> Vec<ReconcileAction> {
-    needs
-        .iter()
-        .cloned()
-        .map(|need| {
-            let outcome = match &need {
-                Need::Compute => ActionOutcome::NoProvider {
-                    reason: "no durable-machine primitive in-tree. existing \
-                             execution primitives are transactional, not durable."
-                        .into(),
-                    substrate_gap: Some("M1-12".into()),
+/// Attempt realization for each need. Compute now routes to the
+/// daemon, which owns the live-realization index. Other needs
+/// remain `NoProvider` with substrate-gap cross-references; those
+/// are later slices.
+async fn attempt_realization(
+    needs: &[Need],
+    machine_id: &str,
+    daemon: &DaemonClient,
+) -> Vec<ReconcileAction> {
+    let mut actions = Vec::with_capacity(needs.len());
+    for need in needs.iter().cloned() {
+        let outcome = match &need {
+            Need::Compute => match daemon.realize(machine_id).await {
+                Ok(ms) => action_outcome_from_daemon(ms),
+                Err(e) => ActionOutcome::AttemptFailed {
+                    by: "wasmos-machine-daemon".into(),
+                    reason: format!("realize: {e}"),
                 },
-                Need::PersistentFilesystem => ActionOutcome::NoProvider {
-                    reason: "no durable, re-attachable rootfs provider. existing \
-                             storage is materialized-and-destroyed per execution."
-                        .into(),
-                    substrate_gap: Some("M1-13".into()),
-                },
-                Need::EffectiveAuthority => ActionOutcome::NoProvider {
-                    reason: "no consumer that translates declared authority into \
-                             enforced runtime constraints at a provider boundary."
-                        .into(),
-                    substrate_gap: Some("M1-01".into()),
-                },
-                Need::Capability(name) => ActionOutcome::NoProvider {
-                    reason: format!(
-                        "no capability-provisioning seam for '{name}'. \
-                         software installation into a durable machine's \
-                         persistent state has no path today."
-                    ),
-                    substrate_gap: Some("M1-14".into()),
-                },
-                Need::StartupCapability(name) => ActionOutcome::NoProvider {
-                    reason: format!(
-                        "'{name}' is not provisioned and no running instance \
-                         exists to launch it in. blocked by prior requirements."
-                    ),
-                    substrate_gap: Some("M1-14".into()),
-                },
-                Need::ConnectionEndpoint => ActionOutcome::NoProvider {
-                    reason: "no interaction-surface primitive, and no running \
-                             instance to attach to. blocked by prior requirements."
-                        .into(),
-                    substrate_gap: None,
-                },
-            };
-            ReconcileAction { need, outcome }
-        })
-        .collect()
+            },
+            Need::PersistentFilesystem => ActionOutcome::NoProvider {
+                reason: "no durable, re-attachable rootfs provider. slice 3 \
+                         uses only runtime-boot filesystem, which is NOT the \
+                         machine's durable storage."
+                    .into(),
+                substrate_gap: Some("M1-13".into()),
+            },
+            Need::EffectiveAuthority => ActionOutcome::NoProvider {
+                reason: "no translator from declared authority to enforced \
+                         runtime constraints. slice 3 boots under minimum \
+                         authority only."
+                    .into(),
+                substrate_gap: Some("M1-01".into()),
+            },
+            Need::Capability(name) => ActionOutcome::NoProvider {
+                reason: format!(
+                    "no capability-provisioning seam for '{name}'. \
+                     software installation into a durable machine's \
+                     persistent state has no path today."
+                ),
+                substrate_gap: Some("M1-14".into()),
+            },
+            Need::StartupCapability(name) => ActionOutcome::NoProvider {
+                reason: format!(
+                    "'{name}' is not provisioned and no running instance \
+                     exists to launch it in. blocked by prior requirements."
+                ),
+                substrate_gap: Some("M1-14".into()),
+            },
+            Need::ConnectionEndpoint => ActionOutcome::NoProvider {
+                reason: "no interaction-surface primitive — `connect` lands \
+                         in a later slice."
+                    .into(),
+                substrate_gap: None,
+            },
+        };
+        actions.push(ReconcileAction { need, outcome });
+    }
+    actions
+}
+
+fn action_outcome_from_daemon(ms: DaemonMachineState) -> ActionOutcome {
+    match ms.state {
+        DaemonRuntimeState::Running => ActionOutcome::Realized {
+            by: format!("wasmos-machine-daemon ({})", ms.provider),
+            note: format!(
+                "instance {} (pid={})",
+                ms.instance_id,
+                ms.pid.unwrap_or(0),
+            ),
+        },
+        DaemonRuntimeState::Dead => ActionOutcome::AttemptFailed {
+            by: format!("wasmos-machine-daemon ({})", ms.provider),
+            reason: "realized but immediately observed dead".into(),
+        },
+        DaemonRuntimeState::Absent => ActionOutcome::AttemptFailed {
+            by: "wasmos-machine-daemon".into(),
+            reason: "realize returned absent — provider rejected the request".into(),
+        },
+    }
 }
 
 /// READY only when every requirement necessary for the declared
@@ -832,7 +940,15 @@ fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness 
         }
     }
     if unresolved.is_empty() {
-        Readiness::Ready
+        // Slice 3 scope: the realization exists under minimum
+        // authority and runtime-boot storage. The full
+        // Campaign-II READY (effective authority enforcement +
+        // durable filesystem + provisioned capabilities)
+        // remains ahead of us. Name the scope explicitly so
+        // READY cannot silently drift to mean less.
+        Readiness::Ready {
+            scope: "runtime-realization".into(),
+        }
     } else {
         Readiness::NotReady { unresolved }
     }
@@ -974,11 +1090,26 @@ fn render_reconcile_result(r: &ReconcileResult) {
     }
 
     match &r.readiness {
-        Readiness::Ready => {
-            println!("Result: READY");
+        Readiness::Ready { scope } => {
+            println!("Result: READY ({scope})");
             println!();
-            println!("  Every requirement necessary for the declared startup state");
-            println!("  has been observed. The machine is realized.");
+            match scope.as_str() {
+                "runtime-realization" => {
+                    println!("  A daemon-owned realization exists. Its lifetime is");
+                    println!("  independent of this CLI invocation; a fresh `start`");
+                    println!("  will observe it rather than create a new one.");
+                    println!();
+                    println!("  Scope limits (NOT yet solved in slice 3):");
+                    println!("    M1-01 — declared authority is NOT fully enforced.");
+                    println!("    M1-13 — the runtime-boot filesystem is NOT durable");
+                    println!("            machine storage.");
+                    println!("    M1-14 — declared capabilities are NOT provisioned.");
+                    println!("  The full Campaign-II READY lands when these resolve.");
+                }
+                other => {
+                    println!("  Readiness scope: {other}");
+                }
+            }
         }
         Readiness::NotReady { unresolved } => {
             println!("Result: NOT READY");

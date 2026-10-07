@@ -20,6 +20,9 @@
 # ...but source WATs used by tests/examples are intentional
 !wasmtime-cli/examples/*.wat
 !examples/guest-demo-portable-run/workload.wat
+# The wasmmachine daemon's sentinel guest (slice 3) — intentional,
+# compiled by `wasmtime run` at realize time.
+!crates/wasmos-machine-daemon/src/sentinel.wat
 # Frozen .wasm fixtures under tests/fixtures/ are intentional —
 # they capture real-world compose shapes for reproducing bugs.
 !tests/fixtures/**/*.wasm

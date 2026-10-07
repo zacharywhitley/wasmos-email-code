@@ -21,5 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 wasmos-authority-model = { path = "../crates/wasmos-authority-model" }
+wasmos-machine-daemon = { path = "../crates/wasmos-machine-daemon" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
