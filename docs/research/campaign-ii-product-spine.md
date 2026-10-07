@@ -23,6 +23,41 @@ Campaign II attacks.
 > orchestration, naming, defaults, packaging, and hiding
 > machinery over implementation.**
 
+## Campaign invariant — Desired is authoritative; everything else is observation
+
+Elevated to a campaign-level invariant 2026-10-07 after M1
+`create` + `start` slice 1 established the three-state
+capability model.
+
+> **Desired is authoritative configuration. Provisioned and
+> Running are observations.**
+
+- The durable `machine.json` records *only* desired state. The
+  authoritative fields are things like `capabilities.*.desired`
+  and `startup`.
+- `provisioned` and `running` are **never** persisted as spec
+  fields. They are **computed by the reconciler** from reality
+  at the time of observation.
+- `start` MUST NOT make a machine or capability `running` by
+  writing `running=true`, by changing desired state, or by
+  manufacturing an observation.
+
+Keeping observation out of the spec prevents `machine.json`
+from gradually becoming a bag of lifecycle flags that disagree
+with reality. It also makes every mutation path converge:
+
+```
+wasmmachine create dev --with claude  ─┐
+                                       ├──> Desired ──> reconciler ──> observed state
+wasmmachine capability add dev claude  ┘
+```
+
+Later the same architecture handles drift naturally. If
+something inside the machine removes Claude, the spec still
+says `Desired=present` while observation says
+`Provisioned=false`. **A discrepancy to reconcile** rather
+than corrupted configuration.
+
 Every piece added to the product shell gets the one-line test:
 
 > Is this product orchestration, or are we accidentally
@@ -1621,6 +1656,158 @@ Reconciliation row updated: `tool_refs` → `provision:
 capabilities[]` is **adapt** (declarative provisioning), with
 install-after-connect as the parallel path. Not **replace**.
 
+## Milestone 1 — slice 2 findings (reconciler against the substrate)
+
+Slice 2 implemented `wasmmachine start <name>` as an
+observe → diff → realize → observe reconciler. Scope: no new
+runtime capability inside the product shell. Every requirement
+the shell could not realize had to become a precise
+outward-pointing finding, not a quietly-synthesized observation.
+
+Both acceptance scenarios compile, run, and return NOT READY
+on every requirement that depends on substrate the tree does
+not yet have. The reconciler never flips an observation to
+true, never mutates `machine.json`, and the second invocation
+is byte-identical to the first — idempotence falls out of the
+reconciler being read-only w.r.t. the authoritative record and
+honest about what cannot be observed.
+
+The runs produced four new findings, each the same shape as
+earlier substrate gaps but seen through the reconciliation
+lens. They do not add new substrate problems; they confirm the
+earlier ones from the only angle that could falsify them —
+*actually asking the running system to realize them*.
+
+### SUBSTRATE-GAP M1-12 — no durable-machine realization primitive
+
+**What the reconciler saw.** `Need::Compute` cannot be
+discharged. The shell has no in-tree provider for "turn a
+machine_id into a running thing addressable by that same
+machine_id after a stop/start cycle."
+
+**Why this is distinct from earlier findings.** M1-F4 /
+SUBSTRATE-GAP M1-05 named this abstractly from the shell side
+("`start` demands a durable-machine primitive"). The webmachine
+prior-art audit then flagged in-tree the shape of a
+*transactional* execution lifecycle — WorkerLease ≈
+RunningInstance, materialized-and-destroyed. M1-12 is the same
+gap from the *reconciler* lens: the diff between "desired:
+machine realized" and "observed: machine realization Absent"
+produces exactly one capability-shaped need, and nothing in
+the tree today provides it.
+
+**Classification.** SUBSTRATE-GAP. Durable-machine realization
+is the first-order fix; everything else in M1 is downstream of
+it (nothing to probe, nothing to attach to, no state to
+survive).
+
+**How to apply.** Any attempt to make `start` pass acceptance
+must bring the durable-machine primitive into the substrate
+first, under the capability-provisioning seam named by M1-11.
+It must not live inside `wasmmachine/`.
+
+### SUBSTRATE-GAP M1-13 — no re-attachable persistent filesystem
+
+**What the reconciler saw.** `Need::PersistentFilesystem` cannot
+be discharged. The reconciler probes for a materialized
+`rootfs/` under the machine's state directory as the only
+shell-side evidence of realization, and finds `Absent`. Even
+with Firecracker providers in-tree, materialization is
+per-lease, not per-machine.
+
+**Why this is distinct.** This is M1-07 (persistence seam
+between leases) and M1-08 (rootfs namespace is wrong for
+OS-shape) seen as a reconciler need, not an architectural
+diagnosis. The reconciler names the capability-shaped
+requirement, not the mechanism; the fix choice (persisted
+snapshot, overlayfs, Firecracker drive-reuse) is a provider
+concern.
+
+**Classification.** SUBSTRATE-GAP. Prerequisite for anything
+labeled "capability provisioning survives a restart."
+
+### SUBSTRATE-GAP M1-14 — no capability-provisioning seam into persistent state
+
+**What the reconciler saw.** `Need::Capability("claude")` and
+`Need::StartupCapability("claude")` both fall out of the diff
+whenever a capability is declared with `--with`. Neither can be
+discharged: there is no path by which "install this software
+into the machine's durable rootfs" lands as a provider action.
+
+**Why this is distinct.** M1-11 named the missing seam from the
+substrate-audit side. M1-14 is the demand side of the same
+gap: given a declared machine with `--with <cap> --startup <cap>`,
+the reconciler produces exactly the two needs M1-11 says
+nothing can satisfy. The slice-2 output is the first time the
+gap has been forced through the reconciler, so it is now
+reproducible in-process (`wasmmachine start dev` on a
+`--with claude` machine prints `capability:claude  No provider
+available [M1-14]`).
+
+**Classification.** SUBSTRATE-GAP. Downstream of M1-12 (nothing
+to provision *into* until the durable machine exists). The
+`startup-capability` need is downstream of both — launching
+inside a running instance that does not yet exist.
+
+### DISCOVERABILITY-INTEGRATION-GAP M1-15 — observation primitives are missing
+
+**What the reconciler saw.** The observer could only honestly
+return `Absent` or `Unknown` for every machine-level and
+capability-level fact. "Effective authority" and per-capability
+`provisioned` / `running` resolved to `Unknown (no running
+instance to probe)` — not because they cannot be known, but
+because there is no running instance *and* no provider API
+through which the shell could ask "what capabilities are
+provisioned?" or "what is this running instance's effective
+authority?" even if one existed.
+
+**Why this is a distinct finding.** M1-12/13/14 are gaps in
+*realization*. M1-15 is a gap in *inspection*. Both are
+needed: a reconciler without a probe cannot detect convergence
+after an action, which breaks the second half of the loop
+(observe → diff → realize → *observe*). Today the second
+observation is a no-op because no action can succeed; once
+providers exist, the shell will have no API to confirm what
+they realized.
+
+**Classification.** DISCOVERABILITY-INTEGRATION-GAP. Not a
+missing capability; a missing boundary between the product
+shell and the running substrate for the question "what is
+true right now?"
+
+**How to apply.** Any substrate seam that lands under M1-11
+should carry an observation twin: a read-only API that lets
+the reconciler see what the provider realized, keyed by
+machine_id, with no shell-side cache. Observation must not
+infer from the record.
+
+### Reconfirmed earlier findings
+
+- **SUBSTRATE-GAP M1-01** (effective authority is declared
+  but never enforced) came up again as `Need::EffectiveAuthority`
+  with `NoProvider [M1-01]`. No change — slice 2 just made it
+  reproducible under reconciler output rather than reading-only.
+- **SUBSTRATE-GAP M1-11** (no capability-provisioning seam) is
+  the substrate twin of M1-14 above; the reconciler lens
+  confirmed it exactly, no softening required.
+
+### What slice 2 proved about the product model
+
+The invariant "Desired is authoritative configuration;
+Provisioned and Running are observations" survived first
+contact with implementation. The reconciler never had to tell
+a convenient lie to produce a usable output. Every
+unrealizable requirement surfaced as an outward-pointing
+finding tagged with a substrate ID; the shell did not quietly
+synthesize a running state, did not persist an observation,
+and did not change desired state.
+
+The reconciler shape (observe → diff → realize → observe) is
+reusable for `connect`, `stop`, `resume`, and `destroy` — each
+is a different entry into the same loop with a different
+Desired. Milestone 1's remaining lifecycle verbs do not need
+new scaffolding; they need the substrate seams named above.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.
@@ -1634,9 +1821,10 @@ Covers both acceptance tests A (product-is-a-machine) and the
 first substantial fragment of B (useful for Claude Code).
 Decomposes along the capability-lifecycle split:
 
-- `create ... --provision <c>` — records declared capabilities;
-  provisions them if the substrate seam allows (and surfaces
-  the gap if not).
+- `create ... --with <c>` — records declared capabilities;
+  provisioning is a `start`-time reconciliation concern, not a
+  `create`-time action. See the capability lifecycle section:
+  declare at `create`, realize at `start`.
 - `start` — materializes a running instance; launches declared
   startup capabilities.
 - `connect` — attaches the operator to the running instance.
@@ -1645,8 +1833,6 @@ Decomposes along the capability-lifecycle split:
 
 Each of these is its own first break. The thinnest honest
 attempt at each is still the operating rule.
-
-## Related documents
 
 ## Related documents
 

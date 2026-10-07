@@ -1,4 +1,4 @@
-//! `wasmmachine` — Campaign II product shell (milestone 1).
+//! `wasmmachine` — Campaign II product shell (milestone 1, slice 2).
 //!
 //! Two commands today: `wasmmachine create <name>` and
 //! `wasmmachine start <name>`.
@@ -6,11 +6,18 @@
 //! - `create` is declarative. It records a machine's durable
 //!   identity + desired state (capabilities, startup set) and
 //!   its declared authority. It does NOT install software;
-//!   that is a realization strategy decided at `start`.
-//! - `start` is the reconciliation point between desired state
-//!   and realized state. In milestone 1 the thinnest honest
-//!   attempt walks the reconciliation sequence and surfaces
-//!   every substrate break in capability-shaped terms.
+//!   realization is a `start`-time concern.
+//! - `start` is the reconciliation point. It walks
+//!   observe → diff → realize → observe and reports READY only
+//!   when every requirement necessary for the declared startup
+//!   state has been observed. It never flips observations to
+//!   true, never mutates desired state, and never persists any
+//!   state change on failure.
+//!
+//! **Campaign invariant.** Desired is authoritative configuration.
+//! Provisioned and Running are observations. `machine.json`
+//! records only desired state; everything else is computed from
+//! reality by the reconciler at the moment of observation.
 //!
 //! Scope rule: no new runtime capability lives here. If this
 //! file reaches for a Firecracker API, a mount namespace, a
@@ -36,22 +43,28 @@ wasmmachine — a machine you give an agent instead of your computer
 
 USAGE:
     wasmmachine create <name> [--with <capability>]... [--startup <capability>]...
-    wasmmachine start <name>
+    wasmmachine start <name> [--json]
 
 ARGS:
     <name>        short, stable machine name. Lowercase letters,
                   digits, '-' and '_'; up to 32 chars; cannot
                   start with '-' or '_'.
-    <capability>  capability key. Same rules as <name>. Known
-                  examples: claude, ssh, git, cargo, python.
+    <capability>  capability key. Same rules as <name>.
 
-OPTIONS:
+OPTIONS (create):
     --with <capability>     declare that the machine should have
                             this capability. Repeatable.
     --startup <capability>  declare that this capability should be
                             launched when the machine starts.
                             Capability must also appear in --with.
                             Repeatable.
+
+OPTIONS (start):
+    --json                  emit the reconciliation result as JSON
+                            (pipes into wasmmachine-inspect's
+                            vocabulary where overlapping).
+
+OPTIONS (global):
     -h, --help              show this help
     -V, --version           show version
 
@@ -60,14 +73,15 @@ NOTES:
     `connect`, `stop`, `resume`, `destroy`, `list` are the next
     breaks. `create` is declarative — it records desired state
     and does NOT install software. `start` is the reconciliation
-    point; in M1 it walks the sequence and surfaces every
-    substrate break. See docs/research/campaign-ii-product-spine.md.
+    point; in M1 slice 2 it performs observe→diff→realize→observe
+    and reports READY only from observed reality. See
+    docs/research/campaign-ii-product-spine.md.
 ";
 
 const SCHEMA_VERSION: &str = "wasmmachine.machine.v2";
 
 // -----------------------------------------------------------------
-// Record types.
+// Record types — the authoritative, persisted shape.
 // -----------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
@@ -81,7 +95,7 @@ struct MachineRecord {
     authority: AuthoritySnapshot,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 struct MachineSpec {
     #[serde(default)]
     capabilities: BTreeMap<String, CapabilityDecl>,
@@ -89,9 +103,116 @@ struct MachineSpec {
     startup: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct CapabilityDecl {
     desired: String,
+}
+
+// -----------------------------------------------------------------
+// Reconciliation types — ephemeral, never persisted as spec.
+// -----------------------------------------------------------------
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "snake_case")]
+enum Observed {
+    Absent,
+    Present { note: String },
+    Unknown { reason: String },
+}
+
+impl Observed {
+    fn is_present(&self) -> bool {
+        matches!(self, Observed::Present { .. })
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct CapabilityObservation {
+    desired: String,
+    provisioned: Observed,
+    running: Observed,
+    in_startup: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct MachineObservation {
+    machine_realization: Observed,
+    persistent_storage: Observed,
+    effective_authority: Observed,
+    capabilities: BTreeMap<String, CapabilityObservation>,
+    connection_endpoints: Observed,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "kebab-case")]
+enum Need {
+    Compute,
+    PersistentFilesystem,
+    EffectiveAuthority,
+    Capability(String),
+    StartupCapability(String),
+    ConnectionEndpoint,
+}
+
+impl Need {
+    fn label(&self) -> String {
+        match self {
+            Need::Compute => "compute".into(),
+            Need::PersistentFilesystem => "persistent-filesystem".into(),
+            Need::EffectiveAuthority => "effective-authority".into(),
+            Need::Capability(n) => format!("capability:{n}"),
+            Need::StartupCapability(n) => format!("startup-capability:{n}"),
+            Need::ConnectionEndpoint => "connection-endpoint".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ActionOutcome {
+    // `Realized` and `AttemptFailed` are kept for future providers; the
+    // reconciler only emits `NoProvider` in M1 slice 2 (no in-tree
+    // substrate provider exists for any of the capability-shaped needs
+    // of a durable machine). Removing the variants now would require
+    // adding them back in slice 3; the dead-code allowance is cheaper.
+    Realized {
+        by: String,
+        note: String,
+    },
+    NoProvider {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        substrate_gap: Option<String>,
+    },
+    AttemptFailed {
+        by: String,
+        reason: String,
+    },
+}
+
+#[derive(Serialize, Clone)]
+struct ReconcileAction {
+    need: Need,
+    outcome: ActionOutcome,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Readiness {
+    Ready,
+    NotReady { unresolved: Vec<String> },
+}
+
+#[derive(Serialize)]
+struct ReconcileResult {
+    machine_name: String,
+    machine_id: String,
+    desired: MachineSpec,
+    observed_before: MachineObservation,
+    actions: Vec<ReconcileAction>,
+    observed_after: MachineObservation,
+    readiness: Readiness,
 }
 
 // -----------------------------------------------------------------
@@ -173,7 +294,8 @@ fn main() -> ExitCode {
 }
 
 // -----------------------------------------------------------------
-// `create` — declarative. Records desired state.
+// `create` — declarative. Records desired state. Unchanged shape
+// from slice 1.
 // -----------------------------------------------------------------
 
 struct CreateArgs {
@@ -332,12 +454,6 @@ fn build_spec(args: &CreateArgs) -> MachineSpec {
     }
 }
 
-// -----------------------------------------------------------------
-// Authority composition — machine-centered. Unchanged in shape from
-// milestone 1, but subject now binds at `create` and refers to the
-// durable machine identity rather than an invocation.
-// -----------------------------------------------------------------
-
 fn compose_machine_authority(
     name: &str,
     machine_id: &str,
@@ -398,12 +514,12 @@ fn compose_machine_authority(
 }
 
 // -----------------------------------------------------------------
-// `start` — reconciliation point. Reads the record, walks the
-// start sequence, surfaces every substrate break honestly.
+// `start` — reconciliation. observe -> diff -> realize -> observe.
 // -----------------------------------------------------------------
 
 struct StartArgs {
     name: String,
+    emit_json: bool,
 }
 
 fn parse_start<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<StartArgs, String> {
@@ -415,8 +531,10 @@ fn parse_start<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<StartArgs, S
         std::process::exit(0);
     }
     let name = first.to_string();
+    let mut emit_json = false;
     for a in it {
         match a {
+            "--json" => emit_json = true,
             "-h" | "--help" => {
                 print!("{HELP}");
                 std::process::exit(0);
@@ -425,7 +543,7 @@ fn parse_start<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<StartArgs, S
         }
     }
     validate_name(&name)?;
-    Ok(StartArgs { name })
+    Ok(StartArgs { name, emit_json })
 }
 
 fn start(args: StartArgs) -> Result<ExitCode, String> {
@@ -447,9 +565,9 @@ fn start(args: StartArgs) -> Result<ExitCode, String> {
         .map_err(|e| format!("read {}: {e}", record_path.display()))?;
     let record: MachineRecord = serde_json::from_str(&json).map_err(|e| {
         format!(
-            "parse {}: {e}\n\
-             (record schema is {}; the shell may have been built for a different\n\
-             schema. Remove the directory manually to retry.)",
+            "parse {}: {e}\n(record schema is {}; this shell may have been\n\
+             built for a different schema. Remove the directory manually\n\
+             to retry.)",
             record_path.display(),
             SCHEMA_VERSION
         )
@@ -465,32 +583,263 @@ fn start(args: StartArgs) -> Result<ExitCode, String> {
 
     match record.state.as_str() {
         "created" | "stopped" | "failed" => {}
-        "starting" | "running" | "stopping" => {
+        other => {
             return Err(format!(
                 "machine '{}' is in state '{}'; start accepts only\n\
                  'created', 'stopped', 'failed'",
-                args.name, record.state
-            ));
-        }
-        other => {
-            return Err(format!(
-                "machine '{}' has unknown state '{}'",
                 args.name, other
             ));
         }
     }
 
-    render_start_attempt(&record);
+    // Reconcile: observe, diff, realize, observe. The reconciler is
+    // read-only w.r.t. the authoritative record. Any realization it
+    // succeeds at lands as filesystem state the SECOND observation
+    // will see — that is where idempotence lives.
+    let result = reconcile(&record, &machine_dir);
+    let ready = matches!(result.readiness, Readiness::Ready);
 
-    // M1 thinnest: no step in the reconciliation sequence can
-    // complete. The record's state is NOT updated — on-disk state
-    // stays at 'created' so a user can `start` again without
-    // tripping a stale-state check.
-    Ok(ExitCode::from(1))
+    if args.emit_json {
+        let out = serde_json::to_string_pretty(&result)
+            .map_err(|e| format!("serialize reconcile result: {e}"))?;
+        println!("{out}");
+    } else {
+        render_reconcile_result(&result);
+    }
+
+    if ready {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
+    }
 }
 
 // -----------------------------------------------------------------
-// Rendering.
+// Reconciler.
+// -----------------------------------------------------------------
+
+fn reconcile(record: &MachineRecord, machine_dir: &Path) -> ReconcileResult {
+    let observed_before = observe(&record.spec, machine_dir);
+    let needs = compute_needs(&record.spec, &observed_before);
+    let actions = attempt_realization(&needs);
+    let observed_after = observe(&record.spec, machine_dir);
+    let readiness = compute_readiness(&record.spec, &observed_after);
+
+    ReconcileResult {
+        machine_name: record.name.clone(),
+        machine_id: record.machine_id.clone(),
+        desired: record.spec.clone(),
+        observed_before,
+        actions,
+        observed_after,
+        readiness,
+    }
+}
+
+/// Observe reality. Honest about what we can and cannot see today.
+/// NEVER infers "desired X implies observed X". A record on disk
+/// does not imply a running machine.
+fn observe(spec: &MachineSpec, machine_dir: &Path) -> MachineObservation {
+    // Machine realization: a durable running thing addressable by
+    // machine_id. The substrate has no such primitive today, so no
+    // probe can return Present. Honest answer: Absent.
+    let machine_realization = Observed::Absent;
+
+    // Persistent storage: look for the only shell-side evidence
+    // reconciliation could ever leave — a materialized rootfs under
+    // the machine's state directory. For slice 2 the reconciler
+    // never creates one; this will always observe Absent. The probe
+    // exists so a future provider that does realize storage would
+    // be detected idempotently on the next start.
+    let rootfs_path = machine_dir.join("rootfs");
+    let persistent_storage = if rootfs_path.is_dir() {
+        Observed::Present {
+            note: format!("rootfs at {}", rootfs_path.display()),
+        }
+    } else {
+        Observed::Absent
+    };
+
+    // Effective authority: cannot be observed without a running
+    // instance to probe. We refuse to answer this from the record.
+    let effective_authority = Observed::Unknown {
+        reason: "no running instance to probe".into(),
+    };
+
+    // Per-capability observations: provisioned and running both
+    // require a running instance to probe. Honest answer today:
+    // Unknown. Absent would be a stronger claim than we can make.
+    let mut capabilities: BTreeMap<String, CapabilityObservation> = BTreeMap::new();
+    for (name, decl) in &spec.capabilities {
+        let in_startup = spec.startup.iter().any(|s| s == name);
+        capabilities.insert(
+            name.clone(),
+            CapabilityObservation {
+                desired: decl.desired.clone(),
+                provisioned: Observed::Unknown {
+                    reason: "no running instance to probe".into(),
+                },
+                running: Observed::Unknown {
+                    reason: "no running instance to probe".into(),
+                },
+                in_startup,
+            },
+        );
+    }
+
+    // Connection endpoints: nothing exists to attach to.
+    let connection_endpoints = Observed::Absent;
+
+    MachineObservation {
+        machine_realization,
+        persistent_storage,
+        effective_authority,
+        capabilities,
+        connection_endpoints,
+    }
+}
+
+/// Produce capability-shaped needs by diffing desired against
+/// observed. These are REQUIREMENTS, not implementation
+/// instructions. The realization layer decides mechanisms.
+fn compute_needs(spec: &MachineSpec, obs: &MachineObservation) -> Vec<Need> {
+    let mut needs: Vec<Need> = Vec::new();
+
+    if !obs.machine_realization.is_present() {
+        needs.push(Need::Compute);
+    }
+    if !obs.persistent_storage.is_present() {
+        needs.push(Need::PersistentFilesystem);
+    }
+    if !obs.effective_authority.is_present() {
+        needs.push(Need::EffectiveAuthority);
+    }
+    for name in spec.capabilities.keys() {
+        let provisioned = obs
+            .capabilities
+            .get(name)
+            .map(|c| c.provisioned.is_present())
+            .unwrap_or(false);
+        if !provisioned {
+            needs.push(Need::Capability(name.clone()));
+        }
+    }
+    for name in &spec.startup {
+        let running = obs
+            .capabilities
+            .get(name)
+            .map(|c| c.running.is_present())
+            .unwrap_or(false);
+        if !running {
+            needs.push(Need::StartupCapability(name.clone()));
+        }
+    }
+    if !obs.connection_endpoints.is_present() {
+        needs.push(Need::ConnectionEndpoint);
+    }
+    needs
+}
+
+/// Attempt realization for each need. For slice 2 there is NO
+/// in-tree substrate provider for any of the capability-shaped
+/// needs of a durable machine. Each attempt returns NoProvider
+/// with a cross-reference to the SUBSTRATE-GAP the campaign log
+/// records. **No fake implementations.**
+fn attempt_realization(needs: &[Need]) -> Vec<ReconcileAction> {
+    needs
+        .iter()
+        .cloned()
+        .map(|need| {
+            let outcome = match &need {
+                Need::Compute => ActionOutcome::NoProvider {
+                    reason: "no durable-machine primitive in-tree. existing \
+                             execution primitives are transactional, not durable."
+                        .into(),
+                    substrate_gap: Some("M1-12".into()),
+                },
+                Need::PersistentFilesystem => ActionOutcome::NoProvider {
+                    reason: "no durable, re-attachable rootfs provider. existing \
+                             storage is materialized-and-destroyed per execution."
+                        .into(),
+                    substrate_gap: Some("M1-13".into()),
+                },
+                Need::EffectiveAuthority => ActionOutcome::NoProvider {
+                    reason: "no consumer that translates declared authority into \
+                             enforced runtime constraints at a provider boundary."
+                        .into(),
+                    substrate_gap: Some("M1-01".into()),
+                },
+                Need::Capability(name) => ActionOutcome::NoProvider {
+                    reason: format!(
+                        "no capability-provisioning seam for '{name}'. \
+                         software installation into a durable machine's \
+                         persistent state has no path today."
+                    ),
+                    substrate_gap: Some("M1-14".into()),
+                },
+                Need::StartupCapability(name) => ActionOutcome::NoProvider {
+                    reason: format!(
+                        "'{name}' is not provisioned and no running instance \
+                         exists to launch it in. blocked by prior requirements."
+                    ),
+                    substrate_gap: Some("M1-14".into()),
+                },
+                Need::ConnectionEndpoint => ActionOutcome::NoProvider {
+                    reason: "no interaction-surface primitive, and no running \
+                             instance to attach to. blocked by prior requirements."
+                        .into(),
+                    substrate_gap: None,
+                },
+            };
+            ReconcileAction { need, outcome }
+        })
+        .collect()
+}
+
+/// READY only when every requirement necessary for the declared
+/// startup state has been observed as present. Capabilities not
+/// in the startup set must be observed as provisioned, but need
+/// not be observed as running.
+fn compute_readiness(spec: &MachineSpec, obs: &MachineObservation) -> Readiness {
+    let mut unresolved: Vec<String> = Vec::new();
+    if !obs.machine_realization.is_present() {
+        unresolved.push("machine realization".into());
+    }
+    if !obs.persistent_storage.is_present() {
+        unresolved.push("persistent storage".into());
+    }
+    if !obs.effective_authority.is_present() {
+        unresolved.push("effective authority".into());
+    }
+    for name in spec.capabilities.keys() {
+        let provisioned = obs
+            .capabilities
+            .get(name)
+            .map(|c| c.provisioned.is_present())
+            .unwrap_or(false);
+        if !provisioned {
+            unresolved.push(format!("capability '{name}' provisioning"));
+        }
+    }
+    for name in &spec.startup {
+        let running = obs
+            .capabilities
+            .get(name)
+            .map(|c| c.running.is_present())
+            .unwrap_or(false);
+        if !running {
+            unresolved.push(format!("startup capability '{name}' running"));
+        }
+    }
+    if unresolved.is_empty() {
+        Readiness::Ready
+    } else {
+        Readiness::NotReady { unresolved }
+    }
+}
+
+// -----------------------------------------------------------------
+// Rendering — capability-shaped. No mechanism names in normal output.
 // -----------------------------------------------------------------
 
 fn render_create_summary(record: &MachineRecord, dir: &Path) {
@@ -548,106 +897,160 @@ fn render_create_summary(record: &MachineRecord, dir: &Path) {
     }
     println!();
 
-    println!("What this shell does NOT yet do");
-    println!("  start      implemented, but reconciliation fails against");
-    println!("             the current substrate — try: wasmmachine start {}",
-             record.name);
-    println!("  connect    not implemented. Needs a running instance.");
-    println!("  stop       not implemented.");
-    println!("  resume     not implemented.");
-    println!("  destroy    not implemented. Remove the record directory");
-    println!("             manually ({}) to retry.", dir.display());
-    println!("  list       not implemented. See `ls {}`.",
-        dir.parent().map(|p| p.display().to_string())
-            .unwrap_or_else(|| "<state>".to_string()));
+    println!("Next step");
+    println!("  wasmmachine start {}", record.name);
+    println!(
+        "    reconciles desired state against the running substrate.\n    \
+         It will not pass acceptance in milestone 1 — see the campaign doc."
+    );
 }
 
-fn render_start_attempt(record: &MachineRecord) {
-    println!("Starting machine '{}' ({}).", record.name, record.machine_id);
-    println!("Current state: {}", record.state);
-    println!();
-    println!("Reconciling desired state with the running substrate.");
+fn render_reconcile_result(r: &ReconcileResult) {
+    println!("Machine {} ({})", r.machine_name, r.machine_id);
+    println!("Reconciling desired state.");
     println!();
 
-    println!("  materialize execution environment");
-    println!("    gap: no durable-machine primitive in-tree.");
-    println!("         WorkerLease is the closest existing shape (holds");
-    println!("         a VM across a multi-execute window) but is TTL-");
-    println!("         bounded and lease-id-keyed, not machine-id-keyed,");
-    println!("         and is destroyed on release.");
-    println!("         See SUBSTRATE-GAP M1-07 (persistence seam between");
-    println!("         leases).");
-    println!();
-
-    println!("  attach persistent storage");
-    println!("    gap: `rootfs_ref`-backed storage retention across runs");
-    println!("         is unresolved. Firecracker provider materializes");
-    println!("         rootfs from a template at acquire and destroys");
-    println!("         it at release; overlayfs upperdir is deleted.");
-    println!("         See SUBSTRATE-GAP M1-08 (rootfs namespace).");
-    println!();
-
-    println!("  reconcile desired capabilities");
-    if record.spec.capabilities.is_empty() {
-        println!("    (no capabilities declared)");
+    println!("Desired");
+    if r.desired.capabilities.is_empty() {
+        println!("  (no capabilities declared)");
     } else {
-        for (name, decl) in &record.spec.capabilities {
-            println!(
-                "    {:14} desired: {}   provisioned: no",
-                name, decl.desired
-            );
+        for (name, decl) in &r.desired.capabilities {
+            let in_startup = r.desired.startup.iter().any(|s| s == name);
+            if in_startup {
+                println!(
+                    "  {name}  desired={}  startup=enabled",
+                    capitalize(&decl.desired)
+                );
+            } else {
+                println!("  {name}  desired={}", capitalize(&decl.desired));
+            }
         }
-        println!();
-        println!("    gap: no capability-provisioning seam exists in-tree.");
-        println!("         Software installation into a durable machine's");
-        println!("         persistent storage requires one of:");
-        println!("           (a) a running environment to install into");
-        println!("               — chicken-and-egg;");
-        println!("           (b) a shared package layer exposed by the");
-        println!("               substrate — not present;");
-        println!("           (c) component-level composition — only");
-        println!("               applies to Wasm-component realizations.");
-        println!("         None are wired for durable WasmMachines.");
-        println!("         See SUBSTRATE-GAP M1-11 (capability provisioning).");
     }
     println!();
 
-    println!("  establish effective authority");
-    println!("    gap: no AuthoritySnapshot consumer enforces today.");
-    println!("         Declared authority is captured in the record but");
-    println!("         nothing translates it into effective runtime");
-    println!("         constraints at provider boundaries.");
-    println!("         See SUBSTRATE-GAP M1-01 (governed invocation).");
+    println!("Observations");
+    render_observation(&r.observed_before, "  ");
     println!();
 
-    println!("  launch startup capabilities");
-    if record.spec.startup.is_empty() {
-        println!("    (none declared)");
+    println!("Realization attempts");
+    if r.actions.is_empty() {
+        println!("  (no needs to realize — already converged)");
     } else {
-        for cap in &record.spec.startup {
-            println!(
-                "    {:14} startup: enabled   running: no",
-                cap
-            );
+        for a in &r.actions {
+            print!("  {:30}", a.need.label());
+            match &a.outcome {
+                ActionOutcome::Realized { by, note } => {
+                    println!("Realized by {by} ({note})");
+                }
+                ActionOutcome::NoProvider {
+                    reason,
+                    substrate_gap,
+                } => {
+                    let gap = substrate_gap
+                        .as_deref()
+                        .map(|g| format!(" [{g}]"))
+                        .unwrap_or_default();
+                    println!("No provider available{gap}");
+                    for line in reason.lines() {
+                        println!("    {}", line.trim_start());
+                    }
+                }
+                ActionOutcome::AttemptFailed { by, reason } => {
+                    println!("Attempt by {by} failed: {reason}");
+                }
+            }
         }
-        println!();
-        println!("    gap: no running instance exists to launch into;");
-        println!("         blocked by all prior steps.");
     }
     println!();
 
-    println!("  expose connection endpoints");
-    println!("    gap: no interaction surface. `connect` is unimplemented");
-    println!("         and the substrate has no attach-to-running-machine");
-    println!("         primitive. Blocked by the absence of a running");
-    println!("         instance.");
-    println!();
+    if observations_differ(&r.observed_before, &r.observed_after) {
+        println!("Observations (after realization)");
+        render_observation(&r.observed_after, "  ");
+        println!();
+    } else {
+        println!("Observations (after realization)");
+        println!("  (unchanged — no realization occurred)");
+        println!();
+    }
 
-    println!("Result: start did not complete.");
-    println!("Record state remains '{}' on disk.", record.state);
-    println!();
-    println!("The machine declares what it wants; the substrate cannot");
-    println!("yet make that true. See docs/research/campaign-ii-product-spine.md.");
+    match &r.readiness {
+        Readiness::Ready => {
+            println!("Result: READY");
+            println!();
+            println!("  Every requirement necessary for the declared startup state");
+            println!("  has been observed. The machine is realized.");
+        }
+        Readiness::NotReady { unresolved } => {
+            println!("Result: NOT READY");
+            println!();
+            println!("  Unresolved");
+            for u in unresolved {
+                println!("    {u}");
+            }
+            println!();
+            println!("  The machine declares what it wants; no substrate provider");
+            println!("  can realize those requirements today. See the campaign doc");
+            println!("  for the current substrate gap catalog:");
+            println!("    docs/research/campaign-ii-product-spine.md");
+        }
+    }
+}
+
+fn render_observation(obs: &MachineObservation, prefix: &str) {
+    println!("{prefix}Machine realization   {}", observed_label(&obs.machine_realization));
+    println!("{prefix}Persistent storage    {}", observed_label(&obs.persistent_storage));
+    println!("{prefix}Effective authority   {}", observed_label(&obs.effective_authority));
+    for (name, c) in &obs.capabilities {
+        let startup = if c.in_startup { "  startup=enabled" } else { "" };
+        println!(
+            "{prefix}Capability {name}  provisioned={}  running={}{startup}",
+            observed_label(&c.provisioned),
+            observed_label(&c.running),
+        );
+    }
+    println!("{prefix}Connection endpoints  {}", observed_label(&obs.connection_endpoints));
+}
+
+fn observed_label(o: &Observed) -> String {
+    match o {
+        Observed::Absent => "Absent".to_string(),
+        Observed::Present { note } => format!("Present ({note})"),
+        Observed::Unknown { reason } => format!("Unknown ({reason})"),
+    }
+}
+
+fn observations_differ(a: &MachineObservation, b: &MachineObservation) -> bool {
+    observed_json(&a.machine_realization) != observed_json(&b.machine_realization)
+        || observed_json(&a.persistent_storage) != observed_json(&b.persistent_storage)
+        || observed_json(&a.effective_authority) != observed_json(&b.effective_authority)
+        || observed_json(&a.connection_endpoints) != observed_json(&b.connection_endpoints)
+        || cap_obs_different(&a.capabilities, &b.capabilities)
+}
+
+fn cap_obs_different(
+    a: &BTreeMap<String, CapabilityObservation>,
+    b: &BTreeMap<String, CapabilityObservation>,
+) -> bool {
+    if a.len() != b.len() {
+        return true;
+    }
+    for (k, va) in a {
+        match b.get(k) {
+            None => return true,
+            Some(vb) => {
+                if observed_json(&va.provisioned) != observed_json(&vb.provisioned)
+                    || observed_json(&va.running) != observed_json(&vb.running)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn observed_json(o: &Observed) -> String {
+    serde_json::to_string(o).unwrap_or_default()
 }
 
 // -----------------------------------------------------------------
