@@ -1,0 +1,1659 @@
+# Campaign II — Product Spine
+
+**Opened:** 2026-10-07.
+**Predecessor:** Campaign I — Fresh User Walk
+(`fresh-user-walk-report.md`), closed on the same day with two
+intrinsic ARCHITECTURAL-LEAKs (§1 discover surface; §3 start
+entrypoint) and journey verdicts of BLOCKED-BY-§1 end-to-end.
+Campaign I's organising finding — *we have an excellent runtime
+with a largely nonexistent product shell* — is the premise
+Campaign II attacks.
+
+## Campaign constraint
+
+> **Build the thinnest WasmMachine product shell capable of
+> giving Claude Code a governed workspace instead of the user's
+> machine. Add no new runtime capability unless the existing
+> substrate demonstrably cannot satisfy the golden path.**
+
+## Operating rule
+
+> **No new capability unless an existing subsystem cannot
+> satisfy an observed requirement of the golden path. Prefer
+> orchestration, naming, defaults, packaging, and hiding
+> machinery over implementation.**
+
+Every piece added to the product shell gets the one-line test:
+
+> Is this product orchestration, or are we accidentally
+> implementing another subsystem?
+
+The former is in scope. The latter is a Campaign II finding
+pointed at the substrate, not a Campaign II deliverable.
+
+## Acceptance tests
+
+Revised 2026-10-07 after the Milestone 1 pivot. The single-test
+form conflated "is WasmMachine a product?" with "is it useful
+for the Claude Code workflow?" and so permitted a shape where
+the shell did the latter without the former. The two-test form
+makes both load-bearing.
+
+### Test A — WasmMachine is a product
+
+> **Can I create a WasmMachine, connect to it, and use it like
+> a machine without giving it my Mac?**
+
+Passes when a developer who has never seen WasmMachine before
+can create a named machine, connect to it, use it like a
+machine (shell, files, software), disconnect without losing it,
+reconnect later and find their state, and destroy it when done
+— all without exposing their user's host filesystem,
+credentials, or network reach.
+
+### Test B — WasmMachine is useful for the motivating workload
+
+> **Can I install and use Claude Code inside that machine to do
+> real development work?**
+
+Passes when installing Claude Code inside a WasmMachine is
+*ordinary software installation* and the resulting agent
+operates with the machine's authority, not the host's. Not a
+bespoke `wasmmachine run claude` shim. Claude Code is the first
+serious Milestone 2+ workload.
+
+The campaign passes when both tests pass.
+
+## Boundary (the shape the walk earned)
+
+WasmOS and WasmMachine are separate concerns and need a clean
+boundary.
+
+- **WasmOS** is the substrate. WIT contracts, capability model,
+  adapters, runtime machinery, FortuneCookie, TegmentumIAM,
+  ZeroFS, the Firecracker/broker/microVM stack. Lives in
+  `crates/*`, the existing workspace members, and the `wit/`
+  tree. Its `README.md` describes a substrate honestly.
+- **WasmMachine** is the product. *"The environment you give an
+  agent instead of giving it your computer."* Lives in a new
+  top-level package at `wasmos/wasmmachine/`, deliberately NOT
+  under `crates/` — the physical placement is itself a signal
+  that this is the product boundary, not just another crate.
+
+**We are explicitly not renaming WasmOS as WasmMachine.** Option
+2 from the earlier discussion (rewrite the WasmOS README to be
+WasmMachine-first) was rejected because it would fix §1 by
+renaming the substrate as the product rather than establishing
+the boundary. Campaign II refuses that shortcut.
+
+## What a WasmMachine is (capability definition)
+
+Established 2026-10-07 after the Milestone 1 pivot corrected a
+framing error from Milestone 0.
+
+> **A WasmMachine is a durable, isolated environment with its
+> own identity, bounded authority, persistent storage, and an
+> interaction surface. Software runs inside it under the
+> machine's authority. The implementation substrate — microVM,
+> container, chroot, process group — is below the fold.**
+
+### Durable WasmMachine vs. RunningInstance
+
+Added 2026-10-07 after `wasmmachine create` surfaced M1-F4.
+
+The durable object is the **WasmMachine**. It has identity,
+configuration, declared authority, and persistent state. It
+exists whether or not anything is currently running.
+
+A **RunningInstance** is what *realizes* a WasmMachine while it
+runs. It has effective authority, an execution substrate, and
+connection endpoints. One WasmMachine has zero or one
+RunningInstance at a time; across its lifetime it may be
+realized by many different RunningInstances (even by different
+substrates — Firecracker today, something else tomorrow).
+
+```
+WasmMachine
+    ├── durable identity
+    ├── configuration
+    ├── declared authority
+    ├── persistent filesystem/state
+    └── lifecycle
+            │
+            └── RunningInstance
+                    ├── effective authority
+                    ├── execution substrate
+                    └── connection endpoints
+```
+
+**Anti-equation (preserved from the walk and reinforced here).**
+
+> `WasmMachine ≠ Firecracker microVM`
+
+for exactly the same reason
+
+> `WasmMachine ≠ Claude sandbox`
+
+was rejected in Milestone 0. The microVM is one *realization
+substrate* of a RunningInstance. Browser Wasm, remote compute,
+chroot, future substrates — each is another realization. The
+WasmMachine is the durable thing above all of them.
+
+### Declared / effective / observed authority
+
+Added 2026-10-07. These three are distinct and separately
+useful; conflating them is what produced M0-F1 (EphemeralVm
+leak) and M1-F5 (premature classification).
+
+- **Declared authority** — what the WasmMachine is configured
+  to receive. Written by `create`. Lives on the durable
+  WasmMachine record.
+- **Effective authority** — what the running substrate actually
+  enforced for a given RunningInstance. Only exists while the
+  machine runs. May differ from declared when the substrate
+  cannot enforce something, or enforces a strict subset.
+- **Observed authority** — what the Inspector / audit layer can
+  demonstrate actually happened, from logs, probes, policy
+  evaluation traces. A property of a RunningInstance's past,
+  not its configuration.
+
+A classification label (`RESTRICTED`, `ELEVATED`, …) attached
+to a declaration is a *declared* classification. The same label
+applied to a running machine is an *effective* classification.
+`inspect` should ultimately show all three where available.
+
+The important consequence: **authority belongs to the machine,
+not to the software installed on it.** Claude Code running
+inside a machine gets the authority the machine was created
+with. There is no bespoke security envelope per agent process.
+The question "what can this agent do?" reduces to "what can
+this machine do, and what is the software asking for?"
+
+A WasmMachine therefore has, at minimum:
+
+- **Identity** — a stable name the operator uses to refer to
+  it; a stable URN the substrate uses to track it.
+- **Authority** — filesystem grants, network reach, compute
+  shape, policy mode. Composed at `create` time, re-asserted on
+  every `start`.
+- **Persistent storage** — survives `stop` and `start`. The
+  machine's filesystem is the machine's filesystem.
+- **An interaction surface** — some way the operator can
+  attach: `connect`, `console`, `web`, or whatever the
+  discovery earns. Below the fold: SSH, vsock, pty, websockets.
+- **Lifecycle** — `create`, `start`, `connect`, `disconnect`,
+  `stop`, `resume`, `destroy`. Honest at each boundary.
+
+**What it is not:** a per-invocation sandbox, a one-shot
+container, or anything the operator has to re-provision to use
+twice. If `wasmmachine create dev` doesn't produce something
+addressable by `dev` from a later shell session, it isn't a
+machine.
+
+## Target shape (internal — not yet public)
+
+The §1 pitch target, held internally until the thin shell can
+execute enough of it to describe reality rather than aspiration:
+
+> **WasmMachine is a machine you give an agent instead of
+> giving it your computer. You create it, connect to it, and
+> install the software you want. It has only the authority you
+> grant it.**
+
+Hero snippet target — the primitive, Test A:
+
+```
+$ wasmmachine create dev
+Created dev.
+
+$ wasmmachine connect dev
+dev$ _
+```
+
+Hero snippet target — the motivating workload, Test B:
+
+```
+dev$ curl -fsSL https://claude.ai/install.sh | sh
+dev$ claude
+> Fix issue #7 and run the tests.
+```
+
+Sugar target — once the primitive is honest, the one-liner can
+reappear as a convenience:
+
+```
+$ wasmmachine create dev --with claude --connect
+```
+
+decomposing to `create → start → install claude → connect`.
+
+Below-the-fold architecture (NOT the pitch):
+
+> WasmMachine uses WebAssembly, capability-based authority,
+> isolated native execution, persistent workspaces, …
+
+None of the pitch / hero / below-the-fold copy becomes public
+until the CLI it describes exists. README reality, not README
+aspiration.
+
+## Dependency order (post-pivot)
+
+The walk-informed order (§1 → §2 → §3 → …) still describes
+*findings* to resolve, but after the Milestone 1 pivot the
+product's own dependency order is simpler and more honest:
+
+```
+machine lifecycle → connection → in-machine software →
+    agent-specific conveniences → persistence → inspection
+```
+
+Natural reading: **be a machine first; be useful for Claude
+second.**
+
+### Milestone 0 — invocation shell (archived)
+
+**Shape:** `wasmmachine run <agent> <workspace>` composed an
+`AuthoritySnapshot` for an (agent, workspace) pair and attempted
+to exec the agent runner.
+
+**What it earned.** The composition work using
+`wasmos-authority-model` is sound. The CLI framing was wrong:
+`run <agent>` presumed an invocation primitive when the product
+primitive is a *machine* whose software happens to include
+agents. See the **M1 pivot** notes under "Milestone 0 findings"
+below.
+
+**What it is now.** Reference material and a known-wrong shape.
+The composition code is salvageable and will be re-used when a
+machine binds its authority at `create` time. The CLI surface
+(`run`, agent-profile flags, PATH lookup for `claude`) is
+removed in Milestone 1.
+
+### Milestone 1 — Machine Lifecycle and Connection
+
+> **Establish the minimum honest WasmMachine lifecycle: create
+> a named machine, start it if necessary, connect interactively,
+> disconnect without destroying it, reconnect, stop/start it,
+> and destroy it. No workload-specific behavior. Claude Code
+> becomes the first Milestone 2 workload.**
+
+The first command Milestone 1 attempts is `wasmmachine create
+dev`. Everything else is discovered by trying to make
+`create` → `start` → `connect` → `disconnect` → `stop` →
+`start` → `connect` → `destroy` honest, in that order.
+
+**M1 does not need to pass either acceptance test.** It needs
+to make `wasmmachine create dev` do something real and surface
+the first thing that breaks.
+
+### Milestone 2+ — "everything else follows from what breaks"
+
+Open-ended. Milestone 2 is whatever Milestone 1's lifecycle
+breaks dictate, with Claude Code as the first workload the
+milestone validates against (Test B). We do not plan Milestone 3
+before Milestone 2 ships.
+
+## Scope boundary — what belongs in `wasmmachine/`
+
+**In:** composition. Specifically:
+- Argument parsing, machine-name validation, defaults.
+- Machine registry: the record that `create` writes and
+  `start`/`connect`/`stop`/`destroy` read. Where it lives on
+  disk, what it serializes, how machines are named.
+- Composing an `AuthoritySnapshot` from already-shipped
+  substrate pieces (`wasmos-authority-model`,
+  `wasmos-cosmonic-authority`, future identity + policy
+  contributors) and binding it to a machine at `create` time.
+- Capability-shaped presentation of the composed state to the
+  operator (the same vocabulary the Inspector uses — Inspector
+  Slice 2/3 are the renderers of record).
+- Lifecycle orchestration: deciding which substrate piece
+  answers each of `create`/`start`/`connect`/`stop`/`destroy`,
+  and surfacing capability-shaped breaks when nothing does.
+- Routing: calling the Inspector for presentation, calling
+  broker/providers only through composed-authority surfaces,
+  not through their internal types.
+
+**Out:** anything that implements a new subsystem. Specifically:
+- Firecracker lifecycle, microVM provisioning, rootfs
+  management.
+- Policy evaluation, Z3 integration.
+- Storage engines, ZeroFS internals.
+- WIT plumbing, component composition.
+- TegmentumIAM internals.
+- Any new runtime trait, protocol, or ABI.
+
+The rule stands: *if we find ourselves implementing one of
+those, Campaign II has discovered a substrate gap, which is a
+finding, not a Campaign II deliverable.*
+
+## Public surface discipline
+
+- **No `wasmmachine/README.md` with a pitch** until the CLI
+  does what the pitch says.
+- **No edits to the WasmOS `README.md`** this campaign.
+  Addressing §1 of the walk is a Campaign II output; the output
+  arrives when the thin shell can honestly describe itself.
+- The `wasmmachine/README.md` file today says essentially
+  "Campaign II product shell; see this document for scope" and
+  nothing more.
+
+## Classification key (Campaign II specific)
+
+Every milestone deliverable carries:
+
+- **PASS** — the shell did the thing without reaching into the
+  substrate.
+- **PASS-WITH-FRICTION** — did the thing, with a noted rough
+  edge in orchestration (naming, defaults, packaging).
+- **SUBSTRATE-GAP** — could not satisfy the golden path without
+  the substrate growing. This is a Campaign II output pointed at
+  WasmOS; it does NOT get fixed inside `wasmmachine/`.
+- **DISCOVERABILITY/INTEGRATION GAP** — the capability may
+  already exist in the substrate; the Campaign II product
+  shell has no path to it. Introduced 2026-10-07 after the
+  prior-art audit found `MachineSpec` + `InstanceRecord` in
+  the webmachine triad. Materially different from
+  SUBSTRATE-GAP: the fix is wiring, not building. Guards
+  against declaring a gap substrate-shaped when it is
+  actually naming-shaped or dependency-graph-shaped.
+- **SCOPE-VIOLATION** — attempted to fix something inside
+  `wasmmachine/` that should have been a SUBSTRATE-GAP. Caught
+  and reverted.
+
+## Milestone 0 — findings
+
+### M1 pivot — the product primitive is a machine, not an invocation
+
+**What happened.** Milestone 0 built `wasmmachine run <agent>
+<workspace>` and the audit for its first break (SUBSTRATE-GAP
+M1-01) came back with a clean composition-boundary diagnosis.
+Reviewing that result against the campaign's own operating rule
+("expose capabilities, not mechanisms") exposed a shape error
+one level upstream: the primitive isn't *governed invocation*,
+it's *a machine*. Workloads run inside machines; the "give an
+agent a sandbox" workflow is a lifecycle (`create → connect →
+install → use`), not a single invocation.
+
+**Why this matters.** The old framing led the shell toward a
+per-invocation security envelope wrapped around every agent
+process. The new framing consolidates authority on the machine
+and treats agents as *ordinary software installed into it*.
+That matches how VMs, containers, and dev environments actually
+work, and it removes the Claude-specific special case the shell
+was starting to accrete (agent profiles, PATH lookup for the
+runner, `--allow-host` as an invocation-time flag).
+
+**Scope consequence.** M1 pivots to Machine Lifecycle and
+Connection (see Milestone 1 above). SUBSTRATE-GAP M1-01 is
+retained as a technical finding but demoted from "M1
+requirement" — it may re-emerge when a machine's `connect` or
+in-machine `exec` needs to lower a program invocation through
+the broker. If so, we will have proven *why* that translator is
+necessary and exactly what contract it must satisfy. Not
+before.
+
+### SUBSTRATE-GAP M1-01 — governed invocation (demoted)
+
+**Status.** Retained as a discovered technical finding from
+M0's audit. **Not an M1 requirement** after the pivot. Expected
+to re-promote when `connect` or in-machine process invocation
+needs it.
+
+**Shape.** WasmOS lacks — or WasmMachine cannot currently reach —
+a single capability-shaped governed-invocation boundary that
+accepts a workload plus composed authority and executes that
+workload without inheriting host-user authority.
+
+**Audit result (M1 investigation, 2026-10-07).** The primitive
+is ~70% built on the execution side and 0% built on the
+authority-consumption side.
+
+Present:
+- `wasmos-exec-broker` — `Broker::{acquire, execute, release}`
+  with `ExecutionRequirement { runtime, architecture,
+  environment, resources, network: NetworkPolicy, ttl }` and
+  `Invocation { argv, cwd, env, stdin, timeout, workspace }`.
+- `ExecutionProvider` trait — abstracts over local / firecracker
+  / future providers.
+- `wasmos-exec-provider-local` — spawns `tokio::process::Command`;
+  enforces `NetworkPolicy::Offline` via Linux netns on Linux.
+  Filesystem posture: **host-visible** (cwd set, nothing else).
+- `wasmos-exec-provider-firecracker` — microVM + jailer + tap
+  device enforces `NetworkPolicy::{Offline, CargoStandard,
+  Custom(hosts)}`.
+
+Missing:
+- **The translator.** No code anywhere turns an
+  `AuthoritySnapshot` into `(ExecutionRequirement, Invocation,
+  filesystem-policy)`. The only consumers of `AuthoritySnapshot`
+  today are presentation (`wasmmachine-inspect-{cli,web}`) and
+  composition (`wasmmachine/`). The cosmonic adapter *produces*
+  pieces of a snapshot; nothing *consumes* one for enforcement.
+- **Filesystem authority as an enforced input.** The `workspace:
+  Option<Arc<dyn Workspace>>` hook on `Invocation` is a
+  *namespace* split (Workspace / Target / caches), not a *grant*
+  surface (`/workspace` rw, `/tmp` rw, deny-the-rest). Local
+  provider cannot enforce path grants without a mount-ns or
+  chroot implementation that does not yet exist in-tree.
+- **Identity authority as an enforced input.** The `urn:wasmmachine:*`
+  identity on the snapshot is a label. Local inherits host uid;
+  Firecracker uses `jailer_uid` from its own config.
+- **Tool authority** has no provider-side surface at all.
+
+**Mohabi is not the primitive.** `wasmos-host-engine-core` is a
+host-side satisfier for the mohabi JS-engine component's custom
+WIT imports (`host-callbacks`, `caller-realm-hook`,
+`tegmentum:url/parser`, `tegmentum:case/convert`). Milestone 1
+does not touch it. Milestone 1 is about `(workload, authority) →
+execution`; mohabi is about `(component) → ran imports`.
+
+**Open unknowns before Milestone 1 shape is set:**
+- `crates/wasmos-exec-workspace/` and `wasi-fs-overlay/` — may
+  already carry a filesystem-grant primitive that would shrink
+  the Local-provider gap. Not yet read.
+- Full `FirecrackerProvider::execute` body — may already have
+  mount-config hooks that the shell does not need to invent.
+
+**Headline.** The gap is a composition boundary, not a new
+subsystem — *unless* Local-provider filesystem-grant enforcement
+turns out to need a mount-ns implementation that doesn't exist,
+in which case that one piece is substrate work.
+
+**Scope-violation trap (first-order).** The translator
+`AuthoritySnapshot → (ExecutionRequirement, Invocation,
+filesystem-policy)` **must not live in `wasmmachine/`.** It
+belongs in a substrate crate — candidates: a thin
+`wasmos-governed-invocation` crate, or an addition to
+`wasmos-exec-broker` where `ExecutionRequirement` already lives.
+If this translator ends up in the product shell, Campaign II has
+turned WasmMachine into a second substrate layer by accident.
+
+**Target primitive** (names TBD; the shape is the contract):
+
+```
+runtime.spawn(
+    Workload::Command { program, args, cwd },
+    AuthoritySnapshot { filesystem, network, compute, identity, … },
+) -> Execution
+```
+
+**What WasmMachine must NOT have to know** at the call site:
+Firecracker lifecycle, jailer configuration, ZeroFS mount
+layout, vsock plumbing, Mohabi orchestration internals,
+component composition. If WasmMachine reaches for any of those,
+the substrate has an architectural leak and the fix is on the
+substrate side.
+
+**Status at M0 close.** M0 composes the `AuthoritySnapshot` and
+prints it. The shell then exec's the agent runner with cwd set
+and nothing else enforced — the agent runs with the user's
+authority until this primitive exists. Milestone 1 investigates
+whether the substrate already has ~90% of this (Mohabi, the
+runtime crate, host-engine-core, and whatever reads
+`AuthoritySnapshot` today) and closes the composition gap, or
+reports that the primitive genuinely does not exist yet.
+
+**Milestone 1 is `Governed Invocation`, not `Mohabi
+integration`.** Mohabi may be the implementation. Naming the
+milestone after the mechanism would restore the exact
+mechanism/product confusion Campaign II exists to prevent.
+
+### Finding M0-F1 — `EphemeralVm` is a mechanism, not a capability
+
+**Observed.** The M0 shell prints:
+
+```
+Compute
+  ✓ WasmMachine runtime  (EphemeralVm)
+```
+
+`EphemeralVm` is a substrate implementation choice (lease a
+microVM for the duration of the workload). The question the
+operator is actually asking — *"what can this machine do, and
+what can it see?"* — is answered in capability terms:
+
+```
+Compute
+  ✓ Native execution
+```
+
+with the microVM-vs-container-vs-process decision below the
+fold.
+
+**Reinforced by the M1 pivot.** The user creates and refers to:
+
+```
+dev
+```
+
+not:
+
+```
+EphemeralVm(provider=firecracker, …)
+```
+
+Whether `dev` is backed by Wasm, Firecracker, a remote VM,
+browser execution, or a hybrid is precisely the implementation
+machinery the **machine abstraction exists to hide**. Any
+public-facing WasmMachine vocabulary that surfaces a mechanism
+name is a leak and gets caught here.
+
+**Classification.** Architectural leak — not merely potential.
+The §8 "Explainability" concern from Campaign I. The fix is a
+vocabulary change in the shell's renderer and, if the leak
+reaches the type level, in `wasmos-authority-model`'s `Compute`
+variant. Addressed naturally in M1 because the lifecycle output
+does not have a legitimate reason to say "EphemeralVm" — a
+machine either exists or it doesn't.
+
+### Finding M0-F2 — software is installed into a machine, not run by the shell
+
+**Principle.** The shell must not know what Claude Code is.
+
+A WasmMachine has software. Some of that software is agents;
+some of it is `git`, `python`, `cargo`, the shell itself. All
+of it reaches the machine the same way the operator reaches
+any other machine's software: install it from inside, or
+pre-provision it at `create`. The shell orchestrates `create`
+/ `connect` / `install` as capability-shaped operations; it
+does not route a Claude-shaped invocation specially.
+
+**What the pivot invalidates in M0.**
+- `wasmmachine run <agent> <workspace>` — gone. The command
+  doesn't exist in M1. May re-appear as sugar once lifecycle is
+  honest: `wasmmachine create dev --with claude --connect`
+  decomposing to `create → start → install claude → connect`.
+- Agent profiles baked into the shell (`claude` vs
+  `claude-code`, `runner_cmd = "claude"`, `default_tools`) —
+  gone. Software is installed, not registered as a shell-side
+  profile.
+- PATH lookup for `claude` from the shell — gone. The host's
+  `claude` binary is irrelevant; what matters is the machine's.
+- `--allow-host github.com` as an invocation flag — gone. The
+  machine has a network grant, set at `create` and visible on
+  `inspect`. Not a per-invocation knob.
+
+**What the pivot preserves in M0.**
+- `wasmos-authority-model` composition. The authority shape
+  (filesystem, network, compute, identity, policy, session) is
+  what a machine carries. It just binds at `create`.
+- The Inspector vocabulary for capability-shaped output. Still
+  the renderer of record. The subject changes from "an
+  invocation" to "a machine."
+- The scope boundary itself: `wasmmachine/` composes; it does
+  not implement subsystems.
+
+### Future substrate audit — "is there a durable-machine primitive?"
+
+The audit done for the old M1 answered "where does
+`AuthoritySnapshot` meet the broker?" That is the wrong
+first-order question after the pivot. The new first-order
+question is:
+
+> **Does WasmOS have anything shaped like a durable, long-lived
+> machine with lifecycle operations — or is everything today
+> transactional and TTL-bounded?**
+
+Known signals from the earlier audit:
+- `wasmos-exec-broker` is transactional: `acquire → execute →
+  release`.
+- `WorkerLease` is nascent-machine-shaped but one-shot and
+  TTL-bounded (`ExecutionRequirement.ttl`).
+- `wasmos-exec-provider-firecracker` can produce a microVM that
+  *could* persist, but the current driver treats it as a per-
+  execution lifecycle.
+- Nothing surfaces a persistent-machine abstraction yet.
+
+**Not investigated.** The audit of
+`crates/wasmos-exec-workspace/` and `wasi-fs-overlay/` was
+deferred because the old M1 pointed there. The new M1 may or
+may not care about them; let `wasmmachine create dev` tell us.
+No speculative substrate reading until the lifecycle attempt
+breaks against something concrete.
+
+### M1 discovery questions
+
+These are the product-driven substrate questions M1 is expected
+to answer by trying. Not a checklist to resolve in advance —
+each is a thing `wasmmachine create` / `start` / `connect` will
+hit when it tries to be honest.
+
+- What *is* created by `create`? A record? A rootfs? A VM? A
+  pending reservation against a provider?
+- Does the machine have durable identity across sessions, host
+  reboots, provider restarts?
+- What persists between `stop` and `start`? Filesystem? Running
+  state? Open connections?
+- What is the machine's filesystem — the host's `~/.wasmmachine`
+  bind, a dedicated overlay, a ZeroFS-backed volume?
+- What boots? Nothing (lazy)? A shell? An init process? A full
+  OS?
+- What does `connect` connect **to**? Over what transport?
+- Is there a shell inside the machine? Where does it come from?
+  How is it provisioned?
+- Does SSH fit naturally, or is `connect` something else?
+- Can a browser attach to the same machine the CLI attached to?
+- What happens after `disconnect`? Does the machine keep
+  running? Idle out?
+- Can the machine survive `stop` / `start` without losing
+  installed software and files?
+- Where is machine authority first *established* (vs. merely
+  described)? At `create`? At `start`? At each `connect`?
+- Can I install ordinary software (`apt`, `curl | sh`, etc.)
+  once connected, and does the machine have the network and
+  identity authority to make that work?
+
+## Milestone 1 — findings (first break of `wasmmachine create`)
+
+Recorded 2026-10-07 after `wasmmachine create dev` ran
+end-to-end. The command creates a state directory, writes a
+`machine.json` record, and prints a capability-shaped summary.
+It involves no substrate contact — pure disk I/O against the
+operator's filesystem. That is deliberate for `create`
+(declaration of intent) and is the reason the first substrate
+break lands at `start`, not here. These findings are what
+`create` *could not answer* without inventing something, or
+what it exposed as model-shape mismatches.
+
+### Finding M1-F1 — `IdentityState` is agent-centered
+
+**Observed.** `wasmos-authority-model::IdentityState` requires
+an `agent_urn: String`. A machine at `create` time has no
+software installed and therefore no agent. The shell set
+`agent_urn = ""` as the honest signal.
+
+**Shape mismatch.** The authority model's identity shape was
+earned when the primitive was an invocation (agent-in-a-sandbox).
+Under the Milestone 1 model (machines as the primitive, software
+installed into them), identity should be *machine-centered*:
+
+```
+IdentityState {
+    machine_urn,
+    software: Vec<SoftwareIdentity>,   // or similar
+    session_urn: Option<_>,
+    attestations,
+    ...
+}
+```
+
+An agent URN, if there is one, is one entry under `software`
+when the machine has an agent installed and running.
+
+**Classification.** SUBSTRATE-GAP M1-02 — type-level fix in
+`wasmos-authority-model`. Does not get patched in `wasmmachine/`.
+
+### Finding M1-F2 — `session_urn` does not belong at `create`
+
+**Observed.** `IdentityState` requires `session_urn: String`.
+`create` is not a session — the operator has not attached to a
+running machine. The shell wrote
+`session_urn = "session:create-<unix>"` to satisfy the type.
+
+**Shape mismatch.** A session is a user's attachment to a
+running machine. `create` happens before any such attachment
+exists. `session_urn` is correctly required when the subject of
+the authority is "this user, right now, interacting with this
+machine", but it is nonsensical when the subject is "this
+machine, at rest, as declared."
+
+**Classification.** SUBSTRATE-GAP M1-03 — type-level. Likely
+makes `session_urn: Option<String>` or splits the snapshot into
+"declared authority" and "effective authority" shapes.
+
+### Finding M1-F3 — `FilesystemGrant.backing_label` is unanchored
+
+**Reclassification pending (2026-10-07):** the prior-art audit
+found `rootfs_ref` / `disk_refs` / `snapshot_refs` on
+`MachineSpec` in the webmachine triad. This may be a
+DISCOVERABILITY/INTEGRATION GAP, not a SUBSTRATE-GAP:
+the capability may already exist; the Campaign II shell has
+no path to it. Pending the reconciliation read.
+
+
+**Observed.** The shell declared `/root` with
+`backing_label = "machine-rootfs"` and `/tmp` with
+`backing_label = "ephemeral"`. No substrate concept of "a
+machine's rootfs" exists. The labels are capability-shaped
+strings pointing at nothing.
+
+**Shape mismatch.** For an invocation, `backing_label` named
+the host path a workspace was bound to — a real thing. For a
+machine, the grant is a declaration of what the machine's
+filesystem *will contain* once `start` provisions it. The label
+is forward-referential and the substrate target does not
+exist.
+
+**Classification.** SUBSTRATE-GAP M1-04 pointed at *filesystem
+provisioning*. The next real question: *does WasmMachine expose
+a persistent-storage primitive, or is `machine-rootfs` a
+substrate-side thing waiting to be built?* M0's deferred-audit
+candidates (`wasmos-exec-workspace`, `wasi-fs-overlay`) become
+relevant here, but on `start`'s terms, not on `create`'s.
+
+### Finding M1-F4 — `start` demands a durable-machine primitive
+
+**Reclassification pending (2026-10-07):** the prior-art audit
+found `MachineSpec` + `InstanceRecord` + explicit lifecycle
+states in the webmachine triad. This may be a
+DISCOVERABILITY/INTEGRATION GAP, not a SUBSTRATE-GAP: the
+durable-machine primitive may already exist; the Campaign II
+shell has no path to it. Pending the reconciliation read.
+
+
+**Observed.** The shell has nothing to orchestrate for `start`.
+`wasmos-exec-broker` is transactional (acquire → execute →
+release), `WorkerLease` is TTL-bounded. No substrate primitive
+represents a machine that boots, runs idle, accepts
+connections, survives disconnect, and persists state across
+stop/start.
+
+**Shape mismatch.** This is the real first break. `create`
+writes a declaration; `start` must turn the declaration into a
+running thing. Nothing in the substrate currently *is* that
+running thing, and the existing primitives are the wrong shape
+to grow into it (transactional ≠ durable).
+
+**Classification.** SUBSTRATE-GAP M1-05 — the first-order
+substrate gap of Milestone 1. The old M1-01 (governed
+invocation) is a subset of this: once a machine is running,
+*executing something inside it* reduces to the M1-01 translator.
+But the lifecycle itself needs a surface that doesn't exist.
+
+### Finding M1-F5 — "Classification" of a non-running machine is premature
+
+**Observed.** `machine.json` has `"classification": "Restricted"`
+even though compute is empty and the machine is not running.
+The classifier is working off declared filesystem + network
+alone.
+
+**Shape mismatch.** Classification is a property of an
+*effective* authority, not a declared one. A machine whose
+`/root` is declared `rw` but is never provisioned has no
+effective filesystem authority; calling it RESTRICTED is a
+leak of implementation detail into vocabulary.
+
+**Classification.** PASS-WITH-FRICTION. The classifier is
+right about what it was handed. The vocabulary leak is in
+*applying classification to declarations*. Fix: split
+"declared classification" (what the machine would have) from
+"effective classification" (what the machine currently has, 0
+when not running). Deferred to the same type-level pass that
+addresses M1-F1 / M1-F2.
+
+### Finding M1-F6 — the machine-registry layout is a shell invention
+
+**Observed.** `create` writes to
+`$WASMMACHINE_STATE_DIR` / `$XDG_STATE_HOME/wasmmachine` /
+`$HOME/.local/state/wasmmachine`, structured as
+`machines/<name>/machine.json`. The shell made this up — the
+substrate offers no machine-registry primitive.
+
+**Shape mismatch.** None, yet. For now this is pure
+orchestration (the shell deciding where its own records live).
+It becomes a SUBSTRATE-GAP the moment two consumers need to
+read the same registry (e.g. an in-machine agent asking "which
+machine am I?" or a daemon enumerating machines independent of
+the CLI). Watch for this on `start` and `list`.
+
+**Classification.** PASS, with a flag: if a second consumer
+appears, the registry contract should move to a substrate
+crate before any mechanism-specific knowledge accretes in
+`wasmmachine/`.
+
+### Milestone 1 summary
+
+- `create` works and does only `create`. ✓
+- Substrate contact: none. First substrate break lands at
+  `start` (M1-F4 / SUBSTRATE-GAP M1-05).
+- Type-level shape mismatches surfaced: M1-F1, M1-F2, M1-F5.
+  These are findings pointed at `wasmos-authority-model`, not
+  at `wasmmachine/`.
+- Filesystem provisioning (M1-F3 / SUBSTRATE-GAP M1-04) and
+  durable-machine lifecycle (M1-F4 / SUBSTRATE-GAP M1-05) are
+  the two substrate conversations M1.5 or M2 opens, depending
+  on how we proceed.
+- EphemeralVm leak (M0-F1) stayed hidden because `create`
+  emits no compute grants. Will reappear the moment `start`
+  composes a compute grant.
+
+**Order of operations for the next decision.** The user chose
+option 3 (narrow audit) followed by option 1 (attempt `start`).
+Option 2 (fix the authority-model type shape) is deferred — the
+empty `agent_urn = ""` scar is left visible until we know what
+should replace it, which we will not know until a running
+machine's identity has been forced into concrete shape by
+`start`.
+
+## Milestone 1 — narrow substrate audit
+
+Scope: `crates/wasmos-exec-workspace/`, `wasi-fs-overlay/`, the
+full body of `FirecrackerProvider::execute`. Three questions:
+
+1. Does anything represent durable machine identity/lifecycle?
+2. Does anything provide a persistent filesystem/rootfs that
+   can be attached across executions?
+3. How much of "start a machine" already exists hidden behind
+   the transactional `execute` abstraction?
+
+### A1 — nothing represents durable machine identity/lifecycle
+
+The closest thing is `WorkspaceId(String)` in
+`wasmos-exec-workspace`
+(`crates/wasmos-exec-workspace/src/lib.rs:28`). It is a stable
+per-project key whose storage survives drops — the doc comment
+explicitly says *"dropping it does NOT destroy the underlying
+storage"* at `:149`. But it is keyed to **project source**
+(Workspace / Target / CargoRegistry / CompilerCache / Tmp), not
+to a machine, and it has no lifecycle operations beyond open /
+namespace / commit.
+
+The Firecracker provider holds per-VM state in
+`vms: Mutex<HashMap<LeaseId, LaunchedVm>>`
+(`crates/wasmos-exec-provider-firecracker/src/lib.rs:160`), but
+the key is `LeaseId`, not a machine URN; state is TTL-bounded
+(default 1h, `:133`); and `release` purges it absolutely. Not
+durable across leases.
+
+Snapshot machinery is scaffolded —
+`registry: Arc<wasmos_exec_snapshot::InMemorySnapshotRegistry>`
+and `snapshot_dir: PathBuf` at
+`crates/wasmos-exec-provider-firecracker/src/lib.rs:89,164` —
+but **not wired** into `launch_vm` / `execute` / `release`.
+Pending phase-7 work per the config comment at `:89`.
+
+`wasi-fs-overlay` has no identity and no lifecycle.
+
+### A2 — no persistent filesystem that attaches across executions
+
+**`wasmos-exec-workspace`** persists on disk across lease
+boundaries, keyed by `(WorkspaceId, Generation)`. Mechanically
+close to what a durable machine's filesystem needs (keyed
+storage, non-destructive drop, commit → new generation). But
+the namespace is a **fixed five-way cargo-build split**
+(Workspace / Target / CargoRegistry / CompilerCache / Tmp,
+`crates/wasmos-exec-workspace/src/lib.rs:103`). A machine wants
+`/root` with arbitrary content (installed packages, user state,
+config files). **Shape mismatch**: reusable persistence
+mechanics under the wrong vocabulary.
+
+**Firecracker's rootfs is ephemeral.**
+`materialize_rootfs(template, overlay, cow)` at
+`crates/wasmos-exec-provider-firecracker/src/lib.rs:209`
+produces a per-VM rootfs from a fixed template at acquire; the
+`teardown` path at `:307` deletes it absolutely. The
+`Overlayfs` CoW variant at `:107` is the only variant that
+*could* retain state (the overlayfs upperdir would survive if
+the delete were skipped) but no code path keeps it.
+
+**`wasi-fs-overlay`** is a compose-time decorator between two
+`overlay-fs:backing` provider imports — union-mount reads +
+copy-up writes + whiteout deletes. Right-shape **only if the
+machine itself is a Wasm component** consuming
+`wasi:filesystem`. Wrong layer for a microVM realization.
+
+### A3 — Firecracker constructs-and-destroys per lease
+
+The transactional `execute(lease, invocation)` signature does
+not hide a richer lifecycle inside: the body
+(`crates/wasmos-exec-provider-firecracker/src/lib.rs:382`) is a
+vsock RPC into an **already-booted VM**. The actual lifecycle
+sits in `acquire` → `launch_vm` at `:179` (CID alloc, API
+socket, rootfs materialize, Firecracker spawn, 6-PUT API boot
+sequence, kernel cmdline cap-token bake-in, vsock readiness)
+and `release` → `teardown` at `:299` (kill via dropped child,
+overlay + sockets deleted). The VM is **not** paused /
+snapshotted / resumed between executes within a lease; across
+leases there is nothing retained.
+
+**The `WorkerLease` is already the closest thing in-tree to a
+`RunningInstance`.** It holds one running VM across multiple
+`execute` calls. The gaps between a lease and a RunningInstance
+are specific and small in surface area:
+
+| RunningInstance needs                              | WorkerLease has                            |
+|----------------------------------------------------|--------------------------------------------|
+| machine-URN-keyed identity                         | lease-id-keyed identity                    |
+| indefinite lifetime (survives disconnect)          | TTL-bounded (default 1h)                   |
+| retained rootfs across leases                      | rootfs materialized/destroyed per lease    |
+| realization substrate interchangeable per machine  | fixed to the provider that produced it     |
+
+### SUBSTRATE-GAP M1-07 — persistence seam between leases
+
+The substrate needs an identity-keyed store (`machine_urn` →
+rootfs delta + metadata, and some lightweight runtime state)
+that `acquire` can seed from and `release` can commit back to.
+This is a *small* substrate change in surface area but
+load-bearing: it is what turns a `WorkerLease` into a thing
+that can realize a `RunningInstance`. Specifically:
+
+- A machine registry primitive (likely a substrate crate — not
+  in `wasmmachine/`).
+- An `acquire_for(machine_urn, ...)` seam on broker/provider.
+- A `release_commit(lease, machine_urn)` seam on broker/provider.
+- A persistent rootfs backing (one candidate: wiring the
+  existing Firecracker snapshot scaffolding; another:
+  retaining the `Overlayfs` upperdir keyed by `machine_urn`).
+
+### SUBSTRATE-GAP M1-08 — rootfs namespace is wrong for OS-shape
+
+`wasmos-exec-workspace`'s cargo-build namespace cannot hold a
+machine's `/root`. A general-purpose rootfs namespace (likely
+just a `(machine_urn, path)` keying with no shape constraint)
+would let the existing persistence mechanics be reused. Fix is
+in `wasmos-exec-workspace` (add a namespace variant / loosen
+the trait) or in a new sibling crate — a substrate decision,
+not a `wasmmachine/` one.
+
+## Milestone 1 — prior-art audit
+
+Scope: `crates/wasmos-machine/` and the nested `wasm-machine/`
+workspace (`webmachine-types`, `webmachine-daemon`,
+`webmachine-controld`, `webmachine-execd`).
+
+### `crates/wasmos-machine/` — off-axis
+
+`BootstrapCapabilities` + `MachineGraph`. Answers *"what
+hardware did WasmOS boot on?"* — a one-shot capability probe
+at init time, per ADR-0006 §7–§8. The word "machine" here
+means *host hardware/runtime being bootstrapped onto*, not a
+WasmMachine instance. No identity, no lifecycle, no persistence.
+
+**Classification.** Related but off-axis. Different "machine"
+meaning. Not prior art for Campaign II.
+
+### `wasm-machine/` webmachine triad — substantial prior art
+
+Two tracks in this nested workspace:
+
+- v86 ports (`v86-component`, `v86-core`, `v86-devices`,
+  `v86-posix-*`, `v86-fs-host`) — Pentium emulator compiled to
+  Wasm. Below-the-fold realization substrate.
+- **The webmachine daemon triad** — `webmachine-types`,
+  `webmachine-daemon`, `webmachine-controld`, `webmachine-execd`.
+
+The triad's vocabulary **is a direct match** for Campaign II:
+
+- `webmachine-types/src/machine.rs:9` —
+  ```
+  MachineSpec {
+      schema_version, name, machine_id,
+      capability_profile, kernel_ref, rootfs_ref,
+      disk_refs, snapshot_refs, tool_refs, restore_policy,
+      vtpm_binding, network_attachments, network_policy,
+      policy_ref, deployment_hints,
+  }
+  ```
+  with `machine_id = blake3(spec)` (content-addressed).
+- `webmachine-types/src/instance.rs:4` —
+  ```
+  InstanceState ::= Admitted | Materializing | Starting
+                  | Running | Stopping | Stopped | Failed
+                  | Denied | Queued
+  InstanceRecord { instance_id, machine_id, state,
+                   exit_code, error }
+  ```
+- `webmachine-daemon` CLI subcommands: `Daemon`, `Machine`
+  (lifecycle), `Transport` (migrate machine host-to-host),
+  `Cache`, `Package`, `Run`.
+- `controld` — control plane (identity, policy, admission,
+  placement).
+- `execd` — multi-tenant cell host.
+- WireGuard overlay for inter-daemon transport.
+
+### The identity collisions
+
+**`MachineSpec` ≈ Campaign II "WasmMachine (declared)".**
+Content-addressable, persistent, holds declared authority
+(`capability_profile`, `network_policy`), persistent storage
+refs (`rootfs_ref`, `disk_refs`, `snapshot_refs`), identity
+(`vtpm_binding`). The `MachineSpec` schema is cleaner and
+richer than the `machine.json` the Milestone 1 shell wrote.
+
+**`InstanceRecord` ≈ Campaign II `RunningInstance`.** Separate
+`instance_id`, back-reference `machine_id`, lifecycle state.
+
+**The declared/effective-authority split Campaign II reasoned
+toward in response to M0-F1 and M1-F5 is already a type-level
+distinction in the webmachine triad.** The split is not a new
+Campaign II concept; it is a rediscovery of existing in-tree
+modeling.
+
+### Status
+
+Cargo.toml comments reference a "2026-09-16 port to
+wasmos-runtime-api"; the triad references
+`wasm-machine/docs/wasm-machine-follow-on.md`. These signals
+suggest **active recent work, not abandoned prior art**.
+
+### SUBSTRATE-GAP M1-09 — Campaign II has been reasoning about an abstraction that already exists in-tree
+
+**Classification.** Not a substrate gap in the usual sense (the
+substrate has the thing — Campaign II did not know). The
+"gap" is reconciliation: `wasmmachine/` and the webmachine
+triad model the same primitive. One is the product shell, the
+other is… likely also product-adjacent, since it has operator
+CLI subcommands.
+
+**Immediate consequence.** `wasmmachine start dev` must not be
+implemented before this is reconciled, under the campaign's
+own operating rule:
+
+> *Prefer orchestration, naming, defaults, packaging, and
+> hiding machinery over implementation. No new capability
+> unless an existing subsystem cannot satisfy an observed
+> requirement.*
+
+If the webmachine triad can satisfy "start this named machine
+and return a RunningInstance," Campaign II's job is to
+*orchestrate* it, not to reimplement it.
+
+### Pending — docs the audit did not read
+
+Audit recommended one more bounded read before implementation:
+
+- `wasm-machine/docs/golden-path.md`
+- `wasm-machine/docs/machine-storage-model.md`
+- `wasm-machine/docs/operator-ux-v1.md`
+
+These likely state the triad's intended product UX, which
+determines whether Campaign II's acceptance tests A and B are
+already (partially) solved by work in flight — and whether
+`wasmmachine` is a renaming of `webmachine-daemon`, a UX layer
+on top, or genuinely different.
+
+## Milestone 1 — reconciliation read
+
+Scope: `wasm-machine/docs/golden-path.md`,
+`machine-storage-model.md`, `operator-ux-v1.md`. One question:
+*Can the existing webmachine stack serve as the substrate
+behind the WasmMachine product abstraction Campaign II
+independently derived?*
+
+### Headline
+
+**Shared vocabulary; different product model.** Webmachine is
+prior art on **content-addressed one-shot machine execution
+and transport**, not on **durable interactive lifecycle with
+install-after-connect**. The matching type names
+(`MachineSpec`, `InstanceRecord`, `InstanceState`) hide
+different usage models underneath.
+
+### Four extractions
+
+**Operator.** A developer or operator moving the same machine
+artifact between hosts for verifiable execution. Fleet and
+supply-chain concerns are first-class; interactive-use-of-a-
+living-machine is absent.
+
+**Lifecycle.** `define → seal → (bundle → transport → ingest)?
+→ admit → run → report`. Transactional. `run` is one-shot:
+resolve → admit → materialize → attach → execute → report
+exit code. `InstanceState` enum exists but is not exercised as
+a long-lived entity in the docs.
+
+**CLI / product surface.** `webmachine seal`, `webmachine run
+[--target …] [--dry-run] [--json]`, `webmachine bundle
+{create, inspect, dehydrate, ingest}`. Eight target kinds
+(local, ssh, docker, kubernetes, fly, cloudflare, ec2, nomad).
+No `connect`, no `start` disjoint from `run`, no `stop`, no
+interactive attach. Future shape confirms this: `run / publish
+/ pull`, not lifecycle operations.
+
+**Vocabulary leaks.** Fewer than expected at the operator
+surface — docs are capability-shaped where they can be
+(`capability_profile.{filesystem,network,compute,repository}:
+bool`, `trust_mode: strict|standard|development`). Leaks
+observed: `kernel_ref` with `application/x-bzimage`; `rootfs_ref`
+with `application/x-cpio`; `blake3:` digest prefixes;
+`WasmtimeDirect` vs `RemoteSsh` execution-strategy names. The
+*boolean-shaped* `capability_profile` is the bigger product
+mismatch, not a leak per se — Campaign II needs grant-shaped
+authority (`/workspace rw`, host list), not a boolean per
+category.
+
+### Reconciliation table
+
+Columns: Campaign II concept → WebMachine concept → verdict.
+Verdict ∈ {**usable-as-is**, **adapt**, **replace**,
+**unresolved**}.
+
+- machine identity → `machine_id = blake3(spec)` →
+  **usable-as-is**.
+- observed authority → workflow report + `chain_digest` →
+  **usable-as-is**.
+- WasmMachine (durable, declared) → `MachineSpec` (sealed
+  artifact) → **adapt**.
+- declared authority → `capability_profile` (boolean) →
+  **adapt** (grant-shaped vs bool).
+- RunningInstance → `InstanceRecord` → **unresolved** (type
+  exists; usage pattern isn't durable).
+- machine lifecycle states → `InstanceState` enum →
+  **unresolved** (shape matches; no demonstrated multi-run
+  persistence).
+- persistent filesystem / rootfs → `rootfs_ref` + `disk_refs
+  {mode: "read-write"}` → **unresolved** (artifact refs exist;
+  across-runs mutation story not in these docs).
+- effective authority → implicit in `plan_deployment`
+  admission result → **adapt** (admission diagnostics exist;
+  no stable "effective snapshot" record).
+- `wasmmachine create` → nothing → **replace** (webmachine has
+  no equivalent; `seal` produces identity but not a persistent
+  registered machine).
+- `wasmmachine start` → `webmachine run` → **replace** (`run`
+  is `start+exec+stop` fused).
+- `wasmmachine connect` → nothing → **replace**.
+- interaction surface → captured stdout of one-shot run →
+  **replace**.
+- software installed into a machine → `tool_refs` baked into
+  `MachineSpec` at seal → **replace** (pre-package vs install-
+  after-connect — materially different models).
+- agent-shaped special case → agent tool ABI + workflow
+  harness (`operator-ux-v1`) → **adapt** (webmachine treats
+  agents as workloads whose outputs you inspect, not as
+  software installed into a machine).
+
+### Final answers to the three explicit questions
+
+- **Can `wasmmachine start dev` consume the existing stack
+  as-is?** **No.** No `start` disjoint from `run`, no
+  `connect`, no durable-instance surface. The `InstanceRecord`
+  type exists but is not exercised as a long-lived entity.
+- **Does it require webmachine-side change?** **Yes.** Either
+  (a) a new API seam —
+  `materialize_persistent(spec) → InstanceHandle`,
+  `attach(handle)`, `stop(handle)` — layered over the existing
+  admission + resolution, or (b) a durable instance registry so
+  `InstanceRecord` outlives one `run`. Shape: new public API on
+  controld/execd, not just documentation.
+- **Does webmachine's UX conflict with Campaign II's
+  acceptance tests?** **Test A material conflict** — no
+  `connect`, no persistent-across-sessions. **Test B harder
+  conflict** — `tool_refs` sealed into spec is incompatible
+  with "install Claude Code inside after connect". **Campaign
+  II is not merely the missing product UX; the underlying
+  lifecycle model differs.**
+
+### Prior-art-as-product flag
+
+The webmachine docs **do** present as the product itself. The
+operator surface and `operator-ux-v1` explicitly address
+operators. The right framing is **two products overlapping
+in vocabulary with different lifecycle models**, not
+product-over-internal-control-plane. This is the correction
+the earlier flag deserved.
+
+### Impact on earlier findings
+
+- **M1-F3** (`FilesystemGrant.backing_label` unanchored) and
+  **M1-F4** (`start` demands durable-machine primitive)
+  reclassify as **part DISCOVERABILITY, part SUBSTRATE**: the
+  type shapes exist (`MachineSpec`, `InstanceRecord`,
+  `rootfs_ref`), but the durable/interactive usage of them
+  does not. Campaign II does not build from scratch; it
+  **extends**.
+- **SUBSTRATE-GAP M1-07** (persistence seam between leases)
+  survives in sharper form: webmachine's `InstanceRecord` is
+  the shape, but it is not persisted beyond one `run`. The
+  seam goes between `run`s, not between leases, and it
+  specifically needs `materialize_persistent / attach / stop`
+  on the webmachine daemon side.
+- **SUBSTRATE-GAP M1-08** (rootfs namespace wrong for
+  OS-shape) survives but shifts target: webmachine already has
+  OS-shaped artifact refs (`rootfs_ref` + ext/cpio), so the
+  namespace is right; the gap is now "does any
+  `rootfs_ref`-backed storage retain writes across runs?"
+  which the docs did not resolve.
+
+### SUBSTRATE-GAP M1-11 — no capability-provisioning seam
+
+**Shape.** When `wasmmachine start dev` tries to reconcile a
+machine's desired capabilities (`--with claude`) with a running
+substrate, there is no place to put the installed software.
+Software installation into a durable machine's persistent
+storage requires one of:
+
+- a running environment to install into — chicken-and-egg;
+- a shared package layer exposed by the substrate — not present;
+- component-level composition — applies only to Wasm-component
+  realizations.
+
+None are wired for durable WasmMachines.
+
+**Discovered by.** `wasmmachine start dev` M1 run, 2026-10-07.
+The declared/realized split made this honest: `create` records
+intent, `start` discovers the substrate cannot make that intent
+true. The gap would have been invisible under the earlier
+"install at create" framing because `create` had no path to
+install either; the declarative model forced it to the right
+layer.
+
+**Classification.** SUBSTRATE-GAP, downstream of the durable-
+machine primitive (SUBSTRATE-GAP M1-07). Does not get fixed
+inside `wasmmachine/`.
+
+### SUBSTRATE-GAP M1-10 — authority shape is boolean, not grant-shaped
+
+`webmachine-types::capability_profile` has
+`filesystem: bool`, `network: bool`, `compute: bool`,
+`repository: bool`, plus a resource block. Campaign II needs
+`/workspace rw`, `/tmp rw`, deny-the-rest; `allow github.com`
+on 443, deny the rest. The webmachine shape cannot express
+these without extension. This is a webmachine-side type
+widening, not something `wasmmachine/` fixes.
+
+### Decision — four shapes, pending user call
+
+A. **Fork webmachine's types, build Campaign II's lifecycle.**
+   Reuse `MachineSpec` (with `capability_profile` extended to
+   grant-shaped), reuse `InstanceState`, add
+   `start/connect/stop/destroy` surface and the persistence
+   seam in `wasmmachine/`. Clean separation between the two
+   products.
+
+B. **Extend webmachine with a durable+interactive public
+   API.** Add `materialize_persistent / attach / stop` as
+   substrate surface on controld/execd and widen
+   `capability_profile` to grant-shaped. `wasmmachine start
+   dev` orchestrates that. One lineage; requires work in
+   another author's crate.
+
+C. **Build Campaign II independently of webmachine.** Likely
+   rebuilds admission, identity, transport. Discouraged by
+   the operating rule.
+
+D. **Pause and question Campaign II's premise.** Is "durable
+   machine with install-after-connect" the actual product, or
+   has webmachine already answered this with "sealed machine,
+   one-shot run" + "ordinary workflows are agent-shaped
+   workloads"? Two authors reasoning from the same substrate
+   converged on different models — worth re-examining before
+   building either.
+
+## Milestone 1 — product-model checkpoint (2026-10-07)
+
+The reconciliation forced a product-model question that A/B/C
+could not answer without first being answered. **D ran as a
+checkpoint — not a retreat from Campaign II, a stop-and-ask —
+and the answer selected A (with reuse, not forking, as the
+rule).** B was specifically rejected.
+
+### Decision — WasmMachine is a durable, mutable, interactive machine
+
+> **WasmMachine is a durable, mutable, interactive machine
+> abstraction. Its identity persists independently of its
+> current runtime instance, configuration digest, filesystem
+> contents, installed software, and user sessions. Users
+> create machines, start them, connect to them, modify them,
+> disconnect, stop them, and later resume them.**
+>
+> **WebMachine remains a distinct sealed, content-addressed
+> execution abstraction. Campaign II may reuse compatible
+> substrate primitives but will not extend WebMachine's
+> transactional lifecycle into a durable-machine lifecycle
+> merely to avoid introducing a separate abstraction.**
+
+The decisive test the decision rests on:
+
+```
+I create dev.
+I connect to dev.
+I type commands.
+I install something.
+I disconnect.
+Tomorrow I reconnect to dev.
+What I installed is still there.
+```
+
+If we cannot do that, calling the abstraction a *machine*
+starts becoming misleading.
+
+### Why B was rejected
+
+`materialize_persistent()` layered over `MachineSpec` pulls
+webmachine's elegant transactional abstraction into an
+ontology it wasn't designed for. Downstream:
+
+- `MachineSpec` is no longer actually immutable (mutable disk
+  state lives somewhere else).
+- `machine_id = hash(spec)` stops identifying the thing the
+  user thinks of as "my machine" (the user's dev survives
+  config changes; the hash doesn't).
+- `InstanceRecord` acquires durable semantics it was not
+  designed to carry.
+
+The transactional ontology is correct for its own product. We
+leave it unchanged.
+
+### Future complementarity (not now)
+
+The two products may converge later via explicit operations
+between them —
+
+```
+wasmmachine snapshot dev     → immutable artifact
+webmachine seal …
+```
+
+or
+
+```
+sealed WebMachine artifact   → instantiate as durable WasmMachine
+```
+
+— but *not now*. That is the seductive architecture work
+Campaign II's operating rule exists to prevent.
+
+## WasmMachine identity model
+
+Added 2026-10-07 as part of the product-model checkpoint.
+
+Durable mutable identity cannot be the hash of an initial
+specification. The reconciliation table's row
+`machine_id = blake3(spec)` → **usable-as-is** is wrong for
+WasmMachine's needs. The identity decomposition instead is:
+
+- **`machine_id`** — stable durable identity of the machine.
+  Does not change when configuration changes, when state
+  changes, when software is installed, when the machine is
+  snapshotted, when a different instance realizes it, when a
+  user attaches, when the machine is stopped and restarted.
+- **`machine_spec`** — the current desired configuration.
+  Mutable. The spec is what `create` writes and what a future
+  `configure` would change.
+- **`spec_digest`** — content identity of the current
+  `machine_spec` at a point in time. Changes when the spec
+  changes. Useful for reproducibility and for noticing drift.
+  This is webmachine's `machine_id`, repurposed as a *spec*
+  identity rather than a *machine* identity.
+- **`instance_id`** — identity of the current particular
+  realization. Belongs to a `RunningInstance`. A machine can
+  have many `instance_id`s across its lifetime.
+- **`snapshot_id`** — content identity of a captured machine
+  state (filesystem + metadata). Immutable per snapshot.
+- **`session_id`** — identity of a user's attachment to a
+  running instance. Multiple sessions per instance in
+  principle; one at a time in practice until that's an actual
+  requirement.
+
+Reconciliation row corrected: `machine_id` is **replace**
+(must be stable across spec changes); `spec_digest` is where
+webmachine's `blake3(spec)` is **usable-as-is**.
+
+## WasmMachine capability lifecycle
+
+Added 2026-10-07 as part of the product-model checkpoint.
+Terminology refined later the same day: `create` is
+*declarative*, not imperative.
+
+A machine can declare capabilities with desired-state intent
+without being imperatively configured. The split is between
+**machine lifecycle** (create / start / connect / …) and
+**capability lifecycle** (desired / provisioned / running).
+The two compose cleanly.
+
+### Declare at `create`; realize at `start`
+
+`create` **establishes the durable machine and its desired
+state.** It does *not* promise that software has already been
+physically installed. The CLI shape is declarative:
+
+```
+wasmmachine create dev --with claude --startup ssh
+```
+
+means *"machine `dev` is created with Claude and SSH declared
+as capabilities that must be provisioned before the machine
+becomes ready; SSH is also declared to be launched when the
+machine starts."* It does NOT mean "Claude has been installed
+onto dev's disk." Installation is a realization strategy; the
+spec does not care about strategy.
+
+`start` is the **reconciliation point** between desired state
+and realized state:
+
+```
+machine spec
+    │
+    ├── desired capabilities
+    ├── startup capabilities
+    ├── authority
+    └── storage
+          │
+          ▼
+       START
+          │
+          ├── materialize execution environment
+          ├── attach/provision persistent storage
+          ├── reconcile desired capabilities
+          ├── establish effective authority
+          ├── launch startup capabilities
+          └── expose connection endpoints
+          │
+          ▼
+        READY
+```
+
+### Three capability states
+
+- **Desired** — the capability is declared on the machine.
+  Written by `create` or by `wasmmachine capability add` (not
+  yet implemented). Persists on the record. **This is the
+  only authoritative specification field.**
+- **Provisioned** — the capability is physically installed /
+  materialized into the machine's persistent state.
+  Reconciled at `start`. **An observation, not a spec field.**
+- **Running** — the capability is currently executing inside
+  the RunningInstance. True for startup capabilities after
+  `start` and for on-demand capabilities after a user
+  invokes them. **An observation, not a spec field.**
+
+### Observations vs. specification
+
+Added 2026-10-07 after M1 `start` smoke-tested. The three
+states look symmetric but they are not: **Desired is
+authoritative, Provisioned and Running are observations.** The
+durable record says:
+
+```
+claude.desired = present
+ssh.desired    = present
+startup        = [ssh]
+```
+
+while the reconciler determines:
+
+```
+claude.provisioned = ?
+claude.running     = ?
+ssh.provisioned    = ?
+ssh.running        = ?
+```
+
+Keeping `provisioned` and `running` out of the authoritative
+spec prevents the machine record from acquiring two competing
+sources of truth. The reconciler is the single place that
+answers the observed questions; the spec is the single place
+that declares desired state.
+
+### One reconciler, many entry points
+
+The desired-state model gives a strong consequence: there is
+**one reconciler** reached from every entry point.
+
+```
+wasmmachine create dev --with claude
+      → sets desired → reconcile
+
+wasmmachine capability add dev postgres   (future)
+      → sets desired → reconcile
+
+wasmmachine start dev
+      → reconcile (nothing changed; apply current desired)
+
+inside the machine: capability change propagated out  (future)
+      → sets desired → reconcile
+```
+
+If each of these converged on a different implementation,
+there would be a second provisioning architecture per entry
+point. They don't. That is a strong indication the model is
+right.
+
+### Expected observation combinations
+
+Every combination of (Desired, Provisioned, Running) is
+reachable and has a meaning:
+
+| Desired | Provisioned | Running | Meaning                                    |
+|---------|-------------|---------|--------------------------------------------|
+| Present | Yes         | Yes     | healthy desired state                      |
+| Present | Yes         | No      | installed but stopped                      |
+| Present | No          | No      | provisioning required                      |
+| Absent  | Yes         | No      | deprovisioning required                    |
+| Absent  | Yes         | Yes     | shutdown + deprovision required            |
+| Absent  | No          | No      | not present, not wanted (default absent)   |
+
+The reconciler's job is to drive observations toward the
+corresponding Desired state. The shell's job is to make the
+operator's intent (both forms of change — the CLI and
+intra-machine) hit that reconciler. **A reconciliation
+system, not a pile of imperative lifecycle commands.**
+
+A capability may be any combination of these. Examples:
+
+- `claude` — desired, launched on demand after connect (user
+  types `claude`).
+- `claude` with `--startup claude` — desired, launched at
+  machine-start.
+- `ssh` — desired + launched at machine-start.
+- `cargo` — desired, on-demand.
+
+### Inspector output shape (target)
+
+The three-state model becomes directly visible per capability:
+
+```
+Capabilities
+
+claude
+  Desired       Present
+  Provisioned   No
+  Running       No
+
+ssh
+  Desired       Present
+  Provisioned   No
+  Startup       Enabled
+  Running       No
+```
+
+After a successful `start`:
+
+```
+claude
+  Desired       Present
+  Provisioned   Yes
+  Running       No
+
+ssh
+  Desired       Present
+  Provisioned   Yes
+  Startup       Enabled
+  Running       Yes
+```
+
+### Desired-state model, not imperative-event model
+
+Later changes operate on desired state. There is no special
+path for "wasn't present at creation":
+
+```
+wasmmachine capability add dev cargo
+```
+
+changes desired from `[claude] → [claude, cargo]`. The next
+reconciliation provisions `cargo`. Removal is symmetric:
+`desired: [claude]` with `realized: [claude, cargo]` means
+reconciliation has something to remove or disable (subject to
+each capability's semantics).
+
+### Declarative creation form (shape, not committed syntax)
+
+```yaml
+name: dev
+capabilities:
+  - git
+  - python
+  - claude
+  - cargo
+startup:
+  - ssh
+  - claude
+```
+
+### Capability-shaped, not package-shaped
+
+A capability is an operator-level concept. Its *realization*
+is a substrate concern.
+
+- `claude`     → installed software
+- `ssh`        → machine service
+- `cargo`      → remote/native execution service
+- `browser`    → Wasm component
+- `github`     → authenticated external service
+- `filesystem` → substrate facility
+
+The machine asks for the capability; WasmMachine determines
+how it is realized. **Expose capabilities. Hide mechanisms.**
+
+### Reconciles the webmachine `tool_refs` conflict
+
+Webmachine's `tool_refs` baked into the sealed `MachineSpec`
+is a legitimate *provisioning* mechanism — the mistake for
+WasmMachine would be making that the *only* way software can
+enter the machine and sealing the result forever. Durable
+machines must support both pre-provisioned capabilities AND
+install-after-connect.
+
+Reconciliation row updated: `tool_refs` → `provision:
+capabilities[]` is **adapt** (declarative provisioning), with
+install-after-connect as the parallel path. Not **replace**.
+
+## Milestone 1 — upgraded acceptance test
+
+Replaces the "make `start dev` do something real" scope.
+
+> **Create a machine with a declared capability, start it with
+> a declared startup capability, connect to it, verify both
+> are available, stop it, restart it, reconnect, and verify
+> the machine's durable state survived.**
+
+Covers both acceptance tests A (product-is-a-machine) and the
+first substantial fragment of B (useful for Claude Code).
+Decomposes along the capability-lifecycle split:
+
+- `create ... --provision <c>` — records declared capabilities;
+  provisions them if the substrate seam allows (and surfaces
+  the gap if not).
+- `start` — materializes a running instance; launches declared
+  startup capabilities.
+- `connect` — attaches the operator to the running instance.
+- `stop` → `start` → `connect` — exercises durable state
+  survival.
+
+Each of these is its own first break. The thinnest honest
+attempt at each is still the operating rule.
+
+## Related documents
+
+## Related documents
+
+- `docs/research/fresh-user-walk-report.md` — Campaign I.
+- `crates/wasmos-authority-model/` — the composition surface
+  Campaign II orchestrates.
+- `crates/wasmmachine-inspect-cli/` — the renderer the shell
+  calls into (or whose output shape it mirrors).
+- `wasmos/wasmmachine/` — the product shell this campaign
+  builds.

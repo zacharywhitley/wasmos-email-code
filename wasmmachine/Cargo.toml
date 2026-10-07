@@ -1,0 +1,25 @@
+[package]
+name = "wasmmachine"
+version = "0.1.0"
+edition = "2021"
+description = """
+WasmMachine product shell — Campaign II milestone 1.
+
+Thin composition layer over the WasmOS substrate. The job is
+orchestration: record a declarative machine spec at `create`,
+attempt to reconcile desired state with the running substrate
+at `start`, and surface every break in capability-shaped terms.
+
+Scope rule: no new runtime capability. If this shell cannot do its
+job without substrate changes, that is a Campaign II finding, not
+a Campaign II deliverable. See docs/research/campaign-ii-product-spine.md.
+"""
+
+[[bin]]
+name = "wasmmachine"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-authority-model = { path = "../crates/wasmos-authority-model" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

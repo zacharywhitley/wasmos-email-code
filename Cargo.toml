@@ -35,6 +35,12 @@ members = [
     # into the root workspace collapses one Cargo.lock and unifies
     # its dep graph with wasmos's own toolchain crates.
     "wit-js-bindgen",
+    # Campaign II — Product Spine. `wasmmachine/` is NOT under
+    # `crates/` deliberately: the physical placement signals the
+    # product boundary. The crate is the WasmMachine product shell,
+    # orchestrating the WasmOS substrate; it is thin by rule.
+    # See docs/research/campaign-ii-product-spine.md.
+    "wasmmachine",
 ]
 exclude = [
     # Slice B.7 wasm-component guest — cargo-component-built

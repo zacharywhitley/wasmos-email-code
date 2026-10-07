@@ -1379,6 +1379,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "component-backend"
+version = "0.1.0"
+dependencies = [
+ "component-frontend",
+ "component-ir",
+ "component-middle",
+ "thiserror 2.0.20",
+ "wasmparser 0.253.0",
+]
+
+[[package]]
+name = "component-frontend"
+version = "0.1.0"
+dependencies = [
+ "component-ir",
+ "thiserror 2.0.20",
+ "wasmparser 0.253.0",
+]
+
+[[package]]
+name = "component-ir"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "component-middle"
+version = "0.1.0"
+dependencies = [
+ "component-ir",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "compose-core"
 version = "0.0.1"
 dependencies = [
@@ -6980,6 +7015,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmmachine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasmos-authority-model",
+]
+
+[[package]]
+name = "wasmmachine-inspect-cli"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasmos-authority-model",
+]
+
+[[package]]
+name = "wasmmachine-inspect-web"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wasmos-authority-model",
+]
+
+[[package]]
 name = "wasmos-arrow"
 version = "0.1.0"
 dependencies = [
@@ -7060,6 +7121,16 @@ dependencies = [
  "secure-log 0.1.1",
  "secure-log-sqlite 0.1.1",
  "wasmos-audit",
+]
+
+[[package]]
+name = "wasmos-authority-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
 ]
 
 [[package]]
@@ -7289,6 +7360,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-componentc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "component-frontend",
+ "component-ir",
+]
+
+[[package]]
 name = "wasmos-compose"
 version = "0.1.0"
 dependencies = [
@@ -7363,6 +7444,22 @@ dependencies = [
  "wasmos-init",
  "wasmos-inspect",
  "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-cosmonic-adapter"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "wasmos-cosmonic-authority"
+version = "0.1.0"
+dependencies = [
+ "wasmos-authority-model",
+ "wasmos-cosmonic-adapter",
 ]
 
 [[package]]
