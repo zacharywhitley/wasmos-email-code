@@ -56,6 +56,15 @@ corosensei = { version = "0.2", default-features = false, features = ["default-s
 default = ["scheduler-fiber"]
 scheduler-fiber = ["dep:corosensei"]
 
+# Dev-time only (ADR-0037 Phase 2.5). Installs 3 observation hooks
+# inside `Runtime::instantiate_with_ref_imports` at the natural
+# phase boundaries (imports-resolved, instance-allocated,
+# instance-initialized). The hook is a thread-local `fn(Phase)`
+# the caller sets before invoking `instantiate`; production
+# builds (feature off) compile the hook sites out entirely.
+# Consumed by `cm_verification::instantiation_observer`.
+verification-hooks = []
+
 # Optional diagnostic feature — when enabled, the marshal walker's
 # `RefVisited` recursion-guard produces a verbose error message that
 # includes the full visited-set path and the shape of the resolved

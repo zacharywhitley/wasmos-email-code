@@ -513,6 +513,8 @@ impl<E: HostEngine> Runtime<E> {
         // they're inert `Arc<Component>` payloads until something
         // instantiates them via a component-instance entry.
         Self::validate_ref_imports(&component, imports)?;
+        #[cfg(feature = "verification-hooks")]
+        crate::verification_hooks::fire(crate::verification_hooks::Phase::ImportsResolved);
         // M12a+M12b+M12c+M12d+M12e-alpha (2026-07-26): four features
         // are retired from the eager refuse-set —
         // `Feature::ErrorContext` (executable via `Canon::ErrorContext*`
@@ -577,6 +579,8 @@ impl<E: HostEngine> Runtime<E> {
         let owner = self.mint_instance_owner();
         let (initial_tables, initial_type_idx_to_id) =
             build_resource_id_index(&component, owner, parent_ctx);
+        #[cfg(feature = "verification-hooks")]
+        crate::verification_hooks::fire(crate::verification_hooks::Phase::InstanceAllocated);
         // Refuse wire-level nonsense: every `Canon::Resource*` entry
         // must name a resource type this component knows about. This
         // check used to run alongside the tables' construction later
@@ -1498,6 +1502,8 @@ impl<E: HostEngine> Runtime<E> {
             })
             .count();
 
+        #[cfg(feature = "verification-hooks")]
+        crate::verification_hooks::fire(crate::verification_hooks::Phase::InstanceInitialized);
         Ok(RuntimeInstance {
             component,
             modules,

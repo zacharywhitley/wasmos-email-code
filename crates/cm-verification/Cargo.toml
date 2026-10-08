@@ -48,7 +48,7 @@ wasmos-runtime-differential = { workspace = true }
 # Phase 2.5 — drive the real wasmcm_runtime::Runtime against
 # compiled .wasm fixtures. wasmcm-adapter-wasmtime-core supplies
 # the HostEngine the runtime binds to.
-wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime" }
+wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime", features = ["verification-hooks"] }
 wasmcm-parser = { path = "../../wasm-cm/crates/wasmcm-parser" }
 wasmcm-adapter-wasmtime-core = { path = "../../wasm-cm/adapters/wasmtime-core" }
 

@@ -23,10 +23,11 @@
 //! surfaces (`parse`, `Runtime::instantiate`, `export_names`)
 //! that already exist; no production-code change is required.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
 use wasmcm_parser::parse;
+use wasmcm_runtime::verification_hooks::{InstalledHook, Phase as RuntimePhase};
 use wasmcm_runtime::{Runtime, RuntimeError};
 
 /// One observation emitted during an observed instantiate call.
@@ -57,6 +58,18 @@ pub enum InstantiateEvent {
     /// Pre-call event: the real runtime is about to drive
     /// `Runtime::instantiate`.  Maps 1:1 to `BeginInstantiate`.
     BeginInstantiate,
+    /// Fired by `wasmcm_runtime` from inside
+    /// `instantiate_with_ref_imports` after `validate_ref_imports`
+    /// returns Ok. Direct observation (not synthesized).
+    RuntimeImportsResolved,
+    /// Fired by `wasmcm_runtime` after owner mint + resource-table
+    /// scaffolding. Maps 1:1 to the TLA+ `AllocateInstance`
+    /// transition. Direct observation.
+    RuntimeInstanceAllocated,
+    /// Fired by `wasmcm_runtime` just before returning the finished
+    /// `RuntimeInstance`. Maps 1:1 to the TLA+
+    /// `InitializeInstance` transition. Direct observation.
+    RuntimeInstanceInitialized,
     /// Post-call event, success path.  The real `Ready` outcome's
     /// export names are copied into this event verbatim and the
     /// enclosing driver fires `PublishExport` per name followed by
@@ -124,7 +137,29 @@ pub fn instantiate_observed<O: InstantiationObserver>(
     observer.observe(InstantiateEvent::BeginInstantiate);
     let engine = WasmtimeCoreEngine::new().map_err(|e| ObservedError::Engine(format!("{e:?}")))?;
     let mut rt = Runtime::new(engine);
-    match rt.instantiate(Arc::new(component)) {
+
+    // Install the wasmcm_runtime verification hook so the three
+    // phase boundaries inside instantiate_with_ref_imports surface
+    // as InstantiateEvent::Runtime*. The guard restores the previous
+    // hook on scope exit.
+    let bus: Arc<Mutex<Vec<InstantiateEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let bus_hook = Arc::clone(&bus);
+    let _guard = InstalledHook::new(move |phase| {
+        let ev = match phase {
+            RuntimePhase::ImportsResolved => InstantiateEvent::RuntimeImportsResolved,
+            RuntimePhase::InstanceAllocated => InstantiateEvent::RuntimeInstanceAllocated,
+            RuntimePhase::InstanceInitialized => InstantiateEvent::RuntimeInstanceInitialized,
+        };
+        bus_hook.lock().unwrap().push(ev);
+    });
+
+    let result = rt.instantiate(Arc::new(component));
+    let runtime_events = std::mem::take(&mut *bus.lock().unwrap());
+    drop(_guard);
+    for ev in runtime_events {
+        observer.observe(ev);
+    }
+    match result {
         Ok(inst) => {
             let export_names: Vec<String> = inst
                 .export_names()

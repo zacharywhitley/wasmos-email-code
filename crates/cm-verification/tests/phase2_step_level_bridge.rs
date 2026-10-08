@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use cm_verification::{
     instantiation_observer::{
@@ -67,6 +68,18 @@ fn events_to_trace(fixture: &str, events: &[InstantiateEvent]) -> CanonicalTrace
     let mut steps = Vec::<TraceStep>::new();
     let mut idx: u32 = 0;
     let mut export_ids: BTreeMap<String, String> = BTreeMap::new();
+    // Nested components (e.g. 13-composition) fire the runtime hook
+    // once per inner Runtime::instantiate_with_ref_imports call, so
+    // the bus accumulates multiple ImportsResolved / Allocated /
+    // Initialized triples before the outer instantiate returns. The
+    // model's single-instance (i0) abstraction cannot distinguish
+    // nested instantiations from the outer one — map the FIRST
+    // RuntimeInstanceAllocated and the LAST RuntimeInstanceInitialized
+    // onto the outer-frame transitions, drop the rest. Full nested-
+    // component modeling is a follow-on arc (ComponentInstantiation
+    // §3 lists nested-component imports as not-yet-modeled).
+    let mut saw_allocated = false;
+    let mut saw_initialized = false;
 
     for ev in events {
         match ev {
@@ -117,28 +130,42 @@ fn events_to_trace(fixture: &str, events: &[InstantiateEvent]) -> CanonicalTrace
                     Some(ExpectedOutcome::Succeeded),
                 ));
                 idx += 1;
-                // Allocate + Initialize happen inside the atomic
-                // Runtime::instantiate call. The real runtime does
-                // not emit per-phase events at that layer, so the
-                // trace carries them as the step-level counterparts
-                // required by the TLA+ model between BeginInstantiate
-                // and PublishExport. These are the ONLY synthesized
-                // steps in the trace; everything else maps directly
-                // from a real-runtime event.
-                steps.push(mk_step(
-                    idx,
-                    "AllocateInstance",
-                    &[("i", "i0")],
-                    Some(ExpectedOutcome::Succeeded),
-                ));
-                idx += 1;
-                steps.push(mk_step(
-                    idx,
-                    "InitializeInstance",
-                    &[("i", "i0")],
-                    Some(ExpectedOutcome::Succeeded),
-                ));
-                idx += 1;
+            }
+            InstantiateEvent::RuntimeImportsResolved => {
+                // Runtime emitted this from
+                // instantiate_with_ref_imports after
+                // validate_ref_imports returned Ok. The model folds
+                // import-resolution into the AllocateInstance
+                // precondition, so no model transition fires here;
+                // the next RuntimeInstanceAllocated emits
+                // AllocateInstance.
+            }
+            InstantiateEvent::RuntimeInstanceAllocated => {
+                if !saw_allocated {
+                    steps.push(mk_step(
+                        idx,
+                        "AllocateInstance",
+                        &[("i", "i0")],
+                        Some(ExpectedOutcome::Succeeded),
+                    ));
+                    idx += 1;
+                    saw_allocated = true;
+                }
+                // Nested-component re-fires are suppressed; the
+                // outer i0 abstraction is already Allocated.
+            }
+            InstantiateEvent::RuntimeInstanceInitialized => {
+                if !saw_initialized && saw_allocated {
+                    steps.push(mk_step(
+                        idx,
+                        "InitializeInstance",
+                        &[("i", "i0")],
+                        Some(ExpectedOutcome::Succeeded),
+                    ));
+                    idx += 1;
+                    saw_initialized = true;
+                }
+                // Nested-component re-fires are suppressed.
             }
             InstantiateEvent::PublishedExport { name } => {
                 let e_id = export_ids
@@ -185,7 +212,15 @@ fn events_to_trace(fixture: &str, events: &[InstantiateEvent]) -> CanonicalTrace
     }
 }
 
+// The verification-hooks installation inside wasmcm_runtime is a
+// global single-slot mutex, so concurrent bridge tests would race.
+// Serialize access with a test-local Mutex.
+static HOOK_SERIALIZATION: Mutex<()> = Mutex::new(());
+
 fn bridge_step_level(fixture: &str) {
+    let _lock = HOOK_SERIALIZATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let bytes = fixture_bytes(fixture);
     let mut observer = RecordingObserver::default();
     let outcome = instantiate_observed(&bytes, &mut observer).expect("observed instantiate");
