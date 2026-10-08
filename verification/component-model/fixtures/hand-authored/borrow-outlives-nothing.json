@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "model": "cm.resource-lifecycle",
+  "model_version": 1,
+  "configuration": "ad-hoc",
+  "result": "scenario",
+  "steps": [
+    {
+      "index": 0,
+      "operation": "CreateResource",
+      "arguments": {
+        "resource": "r0",
+        "component": "c0",
+        "handle": "h0"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 1,
+      "operation": "BorrowResource",
+      "arguments": {
+        "h_own": "h0",
+        "h_bor": "b0",
+        "caller": "c0",
+        "resource": "r0",
+        "s": "s0"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 2,
+      "operation": "DropOwnedHandle",
+      "arguments": {
+        "handle": "h0",
+        "caller": "c0"
+      },
+      "expected": {"kind": "rejected", "trap": "OutstandingBorrows"}
+    },
+    {
+      "index": 3,
+      "operation": "ReleaseBorrow",
+      "arguments": {
+        "h_bor": "b0"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 4,
+      "operation": "DropOwnedHandle",
+      "arguments": {
+        "handle": "h0",
+        "caller": "c0"
+      },
+      "expected": {"kind": "succeeded"}
+    }
+  ]
+}
