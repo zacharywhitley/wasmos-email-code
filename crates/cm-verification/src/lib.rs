@@ -30,6 +30,8 @@
 pub mod abi_props;
 pub mod manifest;
 pub mod replay;
+pub mod replay_async;
+pub mod replay_authority;
 pub mod replay_instantiation;
 pub mod replay_instantiation_real;
 pub mod report;

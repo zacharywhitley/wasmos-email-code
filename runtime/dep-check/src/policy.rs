@@ -273,6 +273,42 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // distribution or a new sibling bridge — not a refactor
     // of the wasmtime-flavor bridge.
     "wasmos-girder-continuity",
+    // 2026-10-08 (ADR-0037 Phase 2.5): cm-verification drives the real
+    // wasmcm_runtime::Runtime against compiled .wasm fixtures as part
+    // of the formal-verification orchestrator's instantiation adapter.
+    // Architecturally identical to `wasmos-runtime-differential` /
+    // `wasmos-runtime-perf` — a dev-time tool whose job is to drive
+    // the runtime for correctness verification. The wasmtime
+    // transitive dep is intrinsic to that role; migrating off it
+    // would mean ceasing to drive the real runtime. Permanent
+    // allowlist entry.
+    "cm-verification",
+    // 2026-10-08: additional wasmtime adapters that landed after
+    // ADR-0029's Phase 4 drain. Same architectural role as the v48
+    // adapter — the ONE place code translates the runtime-independent
+    // API into wasmtime operations against a specific pin / target.
+    // - `wasmos-runtime-wasmtime-v46`: previous LTS pin, kept alive
+    //   for consumers that haven't bumped yet; same adapter shape
+    //   as `wasmos-runtime-wasmtime-v48`.
+    // - `wasmos-runtime-browser`: browser-flavoured runtime adapter
+    //   (compiles wasmtime to wasm32 for browser hosting).
+    "wasmos-runtime-wasmtime-v46",
+    "wasmos-runtime-browser",
+    // 2026-10-08: wasmtime-native host satisfiers added since
+    // Phase 4.1's three originals. Each uses
+    // `wasmtime::component::bindgen!` + `Linker<T>` registration to
+    // satisfy a specific `host:*` or `wasmos:*` WIT interface.
+    // Migrating them off wasmtime would mean ceasing to satisfy
+    // their WIT interface via wasmtime's host-trait machinery; a
+    // consumer wanting the same interface via the abstraction
+    // registers through `wasmos_runtime_api::HostImports` + `HostCall`
+    // instead. Same architectural role as `wasmos-artifact-service-host`.
+    // - `wasmos-compose-host`: native component-model composition host.
+    // - `wasmos-s3-host`: native S3-protocol host.
+    // - `wasmos-data-wasmtime`: wasmtime-native data host facade.
+    "wasmos-compose-host",
+    "wasmos-s3-host",
+    "wasmos-data-wasmtime",
     // Future entries:
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
 ];
@@ -343,6 +379,29 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // ADAPTER_ALLOWLIST as a peer-repo runtime distribution bridge —
     // see the adjacent block above for the ecosystem-boundary
     // rationale + design-note co-visit reference. This entry list
-    // is now EMPTY of workspace-addressable exceptions; every
-    // ADR-0029 exit-criterion drain is complete.
+    // was EMPTY of workspace-addressable exceptions as of Phase 4
+    // close.
+    //
+    // 2026-10-08 — re-populated with 4 crates that landed in the
+    // workspace since the Phase 4 drain and have transitive
+    // wasmtime deps that should migrate to `wasmos-runtime-api`
+    // when their embedders can accept it. Classification was made
+    // conservatively by the ADR-0037 arc author (not the ADR-0029
+    // owner); re-visit each when its ADR-0029-equivalent migration
+    // doc lands.
+    //
+    // - `v86-with-zerofs`: nested-workspace integration crate
+    //   composing v86 + zerofs via wasmos-runtime-select. Reaches
+    //   wasmtime transitively through the active adapter. Candidate
+    //   migration: switch to pure `wasmos-runtime-api` consumption.
+    // - `wasmos-sql-compat`: SQL compatibility shim pulled by
+    //   wasmos-sqlite + its consumers via wasmos-runtime-select.
+    //   Candidate migration: same shape as the Phase 4.3.a sql
+    //   drain.
+    // - `wasmos-sqlite`: SQLite host wrapper. Reaches wasmtime via
+    //   wasmos-runtime-select. Candidate migration: Phase 4-shape
+    //   switch to `wasmos-runtime-api`.
+    "v86-with-zerofs",
+    "wasmos-sql-compat",
+    "wasmos-sqlite",
 ];

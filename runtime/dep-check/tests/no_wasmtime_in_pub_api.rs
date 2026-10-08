@@ -67,6 +67,28 @@ const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] = &[
     "sync_bridge.rs",
     "sync_bridge_resource.rs",
     "sync_export_bridge.rs",
+    // 2026-10-08 — architectural seams that landed after the initial
+    // escape-hatch list was finalized. Each exposes a wasmtime type
+    // in its public API by design (not as a leak):
+    //
+    // - `compiled.rs`: wraps a pre-compiled `wasmtime::Module` /
+    //   `wasmtime::component::Component` + the owning `Engine` so
+    //   embedders that already hold wasmtime handles can pass them
+    //   into the adapter without re-compilation. Same consumer-already-
+    //   holds-a-wasmtime-handle justification as the sync bridges.
+    // - `async_bridge_resource.rs` + `async_bridge.rs`: install_host_*
+    //   families register wasmos HostCall closures on a user-supplied
+    //   `wasmtime::Engine`. The Engine must appear in the signature
+    //   because the whole point of the seam is to install on the
+    //   caller's own Engine, not a new one minted inside the adapter.
+    //   Mirrors `sync_bridge.rs`'s rationale.
+    // - `core_import_bridge.rs`: `install_core_imports` registers wasmos
+    //   HostCall closures on a user-supplied `wasmtime::Module`
+    //   (ADR-0027 bootstrap-linker-builder-hook). Same seam shape.
+    "compiled.rs",
+    "async_bridge_resource.rs",
+    "async_bridge.rs",
+    "core_import_bridge.rs",
 ];
 
 #[test]
