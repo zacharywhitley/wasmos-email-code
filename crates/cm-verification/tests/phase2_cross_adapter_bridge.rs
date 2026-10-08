@@ -186,13 +186,45 @@ fn project_outcome_to_trace(fixture: &str, outcome: &InstantiateOutcome) -> Cano
 
 fn bridge(fixture: &str) {
     let bytes = fixture_bytes(fixture);
+    // 1. Drive the real runtime once.
     let outcome =
         instantiate_component(&bytes).unwrap_or_else(|e| panic!("real runtime: {fixture}: {e}"));
+    // 2. Project the outcome into a canonical trace.
     let trace = project_outcome_to_trace(fixture, &outcome);
+    // 3. Replay the trace through the abstract adapter.
     let mut world = InstantiationWorld::new();
     world
         .replay(&trace)
         .unwrap_or_else(|e| panic!("abstract replay rejected projection for {fixture}: {e}"));
+    // 4. Cross-check the two adapters agree on observable final
+    //    state.  This is where the bridge earns its name — a
+    //    projection that satisfied the abstract machine but did
+    //    not line up with the real runtime's output would slip
+    //    through steps 1-3; step 4 catches it.
+    use cm_verification::replay_instantiation::InstanceState;
+    match &outcome {
+        InstantiateOutcome::Ready { export_names } => {
+            assert_eq!(
+                world.instance_state("i0"),
+                Some(InstanceState::Ready),
+                "bridge {fixture}: abstract did not reach Ready"
+            );
+            let mut real = export_names.clone();
+            real.sort();
+            let abstract_names = world.published_exports_of("i0");
+            assert_eq!(
+                abstract_names, real,
+                "bridge {fixture}: abstract published-exports disagree with real-runtime exports"
+            );
+        }
+        InstantiateOutcome::Rejected { .. } => {
+            assert_eq!(
+                world.instance_state("i0"),
+                Some(InstanceState::Failed),
+                "bridge {fixture}: abstract did not reach Failed on real rejection"
+            );
+        }
+    }
 }
 
 #[test]

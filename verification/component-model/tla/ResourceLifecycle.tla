@@ -319,4 +319,14 @@ Symmetry ==
     \cup Permutations(Instances)
     \cup Permutations(Scopes)
 
+(***************************************************************************)
+(* State constraints — bound the exploration frontier for the stress tier *)
+(* so TLC can complete inside the nightly budget without losing the key   *)
+(* invariant coverage.  Live-handle count is the dominant state           *)
+(* dimension; capping it preserves every borrow/transfer scenario while  *)
+(* dropping the combinatorial tail.                                      *)
+(***************************************************************************)
+StateConstraintStress ==
+    Cardinality({ h \in Handles : valid[h] }) <= 3
+
 =============================================================================

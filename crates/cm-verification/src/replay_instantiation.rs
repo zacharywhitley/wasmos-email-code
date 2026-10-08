@@ -404,6 +404,22 @@ impl InstantiationWorld {
     pub fn instance_state(&self, i: &str) -> Option<InstanceState> {
         self.instances.get(i).copied()
     }
+
+    /// Ordered list of export names an instance has `Published` right
+    /// now (model-level answer to "what does the instance expose").
+    /// Used by the Phase 2.5 cross-adapter bridge to compare against
+    /// the real runtime's `export_names`.
+    #[must_use]
+    pub fn published_exports_of(&self, i: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .exports
+            .values()
+            .filter(|r| r.from == i && r.state == ExportState::Published)
+            .map(|r| r.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -182,4 +182,12 @@ AllocHolderConsistency ==
 Symmetry ==
     Permutations(Allocations) \cup Permutations(Calls)
 
+(***************************************************************************)
+(* State constraint — bounds the stress exploration by capping the        *)
+(* number of concurrently live allocations across all call frames.  The  *)
+(* alloc/free lifecycle invariant is unchanged under this bound.         *)
+(***************************************************************************)
+StateConstraintStress ==
+    Cardinality({ a \in Allocations : allocHolder[a] # NONE }) <= 2
+
 =============================================================================

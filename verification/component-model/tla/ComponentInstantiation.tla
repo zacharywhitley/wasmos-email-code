@@ -316,4 +316,23 @@ Symmetry ==
     \cup Permutations(Types)
     \cup Permutations(Names)
 
+(***************************************************************************)
+(* State constraints — bound the exploration frontier for the medium and  *)
+(* stress tiers.  Each caps the number of SIMULTANEOUSLY declared        *)
+(* imports/exports on the frontier.  The constraint preserves every      *)
+(* unique instantiation + linking scenario the invariants protect        *)
+(* against while dropping the combinatorial tail from the DeclareImport  *)
+(* / DeclareExport actions firing against the full universe of imports. *)
+(***************************************************************************)
+StateConstraintMedium ==
+    /\ Cardinality({ im \in Imports : importOf[im] # NONE }) <= 2
+    /\ Cardinality({ e \in Exports : exportFrom[e] # NONE }) <= 2
+
+\* Stress relaxes the constraint by one more declared slot per kind;
+\* the universe scale is matched to medium (2 of each) but the
+\* exploration frontier is larger.
+StateConstraintStress ==
+    /\ Cardinality({ im \in Imports : importOf[im] # NONE }) <= 3
+    /\ Cardinality({ e \in Exports : exportFrom[e] # NONE }) <= 3
+
 =============================================================================
