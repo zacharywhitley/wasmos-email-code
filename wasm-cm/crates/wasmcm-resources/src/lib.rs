@@ -204,6 +204,37 @@ pub struct ResourceTable {
     /// in the common "double-drop" bug pattern.
     free: Vec<u32>,
     live_count: usize,
+    #[cfg(feature = "verification-mutants")]
+    mutation: MutationMode,
+}
+
+/// Deliberate defect modes for the verification-mutant harness.
+///
+/// Each variant flips one correctness check. ADR-0037 FV-1 Phase
+/// 1b.4 wires these behind the `verification-mutants` feature so no
+/// production path can select a buggy mode by accident.
+#[cfg(feature = "verification-mutants")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MutationMode {
+    /// No mutation; identical to the production path.
+    None,
+    /// `drop_own` does not bump the slot generation. Stale handles
+    /// then successfully resolve on subsequent `rep` / `drop_own`
+    /// calls that should have returned `StaleHandle`.
+    SkipGenerationBump,
+    /// `drop_own_by` + `begin_lend` skip the `caller == owner` check.
+    /// Wrong-instance drops and lends go through silently.
+    SkipOwnerCheck,
+    /// `drop_own` ignores `num_lends > 0`. An owning handle with
+    /// outstanding borrows can be dropped, orphaning the borrows.
+    AllowDropWithBorrows,
+}
+
+#[cfg(feature = "verification-mutants")]
+impl Default for MutationMode {
+    fn default() -> Self {
+        Self::None
+    }
 }
 
 impl ResourceTable {
@@ -218,6 +249,29 @@ impl ResourceTable {
             generations: Vec::new(),
             free: Vec::new(),
             live_count: 0,
+            #[cfg(feature = "verification-mutants")]
+            mutation: MutationMode::None,
+        }
+    }
+
+    /// Construct a resource table with a specific [`MutationMode`]
+    /// enabled. Dev-time only — gated behind the `verification-mutants`
+    /// feature. Production code always uses [`Self::new`].
+    #[cfg(feature = "verification-mutants")]
+    #[must_use]
+    pub fn new_with_mutation(
+        rep: CoreValType,
+        owner: InstanceOwner,
+        mutation: MutationMode,
+    ) -> Self {
+        Self {
+            rep,
+            owner,
+            slots: Vec::new(),
+            generations: Vec::new(),
+            free: Vec::new(),
+            live_count: 0,
+            mutation,
         }
     }
 
@@ -317,7 +371,11 @@ impl ResourceTable {
                 });
             }
         };
-        if entry.num_lends > 0 {
+        #[cfg(feature = "verification-mutants")]
+        let skip_borrow_check = matches!(self.mutation, MutationMode::AllowDropWithBorrows);
+        #[cfg(not(feature = "verification-mutants"))]
+        let skip_borrow_check = false;
+        if entry.num_lends > 0 && !skip_borrow_check {
             return Err(ResourceError::OutstandingBorrows {
                 slot,
                 lends: entry.num_lends,
@@ -329,7 +387,13 @@ impl ResourceTable {
         // require exactly `MAX_SLOTS + 1` recycles of the same slot
         // holding a stale handle, which is out of scope for foundational
         // safety.
-        self.generations[idx] = self.generations[idx].wrapping_add(1) & GEN_MASK;
+        #[cfg(feature = "verification-mutants")]
+        let bump_generation = !matches!(self.mutation, MutationMode::SkipGenerationBump);
+        #[cfg(not(feature = "verification-mutants"))]
+        let bump_generation = true;
+        if bump_generation {
+            self.generations[idx] = self.generations[idx].wrapping_add(1) & GEN_MASK;
+        }
         self.slots[idx] = SlotState::Free;
         self.free.push(slot);
         self.live_count = self.live_count.saturating_sub(1);
@@ -438,7 +502,11 @@ impl ResourceTable {
         caller: InstanceOwner,
     ) -> Result<u64, ResourceError> {
         let owner = self.owning_instance_of(handle)?;
-        if owner != caller {
+        #[cfg(feature = "verification-mutants")]
+        let skip_owner_check = matches!(self.mutation, MutationMode::SkipOwnerCheck);
+        #[cfg(not(feature = "verification-mutants"))]
+        let skip_owner_check = false;
+        if owner != caller && !skip_owner_check {
             let (slot, _) = unpack_handle(handle);
             return Err(ResourceError::WrongOwner {
                 slot,
@@ -475,7 +543,11 @@ impl ResourceTable {
         caller: InstanceOwner,
     ) -> Result<u64, ResourceError> {
         let owner = self.owning_instance_of(handle)?;
-        if owner != caller {
+        #[cfg(feature = "verification-mutants")]
+        let skip_owner_check = matches!(self.mutation, MutationMode::SkipOwnerCheck);
+        #[cfg(not(feature = "verification-mutants"))]
+        let skip_owner_check = false;
+        if owner != caller && !skip_owner_check {
             let (slot, _) = unpack_handle(handle);
             return Err(ResourceError::WrongOwner {
                 slot,

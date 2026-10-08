@@ -12,5 +12,14 @@ thiserror = { workspace = true }
 wasmcm-canonical = { workspace = true }
 wasmcm-ir = { workspace = true }
 
+[features]
+default = []
+# Dev-time only. When ON, `ResourceTable::new_with_mutation` becomes
+# available and selected invariant checks can be deliberately
+# skipped. Consumed by cm-verification's implementation-mutation
+# harness (ADR-0037 FV-1 Phase 1b.4). No production WasmOS crate
+# turns this on; the feature is additive and inert when OFF.
+verification-mutants = []
+
 [lints]
 workspace = true

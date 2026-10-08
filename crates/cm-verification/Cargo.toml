@@ -29,7 +29,11 @@ clap = { version = "4", features = ["derive"] }
 # pattern; see ADR-0029 for the convention.  This is a dev-time
 # consumer; wasmcm-resources does not and must not depend back on
 # cm-verification (FV-009).
-wasmcm-resources = { path = "../../wasm-cm/crates/wasmcm-resources" }
+# `verification-mutants` is additive and inert at MutationMode::None.
+# Enabling it unconditionally in cm-verification's dep gives the
+# implementation-mutation harness access to the alternate constructor
+# without changing default behavior for any other consumer.
+wasmcm-resources = { path = "../../wasm-cm/crates/wasmcm-resources", features = ["verification-mutants"] }
 wasmcm-canonical = { path = "../../wasm-cm/crates/wasmcm-canonical" }
 wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir" }
 

@@ -49,3 +49,4 @@ fixtures:
   - fixtures/hand-authored/use-after-drop.json
   - fixtures/hand-authored/wrong-owner-drop.json
   - fixtures/hand-authored/borrow-outlives-nothing.json
+  - fixtures/hand-authored/stale-handle-after-recycle.json

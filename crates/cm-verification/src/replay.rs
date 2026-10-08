@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 
 use wasmcm_ir::CoreValType;
-use wasmcm_resources::{InstanceOwner, ResourceError, ResourceHandle, ResourceTable};
+use wasmcm_resources::{InstanceOwner, MutationMode, ResourceError, ResourceHandle, ResourceTable};
 
 use crate::trace::{CanonicalTrace, ExpectedOutcome, TraceStep};
 
@@ -58,13 +58,30 @@ pub struct ReplayWorld {
     reps: HashMap<String, u64>,
     next_instance: u32,
     next_rep: u64,
+    /// Implementation-mutation mode applied to every table this world
+    /// mints. ADR-0037 FV-1 Phase 1b.4. Defaults to
+    /// [`MutationMode::None`], which is equivalent to the production
+    /// behavior; the mutation harness constructs worlds with a
+    /// non-None mode to confirm the corresponding defect class is
+    /// surfaced during replay.
+    mutation: MutationMode,
 }
 
 impl ReplayWorld {
-    /// Create an empty world.
+    /// Create an empty world with no implementation mutations enabled.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty world that mints every per-instance resource
+    /// table with the given [`MutationMode`] enabled. Dev-time only.
+    #[must_use]
+    pub fn with_mutation(mutation: MutationMode) -> Self {
+        Self {
+            mutation,
+            ..Self::default()
+        }
     }
 
     fn intern_instance(&mut self, name: &str) -> InstanceOwner {
@@ -74,8 +91,10 @@ impl ReplayWorld {
         let owner = InstanceOwner::new(self.next_instance);
         self.next_instance += 1;
         self.instances.insert(name.to_string(), owner);
-        self.tables
-            .insert(owner, ResourceTable::new(CoreValType::I32, owner));
+        self.tables.insert(
+            owner,
+            ResourceTable::new_with_mutation(CoreValType::I32, owner, self.mutation),
+        );
         owner
     }
 
