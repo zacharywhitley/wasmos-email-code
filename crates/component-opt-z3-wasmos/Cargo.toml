@@ -17,8 +17,9 @@ thiserror = { workspace = true }
 # selected backend.
 # NO direct wasmtime::* here per ADR-0029.
 wasmos-runtime-api = { workspace = true, optional = true }
-wasmos-runtime-select = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true, features = ["sync-facade"] }
+bytes = { workspace = true, optional = true }
 
 [features]
 default = []
-wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]
+wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select", "dep:bytes"]
