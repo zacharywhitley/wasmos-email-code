@@ -9,6 +9,10 @@
 //! - `validate`   — frontend-decode + CSIR verify + wasmparser validate
 //! - `inspect`    — dump structured views (csir / json)
 //! - `passes`     — list the registered passes for a given `-O` level
+//! - `inspect-optimize` — run the pipeline on an input and print the
+//!                        applied/rejected/info remarks so a developer
+//!                        can see which WIT boundaries got fused and
+//!                        which guards stopped the composer
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -107,6 +111,23 @@ enum Cmd {
         #[arg(long, default_value = "O2")]
         opt_level: String,
     },
+    /// Run the pipeline on a component and print the applied /
+    /// rejected / info remarks. Point this at a composed component
+    /// to see which WIT boundaries got fused and which specifically
+    /// did not (the "my hot path still pays its cost" signal).
+    InspectOptimize {
+        /// Component binary path, or `-` for stdin.
+        input: PathBuf,
+        /// Optimization level (default: O2). Accepts O0/O1/O2/O3/Oz.
+        #[arg(long, default_value = "O2")]
+        opt_level: String,
+        /// Emit JSON instead of the human-readable text form.
+        #[arg(long)]
+        json: bool,
+        /// Write to this path instead of stdout.
+        #[arg(short = 'o', long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -147,6 +168,12 @@ fn run(cli: Cli) -> Result<()> {
             out,
         } => inspect(input, format, origins, out),
         Cmd::Passes { opt_level } => passes(opt_level),
+        Cmd::InspectOptimize {
+            input,
+            opt_level,
+            json,
+            out,
+        } => inspect_optimize(input, opt_level, json, out),
     }
 }
 
@@ -240,6 +267,69 @@ fn inspect(
             .with_options(component_ir::PrintOptions { origins })
             .render(),
         InspectFormat::Json => component_ir::to_json(&program),
+    };
+    write_out(out.as_deref(), text.as_bytes())
+}
+
+fn inspect_optimize(
+    input: PathBuf,
+    opt_level: String,
+    json: bool,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    use component_opt::explain::RemarkCategory;
+    use component_opt::{Pipeline, PipelineOptions};
+    let level = parse_opt_level(&opt_level)?;
+    let (bytes, source_name) = read_input(&input)?;
+    let input_len = bytes.len();
+    let mut program = component_frontend::decode_component(&bytes, &source_name)
+        .with_context(|| format!("decoding {}", source_name))?;
+    let pipeline = Pipeline::for_level(level).with_options(PipelineOptions {
+        level,
+        verify_each: false,
+        max_iterations: 8,
+    });
+    let run_report = pipeline.run(&mut program).context("pipeline")?;
+
+    // Attempt emission so the report captures real size_after; on
+    // failure we still have the remarks + input size.
+    let size_after = match component_middle::lower_program(&program) {
+        Ok(ceir) => match component_backend::emit_from_ceir(&program, &ceir) {
+            Ok(bytes) => bytes.len() as u64,
+            Err(_) => input_len as u64,
+        },
+        Err(_) => input_len as u64,
+    };
+
+    let mut applied = Vec::new();
+    let mut rejected = Vec::new();
+    let mut info = Vec::new();
+    for r in run_report.remarks.iter() {
+        let entry = wasmos_compose::optimize::RemarkEntry {
+            pass: r.pass.to_string(),
+            subject: r.subject.clone(),
+            detail: r.detail.clone(),
+        };
+        match r.category {
+            RemarkCategory::Applied => applied.push(entry),
+            RemarkCategory::Rejected => rejected.push(entry),
+            RemarkCategory::Info => info.push(entry),
+        }
+    }
+    let report = wasmos_compose::optimize::OptimizeReport {
+        level: level.as_str().to_string(),
+        iterations: run_report.iterations as u32,
+        applied_pass_count: run_report.applied_pass_count as u32,
+        size_before: input_len as u64,
+        size_after,
+        applied,
+        rejected,
+        info,
+    };
+    let text = if json {
+        report.to_json_pretty()
+    } else {
+        report.render()
     };
     write_out(out.as_deref(), text.as_bytes())
 }

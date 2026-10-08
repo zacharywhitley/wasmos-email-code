@@ -134,6 +134,47 @@ fn passes_lists_registered_passes_in_order() {
 }
 
 #[test]
+fn inspect_optimize_prints_report_header() {
+    let out = Command::new(bin())
+        .args([
+            "inspect-optimize",
+            fixture().to_str().unwrap(),
+            "--opt-level=O2",
+        ])
+        .output()
+        .expect("spawn componentc");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Header line is always present even when the pipeline is a no-op.
+    assert!(text.contains("wasmos-compose: optimize -O2"));
+    assert!(text.contains("iters="));
+    assert!(text.contains("applied-passes="));
+}
+
+#[test]
+fn inspect_optimize_json_is_parseable() {
+    let out = Command::new(bin())
+        .args([
+            "inspect-optimize",
+            fixture().to_str().unwrap(),
+            "--opt-level=O3",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let text = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(text.trim_start().starts_with('{'));
+    // Known keys for the inspection surface.
+    assert!(text.contains("\"level\""));
+    assert!(text.contains("\"applied\""));
+    assert!(text.contains("\"rejected\""));
+    assert!(text.contains("\"info\""));
+    assert!(text.contains("\"size_before\""));
+    assert!(text.contains("\"size_after\""));
+}
+
+#[test]
 fn passes_o0_is_empty_list() {
     let out = Command::new(bin())
         .args(["passes", "--opt-level=O0"])

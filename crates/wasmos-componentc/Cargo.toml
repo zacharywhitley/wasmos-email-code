@@ -19,6 +19,9 @@ component-middle = { path = "../component-middle" }
 component-backend = { path = "../component-backend" }
 component-compose = { path = "../component-compose" }
 component-opt = { path = "../component-opt" }
+# `inspect-optimize` subcommand reuses OptimizeReport + RemarkEntry
+# from wasmos-compose to avoid duplicating the shape in two places.
+wasmos-compose = { path = "../wasmos-compose" }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 wasmparser = { workspace = true }
