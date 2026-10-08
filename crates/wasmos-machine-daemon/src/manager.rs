@@ -21,7 +21,9 @@ use crate::runtime::{
     pick_capability_runtime, CapabilityInstance, CapabilityRuntime, MachineRuntime,
     Realization, Session, SessionProvider,
 };
-use crate::wire::{CapabilityInstanceState, MachineState, RuntimeState, SessionState};
+use crate::wire::{
+    CapabilityInstanceState, MachineState, RuntimeState, SessionState, TerminalRequest,
+};
 
 pub struct Manager {
     pub state_root: PathBuf,
@@ -278,6 +280,7 @@ impl Manager {
         &self,
         machine_urn: &str,
         machine_name: &str,
+        terminal: Option<TerminalRequest>,
     ) -> Result<SessionState, SessionFault> {
         let mut live = self.live.lock().await;
         let realization = live
@@ -320,6 +323,7 @@ impl Manager {
                 &durable,
                 &state_dir,
                 &bin_dirs,
+                terminal,
             )
             .await
             .map_err(SessionFault::from)?;
@@ -381,6 +385,26 @@ impl Manager {
             ));
         }
         Some(session_state_from(machine_urn, &instance_id, s, state))
+    }
+
+    /// Resize an existing PTY session. Returns true if the
+    /// resize was applied; false if the session is not
+    /// PTY-backed or doesn't exist.
+    pub async fn resize_session(
+        &self,
+        machine_urn: &str,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> bool {
+        let mut live = self.live.lock().await;
+        let Some(realization) = live.get_mut(machine_urn) else {
+            return false;
+        };
+        let Some(s) = realization.sessions.get_mut(session_id) else {
+            return false;
+        };
+        s.inner.resize(cols, rows).await
     }
 
     pub async fn detach_session(

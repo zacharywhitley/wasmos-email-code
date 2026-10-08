@@ -18,7 +18,7 @@ pub struct DaemonMeta {
     pub started_at_unix: u64,
 }
 
-pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v4";
+pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v5";
 
 /// Request body for `POST /machines/:urn/realize`.
 ///
@@ -131,6 +131,32 @@ pub struct AttachSessionRequest {
     /// yet in slice 7.
     #[serde(default)]
     pub machine_name: String,
+    /// If present, the client wants an interactive PTY session.
+    /// If absent, the daemon spawns bash with piped stdin/stdout
+    /// (slice-7 non-interactive byte path).
+    #[serde(default)]
+    pub terminal: Option<TerminalRequest>,
+}
+
+/// Client-side terminal properties the session should inherit.
+/// Deliberately narrow — the slice-8 session grants terminal
+/// semantics, it does not inherit host env wholesale.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct TerminalRequest {
+    pub cols: u16,
+    pub rows: u16,
+    /// `$TERM` value. The daemon reads this into the session's
+    /// env; a sane default like `xterm-256color` is appropriate
+    /// when the client cannot determine it.
+    pub term: String,
+}
+
+/// Body for `POST /machines/:urn/sessions/:sid/resize` — the
+/// first session-level control-plane message.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ResizeRequest {
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// Response for `POST /machines/:urn/sessions`,

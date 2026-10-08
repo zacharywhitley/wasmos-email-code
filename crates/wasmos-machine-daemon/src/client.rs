@@ -24,7 +24,8 @@ use tokio::net::UnixStream;
 
 use crate::wire::{
     AttachSessionRequest, CapabilityInstanceState, DaemonMeta, MachineState,
-    RealizeRequest, SessionState, StartCapabilityRequest,
+    RealizeRequest, ResizeRequest, SessionState, StartCapabilityRequest,
+    TerminalRequest,
 };
 
 /// Default state subpath where the daemon's socket + pid live.
@@ -151,11 +152,13 @@ impl DaemonClient {
         &self,
         urn: &str,
         machine_name: &str,
+        terminal: Option<TerminalRequest>,
     ) -> Result<SessionState, ClientError> {
         let path = format!("/machines/{}/sessions", url_escape(urn));
         let req = AttachSessionRequest {
             provisioned_capability_bin_dirs: Vec::new(),
             machine_name: machine_name.to_string(),
+            terminal,
         };
         let body_bytes = serde_json::to_vec(&req).map_err(|e| {
             ClientError::Other(format!("encode attach-session: {e}"))
@@ -164,6 +167,25 @@ impl DaemonClient {
         serde_json::from_slice(&body).map_err(|e| {
             ClientError::Other(format!("decode session state: {e}"))
         })
+    }
+
+    pub async fn resize_session(
+        &self,
+        urn: &str,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), ClientError> {
+        let path = format!(
+            "/machines/{}/sessions/{}/resize",
+            url_escape(urn),
+            url_escape(session_id)
+        );
+        let req = ResizeRequest { cols, rows };
+        let body_bytes = serde_json::to_vec(&req)
+            .map_err(|e| ClientError::Other(format!("encode resize: {e}")))?;
+        let _ = self.post(&path, &body_bytes).await?;
+        Ok(())
     }
 
     pub async fn detach_session(

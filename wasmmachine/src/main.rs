@@ -43,6 +43,7 @@ use wasmos_machine_daemon::{
     wire::{
         CapabilityInstanceState as DaemonCapabilityState,
         MachineState as DaemonMachineState, RuntimeState as DaemonRuntimeState,
+        TerminalRequest,
     },
 };
 
@@ -774,8 +775,14 @@ async fn connect(args: ConnectArgs) -> Result<ExitCode, String> {
         }
     }
 
+    // Detect whether we're attached to a real terminal. If so,
+    // we'll request a PTY session and put our own terminal into
+    // raw mode. Otherwise, slice-7 piped byte path.
+    let terminal = detect_terminal();
+    let is_pty = terminal.is_some();
+
     let session = daemon
-        .attach_session(&record.machine_id, &record.name)
+        .attach_session(&record.machine_id, &record.name, terminal)
         .await
         .map_err(|e| format!("attach session: {e}"))?;
 
@@ -783,25 +790,56 @@ async fn connect(args: ConnectArgs) -> Result<ExitCode, String> {
         "wasmmachine: attached session {} to {} ({}).",
         session.session_id, record.name, record.machine_id
     );
-    eprintln!(
-        "wasmmachine: provider={}  io={}",
-        session.provider, session.io_socket_path
-    );
-    eprintln!(
-        "wasmmachine: no PTY (slice 7). bash runs non-interactively; expect no prompt."
-    );
-    eprintln!(
-        "wasmmachine: send commands via stdin; stdout bridges back from inside the machine."
-    );
+    if !is_pty {
+        eprintln!(
+            "wasmmachine: non-interactive (no TTY on stdin+stdout). bash runs piped."
+        );
+    }
 
-    // Open the per-session UDS and bridge stdin/stdout. If stdin
-    // is a TTY, line-mode is fine. If stdin is a pipe (test
-    // scenarios), EOF cleanly closes the session.
+    // Raw mode + termios restoration via Drop guard. The guard
+    // restores the host terminal on EVERY exit path from this
+    // function — normal, Ctrl-C, panic, machine death. Treating
+    // cleanup as a product requirement, per the slice-8 brief.
+    let _restore_guard = if is_pty {
+        Some(enter_raw_mode()?)
+    } else {
+        None
+    };
+
     let io_path = std::path::PathBuf::from(&session.io_socket_path);
     let sock_stream = tokio::net::UnixStream::connect(&io_path)
         .await
         .map_err(|e| format!("connect to session UDS {}: {e}", io_path.display()))?;
     let (mut sock_read, mut sock_write) = sock_stream.into_split();
+
+    // SIGWINCH forwarding — session control plane. On host
+    // terminal resize, read new winsize and POST to the daemon's
+    // resize endpoint. The daemon issues TIOCSWINSZ on the PTY
+    // master; the TUI inside sees the resize.
+    let resize_task = if is_pty {
+        let daemon_sock = daemon_client::sock_path(&state_root);
+        let urn = record.machine_id.clone();
+        let sid = session.session_id.clone();
+        Some(tokio::spawn(async move {
+            let mut winch = match tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::window_change(),
+            ) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            loop {
+                if winch.recv().await.is_none() {
+                    break;
+                }
+                if let Some((cols, rows)) = current_window_size() {
+                    let client = DaemonClient::new(daemon_sock.clone());
+                    let _ = client.resize_session(&urn, &sid, cols, rows).await;
+                }
+            }
+        }))
+    } else {
+        None
+    };
 
     let a = tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -839,12 +877,127 @@ async fn connect(args: ConnectArgs) -> Result<ExitCode, String> {
         }
     });
 
-    let _ = tokio::join!(a, b);
+    let mut a = a;
+    let mut b = b;
+    if is_pty {
+        // Interactive: exit on first finish. If bash exits
+        // (task b finishes) we abort task a immediately —
+        // otherwise it holds stdin open forever waiting for a
+        // user who's no longer there. If the user disconnects
+        // (task a finishes) we abort task b.
+        tokio::select! {
+            _ = &mut a => { b.abort(); },
+            _ = &mut b => { a.abort(); },
+        }
+    } else {
+        // Non-interactive: client stdin is a pipe. Task a
+        // finishes on stdin EOF and shuts down the socket
+        // write-half; daemon drains bash output, then its
+        // bridge closes the socket read-half, and task b
+        // finishes. Waiting for both is the only way
+        // `printf 'echo hi\n' | wasmmachine connect` reliably
+        // sees "hi" come back.
+        let _ = tokio::join!(&mut a, &mut b);
+    }
+    if let Some(t) = resize_task {
+        t.abort();
+    }
+    // Explicitly drop the raw-mode guard so termios is restored
+    // BEFORE process::exit. `std::process::exit` does not run
+    // Drop impls.
+    drop(_restore_guard);
     eprintln!(
-        "\nwasmmachine: session {} ended. Machine remains running.",
+        "\r\nwasmmachine: session {} ended. Machine remains running.",
         session.session_id
     );
-    Ok(ExitCode::SUCCESS)
+    // tokio::io::stdin() uses a blocking background thread that
+    // doesn't get aborted when its JoinHandle is aborted — the
+    // thread stays blocked on `read` until the fd closes. On a
+    // PTY slave the fd is still held by the client's host
+    // terminal, so the thread never returns and `main` never
+    // reaches the OS exit. Call it ourselves.
+    std::process::exit(0);
+}
+
+// -----------------------------------------------------------------
+// Terminal handling (slice 8).
+// -----------------------------------------------------------------
+
+/// If both stdin and stdout are attached to a terminal, read its
+/// dimensions and $TERM and return a `TerminalRequest`. Otherwise
+/// `None` — the session will be a piped non-interactive byte path.
+fn detect_terminal() -> Option<TerminalRequest> {
+    use nix::sys::stat::fstat;
+    use std::os::fd::AsRawFd;
+    // stdin is fd 0, stdout is fd 1. isatty = fstat is a char device.
+    // Simpler: use nix::unistd::isatty.
+    use nix::unistd::isatty;
+    let stdin_is_tty = isatty(std::io::stdin().as_raw_fd()).unwrap_or(false);
+    let stdout_is_tty = isatty(std::io::stdout().as_raw_fd()).unwrap_or(false);
+    if !(stdin_is_tty && stdout_is_tty) {
+        return None;
+    }
+    let (cols, rows) = current_window_size().unwrap_or((80, 24));
+    let term = env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());
+    // Silence fstat warning — only kept because `nix` sometimes
+    // moves the isatty impl.
+    let _ = fstat;
+    Some(TerminalRequest { cols, rows, term })
+}
+
+/// Read current host terminal window size by ioctl'ing stdout.
+fn current_window_size() -> Option<(u16, u16)> {
+    use nix::libc;
+    use std::os::fd::AsRawFd;
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::ioctl(
+            std::io::stdout().as_raw_fd(),
+            libc::TIOCGWINSZ,
+            &mut ws as *mut _,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    Some((ws.ws_col, ws.ws_row))
+}
+
+/// Put stdin into raw mode and return a guard that restores the
+/// original termios on Drop. "Raw" here means `cfmakeraw` — the
+/// minimum for a TUI to receive bytes directly without line
+/// buffering, echo, or signal interpretation at the OS level.
+fn enter_raw_mode() -> Result<RawModeGuard, String> {
+    use nix::sys::termios::{self, SetArg};
+    use std::os::fd::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let original = termios::tcgetattr(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) })
+        .map_err(|e| format!("tcgetattr(stdin): {e}"))?;
+    let mut raw = original.clone();
+    termios::cfmakeraw(&mut raw);
+    termios::tcsetattr(
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) },
+        SetArg::TCSANOW,
+        &raw,
+    )
+    .map_err(|e| format!("tcsetattr(raw): {e}"))?;
+    Ok(RawModeGuard { fd, original })
+}
+
+struct RawModeGuard {
+    fd: std::os::fd::RawFd,
+    original: nix::sys::termios::Termios,
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        use nix::sys::termios::{tcsetattr, SetArg};
+        let _ = tcsetattr(
+            unsafe { std::os::fd::BorrowedFd::borrow_raw(self.fd) },
+            SetArg::TCSANOW,
+            &self.original,
+        );
+    }
 }
 
 async fn ensure_daemon(state_root: &Path) -> Result<DaemonClient, String> {

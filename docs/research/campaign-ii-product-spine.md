@@ -2696,6 +2696,207 @@ requirement should come from sitting down at the machine
 and trying to use it — and today, trying to use it means
 addressing M1-28 (PTY) and M1-30 (credentials) in some order.
 
+## Milestone 1 — slice 8 findings (interactive PTY session)
+
+Slice 8 upgrades `wasmmachine connect` from byte-stream shell
+into a genuine interactive terminal session. The money test —
+real Claude Code's TUI launches rather than exiting on
+no-TTY — passes.
+
+The slice-7 abstraction (transport vs interaction) survives
+intact. The implementation changed only the interaction side:
+
+```
+     Session
+      /   \
+transport  interaction
+   │           │
+  UDS         PTY
+               │
+              bash -i
+```
+
+Future vsock + guest-execd will plug in with the same shape.
+
+### The change in one picture
+
+Daemon side:
+
+```
+nix::pty::openpty((rows, cols))
+       │
+   ┌───┴──────┐
+master       slave
+   │           │
+AsyncFd    bash -i (setsid + TIOCSCTTY on fd 0)
+   │
+UDS bridge ⟷ client
+```
+
+Client side:
+
+```
+isatty(0) && isatty(1) → read TERM + winsize + termios
+       │
+AttachSessionRequest { terminal: Some { cols, rows, term } }
+       │
+enter_raw_mode() → RawModeGuard  (restored on EVERY exit path)
+       │
+tokio::signal(SIGWINCH) → POST /sessions/:sid/resize
+       │
+bytes ⟷ UDS
+```
+
+### Resolved
+
+- **M1-28 (terminal/PTY gap) — RESOLVED for slice-8 scope.**
+  Real PTY: `test -t 0 && test -t 1` reports yes inside the
+  session. `stty size` reports the host's dimensions. TERM is
+  propagated. Resize via SIGWINCH updates the guest. `claude`
+  launches its TUI (ASCII art banner, theme picker, syntax
+  demo, "Press Ctrl-C again to exit"). Non-interactive piped
+  mode is preserved as a parallel path: when the client's
+  stdin is not a TTY, the slice-7 piped shell runs unchanged.
+
+### Acceptance proven (end-to-end, macOS)
+
+| Scenario | Result |
+|---|---|
+| `isatty(stdin) && isatty(stdout)` inside session | ✓ PTY_YES |
+| `stty size` reflects host dimensions | ✓ 30×100 |
+| `$TERM` matches host (`xterm-256color`) | ✓ |
+| SIGWINCH on host → `stty size` inside updates | ✓ via resize endpoint |
+| `which claude` → machine-owned artifact | ✓ |
+| `claude --version` through PTY | ✓ `2.1.293 (Claude Code)` |
+| **bare `claude` under PTY** | ✓ TUI launches (theme picker + first-run) |
+| FALSIFIER: host claude removed, machine's TUI still runs | ✓ |
+| `exit` disconnects, machine remains | ✓ (new session_id on reconnect) |
+| kill machine → active PTY session terminates honestly | ✓ via slice-7 watchdog + killpg |
+| host terminal restored on normal + abnormal exit | ✓ via `RawModeGuard` Drop + manual drop before `process::exit` |
+| non-interactive `printf 'echo hi\|' \| connect` | ✓ pipe path unchanged |
+
+### The first session-level control plane
+
+Slice-7 brief anticipated: "resize may force the first
+explicit session control plane. That's legitimate
+product-derived architecture." It did. Session-level control
+now lives on the daemon's main HTTP UDS as
+`POST /machines/:urn/sessions/:sid/resize`, body
+`{cols, rows}`. The per-session UDS stays pure bytes. Future
+control messages (environment updates, signal injection, …)
+go through the same HTTP endpoint pattern, not through the
+byte stream.
+
+### Still open
+
+- **M1-30 (credential/identity gap) — unchanged.** Doing its
+  job precisely as the slice-7 brief predicted. Under PTY,
+  `claude` reaches its first-run theme picker instead of a
+  no-TTY exit. The next step the user would take (choose
+  theme → `/login`) is exactly what M1-30 is about: the
+  machine has no notion of its own identity to Anthropic.
+- **M1-01 (effective authority) — PARTIAL.** Unchanged.
+
+### Implementation notes worth preserving
+
+- **PTY plumbing**: `nix::pty::openpty(Some(winsize), None)`
+  returns `(master, slave)` as `OwnedFd`. The slave is dup'd
+  three times (stdin, stdout, stderr) into bash via
+  `Stdio::from(OwnedFd)`. `pre_exec` runs `setsid` then
+  `ioctl(0, TIOCSCTTY)` so bash's fd 0 becomes its controlling
+  terminal — required for `-i`.
+- **Async master**: wrapped in `tokio::io::unix::AsyncFd<OwnedFd>`
+  behind an `Arc`. The `Arc` is cloned into both bridge
+  tasks (reader + writer) and into `SessionInner` (so the fd
+  stays alive for the resize ioctl after the bridge ends).
+- **Resize ioctl**: `TIOCSWINSZ` set on the master propagates
+  automatically to the slave; no need to track slave fd for
+  resize.
+- **Client raw mode**: `nix::sys::termios::{cfmakeraw,
+  tcsetattr}` on stdin fd. `RawModeGuard` has a `Drop` impl
+  that calls `tcsetattr(TCSANOW)` with the saved `Termios`.
+- **Client exit discipline**: `std::process::exit(0)` after
+  explicit `drop(_restore_guard)`. Without the explicit
+  process-exit, `tokio::io::stdin()`'s background blocking
+  thread kept the client alive after main returned — the
+  thread is blocked on `read()` of a pty slave whose host
+  terminal is still open, and no abort of the JoinHandle
+  releases the thread. See M1-33 below.
+
+### New findings
+
+#### SUBSTRATE-GAP M1-31 — session control plane was legitimately absent
+
+**What slice 8 landed.** Before slice 8 the per-session UDS
+was the only session-level channel. Resize forced an explicit
+control plane — the resize endpoint on the daemon's main
+HTTP UDS. The slice-7 brief anticipated exactly this.
+
+**Classification.** SUBSTRATE-GAP, now RESOLVED by making
+the HTTP control plane address `/machines/:urn/sessions/:sid/*`
+part of the session concept, not just machine-level. Future
+session-level control messages extend this pattern.
+
+#### SUBSTRATE-GAP M1-33 — tokio::io::stdin() blocking thread
+
+**What slice 8 saw.** `tokio::io::stdin()` on Unix uses a
+dedicated OS thread for blocking reads. Aborting the
+JoinHandle of a task that reads from it DOES NOT release the
+thread — the thread stays blocked on `read()` until the fd
+closes. When the client is attached to a PTY slave whose
+host terminal is still open (the normal case), the fd never
+closes, so `main` returning does not terminate the process.
+
+**Classification.** SUBSTRATE-GAP, worked around in slice 8
+by explicit `std::process::exit(0)` after `drop(_restore_guard)`.
+This leaves the client with a slightly ugly exit shape (Rust
+code paths after main-return are skipped). A proper fix would
+use `AsyncFd` on fd 0 directly instead of `tokio::io::stdin()`,
+or use a signal/notify-based cancellation path on the
+blocking thread. Deferred — the workaround is honest and
+cleanup fires via explicit `drop`.
+
+#### WATCH-ITEM M1-34 — ancient bash on macOS
+
+**What slice 8 saw.** macOS ships `bash 3.2.57 (1)-release`
+(from 2007, kept at that version for GPL reasons). The
+session uses `/bin/bash -i`, so interactive features like
+readline and job control work, but PS1 is minimal and the
+first prompt emits a one-time Apple notice about zsh. This
+is cosmetic for slice 8; a later slice may want to provision
+a modern bash (or busybox-sh, or a provisioned shell as a
+capability) into the machine's durable state and use it
+instead. Named for visibility; no action in slice 8.
+
+### Scope invariants preserved
+
+- `machine.json` state unchanged across many connects.
+- `connect` does not autostart (asymmetric rule).
+- Machine-owned claude is the one that runs — host-removal
+  falsifier passes under both PTY and pipe mode.
+- Three-level ownership tree intact: machine → capability /
+  session. Session teardown via watchdog + killpg still
+  works.
+- Session is subordinate to instance: kill machine → session
+  terminates (observed 0.92s latency on macOS).
+
+### Where we are on the campaign map
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ✓
+Slice 8   Interactive terminal                      ✓   ← M1-28 closed
+Slice 9   TBD                                       — M1-30 is the natural next
+```
+
+The brief anticipated slice 9 being M1-30 but withheld
+design. The right next step is run claude to `/login` and
+see what it actually writes, reads, and expects before
+designing a credentials story.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

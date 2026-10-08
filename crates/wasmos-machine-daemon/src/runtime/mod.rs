@@ -193,6 +193,12 @@ pub struct Session {
 pub trait SessionInner: Send + Sync {
     async fn probe(&mut self) -> RuntimeState;
     async fn teardown(&mut self);
+    /// Issue a terminal resize. Returns false if the session is
+    /// not PTY-backed. Default implementation returns false so
+    /// non-PTY session providers don't need to implement it.
+    async fn resize(&mut self, _cols: u16, _rows: u16) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -200,11 +206,13 @@ pub trait SessionProvider: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Attach a new session to this realization. `machine_name`
-    /// is the human-readable name for the shell prompt / log.
-    /// `provisioned_capability_bin_dirs` is the list of
-    /// `<durable>/capabilities/<id>/bin/` paths that should be
-    /// prepended to the session's PATH (so machine-owned
-    /// capabilities shadow host binaries).
+    /// is the human-readable name. `provisioned_capability_bin_dirs`
+    /// is the list of `<durable>/capabilities/<id>/bin/` paths
+    /// that should be prepended to the session's PATH.
+    /// `terminal`, when present, requests an interactive PTY
+    /// session with the given dimensions and TERM; when absent,
+    /// the session is a non-interactive piped shell (slice-7
+    /// byte path).
     async fn attach(
         &self,
         machine_urn: &str,
@@ -213,6 +221,7 @@ pub trait SessionProvider: Send + Sync {
         machine_durable_dir: &std::path::Path,
         realization_state_dir: &std::path::Path,
         provisioned_capability_bin_dirs: &[std::path::PathBuf],
+        terminal: Option<crate::wire::TerminalRequest>,
     ) -> Result<Session, SessionError>;
 }
 

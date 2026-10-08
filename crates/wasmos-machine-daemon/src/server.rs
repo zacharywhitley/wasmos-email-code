@@ -20,7 +20,7 @@ use axum::{
 use crate::manager::Manager;
 use crate::wire::{
     AttachSessionRequest, DaemonError, DaemonMeta, MachineState, RealizeRequest,
-    StartCapabilityRequest, SCHEMA_VERSION,
+    ResizeRequest, StartCapabilityRequest, SCHEMA_VERSION,
 };
 
 pub struct ServerState {
@@ -47,6 +47,10 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route(
             "/machines/{urn}/sessions/{sid}",
             get(get_session).delete(delete_session),
+        )
+        .route(
+            "/machines/{urn}/sessions/{sid}/resize",
+            post(post_resize_session),
         )
         .with_state(state)
 }
@@ -124,11 +128,30 @@ async fn post_attach_session(
     let req = body.map(|b| b.0).unwrap_or_default();
     match state
         .manager
-        .attach_session(&urn, &req.machine_name)
+        .attach_session(&urn, &req.machine_name, req.terminal)
         .await
     {
         Ok(ss) => (StatusCode::OK, Json(ss)).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn post_resize_session(
+    State(state): State<Arc<ServerState>>,
+    Path((urn, sid)): Path<(String, String)>,
+    Json(req): Json<ResizeRequest>,
+) -> Response {
+    let applied = state
+        .manager
+        .resize_session(&urn, &sid, req.cols, req.rows)
+        .await;
+    if applied {
+        (StatusCode::OK, Json(serde_json::json!({"applied": true}))).into_response()
+    } else {
+        err_response(
+            StatusCode::NOT_FOUND,
+            format!("session '{sid}' not resizable (not PTY, or missing)"),
+        )
     }
 }
 
