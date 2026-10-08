@@ -19,14 +19,15 @@ use tokio::sync::Mutex;
 
 use crate::runtime::{
     pick_capability_runtime, CapabilityInstance, CapabilityRuntime, MachineRuntime,
-    Realization,
+    Realization, Session, SessionProvider,
 };
-use crate::wire::{CapabilityInstanceState, MachineState, RuntimeState};
+use crate::wire::{CapabilityInstanceState, MachineState, RuntimeState, SessionState};
 
 pub struct Manager {
     pub state_root: PathBuf,
     pub runtime: Arc<dyn MachineRuntime>,
     pub capability_runtimes: Vec<Box<dyn CapabilityRuntime>>,
+    pub session_provider: Arc<dyn SessionProvider>,
     pub live: Mutex<HashMap<String, Realization>>,
 }
 
@@ -35,11 +36,13 @@ impl Manager {
         state_root: PathBuf,
         runtime: Arc<dyn MachineRuntime>,
         capability_runtimes: Vec<Box<dyn CapabilityRuntime>>,
+        session_provider: Arc<dyn SessionProvider>,
     ) -> Self {
         Self {
             state_root,
             runtime,
             capability_runtimes,
+            session_provider,
             live: Mutex::new(HashMap::new()),
         }
     }
@@ -221,7 +224,11 @@ fn urn_slug(urn: &str) -> String {
 }
 
 async fn teardown_realization(r: &mut Realization) {
-    // Capability children first (ownership tree ordering).
+    // Sessions first (shortest-lived), then capabilities,
+    // finally the machine itself. Ownership tree ordering.
+    for (_, mut s) in r.sessions.drain() {
+        s.inner.teardown().await;
+    }
     for (_, mut cap) in r.capabilities.drain() {
         cap.inner.teardown().await;
     }
@@ -244,6 +251,157 @@ fn capability_state_from(
     }
 }
 
+fn session_state_from(
+    machine_urn: &str,
+    instance_id: &str,
+    s: &Session,
+    state: RuntimeState,
+) -> SessionState {
+    SessionState {
+        machine_urn: machine_urn.to_string(),
+        instance_id: instance_id.to_string(),
+        session_id: s.session_id.clone(),
+        provider: s.provider.to_string(),
+        state,
+        pid: s.pid,
+        io_socket_path: s.io_socket_path.display().to_string(),
+        notes: s.notes.clone(),
+    }
+}
+
+impl Manager {
+    /// Attach a new session to this machine's realization. The
+    /// session is ephemeral — not a reconciled Desired state.
+    /// Each attach produces a new session_id even if a previous
+    /// session is still alive.
+    pub async fn attach_session(
+        &self,
+        machine_urn: &str,
+        machine_name: &str,
+    ) -> Result<SessionState, SessionFault> {
+        let mut live = self.live.lock().await;
+        let realization = live
+            .get_mut(machine_urn)
+            .ok_or_else(|| SessionFault::MachineNotRealized(machine_urn.to_string()))?;
+
+        let durable = realization
+            .machine_durable_dir
+            .clone()
+            .ok_or_else(|| {
+                SessionFault::MissingContext(
+                    "realization has no durable dir attached".into(),
+                )
+            })?;
+        let state_dir = realization.realization_state_dir.clone();
+        let instance_id = realization.instance_id.clone();
+
+        // Collect provisioned-capability bin dirs. The shell
+        // discovers these via the slice-5 convention
+        // `<durable>/capabilities/<id>/bin/` for every entry
+        // under capabilities/. The shell session provider does
+        // NOT discover artifacts; the manager assembles the list.
+        let caps_dir = durable.join("capabilities");
+        let mut bin_dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(mut rd) = tokio::fs::read_dir(&caps_dir).await {
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                let bin = entry.path().join("bin");
+                if tokio::fs::try_exists(&bin).await.unwrap_or(false) {
+                    bin_dirs.push(bin);
+                }
+            }
+        }
+
+        let session = self
+            .session_provider
+            .attach(
+                machine_urn,
+                machine_name,
+                &instance_id,
+                &durable,
+                &state_dir,
+                &bin_dirs,
+            )
+            .await
+            .map_err(SessionFault::from)?;
+
+        let out = session_state_from(
+            machine_urn,
+            &instance_id,
+            &session,
+            RuntimeState::Running,
+        );
+        realization.sessions.insert(session.session_id.clone(), session);
+        Ok(out)
+    }
+
+    /// Watchdog sweep. Probes every realization; tears down any
+    /// whose machine process has died (which cascades to tear
+    /// down its capabilities and sessions). Called periodically
+    /// from a background task spawned by `run_daemon` so that
+    /// client-visible session lifetimes are bound to machine
+    /// lifetimes without needing an in-process containment
+    /// mechanism (the macOS model-only path from slice 6).
+    pub async fn watchdog_sweep(&self) {
+        let mut live = self.live.lock().await;
+        let dead_urns: Vec<String> = {
+            let mut out = Vec::new();
+            for (urn, r) in live.iter_mut() {
+                let s = r.inner.probe().await;
+                if matches!(s, RuntimeState::Dead) {
+                    out.push(urn.clone());
+                }
+            }
+            out
+        };
+        for urn in dead_urns {
+            if let Some(mut r) = live.remove(&urn) {
+                teardown_realization(&mut r).await;
+            }
+        }
+    }
+
+    pub async fn observe_session(
+        &self,
+        machine_urn: &str,
+        session_id: &str,
+    ) -> Option<SessionState> {
+        let mut live = self.live.lock().await;
+        let realization = live.get_mut(machine_urn)?;
+        let instance_id = realization.instance_id.clone();
+        let s = realization.sessions.get_mut(session_id)?;
+        let state = s.inner.probe().await;
+        if matches!(state, RuntimeState::Dead) {
+            s.inner.teardown().await;
+            let removed = realization.sessions.remove(session_id)?;
+            return Some(session_state_from(
+                machine_urn,
+                &instance_id,
+                &removed,
+                RuntimeState::Dead,
+            ));
+        }
+        Some(session_state_from(machine_urn, &instance_id, s, state))
+    }
+
+    pub async fn detach_session(
+        &self,
+        machine_urn: &str,
+        session_id: &str,
+    ) -> Option<SessionState> {
+        let mut live = self.live.lock().await;
+        let realization = live.get_mut(machine_urn)?;
+        let instance_id = realization.instance_id.clone();
+        let mut s = realization.sessions.remove(session_id)?;
+        s.inner.teardown().await;
+        Some(session_state_from(
+            machine_urn,
+            &instance_id,
+            &s,
+            RuntimeState::Dead,
+        ))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RealizeFault {
     #[error("{0}")]
@@ -258,6 +416,16 @@ pub enum CapabilityFault {
     NoRuntime(String),
     #[error("{0}")]
     Runtime(#[from] crate::runtime::CapabilityRuntimeError),
+    #[error("missing context: {0}")]
+    MissingContext(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionFault {
+    #[error("machine '{0}' is not realized — cannot attach a session")]
+    MachineNotRealized(String),
+    #[error("{0}")]
+    Provider(#[from] crate::runtime::SessionError),
     #[error("missing context: {0}")]
     MissingContext(String),
 }

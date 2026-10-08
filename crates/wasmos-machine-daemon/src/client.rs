@@ -23,8 +23,8 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 
 use crate::wire::{
-    CapabilityInstanceState, DaemonMeta, MachineState, RealizeRequest,
-    StartCapabilityRequest,
+    AttachSessionRequest, CapabilityInstanceState, DaemonMeta, MachineState,
+    RealizeRequest, SessionState, StartCapabilityRequest,
 };
 
 /// Default state subpath where the daemon's socket + pid live.
@@ -145,6 +145,79 @@ impl DaemonClient {
             }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub async fn attach_session(
+        &self,
+        urn: &str,
+        machine_name: &str,
+    ) -> Result<SessionState, ClientError> {
+        let path = format!("/machines/{}/sessions", url_escape(urn));
+        let req = AttachSessionRequest {
+            provisioned_capability_bin_dirs: Vec::new(),
+            machine_name: machine_name.to_string(),
+        };
+        let body_bytes = serde_json::to_vec(&req).map_err(|e| {
+            ClientError::Other(format!("encode attach-session: {e}"))
+        })?;
+        let body = self.post(&path, &body_bytes).await?;
+        serde_json::from_slice(&body).map_err(|e| {
+            ClientError::Other(format!("decode session state: {e}"))
+        })
+    }
+
+    pub async fn detach_session(
+        &self,
+        urn: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionState>, ClientError> {
+        let path = format!(
+            "/machines/{}/sessions/{}",
+            url_escape(urn),
+            url_escape(session_id)
+        );
+        match self.delete(&path).await {
+            Ok(body) => Ok(Some(serde_json::from_slice(&body).map_err(|e| {
+                ClientError::Other(format!("decode session state: {e}"))
+            })?)),
+            Err(ClientError::Status {
+                status: StatusCode::NOT_FOUND,
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn delete(&self, path: &str) -> Result<Vec<u8>, ClientError> {
+        let stream = UnixStream::connect(&self.sock_path).await?;
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) =
+            hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(io)
+                .await
+                .map_err(ClientError::Hyper)?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(path)
+            .header("Host", "wasmos-machine-daemon")
+            .body(Empty::<Bytes>::new())?;
+        let resp = sender.send_request(req).await?;
+        let status = resp.status();
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .map_err(ClientError::Hyper)?
+            .to_bytes();
+        if !status.is_success() {
+            return Err(ClientError::Status {
+                status,
+                body: String::from_utf8_lossy(&body).to_string(),
+            });
+        }
+        Ok(body.to_vec())
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, ClientError> {

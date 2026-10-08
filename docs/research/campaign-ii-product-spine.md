@@ -2488,6 +2488,214 @@ Slice 7   Human connects to machine                 ← next
 
 M1-25 names exactly what slice 7 must address.
 
+## Milestone 1 — slice 7 findings (human connects to machine)
+
+Slice 7 is where the architecture stops being isolated proofs
+and becomes a coherent thing a human can sit down at. The
+scope was deliberately open-ended: don't decide "connect means
+SSH / PTY / shell"; attempt the actual product interaction and
+let the discovery tell us.
+
+What we built is deliberately thin:
+
+- **`Session`** — a new daemon abstraction parallel to
+  `CapabilityInstance`, owned by the `Realization`, ephemeral,
+  not a reconciled Desired. Ownership tree now:
+
+```
+Daemon
+  └── Realization
+         ├── CapabilityInstance (claude)
+         └── Session (shell-bash)
+```
+
+- **`ShellSessionProvider`** — spawns `/bin/bash` as a daemon
+  child, cwd = machine durable dir, piped stdin/stdout/stderr,
+  **no PTY** (slice-7 non-goal). PATH prepends every
+  provisioned-capability bin dir so machine-owned claude
+  shadows host claude in the session.
+- **Per-session UDS**: `<state>/daemon-realizations/<urn>/sessions/s<nonce>.sock`.
+  Client (`wasmmachine connect`) connects as a raw byte stream;
+  daemon's bridge task copies bytes bidirectionally between
+  the UDS and bash's std fds.
+- **Identity chain finally real**: `machine_id → instance_id
+  → session_id`. Session env carries all three.
+- **Watchdog** — periodic 500ms sweep in the daemon detects
+  dead realizations and tears them down (plus their sessions
+  and capabilities). On macOS, where the realization is a
+  modeled container rather than a real one, this is how
+  "machine death terminates session" is enforced without a
+  process-containment mechanism.
+- **Process-group kill** — bash is spawned with `setsid()`, so
+  bash leads its own session + pgroup. When bash runs
+  something like `sleep 30` and we need to kill the session,
+  we `killpg(bash_pid, SIGKILL)` so the sleep (which inherited
+  bash's stdout pipe) also dies and the client's EOF
+  propagates cleanly. Without this, orphan children keep the
+  stdout pipe open and the connect client hangs.
+
+### What connect means
+
+Based on what the implementation told us: **connect is byte
+transport over an existing realization boundary, plus a shell
+that can resolve the machine's own tools from its own PATH**.
+Not SSH. Not necessarily a PTY. The transport can later be
+UDS (local), vsock (Firecracker guest), or TLS (remote); the
+provider that owns the session can be bash (macOS), execd
+(Firecracker guest), or whatever a specific realization
+model supplies. Slice 7 kept these distinctions visible but
+did not architect them.
+
+### What `wasmmachine connect` deliberately does not do
+
+- Does not autostart the daemon or the machine. If the
+  daemon is absent or the URN is not realized, `connect`
+  errors honestly and tells the user to `start` first. The
+  campaign note "Commands requiring the control plane may
+  ensure it exists. Pure durable-state inspection should not
+  require it." sorted connect into the "already has a running
+  thing" category — not an autostart trigger.
+- Does not mutate `machine.json`. Session state is purely
+  observed/runtime. Verified: `state: "created"` on disk
+  after a dozen connects.
+
+### Resolved
+
+- **M1-25 (interaction surface) — RESOLVED (for slice-7
+  scope).** `wasmmachine connect <name>` creates an
+  ephemeral session attached to the running realization.
+  Bytes cross from the client CLI, through the daemon's UDS
+  bridge, into bash's stdin on another process. Not faked
+  in the client — bash parses and executes.
+
+### Acceptance proven (end-to-end, macOS)
+
+| Scenario | Result |
+|---|---|
+| `echo hello \| connect dev` → "hello" | ✓ bytes cross the realization boundary |
+| session's `pwd` is machine durable dir | ✓ |
+| session's `HOME` is `<durable>/home` | ✓ |
+| session's `which claude` → machine-owned path | ✓ |
+| `claude --version` in session → "2.1.293 (Claude Code)" | ✓ machine-owned binary runs |
+| **FALSIFIER: host claude stripped from PATH** → session's `claude --version` still runs | ✓ machine owns its claude |
+| `machine.json` state after many connects | ✓ `"created"` — Desired untouched |
+| two connects → distinct session_ids, same instance_id | ✓ |
+| kill machine → active session terminates via watchdog + killpg | ✓ |
+| after kill, `start` + `connect` → new instance, new session | ✓ no silent reconnect |
+| bare `claude` (no TTY) → silent exit code 1 | M1-28 lands exactly where predicted |
+| `claude -p "say hi"` → "Not logged in · Please run /login" | M1-30 lands exactly where predicted |
+
+### New findings
+
+#### SUBSTRATE-GAP M1-27 — honestly: NO new session-creation gap
+
+The slice-7 brief anticipated:
+> M1-27 SESSION-GAP — running machine has no facility for
+> creating an interactive guest-side process/session.
+
+The implementation revealed this was not actually the honest
+blocker. On macOS the realization is modeled (slice-6
+ownership tree, not real containment), so there is no "inside
+the realization" that needs a guest-side session facility —
+bash as a daemon-owned sibling IS the modeled session. On
+Firecracker (slice 3b) the equivalent would be an in-guest
+execd invoked over vsock; the ABSTRACTION slice 7 landed is
+compatible with both. **No gap under this heading today.**
+
+#### SUBSTRATE-GAP M1-28 — terminal/PTY gap
+
+**What slice 7 saw.** `claude` with no args, run inside the
+session, exits with code 1 and prints nothing. The pipe-only
+transport prevents claude from detecting a TTY; its TUI
+refuses to start.
+
+**Classification.** SUBSTRATE-GAP. For interactive capabilities
+(claude, bash with readline, less, vim), the slice-7 pipe
+transport is insufficient. A PTY layer is the standard
+mechanism; a slice-8+ decision could be to allocate a PTY on
+the daemon side and pass the master end through the UDS, or
+to use some other approach (openpty, forkpty-equivalent,
+etc.). The brief explicitly deferred this: "No generalized
+PTY subsystem unless proven necessary." It is now proven
+necessary for interactive capabilities.
+
+**How to apply.** The transport abstraction already stacks
+cleanly:
+
+```
+connect
+  ├── transport (UDS today; vsock, TLS later)
+  └── session (bash now; could grow a PTY layer)
+```
+
+Slice-8+ PTY work goes under "session", not "transport".
+
+#### CREDENTIAL-GAP M1-30 — machine has no notion of its own identity to Claude
+
+**What slice 7 saw.** `claude -p "say hi"` — the
+non-interactive path, which does NOT need a TTY — runs
+through to Anthropic's auth check and prints "Not logged in ·
+Please run /login". The machine has no credentials, no
+`~/.config/claude`, no stored auth. The slice-5 provisioning
+copied the binary; it did not copy user config, and the
+machine's `HOME` was created empty.
+
+**Classification.** CREDENTIAL-GAP. Belongs squarely to
+"machine identity" — a WasmMachine running Claude needs a
+place for Claude's authentication state that is MACHINE-OWNED
+(survives realization replacement; does not leak to other
+machines; is not the host user's identity). This probably
+means a machine-durable config dir under
+`<durable>/capabilities/claude/home/.claude/` or similar,
+provisioned honestly (user runs `claude /login` inside a
+session once; the config persists), NOT inherited from the
+host user's `~/.config/claude`.
+
+#### WATCH-ITEM M1-29 — session environment coherence
+
+**What slice 7 saw.** Session env is minimal: PATH, HOME,
+SHELL=/bin/bash, TERM=dumb, PWD, WASMMACHINE_*. macOS bash is
+3.2.57 (ancient; shipped by Apple). Nothing else from the
+host leaks in by design. If the user runs `python3`, `node`,
+`cargo` inside the session, they resolve to host binaries
+(since those dirs appear after the machine-owned capability
+dirs in PATH). On Firecracker these would resolve to the VM's
+own binaries; on macOS they currently cross-leak. Named for
+visibility; slice-8+ may want to decide whether capability
+provisioning covers more than just claude.
+
+### Scope invariants preserved
+
+- `machine.json` carries only Desired.
+- The daemon's live-realization index is observations.
+- Session state is observation-only; connect does not reconcile.
+- `connect` does not autostart (asymmetric autostart rule).
+- Machine-owned artifact drives execution — host claude
+  removal does not affect the session's `claude --version`.
+- Ownership tree now has three levels: machine → capability /
+  session. Teardown propagates top-down.
+
+### Where we are on the campaign map
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ✓
+```
+
+The architecture earned the right to stop testing itself
+and start answering the question **"what does running real
+Claude require?"**. The two findings — PTY and credentials —
+are the first items on that list. Each is a legitimate
+product requirement that only slice 7 could have surfaced.
+
+What's next is the first slice we do not predict. The next
+requirement should come from sitting down at the machine
+and trying to use it — and today, trying to use it means
+addressing M1-28 (PTY) and M1-30 (credentials) in some order.
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

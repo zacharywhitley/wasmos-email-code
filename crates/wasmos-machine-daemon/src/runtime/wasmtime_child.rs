@@ -160,6 +160,7 @@ impl MachineRuntime for WasmtimeChildRuntime {
                 sentinel_path,
             }),
             capabilities: std::collections::HashMap::new(),
+            sessions: std::collections::HashMap::new(),
         })
     }
 }

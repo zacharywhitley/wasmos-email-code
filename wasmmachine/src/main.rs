@@ -66,6 +66,7 @@ wasmmachine — a machine you give an agent instead of your computer
 USAGE:
     wasmmachine create <name> [--with <capability>]... [--startup <capability>]...
     wasmmachine start <name> [--json]
+    wasmmachine connect <name>
 
 ARGS:
     <name>        short, stable machine name. Lowercase letters,
@@ -308,7 +309,21 @@ async fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "connect" | "disconnect" | "stop" | "resume" | "destroy" | "list" => {
+        "connect" => match parse_connect(it) {
+            Ok(a) => match connect(a).await {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("wasmmachine: {e}");
+                    ExitCode::from(1)
+                }
+            },
+            Err(e) => {
+                eprintln!("wasmmachine: {e}\n");
+                eprint!("{HELP}");
+                ExitCode::from(2)
+            }
+        },
+        "disconnect" | "stop" | "resume" | "destroy" | "list" => {
             eprintln!("wasmmachine: '{sub}' is the next lifecycle step but is not");
             eprintln!("implemented yet. The shell today does `create` + `start`.");
             eprintln!("See docs/research/campaign-ii-product-spine.md.");
@@ -667,6 +682,169 @@ async fn start(args: StartArgs) -> Result<ExitCode, String> {
     } else {
         Ok(ExitCode::from(1))
     }
+}
+
+// -----------------------------------------------------------------
+// `connect` — slice 7. Attach a human to a running realization.
+//
+// Connect does NOT reconcile. It is an operation against a
+// reconciled machine, not another desired state. It does NOT
+// mutate `machine.json`. It is ephemeral: client disconnect
+// terminates the session; the machine continues running.
+// -----------------------------------------------------------------
+
+struct ConnectArgs {
+    name: String,
+}
+
+fn parse_connect<'a>(mut it: impl Iterator<Item = &'a str>) -> Result<ConnectArgs, String> {
+    let first = it
+        .next()
+        .ok_or_else(|| "connect: missing <name>".to_string())?;
+    if first == "-h" || first == "--help" {
+        print!("{HELP}");
+        std::process::exit(0);
+    }
+    let name = first.to_string();
+    for a in it {
+        match a {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    validate_name(&name)?;
+    Ok(ConnectArgs { name })
+}
+
+async fn connect(args: ConnectArgs) -> Result<ExitCode, String> {
+    let state_root = state_root()?;
+    let machine_dir = state_root.join("machines").join(&args.name);
+    let record_path = machine_dir.join("machine.json");
+
+    if !record_path.exists() {
+        return Err(format!(
+            "machine '{}' does not exist (no record at {}).\n\
+             Create and start it first:\n\
+                 wasmmachine create {}\n\
+                 wasmmachine start {}",
+            args.name,
+            record_path.display(),
+            args.name,
+            args.name,
+        ));
+    }
+    let json = fs::read_to_string(&record_path)
+        .map_err(|e| format!("read {}: {e}", record_path.display()))?;
+    let record: MachineRecord = serde_json::from_str(&json)
+        .map_err(|e| format!("parse {}: {e}", record_path.display()))?;
+
+    // `connect` does NOT autostart the daemon or the realization.
+    // Per the campaign note: "Commands requiring the control
+    // plane may ensure it exists. Pure durable-state inspection
+    // should not require it." Connect requires an already-running
+    // realization — if the daemon is absent or has no realization
+    // for this URN, that is an honest "machine is not running"
+    // error, not an invitation to boot one up.
+    let sock = daemon_client::sock_path(&state_root);
+    if !sock.exists() {
+        return Err(format!(
+            "machine '{}' is not running (no daemon at {}).\n\
+             Start it first:\n\
+                 wasmmachine start {}",
+            args.name,
+            sock.display(),
+            args.name,
+        ));
+    }
+    let daemon = DaemonClient::new(sock);
+    // Verify the daemon has a realization for this URN before
+    // attaching.
+    match daemon.observe(&record.machine_id).await {
+        Ok(Some(ms)) if matches!(ms.state, DaemonRuntimeState::Running) => {}
+        _ => {
+            return Err(format!(
+                "machine '{}' is not running — no live realization.\n\
+                 Start it first:\n\
+                     wasmmachine start {}",
+                args.name, args.name,
+            ));
+        }
+    }
+
+    let session = daemon
+        .attach_session(&record.machine_id, &record.name)
+        .await
+        .map_err(|e| format!("attach session: {e}"))?;
+
+    eprintln!(
+        "wasmmachine: attached session {} to {} ({}).",
+        session.session_id, record.name, record.machine_id
+    );
+    eprintln!(
+        "wasmmachine: provider={}  io={}",
+        session.provider, session.io_socket_path
+    );
+    eprintln!(
+        "wasmmachine: no PTY (slice 7). bash runs non-interactively; expect no prompt."
+    );
+    eprintln!(
+        "wasmmachine: send commands via stdin; stdout bridges back from inside the machine."
+    );
+
+    // Open the per-session UDS and bridge stdin/stdout. If stdin
+    // is a TTY, line-mode is fine. If stdin is a pipe (test
+    // scenarios), EOF cleanly closes the session.
+    let io_path = std::path::PathBuf::from(&session.io_socket_path);
+    let sock_stream = tokio::net::UnixStream::connect(&io_path)
+        .await
+        .map_err(|e| format!("connect to session UDS {}: {e}", io_path.display()))?;
+    let (mut sock_read, mut sock_write) = sock_stream.into_split();
+
+    let a = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stdin = tokio::io::stdin();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdin.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if sock_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = sock_write.shutdown().await;
+    });
+
+    let b = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stdout = tokio::io::stdout();
+        let mut buf = [0u8; 4096];
+        loop {
+            match sock_read.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stdout.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    let _ = stdout.flush().await;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let _ = tokio::join!(a, b);
+    eprintln!(
+        "\nwasmmachine: session {} ended. Machine remains running.",
+        session.session_id
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn ensure_daemon(state_root: &Path) -> Result<DaemonClient, String> {

@@ -18,7 +18,7 @@ pub struct DaemonMeta {
     pub started_at_unix: u64,
 }
 
-pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v3";
+pub const SCHEMA_VERSION: &str = "wasmos.machine.daemon.v4";
 
 /// Request body for `POST /machines/:urn/realize`.
 ///
@@ -110,6 +110,44 @@ pub struct CapabilityInstanceState {
     pub provider: String,
     pub state: RuntimeState,
     pub pid: Option<i32>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+// ----------------------------------------------------------------
+// Session wire types — slice 7.
+// ----------------------------------------------------------------
+
+/// Request body for `POST /machines/:urn/sessions`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AttachSessionRequest {
+    /// Bin dirs under the machine's durable storage that should
+    /// be prepended to the session's PATH. The shell discovers
+    /// these via the slice-5 provisioner registry.
+    #[serde(default)]
+    pub provisioned_capability_bin_dirs: Vec<String>,
+    /// Human-readable machine name — used by the session for
+    /// future-prompt-shaped work. The daemon does not read this
+    /// yet in slice 7.
+    #[serde(default)]
+    pub machine_name: String,
+}
+
+/// Response for `POST /machines/:urn/sessions`,
+/// `GET /machines/:urn/sessions/:sid`, and
+/// `DELETE /machines/:urn/sessions/:sid`.
+///
+/// `io_socket_path` is the per-session UDS the client must
+/// connect to for the raw bidirectional byte stream.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SessionState {
+    pub machine_urn: String,
+    pub instance_id: String,
+    pub session_id: String,
+    pub provider: String,
+    pub state: RuntimeState,
+    pub pid: Option<i32>,
+    pub io_socket_path: String,
     #[serde(default)]
     pub notes: Vec<String>,
 }

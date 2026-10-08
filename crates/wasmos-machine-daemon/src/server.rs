@@ -19,7 +19,7 @@ use axum::{
 
 use crate::manager::Manager;
 use crate::wire::{
-    DaemonError, DaemonMeta, MachineState, RealizeRequest,
+    AttachSessionRequest, DaemonError, DaemonMeta, MachineState, RealizeRequest,
     StartCapabilityRequest, SCHEMA_VERSION,
 };
 
@@ -42,6 +42,11 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route(
             "/machines/{urn}/capabilities/{cap}",
             get(get_capability),
+        )
+        .route("/machines/{urn}/sessions", post(post_attach_session))
+        .route(
+            "/machines/{urn}/sessions/{sid}",
+            get(get_session).delete(delete_session),
         )
         .with_state(state)
 }
@@ -107,6 +112,48 @@ async fn get_capability(
         None => err_response(
             StatusCode::NOT_FOUND,
             format!("no capability '{cap}' in realization of '{urn}'"),
+        ),
+    }
+}
+
+async fn post_attach_session(
+    State(state): State<Arc<ServerState>>,
+    Path(urn): Path<String>,
+    body: Option<Json<AttachSessionRequest>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state
+        .manager
+        .attach_session(&urn, &req.machine_name)
+        .await
+    {
+        Ok(ss) => (StatusCode::OK, Json(ss)).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn get_session(
+    State(state): State<Arc<ServerState>>,
+    Path((urn, sid)): Path<(String, String)>,
+) -> Response {
+    match state.manager.observe_session(&urn, &sid).await {
+        Some(ss) => (StatusCode::OK, Json(ss)).into_response(),
+        None => err_response(
+            StatusCode::NOT_FOUND,
+            format!("no session '{sid}' in realization of '{urn}'"),
+        ),
+    }
+}
+
+async fn delete_session(
+    State(state): State<Arc<ServerState>>,
+    Path((urn, sid)): Path<(String, String)>,
+) -> Response {
+    match state.manager.detach_session(&urn, &sid).await {
+        Some(ss) => (StatusCode::OK, Json(ss)).into_response(),
+        None => err_response(
+            StatusCode::NOT_FOUND,
+            format!("no session '{sid}' in realization of '{urn}'"),
         ),
     }
 }

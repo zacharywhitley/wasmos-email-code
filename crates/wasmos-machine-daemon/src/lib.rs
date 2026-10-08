@@ -77,10 +77,12 @@ pub async fn run_daemon(state_root: PathBuf) -> Result<(), DaemonBootError> {
     tracing::info!("runtime provider: {}", runtime.name());
 
     let capability_runtimes = runtime::default_capability_registry();
+    let session_provider = Arc::from(runtime::default_session_provider());
     let manager = Arc::new(Manager::new(
         state_root.clone(),
         runtime,
         capability_runtimes,
+        session_provider,
     ));
     let started_at = now_unix();
     let daemon_pid = std::process::id() as i32;
@@ -92,12 +94,26 @@ pub async fn run_daemon(state_root: PathBuf) -> Result<(), DaemonBootError> {
         started_at_unix: started_at,
     });
 
-    let app = router(state);
+    let app = router(state.clone());
 
     tokio::fs::write(&pid_path, daemon_pid.to_string().as_bytes()).await?;
 
     let listener = tokio::net::UnixListener::bind(&sock)?;
     tracing::info!("listening on {}", sock.display());
+
+    // Watchdog — on macOS the realization is a modeled container,
+    // not a real one, so machine death is only noticed when
+    // something probes. A short-interval sweep catches it so that
+    // sessions whose owning realization has died terminate within
+    // a bounded window.
+    let watchdog_manager = state.manager.clone();
+    tokio::spawn(async move {
+        let interval = std::time::Duration::from_millis(500);
+        loop {
+            tokio::time::sleep(interval).await;
+            watchdog_manager.watchdog_sweep().await;
+        }
+    });
 
     let serve_result = axum::serve(listener, app).await;
 

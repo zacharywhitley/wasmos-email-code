@@ -36,6 +36,9 @@ pub struct Realization {
     /// Capability instances launched inside this realization.
     /// Teardown of the realization MUST teardown every entry here.
     pub capabilities: HashMap<String, CapabilityInstance>,
+    /// Ephemeral session attachments. Owned by this realization;
+    /// machine death terminates all of them.
+    pub sessions: HashMap<String, Session>,
 }
 
 /// Provider-private realization state. `probe` is the independent
@@ -161,8 +164,73 @@ pub fn default_capability_registry() -> Vec<Box<dyn CapabilityRuntime>> {
     vec![Box::new(claude_exec::ClaudeExecCapabilityRuntime::new())]
 }
 
+// ----------------------------------------------------------------
+// Session (slice 7) — ephemeral human attachment to a realization.
+// ----------------------------------------------------------------
+//
+// A `Session` is an ephemeral attachment to a running machine
+// realization. Unlike `CapabilityInstance`, it is not declared in
+// Desired state — it is created by `wasmmachine connect` and
+// torn down on client disconnect. Owned by the parent
+// `Realization` so machine death terminates every session.
+//
+// The provider decides what the session IS. The slice-7
+// implementation on macOS spawns `/bin/bash` as a daemon child
+// with piped stdin/stdout/stderr and listens on a per-session
+// UDS; the client connects to that UDS and reads/writes raw
+// bytes. No PTY (slice-7 non-goal unless proven necessary).
+
+pub struct Session {
+    pub session_id: String,
+    pub pid: Option<i32>,
+    pub provider: &'static str,
+    pub io_socket_path: std::path::PathBuf,
+    pub inner: Box<dyn SessionInner>,
+    pub notes: Vec<String>,
+}
+
+#[async_trait]
+pub trait SessionInner: Send + Sync {
+    async fn probe(&mut self) -> RuntimeState;
+    async fn teardown(&mut self);
+}
+
+#[async_trait]
+pub trait SessionProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Attach a new session to this realization. `machine_name`
+    /// is the human-readable name for the shell prompt / log.
+    /// `provisioned_capability_bin_dirs` is the list of
+    /// `<durable>/capabilities/<id>/bin/` paths that should be
+    /// prepended to the session's PATH (so machine-owned
+    /// capabilities shadow host binaries).
+    async fn attach(
+        &self,
+        machine_urn: &str,
+        machine_name: &str,
+        instance_id: &str,
+        machine_durable_dir: &std::path::Path,
+        realization_state_dir: &std::path::Path,
+        provisioned_capability_bin_dirs: &[std::path::PathBuf],
+    ) -> Result<Session, SessionError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("other: {0}")]
+    Other(String),
+}
+
+pub fn default_session_provider() -> Box<dyn SessionProvider> {
+    Box::new(shell_session::ShellSessionProvider::new())
+}
+
 pub mod wasmtime_child;
 pub mod claude_exec;
+pub mod shell_session;
 
 #[cfg(target_os = "linux")]
 pub mod firecracker;
