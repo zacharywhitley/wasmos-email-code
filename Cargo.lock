@@ -1407,6 +1407,7 @@ dependencies = [
 name = "component-core-opt"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "component-ir",
  "component-opt",
  "thiserror 2.0.20",
@@ -1454,6 +1455,7 @@ dependencies = [
 name = "component-opt-cpsat-wasmos"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "component-ir",
  "component-opt",
  "thiserror 2.0.20",
@@ -1465,6 +1467,7 @@ dependencies = [
 name = "component-opt-z3-wasmos"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "component-ir",
  "component-opt",
  "thiserror 2.0.20",
@@ -7425,6 +7428,7 @@ dependencies = [
  "component-ir",
  "component-middle",
  "component-opt",
+ "wasmparser 0.253.0",
 ]
 
 [[package]]
