@@ -1,0 +1,5 @@
+reports/
+tools/_install/
+*.states
+*.tla.states
+*.toolbox/
