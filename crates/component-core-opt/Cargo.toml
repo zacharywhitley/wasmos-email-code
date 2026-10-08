@@ -17,8 +17,9 @@ thiserror = { workspace = true }
 # wasmos-runtime-api per ADR-0029. The feature gate exists so default
 # dev builds don't require a selected adapter.
 wasmos-runtime-api = { workspace = true, optional = true }
-wasmos-runtime-select = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true, features = ["sync-facade"] }
+bytes = { workspace = true, optional = true }
 
 [features]
 default = []
-runtime = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]
+runtime = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select", "dep:bytes"]
