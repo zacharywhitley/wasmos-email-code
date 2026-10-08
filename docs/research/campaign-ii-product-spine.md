@@ -3444,6 +3444,356 @@ Slice 10  TBD — M1-36 is the leading candidate
                 "what makes a capability self-contained?"
 ```
 
+## Milestone 1 — slice 10 findings (capability closure — discovery)
+
+**Discovery slice. No code change.** The brief for slice 10
+asked for a characterization pass before any changes, on the
+assumption that provisioned Claude silently depends on host
+node/npm. This section records what the probe actually found.
+The main finding **falsifies the slice-10 working hypothesis**:
+Claude 2.1.294 is self-contained; M1-36 is resolved by the
+vendor's packaging choice; the "capability closure" problem
+reduces, for this capability, to a non-problem. The slice-9
+observation of host `node`/`npm` in the npm debug log was a
+`claude doctor` self-check artifact, not a runtime dependency.
+No abstraction was demanded by the evidence, so none was
+written. Slice 10 is closed as a discovery slice.
+
+### What the artifact actually is
+
+```
+capabilities/claude/
+├── bin/claude          Mach-O 64-bit arm64 executable
+│                       236 MB, Bun-compiled, embedded JSC
+│                       (__BUN, __jsc_int, __jsc_opcodes segments)
+│                       dyld deps: 4 macOS system libs
+│                         libicucore.A.dylib
+│                         libresolv.9.dylib
+│                         libc++.1.dylib
+│                         libSystem.B.dylib
+│                       (resolved via the macOS dyld shared cache;
+│                        no additional on-disk files required)
+└── manifest.json       capability_id, provisioner, source_at_
+                        provision_time, artifact_relpath,
+                        artifact_bytes
+```
+
+The slice-9 characterization of this artifact as "a wrapper
+that shells out to host node/npm" was **wrong at the artifact
+level and right at the behavioral level under slice-9 env**.
+At the artifact level, it is a complete self-contained
+executable. Behaviorally, when host PATH contained `npm`, a
+specific `claude doctor` probe fired `npm config get prefix`
+to check whether a parallel npm install existed. That was a
+*feature* of doctor, not a dependency of claude.
+
+### Progressive host-removal results
+
+Probe setup: `dev` machine with `--with claude --startup
+claude`, pipe-mode sessions. PATH narrowed at the session
+inside the machine. Nothing on the host was deleted.
+
+| PATH shape inside the session | `claude --version` | `claude --help` | `claude auth status` | `claude doctor` | `claude` TUI | npm log appears |
+|---|---|---|---|---|---|---|
+| full host PATH (slice-9 default) | ✓ | ✓ | ✓ | ✓ | ✓ (slice 8) | yes |
+| capability + macOS core (`/bin`, `/usr/bin`, …) | ✓ | ✓ | ✓ | ✓ (no npm probe) | n/a | no |
+| capability bin only | ✓ | ✓ | ✓ | n/a (`\| head` not available) | ✓ (verified via PTY) | no |
+
+**TUI under capability-bin-only PATH**: the welcome banner,
+theme picker, and syntax demo all render. Claude requires
+nothing on PATH to execute its interactive flow.
+
+**dyld**: `otool -L` of the claude binary shows four macOS
+system libraries, all under `/usr/lib/`. On Big-Sur-and-newer
+macOS these resolve via the dyld shared cache, which is part
+of the OS, not an on-disk .dylib set. `DYLD_PRINT_LIBRARIES`
+is stripped from hardened binaries so dynamic open-tracing
+isn't available on this provider, but static analysis plus
+the successful runs under capability-only PATH give the same
+answer.
+
+### Reconciliation does handle entrypoint-absent
+
+The brief anticipated a negative test:
+
+> Delete one required private runtime artifact … then
+> `wasmmachine start dev` must observe `Provisioned=No` and
+> reconcile the missing closure.
+
+Observed:
+
+```
+precondition:  CAP_BIN was renamed to CAP_BIN.hidden
+               ls CAP_BIN → No such file or directory
+start command: reports provisioned: present
+postcondition: CAP_BIN exists again as a 236MB Mach-O; the
+               .hidden file is still there as a stale copy
+```
+
+That means the provisioner's observe→realize→observe loop
+*did* run: it saw the artifact absent, re-provisioned from
+`source_at_provision_time` in the manifest, and the final
+observation returned "present". The user-visible JSON reports
+only the final observation. **Reconciliation works for the
+entrypoint-is-closure case.**
+
+The stronger observation the brief anticipated — detect
+*corrupted* closure, not merely absent — is not currently
+implemented. observe() checks file existence, not content.
+For a single-artifact capability this gap is low-risk
+(a corrupted claude binary would fail to exec and surface
+elsewhere), but it is a real gap if we ever provision a
+capability whose closure is multi-file.
+
+### Reclassification
+
+**M1-36 → RESOLVED-BY-VENDOR.** Formal wording:
+
+> **M1-36 RESOLVED-BY-VENDOR — Claude Code 2.1.294 is
+> distributed as a self-contained Bun-compiled native
+> executable. Observed Node/npm activity originated from
+> Claude Doctor's installation-method detection and is not
+> required for execution. Capability execution succeeds with
+> PATH restricted to the machine-owned capability directory.
+> Reopen if the vendor distribution changes such that
+> execution requires external private runtime artifacts.**
+
+The reclassification is on the finding, not on the invariant.
+The product claim "a provisioned capability has everything it
+requires from the machine to execute" is **true for this
+capability today**, and the resolution text names the exact
+circumstance that would re-open it.
+
+**New candidate: M1-40 WATCH-ITEM — base userspace.** The
+brief anticipated:
+
+> M1-40 BASE-USERSPACE-GAP — capabilities can own their
+> private runtime closure, but machine sessions still inherit
+> fundamental executables/libraries from the host because the
+> Wasmtime development realization has no defined machine
+> userspace.
+
+The probe confirms this exists, but at a thinner surface than
+expected because Claude needs almost nothing from the base.
+What the SESSION needs:
+
+```
+/bin/bash              session shell (launched by the daemon)
+/usr/bin/env           POSIX convention; no claude dependency on it
+/usr/lib/* (via dyld shared cache)   macOS system libs
+```
+
+What claude optionally *integrates with* (not runtime
+closure):
+
+```
+/usr/bin/git           when the user asks about a repo
+/usr/bin/open          when claude auth login opens the browser
+anything the user types into Bash tool
+```
+
+Both sets live outside the machine's ownership. On the macOS
+Wasmtime development provider this is fine because the host
+IS the base userspace, and that is a property of the provider,
+not of WasmMachine. On a Firecracker realization, "what's in
+the base userspace of the guest" becomes a real question —
+the answer would be a small posix root (bash, coreutils,
+cert bundle, maybe git) that is provider-defined and not a
+capability.
+
+**M1-40 recorded as WATCH-ITEM.** No action needed on this
+provider. The Firecracker realization will need to answer it
+honestly, probably by shipping a minimal base image rather
+than by inventing a new "base-userspace capability" concept
+inside WasmMachine.
+
+### Decision: Slice 10 closes as a discovery slice, no code
+
+The brief sketched a slice built around the assumption that
+Claude needed a private Node runtime. The evidence falsifies
+that assumption, so there is no abstraction demanded by the
+evidence. Three honest options were considered — A (stop),
+B (strengthen `observe()` with hash/size validation), and
+C (introduce a second capability to force the multi-file
+closure case) — and **A was chosen**.
+
+B is sensible but unmotivated. The current semantic claim is:
+
+```
+Claude provisioned  ⇔  required artifact exists
+```
+
+For Claude 2.1.294 the entrypoint IS the private runtime
+closure. When a capability lands for which that isn't true,
+the provisioner's `observe()` contract already gives the seam
+to strengthen; writing hash validation now would be
+architecture in search of a requirement.
+
+C is not manufactured here either. The next real capability
+will provide a better test than an artificial Python
+experiment.
+
+**What the probe did produce**, besides falsifying the
+hypothesis, is a cleaner statement of a distinction we had
+been running together:
+
+```
+Capability closure           Machine userspace
+      ≠
+
+Claude's closure =           macOS provider's userspace =
+  claude binary                /bin/bash
+  + platform ABI               /usr/bin/env
+                               macOS loader/system libs
+                               …
+```
+
+Capability closure is a **capability concept** that WasmMachine
+owns. Machine userspace is a **provider property** that the
+realization owns. On the macOS Wasmtime development provider
+these are both answered by the host OS and so look the same
+problem; on Firecracker they will be visibly distinct, with
+the base image answering machine userspace while capability
+closure remains unchanged.
+
+### Acceptance matrix (as the brief defined it)
+
+| Test | Expected | Observed |
+|---|---|---|
+| provision Claude | closure realized into machine-owned state | self-contained 236MB native binary copied into capabilities/claude/bin ✓ |
+| observe Claude | Provisioned=Yes only if required closure complete | entrypoint-is-closure for this capability; current observe is file-exists, which equals closure-complete for this artifact ✓ (B would strengthen) |
+| remove host Claude | works | PATH-based removal: machine `claude` still resolves ✓ |
+| remove host Node | works | ✓ — `claude` runs; no npm probe fires |
+| remove host npm | works | ✓ — no .npm artifacts appear under machine HOME |
+| kill machine realization | new instance | from slice-9, ✓ |
+| reconnect | machine environment coherent | ✓ |
+| `claude --version` | works | ✓ under PATH = capability-only |
+| interactive `claude` | TUI works | ✓ under PATH = capability-only (banner + theme picker + syntax demo) |
+| existing authentication | survives | ✓ (slice 9) |
+| second `start` | no reprovision | ✓ — provisioner skips when artifact present |
+| `machine.json` | still Desired only | ✓ (slice 9) |
+| negative: delete entrypoint | observes absence, reconciles | ✓ — re-provisions from manifest's `source_at_provision_time` |
+
+### M1-37 remains untouched
+
+The brief was explicit: do not let capability closure turn
+into host isolation. Slice 10 does not change the Wasmtime
+provider's host-UID surface. M1-37's PARTIAL/UNRELIABLE
+classification from slice 9 is unchanged.
+
+### M1-20 remains out of scope
+
+Wasmtime CLI as a provider-implementation dependency is still
+a provider concern, not a capability concern. The slice-10
+probe did not even touch it.
+
+### Campaign-II checkpoint
+
+Slice 10 is the point at which Campaign II stops being a
+series of substrate experiments and becomes a **usable
+product spine**. What has been demonstrated end-to-end:
+
+```
+Machine identity                                   ✓
+Runtime realization                                 ✓
+Independent observation                             ✓
+Durable machine state                               ✓
+Capability provisioning                             ✓
+Capability startup                                  ✓
+Interactive connection                              ✓
+PTY semantics                                       ✓
+Machine user                                        ✓
+Durable application state                           ✓
+Claude Code TUI                                     ✓
+Capability host-independence                        ✓
+```
+
+The remaining open findings are deliberately
+provider-related:
+
+```
+M1-18   Firecracker child ownership bug
+M1-20   Wasmtime CLI dev-host dependency
+M1-37   host-UID security isolation
+M1-40   base-userspace ownership
+```
+
+Each of these smells like the same next experiment:
+
+> **Does the product spine survive replacement of the macOS
+> development realization with an actual containment
+> realization?**
+
+That is slice 3b coming back around with a very different
+significance. Earlier, Firecracker would merely have proved
+we could start another provider. Now it tests the entire
+machine we've built. M1-18, M1-37, and M1-40 all land in that
+same experiment.
+
+### Two legitimate post-checkpoint branches
+
+The campaign now has two product-derived directions, neither
+of which is a stronger candidate than the other on first
+principles:
+
+```
+                 Campaign-II product spine
+                           ✓
+                         /   \
+                        /     \
+             containment       secret authority
+             Firecracker       RustyVault / Wasm
+                 │                  │
+           M1-18 / 37 / 40    M1-30 / 38 evolution
+```
+
+**Containment branch** addresses the four provider-shaped
+findings above by replacing the Wasmtime macOS development
+realization with a Firecracker-based one. The macOS provider
+stays; it is just no longer the only realization shape. The
+substrate audit that already landed in the campaign (slice 2
+"narrow substrate audit") set up exactly this question.
+
+**Secret authority branch** addresses the shape of M1-30 that
+slice 9 did not fully resolve: credentials that applications
+need but WasmMachine should not persist in Desired. The
+sketch is to treat the machine's secret authority as a
+first-class component, separate from the ordinary durable
+filesystem — a reference to a secret can live in Desired,
+but the value cannot. The RustyVault/Wasm project is the
+nearest candidate implementation and warrants a narrow
+feasibility audit (storage/sealing model, Wasm/WASI boundary,
+auth model, secret engines, lease/revocation, server-shaped
+vs embeddable) *before* a design slice. That audit is a
+separate activity, not part of this closure.
+
+**Neither branch is chosen in this doc.** Slice 10 is the
+closure of the current sequence; branch selection is the
+start of the next.
+
+### Campaign map after slice 10
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ✓
+Slice 8   Interactive terminal                      ✓
+Slice 9   Machine user environment                  ✓
+Slice 10  Capability closure — discovery, no code   ✓
+                hypothesis "claude needs host node/npm"
+                falsified. M1-36 RESOLVED-BY-VENDOR.
+                M1-40 WATCH-ITEM — base userspace is a
+                provider property, not a capability one.
+                Capability closure ≠ Machine userspace.
+
+Next      Not labeled a slice yet. Two legitimate branches:
+          — containment realization (Firecracker)
+          — secret authority (RustyVault audit → design)
+          Branch selection is a separate decision.
+```
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.
