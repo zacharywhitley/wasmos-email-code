@@ -84,23 +84,45 @@ fn optimize_impl(
         return Ok(0);
     }
 
-    // Spin up Binaryen once; reuse across targets.
-    let config = RuntimeConfig::default();
-    let Ok(runtime) = SelectedSyncRuntime::new(config) else {
-        return Ok(0);
+    // Spin up Binaryen once; reuse across targets. Binaryen is
+    // compiled from C++ so it uses wasm exceptions, and `_initialize`
+    // reads monotonic clock → wire a minimal WASI env.
+    let diag = std::env::var_os("WASMOS_BINARYEN_DIAG").is_some();
+    let config = RuntimeConfig::default().with_wasm_exceptions(true);
+    let runtime = match SelectedSyncRuntime::new(config) {
+        Ok(r) => r,
+        Err(e) => {
+            if diag {
+                eprintln!("binaryen: SelectedSyncRuntime::new failed: {e}");
+            }
+            return Ok(0);
+        }
     };
     let embed_bytes = wasmos_binaryen_component_embed::BYTES;
-    let Ok(component) = runtime.compile_component(
+    let component = match runtime.compile_component(
         ComponentSource::Bytes {
             bytes: Bytes::copy_from_slice(embed_bytes),
             name: Some("tegmentum-binaryen".into()),
         },
         CompileOptions::default(),
-    ) else {
-        return Ok(0);
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            if diag {
+                eprintln!("binaryen: compile_component failed: {e}");
+            }
+            return Ok(0);
+        }
     };
-    let Ok(mut instance) = runtime.instantiate(&component, ExecutionContext::new()) else {
-        return Ok(0);
+    let ctx = ExecutionContext::new().with_wasi(wasmos_runtime_api::wasi::WasiEnvironment::default());
+    let mut instance = match runtime.instantiate(&component, ctx) {
+        Ok(i) => i,
+        Err(e) => {
+            if diag {
+                eprintln!("binaryen: instantiate failed: {e}");
+            }
+            return Ok(0);
+        }
     };
 
     let options_value = encode_options(opts);
@@ -110,13 +132,24 @@ fn optimize_impl(
         let core_bytes = program.binaries[bid].bytes.clone();
         let input = Value::List(core_bytes.iter().map(|b| Value::U8(*b)).collect());
         let args = [input, options_value.clone()];
-        let Ok(returned) = instance.call_export(export_name, &args) else {
-            // Monotone fallback — leave this target untouched.
-            continue;
+        let returned = match instance.call_export(export_name, &args) {
+            Ok(r) => r,
+            Err(e) => {
+                if diag {
+                    eprintln!("binaryen: call_export({export_name}) failed: {e}");
+                }
+                continue;
+            }
         };
         let Some(top) = returned.first() else {
+            if diag {
+                eprintln!("binaryen: call_export returned no values");
+            }
             continue;
         };
+        if diag {
+            eprintln!("binaryen: optimize returned {} value(s), top={}", returned.len(), top.kind());
+        }
         let new_bytes = match top {
             Value::Result(Ok(Some(payload))) => extract_byte_list(payload.as_ref()),
             Value::Result(Ok(None)) => None,
@@ -125,8 +158,18 @@ fn optimize_impl(
             _ => None,
         };
         let Some(bytes_out) = new_bytes else {
+            if diag {
+                eprintln!("binaryen: could not extract output bytes");
+            }
             continue;
         };
+        if diag {
+            eprintln!(
+                "binaryen: optimize: in={} out={}",
+                core_bytes.len(),
+                bytes_out.len()
+            );
+        }
         if bytes_out.is_empty() || bytes_out == program.binaries[bid].bytes {
             continue;
         }
@@ -212,6 +255,7 @@ fn extract_byte_list(value: &wasmos_runtime_api::Value) -> Option<Vec<u8>> {
 }
 
 /// True iff `bytes` starts with the wasm core-module magic+version.
+#[cfg(feature = "runtime")]
 fn is_core_module(bytes: &[u8]) -> bool {
     bytes.len() >= 8
         && &bytes[..4] == b"\0asm"

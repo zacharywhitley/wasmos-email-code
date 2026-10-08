@@ -69,7 +69,9 @@ pub fn solve_via_wasm(
 #[cfg(feature = "wasm-roundtrip")]
 fn solve_via_wasm_impl(problem: &CpSatProblem) -> Result<CpSatSolution, SolverError> {
     use bytes::Bytes;
-    use wasmos_runtime_api::{CompileOptions, ComponentSource, ExecutionContext, RuntimeConfig};
+    use wasmos_runtime_api::{
+        wasi::WasiEnvironment, CompileOptions, ComponentSource, ExecutionContext, RuntimeConfig,
+    };
     use wasmos_runtime_select::SelectedSyncRuntime;
 
     let path = component_path();
@@ -82,31 +84,66 @@ fn solve_via_wasm_impl(problem: &CpSatProblem) -> Result<CpSatSolution, SolverEr
 
     // OR-Tools uses C++ exceptions, so the backing runtime must have
     // `wasm_exceptions` on. Non-fatal on failure — fall back
-    // monotonically.
+    // monotonically. `WASMOS_ORTOOLS_DIAG=1` surfaces the failure
+    // point on stderr for triage.
+    let diag = std::env::var_os("WASMOS_ORTOOLS_DIAG").is_some();
     let config = RuntimeConfig::default().with_wasm_exceptions(true);
-    let Ok(runtime) = SelectedSyncRuntime::new(config) else {
-        return Ok(adapter_unavailable());
+    let runtime = match SelectedSyncRuntime::new(config) {
+        Ok(r) => r,
+        Err(e) => {
+            if diag {
+                eprintln!("cpsat: SelectedSyncRuntime::new failed: {e}");
+            }
+            return Ok(adapter_unavailable());
+        }
     };
-    let Ok(component) = runtime.compile_component(
+    let component = match runtime.compile_component(
         ComponentSource::Bytes {
             bytes: Bytes::from(wasm_bytes),
             name: Some("or-tools-solvers".into()),
         },
         CompileOptions::default(),
-    ) else {
-        // Compile failure (unsupported feature, bad bytes, etc.) is
-        // treated as "adapter not usable" — caller falls back monotonically.
-        return Ok(adapter_unavailable());
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            if diag {
+                eprintln!("cpsat: compile_component failed: {e}");
+            }
+            return Ok(adapter_unavailable());
+        }
     };
-    let Ok(mut instance) = runtime.instantiate(&component, ExecutionContext::new()) else {
-        return Ok(adapter_unavailable());
+    // OR-Tools' module init calls wasi:clocks/monotonic-clock on the
+    // very first instantiation. Wire a minimal `WasiEnvironment` with
+    // default (closed) stdio + no preopens — enough to satisfy the
+    // standard WASI imports its C++ runtime pulls in.
+    let ctx = ExecutionContext::new().with_wasi(WasiEnvironment::default());
+    let mut instance = match runtime.instantiate(&component, ctx) {
+        Ok(i) => i,
+        Err(e) => {
+            if diag {
+                eprintln!("cpsat: instantiate failed: {e}");
+            }
+            return Ok(adapter_unavailable());
+        }
     };
 
     let cp_problem = encode_cp_problem(problem);
     let export_name = "ortools:solver/solve-ez@0.1.0#solve-cp-ez";
-    let Ok(returned) = instance.call_export(export_name, &[cp_problem]) else {
-        return Ok(adapter_unavailable());
+    let returned = match instance.call_export(export_name, &[cp_problem]) {
+        Ok(v) => v,
+        Err(e) => {
+            if diag {
+                eprintln!("cpsat: call_export({export_name}) failed: {e}");
+            }
+            return Ok(adapter_unavailable());
+        }
     };
+    if diag {
+        eprintln!("cpsat: call_export returned {} value(s)", returned.len());
+        for (i, v) in returned.iter().enumerate() {
+            eprintln!("cpsat:   [{}] kind={}", i, v.kind());
+        }
+    }
 
     decode_solution(&returned)
 }

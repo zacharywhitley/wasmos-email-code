@@ -17,7 +17,7 @@ fn sat_or_unknown_against_live_z3() {
         capability: "filesystem".into(),
     }];
     let res = check_sat_with_core(&assertions, 5000).expect("check_sat_with_core");
-    eprintln!("z3 roundtrip: {:?}", res);
+    eprintln!("z3 roundtrip (satisfiable formula): {:?}", res);
     assert!(
         matches!(
             res.status,
@@ -26,6 +26,12 @@ fn sat_or_unknown_against_live_z3() {
         "unexpected status: {:?}",
         res.status,
     );
+    // When the adapter is live, a single-assertion propositional
+    // formula must be SAT.
+    if !matches!(res.status, SatStatus::Unknown | SatStatus::AdapterUnavailable) {
+        assert_eq!(res.status, SatStatus::Sat);
+        assert!(res.core.is_empty(), "sat result must not carry a core");
+    }
 }
 
 #[test]

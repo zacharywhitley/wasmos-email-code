@@ -139,23 +139,45 @@ fn check_sat_via_z3_cli(smt: String) -> Result<SatResultWithCore, Z3Error> {
     };
     use wasmos_runtime_select::SelectedSyncRuntime;
 
+    let diag = std::env::var_os("WASMOS_Z3_DIAG").is_some();
     let path = component_path();
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Ok(unknown_result());
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            if diag {
+                eprintln!("z3: read {} failed: {e}", path.display());
+            }
+            return Ok(unknown_result());
+        }
     };
 
-    let config = RuntimeConfig::default();
-    let Ok(runtime) = SelectedSyncRuntime::new(config) else {
-        return Ok(unknown_result());
+    // Z3's wasm uses C++ exceptions (compiled from z3's cxx) — the
+    // backing runtime must have `wasm_exceptions` on. Multi-memory
+    // / memory64 are off by default and Z3 doesn't need them.
+    let config = RuntimeConfig::default().with_wasm_exceptions(true);
+    let runtime = match SelectedSyncRuntime::new(config) {
+        Ok(r) => r,
+        Err(e) => {
+            if diag {
+                eprintln!("z3: SelectedSyncRuntime::new failed: {e}");
+            }
+            return Ok(unknown_result());
+        }
     };
-    let Ok(component) = runtime.compile_component(
+    let component = match runtime.compile_component(
         ComponentSource::Bytes {
             bytes: Bytes::from(bytes),
             name: Some("z3-cli".into()),
         },
         CompileOptions::default(),
-    ) else {
-        return Ok(unknown_result());
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            if diag {
+                eprintln!("z3: compile_component failed: {e}");
+            }
+            return Ok(unknown_result());
+        }
     };
 
     let stdin = WasiStdinPipe::new();
@@ -168,12 +190,42 @@ fn check_sat_via_z3_cli(smt: String) -> Result<SatResultWithCore, Z3Error> {
     wasi.args = vec!["z3".into(), "-in".into()];
 
     let ctx = ExecutionContext::new().with_wasi(wasi);
-    let Ok(mut instance) = runtime.instantiate(&component, ctx) else {
-        return Ok(unknown_result());
+    let mut instance = match runtime.instantiate(&component, ctx) {
+        Ok(i) => i,
+        Err(e) => {
+            if diag {
+                eprintln!("z3: instantiate failed: {e}");
+            }
+            return Ok(unknown_result());
+        }
     };
-    let _ = instance.call_wasi_command();
+    match instance.call_wasi_command() {
+        Ok(Ok(())) => {
+            if diag {
+                eprintln!("z3: wasi command exited success");
+            }
+        }
+        Ok(Err(())) => {
+            if diag {
+                eprintln!("z3: wasi command exited failure");
+            }
+        }
+        Err(e) => {
+            if diag {
+                eprintln!("z3: call_wasi_command failed: {e}");
+            }
+            return Ok(unknown_result());
+        }
+    }
 
     let stdout = capture.lock().map(|g| g.clone()).unwrap_or_default();
+    if diag {
+        eprintln!(
+            "z3: captured {} byte(s) of stdout: {:?}",
+            stdout.len(),
+            String::from_utf8_lossy(&stdout),
+        );
+    }
     let text = String::from_utf8_lossy(&stdout);
     Ok(parse_z3_cli_output(&text))
 }
@@ -181,7 +233,10 @@ fn check_sat_via_z3_cli(smt: String) -> Result<SatResultWithCore, Z3Error> {
 /// Parse z3-cli stdout into a `SatResultWithCore`. Z3 prints:
 /// - `sat` / `unsat` / `unknown` on its own line as the check result;
 /// - after `(get-unsat-core)` on unsat: `(a0 a2 …)` with the named
-///   assertion tags we emitted in `encode_smt_lib`.
+///   assertion tags we emitted in `encode_smt_lib`;
+/// - `(error "...")` lines when a query is illegal in context (e.g.
+///   `(get-unsat-core)` after a sat check) — treated as diagnostics,
+///   never as the core.
 #[cfg(feature = "wasm-roundtrip")]
 fn parse_z3_cli_output(text: &str) -> SatResultWithCore {
     let mut status = SatStatus::Unknown;
@@ -193,7 +248,7 @@ fn parse_z3_cli_output(text: &str) -> SatResultWithCore {
             "unsat" => status = SatStatus::Unsat,
             "unknown" => status = SatStatus::Unknown,
             _ => {
-                if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.contains('a') {
+                if is_core_line(trimmed) {
                     core_line = Some(trimmed);
                 }
             }
@@ -210,6 +265,25 @@ fn parse_z3_cli_output(text: &str) -> SatResultWithCore {
         _ => Vec::new(),
     };
     SatResultWithCore { status, core }
+}
+
+/// A `(get-unsat-core)` line looks like `(a0 a2 a7)` — parens with
+/// whitespace-separated `aN` tokens. An `(error "...")` or any other
+/// S-expression trips this check out.
+#[cfg(feature = "wasm-roundtrip")]
+fn is_core_line(line: &str) -> bool {
+    if !(line.starts_with('(') && line.ends_with(')')) {
+        return false;
+    }
+    let inner = line.trim_start_matches('(').trim_end_matches(')').trim();
+    if inner.is_empty() {
+        return true;
+    }
+    inner.split_ascii_whitespace().all(|tok| {
+        tok.strip_prefix('a')
+            .map(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(feature = "wasm-roundtrip")]
@@ -229,6 +303,40 @@ fn component_path() -> std::path::PathBuf {
         return std::path::PathBuf::from(home).join("git/z3-wasm/dist/z3-cli.component.wasm");
     }
     std::path::PathBuf::from("/Users/zacharywhitley/git/z3-wasm/dist/z3-cli.component.wasm")
+}
+
+#[cfg(all(test, feature = "wasm-roundtrip"))]
+mod parser_tests {
+    use super::*;
+
+    #[test]
+    fn core_line_detector_rejects_error_lines() {
+        assert!(!is_core_line("(error \"line 6: no core\")"));
+        assert!(!is_core_line("(sat 1)"));
+    }
+
+    #[test]
+    fn core_line_detector_accepts_aN_lists() {
+        assert!(is_core_line("(a0)"));
+        assert!(is_core_line("(a0 a2 a7)"));
+        assert!(is_core_line("()"));
+    }
+
+    #[test]
+    fn parser_returns_sat_and_ignores_error_line() {
+        let r = parse_z3_cli_output(
+            "sat\n(error \"line 6 column 15: unsat core is not available\")\n",
+        );
+        assert_eq!(r.status, SatStatus::Sat);
+        assert!(r.core.is_empty());
+    }
+
+    #[test]
+    fn parser_returns_unsat_with_core() {
+        let r = parse_z3_cli_output("unsat\n(a0 a2)\n");
+        assert_eq!(r.status, SatStatus::Unsat);
+        assert_eq!(r.core, vec![0, 2]);
+    }
 }
 
 #[cfg(test)]
