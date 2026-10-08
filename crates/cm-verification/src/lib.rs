@@ -28,6 +28,7 @@
 #![deny(missing_docs)]
 
 pub mod abi_props;
+pub mod instantiation_observer;
 pub mod manifest;
 pub mod replay;
 pub mod replay_async;
