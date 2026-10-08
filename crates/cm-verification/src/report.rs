@@ -40,6 +40,45 @@ pub struct VerificationReport {
     /// Fixtures replayed during the run and their outcomes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replay: Vec<ReplayOutcome>,
+    /// Coverage breakdown — the eight metrics from design §15.6.
+    /// `None` when the run didn't compute coverage; coverage never
+    /// collapses to a single percentage per ADR-0037.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+}
+
+/// Verification coverage, broken down per metric. Design §15.6.
+///
+/// `None`-valued fields distinguish "not measured" from "measured
+/// as zero" — the orchestrator records which metrics were in scope
+/// for this run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Model transitions exercised at least once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions_covered: Option<u32>,
+    /// Model transitions declared in the spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions_total: Option<u32>,
+    /// Declared properties checked (should equal properties_total
+    /// on a clean run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties_checked: Option<u32>,
+    /// Declared properties total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties_total: Option<u32>,
+    /// Count of replayed traces (fixture + extracted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed_traces: Option<u32>,
+    /// Model mutants detected (TLA+ side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_mutants_detected: Option<u32>,
+    /// Implementation mutants detected (Rust side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impl_mutants_detected: Option<u32>,
+    /// Canonical-ABI primitive types with full round-trip coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abi_primitives_covered: Option<u32>,
 }
 
 /// Reproducibility metadata (ADR-0037 §Repository layout).
@@ -129,6 +168,7 @@ pub fn build(
         },
         assumptions: manifest.assumptions.clone(),
         replay,
+        coverage: None,
     }
 }
 
@@ -278,6 +318,7 @@ mod tests {
             },
             assumptions: vec![],
             replay: vec![],
+            coverage: None,
         };
         let text = render_summary(&report);
         assert!(text.contains("contract"));

@@ -18,9 +18,9 @@ becomes concrete.
 | Build now     | Phase 1b — close FV-1    | **LANDED** (all 5 slices)   |
 | Build now     | Phase 2 — linking        | **LANDED** (abstract replay; real-runtime drive deferred to Phase 2.5) |
 | Build now     | Phase 3 — ABI + IR       | **LANDED** (ABI lifecycle TLA+ + flat-ABI value round-trip corpus + VerificationContract metadata on component-opt via ADR-0038 + Z3 scaffold; pointer-ABI corpus and live Z3 backend deferred to Phase 3.5) |
-| Build later   | Phase 4 — authority      | Deferred (see §4)           |
-| Build later   | Phase 5 — async          | Deferred (see §5)           |
-| Build later   | Phase 6 — hardening      | Pending (see §6)            |
+| Build later   | Phase 4 — authority      | Deferred: trigger-open; neither trigger fired as of 2026-10-08 |
+| Build later   | Phase 5 — async          | Deferred: trigger-open; neither trigger fired as of 2026-10-08 |
+| Build now     | Phase 6 — hardening      | **LANDED** (6.1 coverage substructure + 6.3 CONTRIBUTING + 6.4 FV-009 dep-check; 6.2 fuzz skeleton documented, nightly wiring deferred) |
 
 This file is the authoritative plan. Each §N below lists its slices,
 estimated effort, dependencies, and exit criteria. Follow-on ADRs are
@@ -403,6 +403,22 @@ across `component-opt`.
 
 ## 4. Phase 4 — Capability authority (build when justified)
 
+### Non-opening record (2026-10-08)
+
+Phase 4 is explicitly NOT opened in this arc. Honoring the
+roadmap's own staging discipline (ADR-0037 §20.7 verification-sprawl
+mitigation): the opening trigger — "a concrete authority-amplification
+bug surfaces in composition, linking, or optimization that existing
+tests missed" — has not fired. The capability-authority manual test
+discipline that ADR-0021 established is still catching the questions
+that come up. Opening this phase preemptively would spend the
+effort before the invariant it protects has been exercised.
+
+If TegmentumIAM integration later introduces a delegation shape the
+manual tests cannot cover, re-open the phase with its own slice
+plan and (likely) an ADR capturing the invariants.
+
+
 **Effort:** 2–3 engineering weeks.
 **Blocks:** Nothing.
 **Deferred because:** The ADR explicitly rules this in only when a
@@ -437,6 +453,20 @@ with ADR-0021/ADR-0026 at a wire level, which is architectural.
 ---
 
 ## 5. Phase 5 — Async execution (build when justified)
+
+### Non-opening record (2026-10-08)
+
+Phase 5 is explicitly NOT opened in this arc. Both trigger
+conditions are false: `wasmcm-runtime`'s async surface is still
+evolving (M12e-beta on the resource-ops / future-ops side, with
+further changes expected), and no real async bug class has
+surfaced that cross-component manual tests cannot catch.
+
+A TLA+ model of a specification that is itself in motion is pure
+cost; the Component Model async text is still shifting in the
+upstream too. Re-open when the two trigger conditions are both
+satisfied — not before.
+
 
 **Effort:** 2–3 engineering weeks.
 **Blocks:** Nothing.

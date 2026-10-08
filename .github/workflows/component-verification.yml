@@ -51,6 +51,11 @@ jobs:
         run: cargo run -p cm-verification --locked -- cm list --strict
       - name: cm verify check cm.resource-lifecycle
         run: cargo run -p cm-verification --locked -- cm check cm.resource-lifecycle
+      - name: FV-009 — no production crate depends on cm-verification
+        # Mechanical enforcement of ADR-0037 §FV-009. See
+        # runtime/dep-check/src/fv009.rs. A violation is any
+        # Normal/Build edge from a production crate into cm-verification.
+        run: cargo test -p wasmos-runtime-dep-check --locked --test fv009_enforce
 
   # Standard tier: adds a TLC run of the small configuration.
   # Gated behind the toolchain install so this job needs ~1 minute

@@ -40,6 +40,7 @@
 #![warn(rust_2018_idioms)]
 
 pub mod api_scan;
+pub mod fv009;
 pub mod policy;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
