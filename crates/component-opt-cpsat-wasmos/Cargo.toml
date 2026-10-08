@@ -20,8 +20,9 @@ thiserror = { workspace = true }
 # wasmos-runtime-api's job per ADR-0029 +
 # feedback_no_direct_wasmtime_in_fortunecookie.
 wasmos-runtime-api = { workspace = true, optional = true }
-wasmos-runtime-select = { workspace = true, optional = true }
+wasmos-runtime-select = { workspace = true, optional = true, features = ["sync-facade"] }
+bytes = { workspace = true, optional = true }
 
 [features]
 default = []
-wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select"]
+wasm-roundtrip = ["dep:wasmos-runtime-api", "dep:wasmos-runtime-select", "dep:bytes"]
