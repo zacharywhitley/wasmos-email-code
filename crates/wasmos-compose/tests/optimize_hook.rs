@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use serde_json;
 use wasmos_compose::{
     compose, ComponentSpec, DeterminismMode, LinkageMode, PlanV1, Policy, ResourceLimits,
 };
@@ -66,6 +67,9 @@ fn env_toggle_dynamically_controls_optimize_hook() {
     assert_eq!(baseline.size, baseline.bytes.len() as u64);
     assert_eq!(baseline.digest, sha256(&baseline.bytes));
 
+    // Baseline carries NO report.
+    assert!(baseline.report.is_none(), "baseline must have no report");
+
     // Toggle ON: hook runs; output must still be a valid component.
     // Size is monotone (hook's safety-net), so <= baseline.
     std::env::set_var("WASMOS_COMPOSE_OPTIMIZE", "O2");
@@ -84,10 +88,28 @@ fn env_toggle_dynamically_controls_optimize_hook() {
     assert_eq!(optimized.size, optimized.bytes.len() as u64);
     assert_eq!(optimized.digest, sha256(&optimized.bytes));
 
+    // Report present + well-shaped.
+    let report = optimized
+        .report
+        .as_ref()
+        .expect("optimized compose must carry a report");
+    assert_eq!(report.level, "-O2");
+    assert_eq!(report.size_before as usize, baseline.bytes.len());
+    assert_eq!(report.size_after as usize, optimized.bytes.len());
+    // Render is non-empty (even on a trivial component it has the
+    // header line).
+    let rendered = report.render();
+    assert!(rendered.contains("wasmos-compose: optimize -O2"));
+    // JSON round-trips.
+    let json = report.to_json_pretty();
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("report is valid JSON");
+    assert_eq!(parsed["level"], "-O2");
+
     // Explicit off: back to baseline shape.
     std::env::set_var("WASMOS_COMPOSE_OPTIMIZE", "off");
     let back = compose(&plan, &blobs).expect("off compose");
     assert_eq!(back.bytes, baseline.bytes);
+    assert!(back.report.is_none());
 
     std::env::remove_var("WASMOS_COMPOSE_OPTIMIZE");
 }

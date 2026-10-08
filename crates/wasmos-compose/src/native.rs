@@ -647,6 +647,7 @@ pub fn compose_native_v2(
         size: bytes.len() as u64,
         emit_key,
         bytes,
+        report: None,
     })
 }
 
@@ -3523,6 +3524,7 @@ fn emit_outer_import_wrapper_component(
         size: bytes.len() as u64,
         emit_key,
         bytes,
+        report: None,
     })
 }
 

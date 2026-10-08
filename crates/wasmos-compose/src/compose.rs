@@ -80,6 +80,13 @@ pub struct CompositionResult {
     /// Rust API is simpler when the caller can pipe bytes onward
     /// without a second round-trip through a blob store.
     pub bytes: Vec<u8>,
+    /// Inspection report from the post-compose optimizer hook.
+    /// `None` when the hook didn't run (env var unset or optimizer
+    /// failed its monotone-safety check); `Some(_)` otherwise. The
+    /// `rejected` list is the signal for a developer asking "did my
+    /// hot-path WIT boundary get elided?" — a rejection entry
+    /// names the specific pass + guard that stopped the composer.
+    pub report: Option<crate::optimize::OptimizeReport>,
 }
 
 /// Compose the plan into a single sealed component.
@@ -132,25 +139,38 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     // dynamically every call so the composer can be flipped on and
     // off without rebuilding. No-op when unset or when the pipeline
     // fails — the input bytes pass through monotonically.
+    //
+    // On an active run:
+    //   - `comp.bytes` becomes the optimized bytes (monotone size).
+    //   - `comp.digest` + `.size` recomputed against them.
+    //   - `comp.report` carries the applied/rejected/info remark log
+    //     so callers can introspect which boundaries got fused and
+    //     which specifically did not (the "my hot path still pays
+    //     cost" signal).
+    //   - `WASMOS_COMPOSE_TRACE=1` renders the report on stderr.
+    //   - `WASMOS_COMPOSE_REPORT=<path>` writes JSON to that path.
     if let Ok(ref mut comp) = result {
         if let Some(spec) = crate::optimize::parse_optimize_env() {
-            let before = comp.bytes.len();
-            let optimized = crate::optimize::apply(std::mem::take(&mut comp.bytes), spec);
-            let after = optimized.len();
-            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
-                eprintln!(
-                    "wasmos-compose: optimize {:?} applied → {} → {} bytes (Δ={})",
-                    spec,
-                    before,
-                    after,
-                    (after as isize) - (before as isize),
-                );
+            let outcome =
+                crate::optimize::apply_with_report(std::mem::take(&mut comp.bytes), spec);
+            if let Some(ref report) = outcome.report {
+                if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                    eprint!("{}", report.render());
+                }
+                if let Ok(path) = std::env::var("WASMOS_COMPOSE_REPORT") {
+                    let json = report.to_json_pretty();
+                    if let Err(e) = std::fs::write(&path, json) {
+                        eprintln!(
+                            "wasmos-compose: WASMOS_COMPOSE_REPORT write to {path} failed: {e}"
+                        );
+                    }
+                }
             }
-            // Recompute digest + size against whatever came back.
             use sha2::{Digest, Sha256};
-            comp.digest = Sha256::digest(&optimized).to_vec();
-            comp.size = optimized.len() as u64;
-            comp.bytes = optimized;
+            comp.digest = Sha256::digest(&outcome.bytes).to_vec();
+            comp.size = outcome.bytes.len() as u64;
+            comp.bytes = outcome.bytes;
+            comp.report = outcome.report;
         }
     }
 

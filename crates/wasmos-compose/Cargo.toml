@@ -41,6 +41,7 @@ ciborium = "0.2"
 sha2 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 # Native composer substrate — the `native` module builds
 # composed components entirely through `wasm-encoder`.
