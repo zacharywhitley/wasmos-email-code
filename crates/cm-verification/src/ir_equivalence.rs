@@ -219,37 +219,38 @@ pub mod z3_backend {
                 encode(before),
                 encode(after),
             );
-            let output =
-                match Command::new("z3")
-                    .args(["-in", "-smt2"])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                {
-                    Ok(mut child) => {
-                        if let Some(mut stdin) = child.stdin.take() {
-                            if stdin.write_all(script.as_bytes()).is_err() {
-                                return EquivalenceResult::Unsupported {
-                                    reason: "could not write to z3 stdin".to_string(),
-                                };
-                            }
+            let output = match Command::new("z3")
+                .args(["-in", "-smt2"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        if stdin.write_all(script.as_bytes()).is_err() {
+                            return EquivalenceResult::Unsupported {
+                                reason: "could not write to z3 stdin".to_string(),
+                            };
                         }
-                        match child.wait_with_output() {
-                            Ok(o) => o,
-                            Err(e) => {
-                                return EquivalenceResult::Unsupported {
-                                    reason: format!("z3 wait failed: {e}"),
-                                }
+                    }
+                    match child.wait_with_output() {
+                        Ok(o) => o,
+                        Err(e) => {
+                            return EquivalenceResult::Unsupported {
+                                reason: format!("z3 wait failed: {e}"),
                             }
                         }
                     }
-                    Err(e) => return EquivalenceResult::Unsupported {
+                }
+                Err(e) => {
+                    return EquivalenceResult::Unsupported {
                         reason: format!(
                             "could not spawn z3: {e} (install z3 or run with --skip-equivalence)"
                         ),
-                    },
-                };
+                    }
+                }
+            };
             let out = String::from_utf8_lossy(&output.stdout);
             let first_line = out.lines().next().unwrap_or("").trim();
             match first_line {

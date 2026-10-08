@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "model": "cm.resource-lifecycle",
+  "model_version": 1,
+  "configuration": "ad-hoc",
+  "result": "scenario",
+  "steps": [
+    {
+      "index": 0,
+      "operation": "CreateResource",
+      "arguments": {
+        "resource": "r0",
+        "component": "c0",
+        "handle": "h0"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 1,
+      "operation": "DropOwnedHandle",
+      "arguments": {
+        "handle": "h0",
+        "caller": "c0"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 2,
+      "operation": "CreateResource",
+      "arguments": {
+        "resource": "r1",
+        "component": "c0",
+        "handle": "h1"
+      },
+      "expected": {"kind": "succeeded"}
+    },
+    {
+      "index": 3,
+      "operation": "UseResource",
+      "arguments": {
+        "handle": "h0",
+        "caller": "c0"
+      },
+      "expected": {"kind": "rejected", "trap": "StaleHandle"}
+    }
+  ]
+}

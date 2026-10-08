@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "model": "cm.component-instantiation",
+  "model_version": 1,
+  "configuration": "ad-hoc",
+  "result": "scenario",
+  "steps": [
+    {"index": 0, "operation": "DeclareInstance", "arguments": {"i": "i0", "c": "c0"}, "expected": {"kind": "succeeded"}},
+    {"index": 1, "operation": "DeclareExport", "arguments": {"i": "i0", "e": "e0", "n": "greet", "t": "tgreet"}, "expected": {"kind": "succeeded"}},
+    {"index": 2, "operation": "BeginInstantiate", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 3, "operation": "AllocateInstance", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 4, "operation": "InitializeInstance", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 5, "operation": "PublishExport", "arguments": {"i": "i0", "e": "e0"}, "expected": {"kind": "succeeded"}},
+    {"index": 6, "operation": "CompleteInstantiate", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 7, "operation": "DeclareInstance", "arguments": {"i": "i1", "c": "c1"}, "expected": {"kind": "succeeded"}},
+    {"index": 8, "operation": "DeclareImport", "arguments": {"i": "i1", "im": "im0", "n": "greet", "t": "tgreet"}, "expected": {"kind": "succeeded"}},
+    {"index": 9, "operation": "SupplyImport", "arguments": {"im": "im0", "supplier": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 10, "operation": "BeginInstantiate", "arguments": {"i": "i1"}, "expected": {"kind": "succeeded"}},
+    {"index": 11, "operation": "ResolveImport", "arguments": {"i": "i1", "im": "im0"}, "expected": {"kind": "succeeded"}},
+    {"index": 12, "operation": "AllocateInstance", "arguments": {"i": "i1"}, "expected": {"kind": "succeeded"}},
+    {"index": 13, "operation": "InitializeInstance", "arguments": {"i": "i1"}, "expected": {"kind": "succeeded"}},
+    {"index": 14, "operation": "CompleteInstantiate", "arguments": {"i": "i1"}, "expected": {"kind": "succeeded"}}
+  ]
+}

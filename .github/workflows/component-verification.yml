@@ -137,6 +137,15 @@ jobs:
       - name: Fuzz — ${{ matrix.target }}
         working-directory: crates/cm-verification
         run: |
+          # Seed the fuzzer's corpus from the hand-authored fixtures
+          # under verification/component-model/fuzz-corpus/ so
+          # nightly runs start from a meaningful shape rather than
+          # the empty prior. cargo-fuzz treats the corpus dir as
+          # read-write; the ambient GITHUB_WORKSPACE copy is
+          # per-run so the committed corpus stays stable.
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          cp -R ../../verification/component-model/fuzz-corpus/${{ matrix.target }}/* \
+                fuzz/corpus/${{ matrix.target }}/ 2>/dev/null || true
           cargo +nightly fuzz run ${{ matrix.target }} \
                 -- -max_total_time=60 -timeout=10
 

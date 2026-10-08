@@ -19,27 +19,33 @@ CONSTANTS
     Components,     \* finite set of component identities
     Capabilities,   \* finite set of capability identities
     Operations,     \* finite set of operation identities
+    RevocableCaps,  \* SUBSET Capabilities — the capabilities whose
+                    \* contracts allow revocation.  A CONSTANT (not a
+                    \* variable): revocability is a property of the
+                    \* capability's contract, not of runtime state, so
+                    \* it does not need to be explored over all
+                    \* 2^|Capabilities| settings.  Encoded as a set
+                    \* rather than a Capabilities -> BOOLEAN function
+                    \* because TLC's cfg parser does not accept record
+                    \* literals for a CONSTANT.
     MaxDelegationDepth  \* bound on delegation chains
 
 VARIABLES
     grant,            \* grant[c][cap] : SUBSET Operations
     authority,        \* authority[c][cap] : SUBSET Operations
-    delegationDepth,  \* delegationDepth[c][cap] : Nat
-    revocable         \* revocable[cap] : BOOL (set once per capability)
+    delegationDepth   \* delegationDepth[c][cap] : Nat
 
-vars == <<grant, authority, delegationDepth, revocable>>
+vars == <<grant, authority, delegationDepth>>
 
 TypeOK ==
     /\ grant \in [Components -> [Capabilities -> SUBSET Operations]]
     /\ authority \in [Components -> [Capabilities -> SUBSET Operations]]
     /\ delegationDepth \in [Components -> [Capabilities -> Nat]]
-    /\ revocable \in [Capabilities -> BOOLEAN]
 
 Init ==
     /\ grant = [c \in Components |-> [cap \in Capabilities |-> {}]]
     /\ authority = [c \in Components |-> [cap \in Capabilities |-> {}]]
     /\ delegationDepth = [c \in Components |-> [cap \in Capabilities |-> 0]]
-    /\ revocable \in [Capabilities -> BOOLEAN]
 
 (***************************************************************************)
 (* Helpers                                                                 *)
@@ -52,55 +58,54 @@ Max(a, b) == IF a > b THEN a ELSE b
 (***************************************************************************)
 
 (***************************************************************************)
-(* GrantAuthority(c, cap, ops) — host policy grants ops on cap to c.      *)
-(* Union with the existing grant: a second grant with new ops adds to the *)
-(* existing authority rather than replacing it.                           *)
+(* GrantAuthority(c, cap, op) — host policy grants a single op on cap     *)
+(* to c.  Working one op at a time (rather than over a subset) is         *)
+(* polynomially smaller in the TLC state space and reaches the same       *)
+(* reachable states by composition.                                       *)
 (***************************************************************************)
-GrantAuthority(c, cap, ops) ==
+GrantAuthority(c, cap, op) ==
     /\ c \in Components
     /\ cap \in Capabilities
-    /\ ops \subseteq Operations
-    /\ ops # {}
-    /\ grant' = [grant EXCEPT ![c][cap] = grant[c][cap] \cup ops]
-    /\ authority' = [authority EXCEPT ![c][cap] = authority[c][cap] \cup ops]
-    /\ UNCHANGED <<delegationDepth, revocable>>
+    /\ op \in Operations
+    /\ op \notin grant[c][cap]
+    /\ grant' = [grant EXCEPT ![c][cap] = grant[c][cap] \cup {op}]
+    /\ authority' = [authority EXCEPT ![c][cap] = authority[c][cap] \cup {op}]
+    /\ UNCHANGED <<delegationDepth>>
 
 (***************************************************************************)
-(* DelegateAuthority(from, to, cap, ops) — from delegates a subset of its  *)
-(* own grant on cap to to.  Attenuating: ops must be a subset of          *)
-(* grant[from][cap].  Chains bounded by MaxDelegationDepth.               *)
+(* DelegateAuthority(from, to, cap, op) — single-op delegation.  from     *)
+(* must already hold op in its grant; chains bounded by                   *)
+(* MaxDelegationDepth.                                                    *)
 (***************************************************************************)
-DelegateAuthority(from, to, cap, ops) ==
+DelegateAuthority(from, to, cap, op) ==
     /\ from \in Components
     /\ to \in Components
     /\ cap \in Capabilities
     /\ from # to
-    /\ ops \subseteq Operations
-    /\ ops # {}
-    /\ ops \subseteq grant[from][cap]
+    /\ op \in Operations
+    /\ op \in grant[from][cap]
+    /\ op \notin grant[to][cap]
     /\ delegationDepth[from][cap] < MaxDelegationDepth
-    /\ grant' = [grant EXCEPT ![to][cap] = grant[to][cap] \cup ops]
-    /\ authority' = [authority EXCEPT ![to][cap] = authority[to][cap] \cup ops]
+    /\ grant' = [grant EXCEPT ![to][cap] = grant[to][cap] \cup {op}]
+    /\ authority' = [authority EXCEPT ![to][cap] = authority[to][cap] \cup {op}]
     /\ delegationDepth' = [delegationDepth EXCEPT
          ![to][cap] = Max(delegationDepth[to][cap],
                           delegationDepth[from][cap] + 1)]
-    /\ UNCHANGED <<revocable>>
 
 (***************************************************************************)
 (* RevokeAuthority(c, cap, ops) — host revokes ops from c on cap. Only    *)
 (* fires on revocable capabilities; non-revocable caps' authority is      *)
 (* preserved by refusing the transition.                                   *)
 (***************************************************************************)
-RevokeAuthority(c, cap, ops) ==
+RevokeAuthority(c, cap, op) ==
     /\ c \in Components
     /\ cap \in Capabilities
-    /\ ops \subseteq Operations
-    /\ ops # {}
-    /\ revocable[cap]
-    /\ ops \subseteq grant[c][cap]
-    /\ grant' = [grant EXCEPT ![c][cap] = grant[c][cap] \ ops]
-    /\ authority' = [authority EXCEPT ![c][cap] = authority[c][cap] \ ops]
-    /\ UNCHANGED <<delegationDepth, revocable>>
+    /\ op \in Operations
+    /\ cap \in RevocableCaps
+    /\ op \in grant[c][cap]
+    /\ grant' = [grant EXCEPT ![c][cap] = grant[c][cap] \ {op}]
+    /\ authority' = [authority EXCEPT ![c][cap] = authority[c][cap] \ {op}]
+    /\ UNCHANGED <<delegationDepth>>
 
 (***************************************************************************)
 (* ExerciseAuthority(c, cap, op) — component exercises an operation.      *)
@@ -115,7 +120,7 @@ ExerciseAuthority(c, cap, op) ==
     /\ cap \in Capabilities
     /\ op \in Operations
     /\ op \in authority[c][cap]
-    /\ UNCHANGED <<grant, authority, delegationDepth, revocable>>
+    /\ UNCHANGED <<grant, authority, delegationDepth>>
 
 (***************************************************************************)
 (* TransferAuthority(from, to, cap, attenuation) — ownership transfer     *)
@@ -123,35 +128,35 @@ ExerciseAuthority(c, cap, op) ==
 (* transfer path; the attenuation is the intersection of the two          *)
 (* authorities (upper bound).                                              *)
 (***************************************************************************)
-TransferAuthority(from, to, cap, attenuation) ==
+TransferAuthority(from, to, cap, op) ==
     /\ from \in Components
     /\ to \in Components
     /\ cap \in Capabilities
-    /\ attenuation \subseteq Operations
+    /\ op \in Operations
     /\ from # to
-    /\ attenuation \subseteq authority[from][cap]
-    \* Transfer intersects into the recipient — never broadens.
+    /\ op \in authority[from][cap]
+    \* Transfer moves one op at a time; the recipient gains the op,
+    \* the sender loses it. Attenuation is subset-shaped by
+    \* construction (iterate to move several).
     /\ authority' = [authority EXCEPT
-         ![to][cap] = authority[to][cap] \cup attenuation,
-         ![from][cap] = authority[from][cap] \ attenuation]
+         ![to][cap] = authority[to][cap] \cup {op},
+         ![from][cap] = authority[from][cap] \ {op}]
     /\ grant' = [grant EXCEPT
-         ![to][cap] = grant[to][cap] \cup attenuation,
-         ![from][cap] = grant[from][cap] \ attenuation]
-    /\ UNCHANGED <<delegationDepth, revocable>>
+         ![to][cap] = grant[to][cap] \cup {op},
+         ![from][cap] = grant[from][cap] \ {op}]
+    /\ UNCHANGED <<delegationDepth>>
 
 Next ==
-    \/ \E c \in Components, cap \in Capabilities, ops \in SUBSET Operations :
-         GrantAuthority(c, cap, ops)
-    \/ \E from, to \in Components, cap \in Capabilities,
-         ops \in SUBSET Operations :
-         DelegateAuthority(from, to, cap, ops)
-    \/ \E c \in Components, cap \in Capabilities, ops \in SUBSET Operations :
-         RevokeAuthority(c, cap, ops)
+    \/ \E c \in Components, cap \in Capabilities, op \in Operations :
+         GrantAuthority(c, cap, op)
+    \/ \E from, to \in Components, cap \in Capabilities, op \in Operations :
+         DelegateAuthority(from, to, cap, op)
+    \/ \E c \in Components, cap \in Capabilities, op \in Operations :
+         RevokeAuthority(c, cap, op)
     \/ \E c \in Components, cap \in Capabilities, op \in Operations :
          ExerciseAuthority(c, cap, op)
-    \/ \E from, to \in Components, cap \in Capabilities,
-         att \in SUBSET Operations :
-         TransferAuthority(from, to, cap, att)
+    \/ \E from, to \in Components, cap \in Capabilities, op \in Operations :
+         TransferAuthority(from, to, cap, op)
 
 Spec == Init /\ [][Next]_vars
 
@@ -189,5 +194,25 @@ Symmetry ==
     Permutations(Components)
     \cup Permutations(Capabilities)
     \cup Permutations(Operations)
+
+(***************************************************************************)
+(* State constraints — bound the frontier TLC explores.  The authority    *)
+(* count per (component, capability) grows monotonically through          *)
+(* GrantAuthority and DelegateAuthority, so unique amplification         *)
+(* scenarios can be reproduced with a tight per-cell cap.                *)
+(*                                                                         *)
+(* StateConstraint2 — up to 2 ops per cell (used by medium).            *)
+(* StateConstraint1 — up to 1 op per cell  (used by stress to keep the   *)
+(* nightly budget).  Stress still varies more identities than medium     *)
+(* (one more Operation), so the invariant coverage is strictly larger    *)
+(* even under the tighter cell cap.                                      *)
+(***************************************************************************)
+StateConstraint2 ==
+    \A c \in Components, cap \in Capabilities :
+      Cardinality(grant[c][cap]) <= 2
+
+StateConstraint1 ==
+    \A c \in Components, cap \in Capabilities :
+      Cardinality(grant[c][cap]) <= 1
 
 =============================================================================

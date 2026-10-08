@@ -1,4 +1,5 @@
-reports/
+reports/[0-9]*.json
+reports/[0-9]*.txt
 tools/_install/
 *.states
 *.tla.states
