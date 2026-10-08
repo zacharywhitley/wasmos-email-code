@@ -3,3 +3,8 @@ tools/_install/
 *.states
 *.tla.states
 *.toolbox/
+# TLC emits counterexample "trace exploration" .tla files alongside the
+# target module when invariants fail. They are generated artifacts.
+tla/*_TTrace_*.tla
+tla/MC*.tla
+tla/MC*.cfg

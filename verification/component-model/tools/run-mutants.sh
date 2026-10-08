@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run every deliberate-mutant TLA+ file through TLC and assert that each
+# produces an invariant violation. A mutant that *passes* TLC is a bug
+# in the model: it means the invariant set is not strong enough to
+# catch the deliberately injected defect.
+#
+# Exit code 0 — every mutant correctly rejected.
+# Exit code 1 — one or more mutants slipped past TLC.
+# Exit code 2 — a mutant failed to parse (not an invariant violation).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TLA_DIR="$HERE/../tla"
+JAR="$HERE/_install/tla2tools.jar"
+
+if [[ ! -f "$JAR" ]]; then
+  echo "tla2tools.jar not found at $JAR" >&2
+  echo "Run $HERE/install.sh first" >&2
+  exit 2
+fi
+
+overall=0
+for cfg in "$TLA_DIR"/ResourceLifecycle_*.cfg; do
+  spec="${cfg%.cfg}.tla"
+  name="$(basename "${cfg%.cfg}")"
+  out=$(java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
+          -config "$cfg" "$spec" 2>&1)
+  rc=$?
+  if echo "$out" | grep -q 'Error: Parsing'; then
+    echo "FAIL $name — parse error"
+    echo "$out" | grep -E 'Error:' | head -5
+    overall=2
+    continue
+  fi
+  if echo "$out" | grep -q 'Error: Invariant .* is violated'; then
+    violated=$(echo "$out" | grep -oE 'Invariant [A-Za-z_]+ is violated' | head -1)
+    echo "OK   $name — $violated"
+  else
+    echo "FAIL $name — TLC accepted a mutant that should have been rejected"
+    echo "$out" | tail -5
+    overall=1
+  fi
+done
+
+# Clean up TLC's trace-exploration artefacts.
+rm -f "$TLA_DIR"/*_TTrace_*.tla 2>/dev/null
+
+exit "$overall"

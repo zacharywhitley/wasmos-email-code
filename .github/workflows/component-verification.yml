@@ -76,6 +76,11 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/ResourceLifecycle.small.cfg \
                verification/component-model/tla/ResourceLifecycle.tla
+      - name: Mutant detection — every injected defect must be caught
+        # Fails CI if any mutant TLA+ file passes TLC. A mutant that
+        # passes means the invariant set is vacuous for that defect
+        # class — the whole point of mutation testing is to catch that.
+        run: ./verification/component-model/tools/run-mutants.sh
 
   # Nightly tier: medium + stress configurations.  Scheduled only;
   # skipped on PR to keep PR latency predictable.
