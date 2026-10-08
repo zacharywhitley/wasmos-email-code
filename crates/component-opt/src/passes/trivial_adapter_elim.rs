@@ -27,6 +27,10 @@ impl Pass for TrivialAdapterElim {
         "trivial-adapter-elim"
     }
 
+    fn doc(&self) -> &'static str {
+        "collapse adapters whose lift/lower are structurally inverse"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let mut adapter_components: HashMap<ComponentId, Vec<(String, EntityType, EntityType)>> =
             HashMap::new();

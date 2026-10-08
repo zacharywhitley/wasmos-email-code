@@ -29,6 +29,10 @@ impl Pass for AggregateScalarReplacement {
         "aggregate-scalar-replacement"
     }
 
+    fn doc(&self) -> &'static str {
+        "split aggregate values whose fields all flow to distinct consumers"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let func_ids: Vec<_> = program.functions.ids().collect();
         let mut rewrites = 0usize;

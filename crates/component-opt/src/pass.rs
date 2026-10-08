@@ -36,5 +36,12 @@ pub enum PassResult {
 pub trait Pass: std::fmt::Debug {
     fn name(&self) -> &'static str;
 
+    /// One-line description of what this pass does. Default: empty.
+    /// Overridden per pass to feed the `wasmos-componentc passes`
+    /// listing and `--explain` remarks.
+    fn doc(&self) -> &'static str {
+        ""
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult>;
 }

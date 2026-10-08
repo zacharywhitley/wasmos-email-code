@@ -19,6 +19,10 @@ impl Pass for TransitiveRepresentationFlow {
         "transitive-representation-flow"
     }
 
+    fn doc(&self) -> &'static str {
+        "fold compatible representations along transitive connection chains"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let graph = RepresentationFlowGraph::build(program);
         let mut annotated = 0usize;

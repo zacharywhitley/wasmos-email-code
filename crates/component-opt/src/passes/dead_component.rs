@@ -19,6 +19,10 @@ impl Pass for DeadComponentElim {
         "dead-component-elim"
     }
 
+    fn doc(&self) -> &'static str {
+        "remove components with no live instance referencing them"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         if program.root().is_none() {
             return Ok(PassOutcome::NoChange);

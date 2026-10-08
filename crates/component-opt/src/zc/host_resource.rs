@@ -20,6 +20,10 @@ impl Pass for HostResourcePropagation {
         "host-resource-propagation"
     }
 
+    fn doc(&self) -> &'static str {
+        "propagate host-side representations across resource boundaries"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let conn_count = program.connections.len();
         let mut tagged = 0usize;

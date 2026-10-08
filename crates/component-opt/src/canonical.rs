@@ -31,6 +31,10 @@ impl Pass for LiftLowerRoundTripElim {
         "lift-lower-round-trip-elim"
     }
 
+    fn doc(&self) -> &'static str {
+        "elide canonical lift/lower pairs that compose to the identity"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let model = StaticCostModel;
         let mut saved = CostVector::zero();
@@ -171,6 +175,10 @@ impl Pass for ScalarForwarding {
         "scalar-forwarding"
     }
 
+    fn doc(&self) -> &'static str {
+        "forward scalar connections across adapter boundaries"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         
         let mut annotated = 0usize;
@@ -253,6 +261,10 @@ pub struct AdapterFusion;
 impl Pass for AdapterFusion {
     fn name(&self) -> &'static str {
         "adapter-fusion"
+    }
+
+    fn doc(&self) -> &'static str {
+        "fuse chains of trivial adapters into a single boundary"
     }
 
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {

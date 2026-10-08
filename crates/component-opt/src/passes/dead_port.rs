@@ -19,6 +19,10 @@ impl Pass for DeadPortElim {
         "dead-port-elim"
     }
 
+    fn doc(&self) -> &'static str {
+        "remove ports with no connections or export sites"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let mut used_import: HashSet<(u32, u32)> = HashSet::new();
         let mut used_export: HashSet<(u32, u32)> = HashSet::new();

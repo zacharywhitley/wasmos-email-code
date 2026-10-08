@@ -21,6 +21,10 @@ impl Pass for BindingCanonicalize {
         "binding-canonicalize"
     }
 
+    fn doc(&self) -> &'static str {
+        "resolve binding sources to their ultimate producer"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let mut changed = false;
         let mut conflicts = 0usize;

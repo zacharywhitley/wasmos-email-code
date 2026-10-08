@@ -78,6 +78,12 @@ impl Pipeline {
         self
     }
 
+    /// Iterate the registered passes in order. Each tuple is
+    /// `(name, doc)` as declared on the `Pass` trait.
+    pub fn pass_descriptions(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        self.passes.iter().map(|p| (p.name(), p.doc()))
+    }
+
     pub fn run(&self, program: &mut Program) -> Result<PipelineRunReport, PipelineError> {
         let mut remarks = RemarkLog::new();
         let mut analyses = AnalysisManager::new();

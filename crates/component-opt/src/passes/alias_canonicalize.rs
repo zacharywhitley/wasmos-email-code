@@ -24,6 +24,10 @@ impl Pass for AliasCanonicalize {
         "alias-canonicalize"
     }
 
+    fn doc(&self) -> &'static str {
+        "flatten `Type::Alias` chains so Alias(Alias(x)) becomes Alias(x)"
+    }
+
     fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
         let mut shortcuts: HashMap<u32, TypeId> = HashMap::new();
         for (id, ty) in program.types.iter() {
