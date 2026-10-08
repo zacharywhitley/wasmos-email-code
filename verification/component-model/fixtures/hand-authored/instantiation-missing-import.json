@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "model": "cm.component-instantiation",
+  "model_version": 1,
+  "configuration": "ad-hoc",
+  "result": "scenario",
+  "steps": [
+    {"index": 0, "operation": "DeclareInstance", "arguments": {"i": "i0", "c": "c0"}, "expected": {"kind": "succeeded"}},
+    {"index": 1, "operation": "DeclareImport", "arguments": {"i": "i0", "im": "im0", "n": "needs", "t": "tneeds"}, "expected": {"kind": "succeeded"}},
+    {"index": 2, "operation": "BeginInstantiate", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}},
+    {"index": 3, "operation": "AllocateInstance", "arguments": {"i": "i0"}, "expected": {"kind": "rejected", "trap": "UnsatisfiedImport"}},
+    {"index": 4, "operation": "FailInstantiate", "arguments": {"i": "i0"}, "expected": {"kind": "succeeded"}}
+  ]
+}

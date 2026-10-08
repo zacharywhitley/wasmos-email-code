@@ -16,7 +16,7 @@ becomes concrete.
 | Build now     | Phase 0 — foundation     | **LANDED**                  |
 | Build now     | Phase 1 — FV-1 slice     | **LANDED**                  |
 | Build now     | Phase 1b — close FV-1    | **LANDED** (all 5 slices)   |
-| Build next    | Phase 2 — linking        | Pending (see §2)            |
+| Build now     | Phase 2 — linking        | **LANDED** (abstract replay; real-runtime drive deferred to Phase 2.5) |
 | Build next    | Phase 3 — ABI + IR       | Pending (see §3)            |
 | Build later   | Phase 4 — authority      | Deferred (see §4)           |
 | Build later   | Phase 5 — async          | Deferred (see §5)           |

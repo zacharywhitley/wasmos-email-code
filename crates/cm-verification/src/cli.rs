@@ -365,9 +365,24 @@ fn cmd_replay(path: &Path) -> i32 {
 
 fn replay_fixture(path: &Path) -> anyhow::Result<usize> {
     let t = trace::load(path)?;
-    let mut world = ReplayWorld::new();
-    let summary = world.replay(&t)?;
-    Ok(summary.steps_replayed)
+    replay_trace(&t)
+}
+
+/// Dispatch a trace to the right adapter by its `model` field.
+fn replay_trace(t: &trace::CanonicalTrace) -> anyhow::Result<usize> {
+    match t.model.as_str() {
+        "cm.resource-lifecycle" => {
+            let mut world = ReplayWorld::new();
+            let summary = world.replay(t)?;
+            Ok(summary.steps_replayed)
+        }
+        "cm.component-instantiation" => {
+            let mut world = crate::replay_instantiation::InstantiationWorld::new();
+            let steps = world.replay(t)?;
+            Ok(steps)
+        }
+        other => anyhow::bail!("no replay adapter registered for model '{other}'"),
+    }
 }
 
 fn cmd_counterexample(

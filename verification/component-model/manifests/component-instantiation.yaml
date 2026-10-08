@@ -1,0 +1,46 @@
+# Verification manifest for the component-instantiation contract.
+# Schema: verification/component-model/manifests/schema.json
+# Human contract: verification/component-model/contracts/instantiation.md
+# ADR: docs/adr/ADR-0037-formal-verification-architecture.md
+
+schema_version: 1
+id: cm.component-instantiation
+version: 1
+
+specification: tla/ComponentInstantiation.tla
+configurations:
+  small:  tla/ComponentInstantiation.small.cfg
+  medium: tla/ComponentInstantiation.medium.cfg
+  stress: tla/ComponentInstantiation.stress.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - DependencyReadiness
+    - ImportCompatibility
+    - NoPartialPublish
+    - NoSelfSupply
+    - FailureCleanup
+  liveness: []
+
+assumptions:
+  - finite-universe
+  - synchronous-only
+  - flat-imports
+  - type-compat-is-model-function
+  - fair-scheduler-for-liveness
+
+implementation:
+  crate: wasmcm-runtime
+  manifest: wasm-cm/crates/wasmcm-runtime/Cargo.toml
+  adapter: instantiation-abstract
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: required
+
+fixtures:
+  - fixtures/hand-authored/instantiation-chain-of-two.json
+  - fixtures/hand-authored/instantiation-missing-import.json
+  - fixtures/hand-authored/instantiation-self-supply-rejected.json

@@ -29,6 +29,7 @@
 
 pub mod manifest;
 pub mod replay;
+pub mod replay_instantiation;
 pub mod report;
 pub mod tlc;
 pub mod trace;

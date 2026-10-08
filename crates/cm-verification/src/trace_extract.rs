@@ -150,6 +150,31 @@ fn operation_descriptor(op: &str) -> Option<&'static OpDescriptor> {
         arg_names: &["handle", "caller"],
     };
 
+    // cm.component-instantiation operations (contracts/instantiation.md §3).
+    const DECLARE_INSTANCE: OpDescriptor = OpDescriptor {
+        arg_names: &["i", "c"],
+    };
+    const DECLARE_IMPORT: OpDescriptor = OpDescriptor {
+        arg_names: &["i", "im", "n", "t"],
+    };
+    const DECLARE_EXPORT: OpDescriptor = OpDescriptor {
+        arg_names: &["i", "e", "n", "t"],
+    };
+    const SUPPLY_IMPORT: OpDescriptor = OpDescriptor {
+        arg_names: &["im", "supplier"],
+    };
+    const BEGIN_INSTANTIATE: OpDescriptor = OpDescriptor { arg_names: &["i"] };
+    const RESOLVE_IMPORT: OpDescriptor = OpDescriptor {
+        arg_names: &["i", "im"],
+    };
+    const ALLOCATE: OpDescriptor = OpDescriptor { arg_names: &["i"] };
+    const INITIALIZE: OpDescriptor = OpDescriptor { arg_names: &["i"] };
+    const PUBLISH_EXPORT: OpDescriptor = OpDescriptor {
+        arg_names: &["i", "e"],
+    };
+    const COMPLETE: OpDescriptor = OpDescriptor { arg_names: &["i"] };
+    const FAIL: OpDescriptor = OpDescriptor { arg_names: &["i"] };
+
     match op {
         "CreateResource" => Some(&CREATE),
         "TransferOwnership" | "TransferOwnership_Buggy" => Some(&TRANSFER),
@@ -159,6 +184,17 @@ fn operation_descriptor(op: &str) -> Option<&'static OpDescriptor> {
         "EndScope" | "EndScope_Buggy" => Some(&END_SCOPE),
         "DropOwnedHandle" | "DropOwnedHandle_Buggy" => Some(&DROP),
         "UseResource" => Some(&USE),
+        "DeclareInstance" => Some(&DECLARE_INSTANCE),
+        "DeclareImport" => Some(&DECLARE_IMPORT),
+        "DeclareExport" => Some(&DECLARE_EXPORT),
+        "SupplyImport" => Some(&SUPPLY_IMPORT),
+        "BeginInstantiate" => Some(&BEGIN_INSTANTIATE),
+        "ResolveImport" => Some(&RESOLVE_IMPORT),
+        "AllocateInstance" => Some(&ALLOCATE),
+        "InitializeInstance" => Some(&INITIALIZE),
+        "PublishExport" => Some(&PUBLISH_EXPORT),
+        "CompleteInstantiate" => Some(&COMPLETE),
+        "FailInstantiate" => Some(&FAIL),
         _ => None,
     }
 }
