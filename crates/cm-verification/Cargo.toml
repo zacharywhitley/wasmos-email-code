@@ -40,6 +40,21 @@ wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir" }
 # Phase 3 — reads VerificationContract metadata from `component-opt`
 # passes. Dev-time dep; the arrow is one-way per FV-009.
 component-opt = { path = "../component-opt" }
+# Phase 2.4 — differential oracle wiring (ADR-0029 §30).  Thin
+# wrapper around run_differential; the oracle layer owns no
+# adapter choice itself (callers pick which two Runtimes to diff).
+wasmos-runtime-api = { workspace = true }
+wasmos-runtime-differential = { workspace = true }
+# Phase 2.5 — drive the real wasmcm_runtime::Runtime against
+# compiled .wasm fixtures. wasmcm-adapter-wasmtime-core supplies
+# the HostEngine the runtime binds to.
+wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime" }
+wasmcm-parser = { path = "../../wasm-cm/crates/wasmcm-parser" }
+wasmcm-adapter-wasmtime-core = { path = "../../wasm-cm/adapters/wasmtime-core" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Phase 2.4 — oracle smoke tests drive the differential harness
+# against the LTS wasmtime adapter twice (trivial self-equivalence).
+wasmos-runtime-wasmtime-v48 = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

@@ -157,6 +157,213 @@ impl EquivalenceChecker for NoopChecker {
     }
 }
 
+/// Z3-backed equivalence checker (Phase 3.5).
+///
+/// Shells out to the system `z3` binary with an SMT-LIB2 script
+/// rather than linking against libz3 — this keeps the crate's build
+/// portable (no bindgen dep, no C header lookup).  The actual
+/// reasoning is identical; `z3` is driven in its text-interface
+/// mode, which it supports natively.
+///
+/// The current encoding handles bit-vector equivalences for scalar
+/// operations: given two closed `u32 → u32` functions as symbolic
+/// expressions, decide whether they agree on every input.
+///
+/// This is a demonstrator — real IR pass equivalence lives in the
+/// component-opt-z3-wasmos crate (project memory
+/// `reference_z3_wasm_location`); the checker here proves the
+/// orchestrator-side interface is wired, not that every pass has an
+/// encoding yet.
+pub mod z3_backend {
+    use super::{EquivalenceChecker, EquivalenceResult, PassContract};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    /// A single scalar operation describable as a symbolic bit-vector
+    /// expression over one 32-bit input. Enough shapes to demonstrate
+    /// Proven + Counterexample paths without opening a full IR
+    /// translator.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum BvOp {
+        /// `f(x) = x`
+        Identity,
+        /// `f(x) = x + k` (constant k)
+        AddConst(u32),
+        /// `f(x) = x | 0` — equivalent to Identity under bit-vector
+        /// semantics.
+        OrZero,
+        /// `f(x) = x * 2` — distinct from Identity.
+        MulTwo,
+    }
+
+    /// Z3-backed checker. Call `prove_equivalent` to compare two
+    /// `BvOp`s over `u32`.
+    #[derive(Debug, Default, Clone)]
+    pub struct Z3Checker;
+
+    impl Z3Checker {
+        /// Prove `before(x) = after(x)` for all `x: u32`, or return a
+        /// counterexample x.
+        pub fn prove_equivalent(&self, before: BvOp, after: BvOp) -> EquivalenceResult {
+            // SMT-LIB2 script.  Fixed-width BV32; the assertion is
+            // the negation of equivalence — an unsat check means the
+            // two agree on every input.
+            let script = format!(
+                "(set-logic QF_BV)\n\
+                 (declare-fun x () (_ BitVec 32))\n\
+                 (define-fun before () (_ BitVec 32) {})\n\
+                 (define-fun after () (_ BitVec 32) {})\n\
+                 (assert (not (= before after)))\n\
+                 (check-sat)\n\
+                 (get-model)\n",
+                encode(before),
+                encode(after),
+            );
+            let output =
+                match Command::new("z3")
+                    .args(["-in", "-smt2"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(mut child) => {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            if stdin.write_all(script.as_bytes()).is_err() {
+                                return EquivalenceResult::Unsupported {
+                                    reason: "could not write to z3 stdin".to_string(),
+                                };
+                            }
+                        }
+                        match child.wait_with_output() {
+                            Ok(o) => o,
+                            Err(e) => {
+                                return EquivalenceResult::Unsupported {
+                                    reason: format!("z3 wait failed: {e}"),
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => return EquivalenceResult::Unsupported {
+                        reason: format!(
+                            "could not spawn z3: {e} (install z3 or run with --skip-equivalence)"
+                        ),
+                    },
+                };
+            let out = String::from_utf8_lossy(&output.stdout);
+            let first_line = out.lines().next().unwrap_or("").trim();
+            match first_line {
+                "unsat" => EquivalenceResult::Proven {
+                    encoding: "bit-vector-32".to_string(),
+                },
+                "sat" => {
+                    // Parse `(define-fun x () (_ BitVec 32) #x…)` from
+                    // the model.
+                    let witness = parse_bv_witness(&out).unwrap_or_else(|| "unknown".to_string());
+                    EquivalenceResult::Counterexample {
+                        witness: format!("x = {witness}"),
+                    }
+                }
+                "unknown" | "" => EquivalenceResult::Inconclusive {
+                    reason: "z3 returned Unknown or empty output".to_string(),
+                },
+                other => EquivalenceResult::Inconclusive {
+                    reason: format!("z3 returned unexpected first token: {other}"),
+                },
+            }
+        }
+    }
+
+    impl EquivalenceChecker for Z3Checker {
+        fn check(
+            &self,
+            _before_ir_hash: &str,
+            _after_ir_hash: &str,
+            _contract: &PassContract,
+        ) -> EquivalenceResult {
+            // The IR-level dispatch belongs in the sibling
+            // component-opt-z3-wasmos crate.  Returning Unsupported
+            // here when the caller handed only hashes is correct:
+            // Z3 needs the SMT encoding, which hashes don't carry.
+            EquivalenceResult::Unsupported {
+                reason: "Z3Checker needs symbolic input; call prove_equivalent directly"
+                    .to_string(),
+            }
+        }
+    }
+
+    fn encode(op: BvOp) -> String {
+        match op {
+            BvOp::Identity => "x".to_string(),
+            BvOp::AddConst(k) => format!("(bvadd x (_ bv{k} 32))"),
+            BvOp::OrZero => "(bvor x (_ bv0 32))".to_string(),
+            BvOp::MulTwo => "(bvmul x (_ bv2 32))".to_string(),
+        }
+    }
+
+    fn parse_bv_witness(out: &str) -> Option<String> {
+        // Z3's model line for a 32-bit BV: `(define-fun x () (_ BitVec 32) #x…)`
+        // or `#b…` for binary.  Lift the hex/bin literal verbatim.
+        for line in out.lines() {
+            let line = line.trim();
+            if line.contains("x () (_ BitVec 32)") {
+                if let Some(start) = line.rfind('#') {
+                    let end = line[start..]
+                        .find(|c: char| c == ')')
+                        .map(|i| start + i)
+                        .unwrap_or(line.len());
+                    return Some(line[start..end].trim().to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn z3_available() -> bool {
+            Command::new("z3").arg("--version").output().is_ok()
+        }
+
+        #[test]
+        fn identity_proves_equivalent_to_or_zero() {
+            if !z3_available() {
+                eprintln!("skipping: z3 not on PATH");
+                return;
+            }
+            let r = Z3Checker.prove_equivalent(BvOp::Identity, BvOp::OrZero);
+            assert!(matches!(r, EquivalenceResult::Proven { .. }), "{r:?}");
+        }
+
+        #[test]
+        fn identity_and_mul_two_disagree_at_a_witness() {
+            if !z3_available() {
+                eprintln!("skipping: z3 not on PATH");
+                return;
+            }
+            let r = Z3Checker.prove_equivalent(BvOp::Identity, BvOp::MulTwo);
+            match r {
+                EquivalenceResult::Counterexample { witness } => {
+                    assert!(witness.starts_with("x = "), "{witness}");
+                }
+                other => panic!("expected counterexample, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn add_zero_proves_equivalent_to_identity() {
+            if !z3_available() {
+                eprintln!("skipping: z3 not on PATH");
+                return;
+            }
+            let r = Z3Checker.prove_equivalent(BvOp::Identity, BvOp::AddConst(0));
+            assert!(matches!(r, EquivalenceResult::Proven { .. }), "{r:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

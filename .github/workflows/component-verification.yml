@@ -95,11 +95,50 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/CanonicalAbiLifecycle.small.cfg \
                verification/component-model/tla/CanonicalAbiLifecycle.tla
+      - name: TLC — CapabilityAuthority (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/CapabilityAuthority.small.cfg \
+               verification/component-model/tla/CapabilityAuthority.tla
+      - name: TLC — AsyncLifecycle (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/AsyncLifecycle.small.cfg \
+               verification/component-model/tla/AsyncLifecycle.tla
       - name: Mutant detection — every injected defect must be caught
         # Fails CI if any mutant TLA+ file passes TLC. A mutant that
         # passes means the invariant set is vacuous for that defect
         # class — the whole point of mutation testing is to catch that.
         run: ./verification/component-model/tools/run-mutants.sh
+
+  # Nightly fuzz tier — Phase 6.2. Each target runs for 60 seconds,
+  # using any existing corpus in verification/component-model/fuzz-corpus/
+  # as seed. Panics or hangs block CI; the orchestrator's replay
+  # machines must survive arbitrary trace inputs.
+  nightly-fuzz:
+    name: Nightly fuzz (60s per target)
+    if: ${{ github.event_name == 'schedule' && github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_trace_schema, fuzz_resource_replay, fuzz_instantiation_replay]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (nightly, required by cargo-fuzz)
+        uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz — ${{ matrix.target }}
+        working-directory: crates/cm-verification
+        run: |
+          cargo +nightly fuzz run ${{ matrix.target }} \
+                -- -max_total_time=60 -timeout=10
 
   # Nightly tier: medium + stress configurations.  Scheduled only;
   # skipped on PR to keep PR latency predictable.
@@ -142,3 +181,17 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/CanonicalAbiLifecycle.${{ matrix.config }}.cfg \
                verification/component-model/tla/CanonicalAbiLifecycle.tla
+      - name: TLC — CapabilityAuthority (${{ matrix.config }})
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/CapabilityAuthority.${{ matrix.config }}.cfg \
+               verification/component-model/tla/CapabilityAuthority.tla
+      - name: TLC — AsyncLifecycle (${{ matrix.config }})
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/AsyncLifecycle.${{ matrix.config }}.cfg \
+               verification/component-model/tla/AsyncLifecycle.tla

@@ -1,0 +1,34 @@
+schema_version: 1
+id: cm.capability-authority
+version: 1
+
+specification: tla/CapabilityAuthority.tla
+configurations:
+  small:  tla/CapabilityAuthority.small.cfg
+  medium: tla/CapabilityAuthority.medium.cfg
+  stress: tla/CapabilityAuthority.stress.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - AuthorityIsBounded
+    - NoConfusedDeputy
+    - DelegationBounded
+  liveness: []
+
+assumptions:
+  - finite-universe
+  - grants-are-explicit
+  - bounded-delegation-depth
+  - atomic-revocation
+  - no-reentrancy-during-exercise
+
+implementation:
+  crate: wasmos-authority-model
+  manifest: crates/wasmos-authority-model/Cargo.toml
+  adapter: authority-abstract
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: optional

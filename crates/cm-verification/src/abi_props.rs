@@ -16,6 +16,7 @@
 
 use wasmcm_canonical::flat::{flat_lift, flat_lower};
 use wasmcm_canonical::value::ComponentValue;
+use wasmcm_canonical::StringEncoding;
 use wasmcm_ir::PrimValType;
 
 /// Round-trip one value through `flat_lower` → `flat_lift` and
@@ -153,6 +154,77 @@ pub fn all_primitive_types() -> &'static [PrimValType] {
     ]
 }
 
+// --- Pointer-ABI round-trips --------------------------------------------
+//
+// String + list values travel through linear memory via `store_*` /
+// `load_*` in `wasmcm_canonical::mem`. The property we assert is:
+// after a store into a scratch linear memory and a matching load, the
+// decoded value equals the input.
+
+/// Round-trip a string through `store_string` → `load_string` with a
+/// scratch linear memory + a bump-allocator realloc.
+///
+/// # Errors
+///
+/// Propagates `CanonError` from the ABI layer.
+pub fn roundtrip_string(
+    s: &str,
+    encoding: StringEncoding,
+) -> Result<bool, wasmcm_canonical::CanonError> {
+    use wasmcm_canonical::mem::{load_string, store_string};
+    // 64 KiB scratch memory, bump-allocated. Header is placed at
+    // offset 0 (8 bytes = ptr + tagged code units); payload lives at
+    // whatever offset the realloc returns.
+    const MEM_LEN: u32 = 65_536;
+    let mut buf = vec![0u8; MEM_LEN as usize];
+    let mut bump: u32 = 16;
+    // Signature: realloc(old_ptr, old_size, align, new_size).
+    // Captures `MEM_LEN` as a const so the closure does not borrow
+    // `buf` immutably — that would conflict with `store_string`'s
+    // outer &mut buf borrow.
+    let mut realloc = |_old_ptr: u32, _old_size: u32, align: u32, new_size: u32| {
+        let aligned = (bump + align - 1) & !(align - 1);
+        let ptr = aligned;
+        bump = aligned + new_size;
+        if bump > MEM_LEN {
+            Err(wasmcm_canonical::CanonError::OutOfBounds {
+                offset: ptr,
+                need: new_size,
+                have: MEM_LEN,
+            })
+        } else {
+            Ok(ptr)
+        }
+    };
+    store_string(&mut buf, &mut realloc, encoding, 0, s)?;
+    let back = load_string(&buf, 0, encoding)?;
+    Ok(back == s)
+}
+
+/// String corpus — ASCII, empty, multi-byte UTF-8, 2-byte BMP, 4-byte
+/// surrogate-pair in UTF-16, boundary around the surrogate gap.
+#[must_use]
+pub fn string_corpus() -> &'static [&'static str] {
+    &[
+        "",
+        "a",
+        "hello world",
+        "日本語テスト",
+        "surrogate boundary \u{D7FF}\u{E000}",
+        "\u{10FFFF}",
+    ]
+}
+
+/// Every string encoding the ABI supports.
+#[must_use]
+pub fn all_string_encodings() -> &'static [StringEncoding] {
+    &[
+        StringEncoding::Utf8,
+        StringEncoding::Utf16,
+        StringEncoding::Latin1Utf16,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +237,34 @@ mod tests {
                     Ok(true) => {}
                     Ok(false) => panic!("{ty:?}: round-trip changed value {v:?}"),
                     Err(e) => panic!("{ty:?}: round-trip failed on {v:?}: {e}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn string_round_trips_every_corpus_entry_in_utf8() {
+        for s in string_corpus() {
+            match roundtrip_string(s, StringEncoding::Utf8) {
+                Ok(true) => {}
+                Ok(false) => panic!("utf-8: string round-trip changed {s:?}"),
+                Err(e) => panic!("utf-8: round-trip failed on {s:?}: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn string_round_trips_corpus_in_every_encoding() {
+        // Each (string, encoding) pair must survive. The ABI's
+        // encoding dispatch and tagged-code-unit layer are
+        // encoding-sensitive; a bug in one encoding would not be
+        // caught by UTF-8-only coverage.
+        for s in string_corpus() {
+            for enc in all_string_encodings() {
+                match roundtrip_string(s, *enc) {
+                    Ok(true) => {}
+                    Ok(false) => panic!("{enc:?}: string round-trip changed {s:?}"),
+                    Err(e) => panic!("{enc:?}: round-trip failed on {s:?}: {e}"),
                 }
             }
         }

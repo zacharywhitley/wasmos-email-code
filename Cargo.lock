@@ -1335,9 +1335,16 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "thiserror 2.0.20",
+ "tokio",
+ "wasmcm-adapter-wasmtime-core",
  "wasmcm-canonical",
  "wasmcm-ir",
+ "wasmcm-parser",
  "wasmcm-resources",
+ "wasmcm-runtime",
+ "wasmos-runtime-api",
+ "wasmos-runtime-differential",
+ "wasmos-runtime-wasmtime-v48",
 ]
 
 [[package]]

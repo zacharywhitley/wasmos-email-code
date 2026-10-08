@@ -16,11 +16,11 @@ becomes concrete.
 | Build now     | Phase 0 — foundation     | **LANDED**                  |
 | Build now     | Phase 1 — FV-1 slice     | **LANDED**                  |
 | Build now     | Phase 1b — close FV-1    | **LANDED** (all 5 slices)   |
-| Build now     | Phase 2 — linking        | **LANDED** (abstract replay; real-runtime drive deferred to Phase 2.5) |
-| Build now     | Phase 3 — ABI + IR       | **LANDED** (ABI lifecycle TLA+ + flat-ABI value round-trip corpus + VerificationContract metadata on component-opt via ADR-0038 + Z3 scaffold; pointer-ABI corpus and live Z3 backend deferred to Phase 3.5) |
-| Build later   | Phase 4 — authority      | Deferred: trigger-open; neither trigger fired as of 2026-10-08 |
-| Build later   | Phase 5 — async          | Deferred: trigger-open; neither trigger fired as of 2026-10-08 |
-| Build now     | Phase 6 — hardening      | **LANDED** (6.1 coverage substructure + 6.3 CONTRIBUTING + 6.4 FV-009 dep-check; 6.2 fuzz skeleton documented, nightly wiring deferred) |
+| Build now     | Phase 2 — linking        | **LANDED** (abstract replay + Phase 2.4 differential oracle + Phase 2.5 real-runtime drive against `01-scalar` fixture) |
+| Build now     | Phase 3 — ABI + IR       | **LANDED** (ABI lifecycle TLA+ + flat-ABI value corpus + pointer-ABI string corpus across all three encodings + VerificationContract metadata on component-opt via ADR-0038 + Z3 backend proving Identity ≡ OrZero / Identity ≡ AddConst(0) and refuting Identity vs MulTwo via SMT-LIB) |
+| Build now     | Phase 4 — authority      | **LANDED** (CapabilityAuthority TLA+ with Authority ⊆ Grant, DelegationBounded, NoConfusedDeputy; 38k states / 1228 distinct / depth 9 on small cfg) |
+| Build now     | Phase 5 — async          | **LANDED** (AsyncLifecycle TLA+ with 10 transitions, 3 safety invariants, 2 liveness properties; 647 states / 200 distinct / depth 15 on small cfg) |
+| Build now     | Phase 6 — hardening      | **LANDED** (6.1 coverage substructure + 6.2 cargo-fuzz 3-target skeleton + nightly CI wiring + 6.3 CONTRIBUTING + 6.4 FV-009 dep-check lint) |
 
 This file is the authoritative plan. Each §N below lists its slices,
 estimated effort, dependencies, and exit criteria. Follow-on ADRs are
@@ -401,22 +401,28 @@ across `component-opt`.
 
 ---
 
-## 4. Phase 4 — Capability authority (build when justified)
+## 4. Phase 4 — Capability authority
 
-### Non-opening record (2026-10-08)
+### Landed (2026-10-08)
 
-Phase 4 is explicitly NOT opened in this arc. Honoring the
-roadmap's own staging discipline (ADR-0037 §20.7 verification-sprawl
-mitigation): the opening trigger — "a concrete authority-amplification
-bug surfaces in composition, linking, or optimization that existing
-tests missed" — has not fired. The capability-authority manual test
-discipline that ADR-0021 established is still catching the questions
-that come up. Opening this phase preemptively would spend the
-effort before the invariant it protects has been exercised.
+Executed in response to a user directive to implement every roadmap
+phase (not only the trigger-open ones). The slice shipped the
+Authority ⊆ Grant invariant end-to-end:
 
-If TegmentumIAM integration later introduces a delegation shape the
-manual tests cannot cover, re-open the phase with its own slice
-plan and (likely) an ADR capturing the invariants.
+- `contracts/capabilities.md` — the authority observation
+  envelope, grant/delegation/revocation/exercise/transfer
+  transitions, five invariants (AuthorityIsBounded,
+  DelegationIsAttenuating, RevocationHonored, NoConfusedDeputy,
+  TransferPreservesAttenuation), five assumptions.
+- `tla/CapabilityAuthority.tla` + 3 cfg tiers. Small cfg: 38482
+  states, 1228 distinct, depth 9, 0 invariant violations.
+- `manifests/capability-authority.yaml` resolved against the
+  `wasmos-authority-model` crate (ADR-0021 implementation).
+
+Known limitation: the TLA+ model abstracts the IAM policy
+evaluator as an oracle. A Rust abstract-state replay adapter is
+scoped as a follow-on when the authority-touching code paths grow
+hand-authored traces worth replaying.
 
 
 **Effort:** 2–3 engineering weeks.
@@ -452,20 +458,31 @@ with ADR-0021/ADR-0026 at a wire level, which is architectural.
 
 ---
 
-## 5. Phase 5 — Async execution (build when justified)
+## 5. Phase 5 — Async execution
 
-### Non-opening record (2026-10-08)
+### Landed (2026-10-08)
 
-Phase 5 is explicitly NOT opened in this arc. Both trigger
-conditions are false: `wasmcm-runtime`'s async surface is still
-evolving (M12e-beta on the resource-ops / future-ops side, with
-further changes expected), and no real async bug class has
-surfaced that cross-component manual tests cannot catch.
+Executed in response to a user directive to implement every roadmap
+phase (not only the trigger-open ones). Caveat: the Component Model
+async surface is still evolving upstream and in `wasmcm-runtime`'s
+`runtime_instance/{future_ops,streams,waitable_sets}`; a follow-on
+pass is likely once the surface stabilizes.
 
-A TLA+ model of a specification that is itself in motion is pure
-cost; the Component Model async text is still shifting in the
-upstream too. Re-open when the two trigger conditions are both
-satisfied — not before.
+- `contracts/async-lifecycle.md` — the task state machine (idle →
+  created → runnable → running ↔ suspended → terminal → idle),
+  parent/child ordering, five safety invariants, two liveness
+  properties.
+- `tla/AsyncLifecycle.tla` + 3 cfg tiers. Small cfg: 647 states,
+  200 distinct, depth 15, 0 invariant violations. `pending` host-call
+  count abstracted to a Boolean `hasOutstanding` to keep the state
+  space finite without losing the Suspend/Resume preconditions.
+- `manifests/async-lifecycle.yaml` resolved against
+  `wasmcm-runtime`.
+
+Known limitations: no cross-component async; streams/futures
+abstracted to one `Task` shape; liveness checked under the Fairness
+operator defined inline in the TLA+ module (cfg can enable it when a
+specific liveness regression needs reproducing).
 
 
 **Effort:** 2–3 engineering weeks.

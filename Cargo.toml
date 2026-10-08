@@ -51,6 +51,10 @@ exclude = [
     # the parent crate's `tests/e2e_wasm.rs` skips cleanly if the
     # produced .wasm is absent.
     "crates/wasmos-sqlite/tests/e2e/guest",
+    # cargo-fuzz subcrate — standalone workspace per cargo-fuzz
+    # convention. Nightly CI builds it directly under the fuzz dir.
+    # ADR-0037 Phase 6.2.
+    "crates/cm-verification/fuzz",
     # examples/native-host/ is a JS-only project (package.json,
     # node_modules, smoke.mjs) that landed via b29cf81fb; the
     # `examples/*` glob at line 4 picks it up and fails because it

@@ -1,0 +1,36 @@
+schema_version: 1
+id: cm.async-lifecycle
+version: 1
+
+specification: tla/AsyncLifecycle.tla
+configurations:
+  small:  tla/AsyncLifecycle.small.cfg
+  medium: tla/AsyncLifecycle.medium.cfg
+  stress: tla/AsyncLifecycle.stress.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - CancellationIsIdempotent
+    - ChildTaskCompletionOrdering
+    - OutstandingWellTyped
+  liveness:
+    - EventualCompletionOrCancellation
+    - CancellationReachesTerminal
+
+assumptions:
+  - finite-tasks
+  - flat-parent-graph
+  - boolean-outstanding-abstraction
+  - weak-fairness-on-scheduler
+  - single-component-only
+
+implementation:
+  crate: wasmcm-runtime
+  manifest: wasm-cm/crates/wasmcm-runtime/Cargo.toml
+  adapter: async-abstract
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: optional
