@@ -1,0 +1,106 @@
+name: component-verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/cm-verification/**'
+      - 'verification/**'
+      - 'wasm-cm/crates/wasmcm-resources/**'
+      - 'wasm-cm/crates/wasmcm-canonical/**'
+      - 'wasm-cm/crates/wasmcm-ir/**'
+      - '.github/workflows/component-verification.yml'
+  pull_request:
+    paths:
+      - 'crates/cm-verification/**'
+      - 'verification/**'
+      - 'wasm-cm/crates/wasmcm-resources/**'
+      - 'wasm-cm/crates/wasmcm-canonical/**'
+      - 'wasm-cm/crates/wasmcm-ir/**'
+      - '.github/workflows/component-verification.yml'
+  schedule:
+    # Nightly at 05:30 UTC — the medium/stress TLC tiers run here.
+    - cron: '30 5 * * *'
+
+concurrency:
+  group: component-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 3
+
+jobs:
+  # PR tier: manifest validation + Rust replay against wasmcm-resources.
+  # No TLA+ toolchain needed; this is the always-on gate.
+  pr-tier:
+    name: PR tier (manifest + replay)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build -p cm-verification
+        run: cargo build -p cm-verification --locked
+      - name: cargo test -p cm-verification
+        run: cargo test -p cm-verification --locked
+      - name: cm verify list --strict
+        run: cargo run -p cm-verification --locked -- cm list --strict
+      - name: cm verify check cm.resource-lifecycle
+        run: cargo run -p cm-verification --locked -- cm check cm.resource-lifecycle
+
+  # Standard tier: adds a TLC run of the small configuration.
+  # Gated behind the toolchain install so this job needs ~1 minute
+  # of wall-clock for the actual TLC exploration.
+  standard-tier-tlc:
+    name: Standard tier (TLC small)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21 (temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install TLA+ tools
+        run: ./verification/component-model/tools/install.sh
+      - name: TLC — ResourceLifecycle (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/ResourceLifecycle.small.cfg \
+               verification/component-model/tla/ResourceLifecycle.tla
+
+  # Nightly tier: medium + stress configurations.  Scheduled only;
+  # skipped on PR to keep PR latency predictable.
+  nightly-tier-tlc:
+    name: Nightly tier (TLC medium + stress)
+    if: ${{ github.event_name == 'schedule' && github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [medium, stress]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21 (temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install TLA+ tools
+        run: ./verification/component-model/tools/install.sh
+      - name: TLC — ResourceLifecycle (${{ matrix.config }})
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/ResourceLifecycle.${{ matrix.config }}.cfg \
+               verification/component-model/tla/ResourceLifecycle.tla
