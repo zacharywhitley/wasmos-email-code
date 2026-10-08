@@ -42,7 +42,9 @@ for cfg in "$TLA_DIR"/ResourceLifecycle_*.cfg; do
   fi
 done
 
-# Clean up TLC's trace-exploration artefacts.
+# Clean up TLC's trace-exploration artefacts and per-run state dirs.
 rm -f "$TLA_DIR"/*_TTrace_*.tla 2>/dev/null
+rm -rf "$TLA_DIR/states" 2>/dev/null
+rm -rf "$HERE/../../../states" 2>/dev/null
 
 exit "$overall"

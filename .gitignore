@@ -59,3 +59,10 @@ Thumbs.db
 
 # Package manager
 node_modules/
+
+# TLC state fingerprint directories land at the invocation's working
+# dir. When TLC is run from the repo root (CI's standard-tier TLC
+# job), the output appears at /states/. The counterpart entry in
+# verification/component-model/.gitignore covers the case when TLC
+# is invoked from inside the verification tree.
+/states/

@@ -3,8 +3,17 @@ tools/_install/
 *.states
 *.tla.states
 *.toolbox/
+# TLC emits per-run state fingerprint directories at its working dir.
+# Depending on where TLC was invoked, these land either here or at the
+# repo root (see the root .gitignore for the counterpart entry).
+tla/states/
+states/
 # TLC emits counterexample "trace exploration" .tla files alongside the
 # target module when invariants fail. They are generated artifacts.
 tla/*_TTrace_*.tla
 tla/MC*.tla
 tla/MC*.cfg
+# Raw timestamped counterexample extracts land here. Rename to a
+# human-readable name and un-gitignore when curating a trace into
+# a permanent regression fixture.
+fixtures/regressions/[0-9]*-*.json

@@ -74,6 +74,29 @@ pub enum CmAction {
         /// Path to the trace JSON file.
         path: PathBuf,
     },
+    /// Run TLC against a .tla + .cfg pair and, on an invariant
+    /// violation, extract the counterexample into a canonical trace
+    /// JSON file under `fixtures/regressions/`.
+    Counterexample {
+        /// Path to the .tla file, relative to the verification root.
+        tla: PathBuf,
+        /// Path to the .cfg file, relative to the verification root.
+        cfg: PathBuf,
+        /// Contract id to record in the resulting trace.
+        #[arg(long, default_value = "cm.resource-lifecycle")]
+        model: String,
+        /// Model version to record in the resulting trace.
+        #[arg(long, default_value = "1")]
+        model_version: u32,
+        /// Configuration label to record in the resulting trace.
+        #[arg(long, default_value = "small")]
+        configuration: String,
+        /// Optional output path. Defaults to
+        /// `fixtures/regressions/<timestamp>-<property>.json` under
+        /// the verification root.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 /// Default location of the verification tree relative to CWD.
@@ -94,6 +117,22 @@ fn dispatch_cm(root: &Path, action: CmAction) -> i32 {
         CmAction::List { strict } => cmd_list(root, strict),
         CmAction::Check { id, config } => cmd_check(root, &id, &config),
         CmAction::Replay { path } => cmd_replay(&path),
+        CmAction::Counterexample {
+            tla,
+            cfg,
+            model,
+            model_version,
+            configuration,
+            out,
+        } => cmd_counterexample(
+            root,
+            &tla,
+            &cfg,
+            &model,
+            model_version,
+            &configuration,
+            out.as_deref(),
+        ),
     }
 }
 
@@ -215,6 +254,81 @@ fn replay_fixture(path: &Path) -> anyhow::Result<usize> {
     let mut world = ReplayWorld::new();
     let summary = world.replay(&t)?;
     Ok(summary.steps_replayed)
+}
+
+fn cmd_counterexample(
+    root: &Path,
+    tla: &Path,
+    cfg: &Path,
+    model: &str,
+    model_version: u32,
+    configuration: &str,
+    out: Option<&Path>,
+) -> i32 {
+    let tla_abs = root.join(tla);
+    let cfg_abs = root.join(cfg);
+    let run = match crate::tlc::run(root, &tla_abs, &cfg_abs) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("tlc run failed: {e}");
+            return 2;
+        }
+    };
+    let trace =
+        match crate::trace_extract::extract(&run.output, model, model_version, configuration) {
+            Ok(t) => t,
+            Err(crate::trace_extract::ExtractError::NoViolation) => {
+                eprintln!(
+                    "TLC accepted the spec; no counterexample to extract.\n\
+                 Exit code: {}",
+                    run.exit_code
+                );
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("counterexample extraction failed: {e}");
+                return 2;
+            }
+        };
+
+    // Resolve the output path. Default: `fixtures/regressions/<ts>-<property>.json`
+    // under the verification root.
+    let out_path = out.map(Path::to_path_buf).unwrap_or_else(|| {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let prop = trace
+            .violated_property
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        root.join("fixtures/regressions")
+            .join(format!("{ts}-{prop}.json"))
+    });
+    if let Some(parent) = out_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            eprintln!("could not create {}: {e}", parent.display());
+            return 2;
+        }
+    }
+    let json = match serde_json::to_string_pretty(&trace) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("could not serialize trace: {e}");
+            return 2;
+        }
+    };
+    if let Err(e) = std::fs::write(&out_path, json) {
+        eprintln!("could not write {}: {e}", out_path.display());
+        return 2;
+    }
+    eprintln!(
+        "extracted counterexample ({} steps, violated {}) -> {}",
+        trace.steps.len(),
+        trace.violated_property.as_deref().unwrap_or("?"),
+        out_path.display()
+    );
+    0
 }
 
 #[cfg(test)]

@@ -30,7 +30,9 @@
 pub mod manifest;
 pub mod replay;
 pub mod report;
+pub mod tlc;
 pub mod trace;
+pub mod trace_extract;
 
 // Phase-later modules. Kept as stubs so the public shape of the crate
 // is stable across the roadmap: adding `cli::` or `oracle::` later
