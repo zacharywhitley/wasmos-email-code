@@ -222,6 +222,11 @@ fn encode_options(opts: &BinaryenOptions) -> wasmos_runtime_api::Value {
         "compact-imports",
         "relaxed-atomics",
     ];
+    // The vendored binaryen_component.wasm's `options` record has
+    // five fields (optimize-level, shrink-level, debug-info, features,
+    // passes). Newer builds add `sourcemap-url` as a sixth; omit it
+    // here to match the shipped artifact, and re-add alongside a
+    // vendor bump when the embed crate's bytes grow it.
     Value::Record(vec![
         ("optimize-level".into(), Value::U8(opts.level.min(3))),
         (
@@ -234,7 +239,6 @@ fn encode_options(opts: &BinaryenOptions) -> wasmos_runtime_api::Value {
             Value::Flags(ALL_FEATURES.iter().map(|s| s.to_string()).collect()),
         ),
         ("passes".into(), Value::Option(None)),
-        ("sourcemap-url".into(), Value::Option(None)),
     ])
 }
 
