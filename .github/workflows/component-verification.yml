@@ -1,6 +1,10 @@
 name: component-verification
 
 on:
+  # ADR-0037 arc: workflow_dispatch lets the formal-verification
+  # workflow be triggered from the Actions UI on any branch,
+  # without opening a PR or pushing to main.
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
