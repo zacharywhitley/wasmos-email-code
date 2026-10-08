@@ -566,6 +566,10 @@ impl<E: HostEngine> Runtime<E> {
             let handle = self.engine.compile(&m.bytes)?;
             modules.push(handle);
         }
+        #[cfg(feature = "verification-hooks")]
+        crate::verification_hooks::fire(crate::verification_hooks::Phase::CoreModulesCompiled {
+            count: modules.len(),
+        });
 
         // M6 → wit-bindgen 0.36+ carryover: mint this instance's owner
         // and build the shared canon-resource registry BEFORE the
@@ -1345,6 +1349,10 @@ impl<E: HostEngine> Runtime<E> {
                 exports.insert(name, binding);
             }
         }
+        #[cfg(feature = "verification-hooks")]
+        crate::verification_hooks::fire(crate::verification_hooks::Phase::ExportsBound {
+            count: exports.len(),
+        });
 
         // M6: dtor resolution runs AFTER core-instance materialisation
         // because dtor bodies live inside those core instances. The

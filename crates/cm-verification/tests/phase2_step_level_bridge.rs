@@ -140,6 +140,18 @@ fn events_to_trace(fixture: &str, events: &[InstantiateEvent]) -> CanonicalTrace
                 // the next RuntimeInstanceAllocated emits
                 // AllocateInstance.
             }
+            InstantiateEvent::RuntimeCoreModulesCompiled { count: _ } => {
+                // Core-module compilation is an internal substep of
+                // the Allocate phase in the TLA+ model. The event
+                // asserts a side-effect-free observation (compile
+                // succeeded); no transition fires here.
+            }
+            InstantiateEvent::RuntimeExportsBound { count: _ } => {
+                // Export-binding happens between the model's
+                // InitializeInstance and the per-export PublishExport
+                // transitions. The TLA+ model's PublishExport
+                // transitions fire later from PublishedExport events.
+            }
             InstantiateEvent::RuntimeInstanceAllocated => {
                 if !saw_allocated {
                     steps.push(mk_step(

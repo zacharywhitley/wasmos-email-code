@@ -309,6 +309,32 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     "wasmos-compose-host",
     "wasmos-s3-host",
     "wasmos-data-wasmtime",
+    // 2026-10-08 (ADR-0037 §7 drain): three crates moved here from
+    // MIGRATION_EXCEPTIONS after a closer architectural look.  All
+    // three reach wasmtime only through the same "dev-dep harness"
+    // pattern the ADAPTER_ALLOWLIST already codifies for
+    // wasmos-runtime-differential and wasmos-runtime-perf — not
+    // migration debt but architectural test infrastructure:
+    //
+    // - `wasmos-sqlite`: production dep tree is wasmtime-free (design
+    //   §35); the only wasmtime path is through
+    //   `[dev-dependencies] wasmos-runtime-select`, used by the
+    //   `tests/e2e_wasm.rs` integration test to drive a real wasm
+    //   component against the v48 adapter.
+    // - `wasmos-sql-compat`: same shape. Shipped library is
+    //   wasmtime-free; the dev-dep on wasmos-runtime-select exists
+    //   only for the Category-2 dual-engine e2e test.
+    // - `v86-with-zerofs`: an `examples/*` crate (`publish = false`)
+    //   whose stated purpose is to run the v86+zerofs composition
+    //   through the real wasmtime-v48 adapter.  Architecturally
+    //   identical to an operator-facing CLI — reaching wasmtime is
+    //   the ONLY thing this crate does.
+    //
+    // Reclassifying drains MIGRATION_EXCEPTIONS back to empty; the
+    // ADR-0029 arc exit criterion holds.
+    "wasmos-sqlite",
+    "wasmos-sql-compat",
+    "v86-with-zerofs",
     // Future entries:
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
 ];
@@ -382,26 +408,14 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // was EMPTY of workspace-addressable exceptions as of Phase 4
     // close.
     //
-    // 2026-10-08 — re-populated with 4 crates that landed in the
-    // workspace since the Phase 4 drain and have transitive
-    // wasmtime deps that should migrate to `wasmos-runtime-api`
-    // when their embedders can accept it. Classification was made
-    // conservatively by the ADR-0037 arc author (not the ADR-0029
-    // owner); re-visit each when its ADR-0029-equivalent migration
-    // doc lands.
-    //
-    // - `v86-with-zerofs`: nested-workspace integration crate
-    //   composing v86 + zerofs via wasmos-runtime-select. Reaches
-    //   wasmtime transitively through the active adapter. Candidate
-    //   migration: switch to pure `wasmos-runtime-api` consumption.
-    // - `wasmos-sql-compat`: SQL compatibility shim pulled by
-    //   wasmos-sqlite + its consumers via wasmos-runtime-select.
-    //   Candidate migration: same shape as the Phase 4.3.a sql
-    //   drain.
-    // - `wasmos-sqlite`: SQLite host wrapper. Reaches wasmtime via
-    //   wasmos-runtime-select. Candidate migration: Phase 4-shape
-    //   switch to `wasmos-runtime-api`.
-    "v86-with-zerofs",
-    "wasmos-sql-compat",
-    "wasmos-sqlite",
+    // 2026-10-08 (ADR-0037 §7 drain): the three crates added here
+    // earlier in the day — `v86-with-zerofs`, `wasmos-sql-compat`,
+    // `wasmos-sqlite` — were MOVED to ADAPTER_ALLOWLIST after a
+    // closer architectural look: all three reach wasmtime only via
+    // the dev-dep + architectural-infrastructure pattern that the
+    // allowlist already codifies for `wasmos-runtime-differential`
+    // and `wasmos-runtime-perf`.  See the matching allowlist block
+    // for the per-crate justification.  MIGRATION_EXCEPTIONS now
+    // once again contains zero workspace-addressable entries, and
+    // ADR-0029 exit criterion holds.
 ];

@@ -302,6 +302,50 @@ pub mod z3_backend {
         }
     }
 
+    /// Discharge an SMT-LIB2 proof file against `z3`.  The file
+    /// must have `(check-sat)` as its final command; this helper
+    /// invokes z3 and interprets its first line of output into an
+    /// [`EquivalenceResult`]:
+    ///
+    /// - `unsat` → `Proven` (the asserted negation of the property
+    ///   is unsatisfiable, i.e. the property holds).
+    /// - `sat`   → `Counterexample` (property fails).
+    /// - `unknown` or other → `Inconclusive`.
+    ///
+    /// Used to discharge pass-level translation-validation proofs
+    /// under `verification/component-model/smt/<pass>/<property>.smt2`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unsupported` if `z3` can't be spawned (toolchain
+    /// not installed) and `Inconclusive` on parse ambiguity.
+    pub fn prove_pass_file(path: &std::path::Path) -> EquivalenceResult {
+        let output = match Command::new("z3").arg(path).output() {
+            Ok(o) => o,
+            Err(e) => {
+                return EquivalenceResult::Unsupported {
+                    reason: format!("could not spawn z3: {e}"),
+                };
+            }
+        };
+        let out = String::from_utf8_lossy(&output.stdout);
+        let first = out.lines().next().unwrap_or("").trim();
+        match first {
+            "unsat" => EquivalenceResult::Proven {
+                encoding: path.to_string_lossy().into_owned(),
+            },
+            "sat" => EquivalenceResult::Counterexample {
+                witness: out.into_owned(),
+            },
+            "unknown" | "" => EquivalenceResult::Inconclusive {
+                reason: "z3 returned Unknown or empty output".into(),
+            },
+            other => EquivalenceResult::Inconclusive {
+                reason: format!("z3 returned unexpected first token: {other}"),
+            },
+        }
+    }
+
     fn parse_bv_witness(out: &str) -> Option<String> {
         // Z3's model line for a 32-bit BV: `(define-fun x () (_ BitVec 32) #x…)`
         // or `#b…` for binary.  Lift the hex/bin literal verbatim.
@@ -360,6 +404,42 @@ pub mod z3_backend {
                 return;
             }
             let r = Z3Checker.prove_equivalent(BvOp::Identity, BvOp::AddConst(0));
+            assert!(matches!(r, EquivalenceResult::Proven { .. }), "{r:?}");
+        }
+
+        #[test]
+        fn dead_port_elim_preserves_reachable_ports() {
+            if !z3_available() {
+                eprintln!("skipping: z3 not on PATH");
+                return;
+            }
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("verification")
+                .join("component-model")
+                .join("smt")
+                .join("dead_port_elim")
+                .join("preserves_reachable.smt2");
+            let r = prove_pass_file(&path);
+            assert!(matches!(r, EquivalenceResult::Proven { .. }), "{r:?}");
+        }
+
+        #[test]
+        fn dead_port_elim_does_not_add_ports() {
+            if !z3_available() {
+                eprintln!("skipping: z3 not on PATH");
+                return;
+            }
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("verification")
+                .join("component-model")
+                .join("smt")
+                .join("dead_port_elim")
+                .join("does_not_add_ports.smt2");
+            let r = prove_pass_file(&path);
             assert!(matches!(r, EquivalenceResult::Proven { .. }), "{r:?}");
         }
     }

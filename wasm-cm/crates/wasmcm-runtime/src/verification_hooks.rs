@@ -35,8 +35,18 @@ pub enum Phase {
     /// All declared imports have been matched against the caller's
     /// supplier map.
     ImportsResolved,
+    /// Every embedded core module has been compiled via the host
+    /// engine. Fires once per outer instantiate after the compile
+    /// loop; `count` is the number of core modules compiled in this
+    /// pass. Note: nested-component instantiate re-fires per-nested.
+    CoreModulesCompiled { count: usize },
     /// Owner minted + resource tables scaffolded.
     InstanceAllocated,
+    /// All component-level exports have been bound to their core-
+    /// instance / nested-instance / canon-lift sources. Fires once
+    /// per outer instantiate just after the export-binding loop.
+    /// `count` is the number of bound exports.
+    ExportsBound { count: usize },
     /// Instance body initialized; about to return.
     InstanceInitialized,
 }

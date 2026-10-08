@@ -62,10 +62,24 @@ pub enum InstantiateEvent {
     /// `instantiate_with_ref_imports` after `validate_ref_imports`
     /// returns Ok. Direct observation (not synthesized).
     RuntimeImportsResolved,
+    /// Fired by `wasmcm_runtime` after every embedded core module
+    /// has been compiled via the host engine. `count` is the number
+    /// compiled in this frame. Nested-component instantiate re-fires.
+    RuntimeCoreModulesCompiled {
+        /// Core modules compiled in this frame.
+        count: usize,
+    },
     /// Fired by `wasmcm_runtime` after owner mint + resource-table
     /// scaffolding. Maps 1:1 to the TLA+ `AllocateInstance`
     /// transition. Direct observation.
     RuntimeInstanceAllocated,
+    /// Fired by `wasmcm_runtime` after every component-level export
+    /// has been bound. `count` is the bound-export cardinality.
+    /// Fires once per outer instantiate before `InstanceInitialized`.
+    RuntimeExportsBound {
+        /// Bound-export count.
+        count: usize,
+    },
     /// Fired by `wasmcm_runtime` just before returning the finished
     /// `RuntimeInstance`. Maps 1:1 to the TLA+
     /// `InitializeInstance` transition. Direct observation.
@@ -147,7 +161,11 @@ pub fn instantiate_observed<O: InstantiationObserver>(
     let _guard = InstalledHook::new(move |phase| {
         let ev = match phase {
             RuntimePhase::ImportsResolved => InstantiateEvent::RuntimeImportsResolved,
+            RuntimePhase::CoreModulesCompiled { count } => {
+                InstantiateEvent::RuntimeCoreModulesCompiled { count }
+            }
             RuntimePhase::InstanceAllocated => InstantiateEvent::RuntimeInstanceAllocated,
+            RuntimePhase::ExportsBound { count } => InstantiateEvent::RuntimeExportsBound { count },
             RuntimePhase::InstanceInitialized => InstantiateEvent::RuntimeInstanceInitialized,
         };
         bus_hook.lock().unwrap().push(ev);

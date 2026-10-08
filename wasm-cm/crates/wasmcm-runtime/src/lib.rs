@@ -71,10 +71,6 @@ use {
 /// `canon_lift_arg_host_callback`, `clone_ref_import_source`).
 /// Extracted per rec #4.
 mod arg_resolve;
-/// ADR-0037 Phase 2.5 verification-hook surface. Feature-gated so
-/// production builds compile this module out entirely.
-#[cfg(feature = "verification-hooks")]
-pub mod verification_hooks;
 /// `Runtime::try_bind_export` and its five siblings — bind-time
 /// export dispatchers that translate the component's declared
 /// exports into runtime `ExportBinding` values. Extracted from
@@ -201,6 +197,10 @@ mod type_resolve;
 /// `scalar_kind_of`, `val_shape_of`, `contains_error_context*`,
 /// `core_flat_to_host_valtype`. Extracted per rec #4.
 mod val_shape;
+/// ADR-0037 Phase 2.5 verification-hook surface. Feature-gated so
+/// production builds compile this module out entirely.
+#[cfg(feature = "verification-hooks")]
+pub mod verification_hooks;
 // M12e-beta.1: corosensei-backed cooperative scheduler.  Feature-gated
 // so `wasm32-unknown-unknown` runtime-guest builds (which have no
 // native stack-switch primitive) don't try to pull the crate in. See

@@ -13,7 +13,15 @@
 (*   AllocateInstance, InitializeInstance, PublishExport,                 *)
 (*   CompleteInstantiation, FailInstantiation, CleanupFailedInstance.    *)
 (*                                                                         *)
-(* Not modeled: nested-component imports, reentrancy, async               *)
+(* Nested-component modeling (added 2026-10-08): `parentOf` tracks the   *)
+(* spawning parent of each instance (NONE for roots).  SpawnNested fires *)
+(* while a parent is Allocated or Initialized; CompleteInstantiate       *)
+(* requires every child in `parentOf = i` to be Ready first.  This       *)
+(* captures the real-runtime constraint that                              *)
+(* `instantiate_with_ref_imports` recurses into nested-component        *)
+(* instantiations before the outer frame returns.                        *)
+(*                                                                         *)
+(* Not modeled: reentrancy during cross-component callbacks, async        *)
 (* instantiation.  See contract §7.                                       *)
 (***************************************************************************)
 
@@ -30,6 +38,7 @@ CONSTANTS
 VARIABLES
     componentFor,        \* componentFor[i] : Components ∪ {NONE}
     instanceState,       \* instanceState[i] : "declared" | "resolved" | "allocated" | "initialized" | "ready" | "failed"
+    parentOf,            \* parentOf[i]     : Instances ∪ {NONE}  — the instance that spawned i (NONE for roots)
     importOf,            \* importOf[im]    : Instances ∪ {NONE}
     importName,          \* importName[im]  : Names ∪ {NONE}
     importType,          \* importType[im]  : Types ∪ {NONE}
@@ -41,7 +50,7 @@ VARIABLES
     exportState,         \* exportState[e]  : "latent" | "published"
     pendingInstantiate   \* pendingInstantiate : Instances ∪ {NONE}
 
-vars == <<componentFor, instanceState,
+vars == <<componentFor, instanceState, parentOf,
           importOf, importName, importType, importSupplier, importState,
           exportFrom, exportName, exportType, exportState,
           pendingInstantiate>>
@@ -51,6 +60,7 @@ TypeOK ==
     /\ instanceState \in [Instances ->
          {"declared", "resolved", "allocated", "initialized",
           "ready", "failed"}]
+    /\ parentOf \in [Instances -> Instances \cup {NONE}]
     /\ importOf \in [Imports -> Instances \cup {NONE}]
     /\ importName \in [Imports -> Names \cup {NONE}]
     /\ importType \in [Imports -> Types \cup {NONE}]
@@ -65,6 +75,7 @@ TypeOK ==
 Init ==
     /\ componentFor = [i \in Instances |-> NONE]
     /\ instanceState = [i \in Instances |-> "declared"]
+    /\ parentOf = [i \in Instances |-> NONE]
     /\ importOf = [im \in Imports |-> NONE]
     /\ importName = [im \in Imports |-> NONE]
     /\ importType = [im \in Imports |-> NONE]
@@ -93,6 +104,28 @@ DeclareInstance(i, c) ==
     /\ c \in Components
     /\ componentFor[i] = NONE
     /\ componentFor' = [componentFor EXCEPT ![i] = c]
+    /\ UNCHANGED <<instanceState, parentOf, importOf, importName, importType,
+                   importSupplier, importState, exportFrom,
+                   exportName, exportType, exportState,
+                   pendingInstantiate>>
+
+(***************************************************************************)
+(* SpawnNested(parent, child, c) — the real-runtime nested-component     *)
+(* path: while an outer instantiate is in-flight (parent is Allocated or *)
+(* Initialized), a nested component is instantiated as a child.  Models  *)
+(* `instantiate_with_ref_imports`'s recursive descent for                *)
+(* `ComponentInstance::Instantiate` entries.                              *)
+(***************************************************************************)
+SpawnNested(parent, child, c) ==
+    /\ parent \in Instances
+    /\ child \in Instances
+    /\ c \in Components
+    /\ parent # child
+    /\ instanceState[parent] \in {"allocated", "initialized"}
+    /\ componentFor[child] = NONE
+    /\ parentOf[child] = NONE
+    /\ componentFor' = [componentFor EXCEPT ![child] = c]
+    /\ parentOf' = [parentOf EXCEPT ![child] = parent]
     /\ UNCHANGED <<instanceState, importOf, importName, importType,
                    importSupplier, importState, exportFrom,
                    exportName, exportType, exportState,
@@ -108,7 +141,7 @@ DeclareImport(i, im, n, t) ==
     /\ importOf' = [importOf EXCEPT ![im] = i]
     /\ importName' = [importName EXCEPT ![im] = n]
     /\ importType' = [importType EXCEPT ![im] = t]
-    /\ UNCHANGED <<componentFor, instanceState, importSupplier,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importSupplier,
                    importState, exportFrom, exportName, exportType,
                    exportState, pendingInstantiate>>
 
@@ -122,7 +155,7 @@ DeclareExport(i, e, n, t) ==
     /\ exportFrom' = [exportFrom EXCEPT ![e] = i]
     /\ exportName' = [exportName EXCEPT ![e] = n]
     /\ exportType' = [exportType EXCEPT ![e] = t]
-    /\ UNCHANGED <<componentFor, instanceState, importOf, importName,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importOf, importName,
                    importType, importSupplier, importState,
                    exportState, pendingInstantiate>>
 
@@ -140,7 +173,7 @@ SupplyImport(im, supplier) ==
     /\ supplier # importOf[im]
     /\ importSupplier' = [importSupplier EXCEPT ![im] = supplier]
     /\ importState' = [importState EXCEPT ![im] = "supplied"]
-    /\ UNCHANGED <<componentFor, instanceState, importOf, importName,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importOf, importName,
                    importType, exportFrom, exportName, exportType,
                    exportState, pendingInstantiate>>
 
@@ -150,7 +183,7 @@ BeginInstantiate(i) ==
     /\ instanceState[i] = "declared"
     /\ componentFor[i] # NONE
     /\ pendingInstantiate' = i
-    /\ UNCHANGED <<componentFor, instanceState, importOf, importName,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importOf, importName,
                    importType, importSupplier, importState, exportFrom,
                    exportName, exportType, exportState>>
 
@@ -170,7 +203,7 @@ ResolveImport(i, im) ==
          /\ exportType[e] = importType[im]
          /\ exportState[e] = "published"
     /\ importState' = [importState EXCEPT ![im] = "resolved"]
-    /\ UNCHANGED <<componentFor, instanceState, importOf, importName,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importOf, importName,
                    importType, importSupplier, exportFrom, exportName,
                    exportType, exportState, pendingInstantiate>>
 
@@ -182,7 +215,7 @@ AllocateInstance(i) ==
     /\ \A im \in Imports :
          (importOf[im] = i) => (importState[im] = "resolved")
     /\ instanceState' = [instanceState EXCEPT ![i] = "allocated"]
-    /\ UNCHANGED <<componentFor, importOf, importName, importType,
+    /\ UNCHANGED <<componentFor, parentOf, importOf, importName, importType,
                    importSupplier, importState, exportFrom, exportName,
                    exportType, exportState, pendingInstantiate>>
 
@@ -191,7 +224,7 @@ InitializeInstance(i) ==
     /\ pendingInstantiate = i
     /\ instanceState[i] = "allocated"
     /\ instanceState' = [instanceState EXCEPT ![i] = "initialized"]
-    /\ UNCHANGED <<componentFor, importOf, importName, importType,
+    /\ UNCHANGED <<componentFor, parentOf, importOf, importName, importType,
                    importSupplier, importState, exportFrom, exportName,
                    exportType, exportState, pendingInstantiate>>
 
@@ -203,7 +236,7 @@ PublishExport(i, e) ==
     /\ exportFrom[e] = i
     /\ exportState[e] = "latent"
     /\ exportState' = [exportState EXCEPT ![e] = "published"]
-    /\ UNCHANGED <<componentFor, instanceState, importOf, importName,
+    /\ UNCHANGED <<componentFor, instanceState, parentOf, importOf, importName,
                    importType, importSupplier, importState, exportFrom,
                    exportName, exportType, pendingInstantiate>>
 
@@ -214,9 +247,14 @@ CompleteInstantiate(i) ==
     \* Every declared export is published.
     /\ \A e \in Exports :
          (exportFrom[e] = i) => (exportState[e] = "published")
+    \* Every nested child must be Ready before the parent finishes.
+    \* Mirrors `instantiate_with_ref_imports` recursing fully through
+    \* nested components before returning the outer RuntimeInstance.
+    /\ \A ch \in Instances :
+         parentOf[ch] = i => instanceState[ch] = "ready"
     /\ instanceState' = [instanceState EXCEPT ![i] = "ready"]
     /\ pendingInstantiate' = NONE
-    /\ UNCHANGED <<componentFor, importOf, importName, importType,
+    /\ UNCHANGED <<componentFor, parentOf, importOf, importName, importType,
                    importSupplier, importState, exportFrom, exportName,
                    exportType, exportState>>
 
@@ -232,7 +270,7 @@ FailInstantiate(i) ==
          IF exportFrom[e] = i /\ exportState[e] = "published"
          THEN "latent"
          ELSE exportState[e]]
-    /\ UNCHANGED <<componentFor, importOf, importName, importType,
+    /\ UNCHANGED <<componentFor, parentOf, importOf, importName, importType,
                    importSupplier, importState, exportFrom, exportName,
                    exportType>>
 
@@ -244,6 +282,8 @@ Next ==
          DeclareExport(i, e, n, t)
     \/ \E im \in Imports, supplier \in Instances :
          SupplyImport(im, supplier)
+    \/ \E parent, child \in Instances, c \in Components :
+         SpawnNested(parent, child, c)
     \/ \E i \in Instances : BeginInstantiate(i)
     \/ \E i \in Instances, im \in Imports : ResolveImport(i, im)
     \/ \E i \in Instances : AllocateInstance(i)
@@ -303,6 +343,32 @@ NoSelfSupply ==
 FailureCleanup ==
     \A i \in Instances :
       instanceState[i] = "failed" => pendingInstantiate # i
+
+\* I7 — NoSelfParent. A nested-component spawn cannot name the parent
+\* as its own child.  Enforced by SpawnNested's `parent # child`
+\* precondition; invariant is a backstop over all states.
+NoSelfParent ==
+    \A i \in Instances :
+      parentOf[i] # i
+
+\* I8 — ChildrenReadyBeforeParentReady. If a parent is Ready, every
+\* nested child it spawned has reached Ready.  Enforced by
+\* CompleteInstantiate's children-ready guard; invariant is the
+\* backstop.
+ChildrenReadyBeforeParentReady ==
+    \A p \in Instances :
+      instanceState[p] = "ready" =>
+        \A ch \in Instances :
+          parentOf[ch] = p => instanceState[ch] = "ready"
+
+\* I9 — NoParentCycle, bounded form.  A child's parent cannot in turn
+\* be that child's child.  Deeper cycles can be caught by extending
+\* this to transitive closure; the two-step check already catches the
+\* most-common self-loop pattern (A -> B -> A).
+NoParentCycle ==
+    \A i, j \in Instances :
+      (parentOf[i] = j /\ parentOf[j] = i) => (i = j /\ parentOf[i] = NONE)
+
 
 (***************************************************************************)
 (* Symmetry — TLC-only. Each identity kind is interchangeable within its  *)
