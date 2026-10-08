@@ -25,5 +25,8 @@ pub use analysis::{Analysis, AnalysisManager, AnalysisResult};
 pub use canonical::{AdapterFusion, LiftLowerRoundTripElim, ScalarForwarding};
 pub use cost::{CostVector, StaticCostModel};
 pub use explain::{Remark, RemarkLog};
-pub use pass::{Pass, PassContext, PassOutcome, PassResult};
+pub use pass::{
+    Pass, PassContext, PassOutcome, PassResult, SemanticDomain, VerificationContract,
+    VerificationStrategy,
+};
 pub use pipeline::{OptLevel, Pipeline, PipelineOptions, PipelineRunReport};

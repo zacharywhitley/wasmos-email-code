@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod abi_props;
 pub mod manifest;
 pub mod replay;
 pub mod replay_instantiation;

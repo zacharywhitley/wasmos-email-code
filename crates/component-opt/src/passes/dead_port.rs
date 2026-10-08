@@ -9,7 +9,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use component_ir::{gc, plan_reachable, Program};
 
 use crate::explain::RemarkCategory;
-use crate::{Pass, PassContext, PassOutcome, PassResult, Remark};
+use crate::{
+    Pass, PassContext, PassOutcome, PassResult, Remark, SemanticDomain, VerificationContract,
+    VerificationStrategy,
+};
 
 #[derive(Debug, Default)]
 pub struct DeadPortElim;
@@ -23,7 +26,33 @@ impl Pass for DeadPortElim {
         "remove ports with no connections or export sites"
     }
 
-    fn run(&self, program: &mut Program, ctx: &mut PassContext<'_>) -> Result<PassOutcome, PassResult> {
+    fn verification_contract(&self) -> VerificationContract {
+        // Dead-port elimination removes an import or export that has
+        // zero binding sites and zero consumer connections. Under
+        // the design's observation envelope this is strictly
+        // structural: no execution path reaches a dropped port, so
+        // no Call / Return / ResourceEffect / HostEffect observation
+        // is ever emitted against it. Equivalence is proved by a
+        // reachability analysis the pass already runs; the formal
+        // contract declares that invariant explicitly.
+        VerificationContract {
+            pass_id: "dead-port-elim",
+            version: 1,
+            semantic_domains: &[SemanticDomain::Structural, SemanticDomain::Linking],
+            preconditions: &[],
+            preserved_properties: &[
+                "cm.component-instantiation:ImportCompatibility",
+                "cm.component-instantiation:NoPartialPublish",
+            ],
+            verification_strategy: VerificationStrategy::Structural,
+        }
+    }
+
+    fn run(
+        &self,
+        program: &mut Program,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<PassOutcome, PassResult> {
         let mut used_import: HashSet<(u32, u32)> = HashSet::new();
         let mut used_export: HashSet<(u32, u32)> = HashSet::new();
         for (_, inst) in program.instances.iter() {

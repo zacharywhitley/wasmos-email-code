@@ -37,6 +37,9 @@ blake3 = { workspace = true }
 wasmcm-resources = { path = "../../wasm-cm/crates/wasmcm-resources", features = ["verification-mutants"] }
 wasmcm-canonical = { path = "../../wasm-cm/crates/wasmcm-canonical" }
 wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir" }
+# Phase 3 — reads VerificationContract metadata from `component-opt`
+# passes. Dev-time dep; the arrow is one-way per FV-009.
+component-opt = { path = "../component-opt" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

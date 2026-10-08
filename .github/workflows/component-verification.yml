@@ -83,6 +83,13 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/ComponentInstantiation.small.cfg \
                verification/component-model/tla/ComponentInstantiation.tla
+      - name: TLC — CanonicalAbiLifecycle (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/CanonicalAbiLifecycle.small.cfg \
+               verification/component-model/tla/CanonicalAbiLifecycle.tla
       - name: Mutant detection — every injected defect must be caught
         # Fails CI if any mutant TLA+ file passes TLC. A mutant that
         # passes means the invariant set is vacuous for that defect
@@ -123,3 +130,10 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/ComponentInstantiation.${{ matrix.config }}.cfg \
                verification/component-model/tla/ComponentInstantiation.tla
+      - name: TLC — CanonicalAbiLifecycle (${{ matrix.config }})
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/component-model/tla/CanonicalAbiLifecycle.${{ matrix.config }}.cfg \
+               verification/component-model/tla/CanonicalAbiLifecycle.tla

@@ -1,0 +1,37 @@
+# Verification manifest for the canonical-abi (lifecycle axis) contract.
+# Schema: verification/component-model/manifests/schema.json
+# Human contract: verification/component-model/contracts/canonical-abi.md
+# ADR: docs/adr/ADR-0037-formal-verification-architecture.md
+
+schema_version: 1
+id: cm.canonical-abi-lifecycle
+version: 1
+
+specification: tla/CanonicalAbiLifecycle.tla
+configurations:
+  small:  tla/CanonicalAbiLifecycle.small.cfg
+  medium: tla/CanonicalAbiLifecycle.medium.cfg
+  stress: tla/CanonicalAbiLifecycle.stress.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - AllocLedgerCompleteness
+    - PostReturnOnlyFreesOwnedAllocs
+    - AllocHolderConsistency
+  liveness: []
+
+assumptions:
+  - memory-contents-opaque
+  - realloc-is-free-plus-alloc
+  - no-reentrant-canon-lower
+
+implementation:
+  crate: wasmcm-canonical
+  manifest: wasm-cm/crates/wasmcm-canonical/Cargo.toml
+  adapter: abi-lifecycle-abstract
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: optional

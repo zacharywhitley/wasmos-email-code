@@ -17,7 +17,7 @@ becomes concrete.
 | Build now     | Phase 1 — FV-1 slice     | **LANDED**                  |
 | Build now     | Phase 1b — close FV-1    | **LANDED** (all 5 slices)   |
 | Build now     | Phase 2 — linking        | **LANDED** (abstract replay; real-runtime drive deferred to Phase 2.5) |
-| Build next    | Phase 3 — ABI + IR       | Pending (see §3)            |
+| Build now     | Phase 3 — ABI + IR       | **LANDED** (ABI lifecycle TLA+ + flat-ABI value round-trip corpus + VerificationContract metadata on component-opt via ADR-0038 + Z3 scaffold; pointer-ABI corpus and live Z3 backend deferred to Phase 3.5) |
 | Build later   | Phase 4 — authority      | Deferred (see §4)           |
 | Build later   | Phase 5 — async          | Deferred (see §5)           |
 | Build later   | Phase 6 — hardening      | Pending (see §6)            |
