@@ -2,12 +2,15 @@
 name = "wasmos-componentc"
 version = "0.1.0"
 edition = "2021"
-description = "Component-Model compiler CLI driving the CSIR/CEIR pipeline. Subcommands: `dump-csir`, `emit-wasm`, `compose`, `optimize`."
+description = "Component-Model compiler CLI driving the CSIR/CEIR pipeline. Subcommands: `dump-csir`, `emit-wasm`, `compose`, `optimize`, `validate`, `inspect`, `passes`."
 license = "MIT OR Apache-2.0"
 
 [[bin]]
 name = "wasmos-componentc"
 path = "src/main.rs"
+
+[dev-dependencies]
+wasmparser = { workspace = true }
 
 [dependencies]
 component-ir = { path = "../component-ir" }
@@ -18,3 +21,4 @@ component-compose = { path = "../component-compose" }
 component-opt = { path = "../component-opt" }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive"] }
+wasmparser = { workspace = true }
