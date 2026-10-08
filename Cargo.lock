@@ -7080,6 +7080,7 @@ dependencies = [
 name = "wasmmachine"
 version = "0.1.0"
 dependencies = [
+ "nix 0.29.0",
  "serde",
  "serde_json",
  "tokio",
@@ -7428,6 +7429,7 @@ dependencies = [
  "component-ir",
  "component-middle",
  "component-opt",
+ "wasmos-compose",
  "wasmparser 0.253.0",
 ]
 
@@ -7437,9 +7439,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ciborium",
+ "component-backend",
+ "component-frontend",
+ "component-ir",
+ "component-middle",
+ "component-opt",
  "hex",
  "indexmap 2.14.0",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.20",
  "wasm-encoder 0.253.0",
