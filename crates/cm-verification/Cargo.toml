@@ -1,0 +1,37 @@
+[package]
+name = "cm-verification"
+version = "0.1.0"
+edition = "2021"
+description = "Development-time formal-verification orchestrator for wasm-cm. Validates manifests, runs TLC, replays canonical traces against the real wasmcm-resources implementation, aggregates evidence. ADR-0037. Not a runtime dependency: no production WasmOS crate may depend on this crate."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "cm-verification"
+path = "src/bin/cm_verification.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+# YAML support for manifest files. No workspace entry yet because
+# cm-verification is the first in-tree YAML consumer; keep the dep
+# local until a second consumer appears.
+serde_yaml = "0.9"
+clap = { version = "4", features = ["derive"] }
+
+# Path dep across the nested-workspace boundary into wasm-cm's
+# resource-table crate.  The runtime/differential crate uses the same
+# pattern; see ADR-0029 for the convention.  This is a dev-time
+# consumer; wasmcm-resources does not and must not depend back on
+# cm-verification (FV-009).
+wasmcm-resources = { path = "../../wasm-cm/crates/wasmcm-resources" }
+wasmcm-canonical = { path = "../../wasm-cm/crates/wasmcm-canonical" }
+wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
