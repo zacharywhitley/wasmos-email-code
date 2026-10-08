@@ -74,6 +74,13 @@ pub enum CmAction {
         /// Path to the trace JSON file.
         path: PathBuf,
     },
+    /// Render a short summary of a report under `reports/`. With no
+    /// argument, picks the newest. With a path, reads that file.
+    Report {
+        /// Optional path to a specific report file.
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
     /// Run TLC against a .tla + .cfg pair and, on an invariant
     /// violation, extract the counterexample into a canonical trace
     /// JSON file under `fixtures/regressions/`.
@@ -117,6 +124,7 @@ fn dispatch_cm(root: &Path, action: CmAction) -> i32 {
         CmAction::List { strict } => cmd_list(root, strict),
         CmAction::Check { id, config } => cmd_check(root, &id, &config),
         CmAction::Replay { path } => cmd_replay(&path),
+        CmAction::Report { path } => cmd_report(root, path.as_deref()),
         CmAction::Counterexample {
             tla,
             cfg,
@@ -219,21 +227,127 @@ fn cmd_check(root: &Path, id: &str, config: &str) -> i32 {
         "contract {id} config {config}: manifest ok ({} fixtures)",
         m.fixtures.len()
     );
-    // TLC invocation lands with the toolchain pin. For now the
-    // `check` command runs the replay path against every declared
-    // fixture, which is enough to detect injected implementation
-    // defects.
+    // Replay every declared fixture, recording per-fixture outcome.
+    let mut replay_results: Vec<crate::report::ReplayOutcome> = Vec::new();
+    let mut had_mismatch = false;
     for fx in &m.fixtures {
         let fx_abs = root.join(fx);
-        match replay_fixture(&fx_abs) {
-            Ok(n) => eprintln!("replay OK ({n} steps): {}", fx_abs.display()),
+        let (result, steps, reason) = match replay_fixture(&fx_abs) {
+            Ok(n) => {
+                eprintln!("replay OK ({n} steps): {}", fx_abs.display());
+                ("passed".to_string(), n, String::new())
+            }
             Err(e) => {
                 eprintln!("REPLAY FAILED {}: {e}", fx_abs.display());
-                return 1;
+                had_mismatch = true;
+                ("failed".to_string(), 0, e.to_string())
+            }
+        };
+        replay_results.push(crate::report::ReplayOutcome {
+            fixture: fx.clone(),
+            result,
+            steps,
+            reason,
+        });
+    }
+
+    // Derive the terminal status from the replay results. A richer
+    // status model lands when TLC is actually driven from here
+    // (Phase 1b beyond is wiring that in).
+    let status = if had_mismatch {
+        crate::VerificationStatus::ImplementationMismatch {
+            step_index: 0,
+            model_expectation: "trace replay".to_string(),
+            actual: "see per-fixture outcomes".to_string(),
+        }
+    } else {
+        crate::VerificationStatus::PassedBounded {
+            // No TLC run yet from this command, so the count is the
+            // number of trace steps replayed.
+            states_explored: replay_results.iter().map(|r| r.steps as u64).sum(),
+        }
+    };
+
+    let report = crate::report::build(&m, root, config, status, replay_results);
+    if let Err(e) = write_report(root, &report) {
+        eprintln!("report write failed: {e}");
+        return 2;
+    }
+    if had_mismatch {
+        1
+    } else {
+        0
+    }
+}
+
+fn write_report(root: &Path, report: &crate::report::VerificationReport) -> anyhow::Result<()> {
+    let reports_dir = root.join("reports");
+    std::fs::create_dir_all(&reports_dir)?;
+    let fname = crate::report::default_filename(
+        &report.contract,
+        &report.configuration,
+        report.run_started_unix,
+    );
+    let out = reports_dir.join(&fname);
+    let json = serde_json::to_string_pretty(report)?;
+    std::fs::write(&out, json)?;
+    eprintln!("report written: {}", out.display());
+    Ok(())
+}
+
+fn cmd_report(root: &Path, path: Option<&Path>) -> i32 {
+    let report_path = match path {
+        Some(p) => p.to_path_buf(),
+        None => match newest_report(root) {
+            Some(p) => p,
+            None => {
+                eprintln!(
+                    "no reports found under {} (run `cm check <id>` first)",
+                    root.join("reports").display()
+                );
+                return 2;
+            }
+        },
+    };
+    let text = match std::fs::read_to_string(&report_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", report_path.display());
+            return 2;
+        }
+    };
+    let report: crate::report::VerificationReport = match serde_json::from_str(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("invalid report at {}: {e}", report_path.display());
+            return 2;
+        }
+    };
+    print!("{}", crate::report::render_summary(&report));
+    0
+}
+
+fn newest_report(root: &Path) -> Option<PathBuf> {
+    let reports_dir = root.join("reports");
+    let dir = std::fs::read_dir(&reports_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in dir.filter_map(Result::ok) {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(mtime) = meta.modified() {
+                match &best {
+                    Some((best_mtime, _)) if mtime <= *best_mtime => {}
+                    _ => {
+                        best = Some((mtime, p));
+                    }
+                }
             }
         }
     }
-    0
+    best.map(|(_, p)| p)
 }
 
 fn cmd_replay(path: &Path) -> i32 {
