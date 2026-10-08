@@ -10,9 +10,30 @@ build = "build.rs"
 crate-type = ["rlib"]
 
 [features]
-default = []
+default = ["optimize"]
+# Post-compose optimizer pass. Pulls the new component-opt chain
+# in-process so the composer can run the pipeline on its own
+# output when `WASMOS_COMPOSE_OPTIMIZE` is set. On by default —
+# the hook is a no-op unless the env var is set, so default
+# builds pay a small compile-time cost and no runtime cost.
+optimize = [
+    "dep:component-frontend",
+    "dep:component-middle",
+    "dep:component-backend",
+    "dep:component-opt",
+    "dep:component-ir",
+]
 
 [dependencies]
+# Optional — post-compose optimizer pass (gated by the `optimize`
+# feature). The composer owns these as `optional = true` so a
+# wasmos-compose user who doesn't want the extra deps can disable
+# the feature.
+component-ir = { path = "../component-ir", optional = true }
+component-frontend = { path = "../component-frontend", optional = true }
+component-middle = { path = "../component-middle", optional = true }
+component-backend = { path = "../component-backend", optional = true }
+component-opt = { path = "../component-opt", optional = true }
 # Canonical CBOR — same encoder wasmos-audit uses. Definite-
 # length, shortest-form integers, sorted map keys.
 ciborium = "0.2"

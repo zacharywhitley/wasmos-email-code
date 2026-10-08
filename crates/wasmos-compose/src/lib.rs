@@ -47,6 +47,7 @@ pub mod compose;
 pub mod emit_key;
 pub mod error;
 pub mod native;
+pub mod optimize;
 pub mod plan;
 
 // Slice-11 adapter synthesis — inserts a small subcomponent between

@@ -116,7 +116,7 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     // the 4 image-classify plans + xet-wasm's cognitionc lib tests +
     // this crate's own suite, and neither of the retired paths added
     // coverage v2 does not already provide.
-    let result = crate::native::compose_native_v2(plan, blobs);
+    let mut result = crate::native::compose_native_v2(plan, blobs);
     if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
         match &result {
             Ok(_) => eprintln!("wasmos-compose: v2 composed plan {:?}", plan.root),
@@ -127,6 +127,33 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
             ),
         }
     }
+
+    // Post-compose optimizer hook. Reads `WASMOS_COMPOSE_OPTIMIZE`
+    // dynamically every call so the composer can be flipped on and
+    // off without rebuilding. No-op when unset or when the pipeline
+    // fails — the input bytes pass through monotonically.
+    if let Ok(ref mut comp) = result {
+        if let Some(spec) = crate::optimize::parse_optimize_env() {
+            let before = comp.bytes.len();
+            let optimized = crate::optimize::apply(std::mem::take(&mut comp.bytes), spec);
+            let after = optimized.len();
+            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                eprintln!(
+                    "wasmos-compose: optimize {:?} applied → {} → {} bytes (Δ={})",
+                    spec,
+                    before,
+                    after,
+                    (after as isize) - (before as isize),
+                );
+            }
+            // Recompute digest + size against whatever came back.
+            use sha2::{Digest, Sha256};
+            comp.digest = Sha256::digest(&optimized).to_vec();
+            comp.size = optimized.len() as u64;
+            comp.bytes = optimized;
+        }
+    }
+
     result
 }
 
