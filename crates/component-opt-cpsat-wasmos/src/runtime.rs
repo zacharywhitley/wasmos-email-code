@@ -70,7 +70,8 @@ pub fn solve_via_wasm(
 fn solve_via_wasm_impl(problem: &CpSatProblem) -> Result<CpSatSolution, SolverError> {
     use bytes::Bytes;
     use wasmos_runtime_api::{
-        wasi::WasiEnvironment, CompileOptions, ComponentSource, ExecutionContext, RuntimeConfig,
+        config::OptimizationLevel, wasi::WasiEnvironment, CompileOptions, ComponentSource,
+        ExecutionContext, RuntimeConfig,
     };
     use wasmos_runtime_select::SelectedSyncRuntime;
 
@@ -87,7 +88,14 @@ fn solve_via_wasm_impl(problem: &CpSatProblem) -> Result<CpSatSolution, SolverEr
     // monotonically. `WASMOS_ORTOOLS_DIAG=1` surfaces the failure
     // point on stderr for triage.
     let diag = std::env::var_os("WASMOS_ORTOOLS_DIAG").is_some();
-    let config = RuntimeConfig::default().with_wasm_exceptions(true);
+    // OR-Tools' solvers.wasm is ~40 MB; cranelift at the default
+    // optimisation level spends tens of seconds per compile. We're
+    // calling a short-lived solve inside an optimizer pipeline, so
+    // compile-time wins over execution-speed. `OptimizationLevel::None`
+    // targets fast compile with no code-gen opts.
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(OptimizationLevel::None);
     let runtime = match SelectedSyncRuntime::new(config) {
         Ok(r) => r,
         Err(e) => {

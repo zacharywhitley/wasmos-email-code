@@ -152,9 +152,13 @@ fn check_sat_via_z3_cli(smt: String) -> Result<SatResultWithCore, Z3Error> {
     };
 
     // Z3's wasm uses C++ exceptions (compiled from z3's cxx) — the
-    // backing runtime must have `wasm_exceptions` on. Multi-memory
-    // / memory64 are off by default and Z3 doesn't need them.
-    let config = RuntimeConfig::default().with_wasm_exceptions(true);
+    // backing runtime must have `wasm_exceptions` on. The CLI
+    // component is ~30 MB; opt out of code-gen optimisation to keep
+    // compile time bounded (the component just interprets SMT-LIB
+    // in a short-lived process).
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(wasmos_runtime_api::config::OptimizationLevel::None);
     let runtime = match SelectedSyncRuntime::new(config) {
         Ok(r) => r,
         Err(e) => {

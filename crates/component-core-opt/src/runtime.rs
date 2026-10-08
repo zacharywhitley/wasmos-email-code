@@ -86,7 +86,11 @@ fn optimize_impl(
 
     // Spin up Binaryen once; reuse across targets. Binaryen is
     // compiled from C++ so it uses wasm exceptions, and `_initialize`
-    // reads monotonic clock → wire a minimal WASI env.
+    // reads monotonic clock → wire a minimal WASI env. The vendored
+    // artifact is ~8 MB; stay with the default compile optimisation
+    // (fast enough) rather than opt-out — Binaryen's optimize call
+    // itself does arithmetic-folding work where cranelift speed
+    // matters more than CPSAT/Z3.
     let diag = std::env::var_os("WASMOS_BINARYEN_DIAG").is_some();
     let config = RuntimeConfig::default().with_wasm_exceptions(true);
     let runtime = match SelectedSyncRuntime::new(config) {
