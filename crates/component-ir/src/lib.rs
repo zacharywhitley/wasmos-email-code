@@ -43,7 +43,7 @@ pub use ids::{
 pub use instance::{Binding, Instance};
 pub use interface::{Function, Interface, Param, Resource, ResultValue};
 pub use metadata::{Origin, Source, Span};
-pub use print::{PrintOptions, Printer};
+pub use print::{to_json, PrintOptions, Printer};
 pub use program::{BinaryComponent, Program};
 pub use types::{PrimitiveType, Type};
 pub use verify::{verify, VerifyError};

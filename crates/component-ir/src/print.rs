@@ -10,6 +10,7 @@
 
 use std::fmt::Write;
 
+use crate::arena::ArenaId;
 use crate::component::{
     CanonicalOptions, Component, ComponentImplementation, Direction, EntityType, OpaqueKind,
     OpaqueSection, Port, StartMarker, StringEncoding,
@@ -634,5 +635,92 @@ mod tests {
         assert!(a.contains("%t0 = u32"));
         assert!(a.contains("%t1 = own #r0"));
         assert!(a.contains("$c0 \"example\""));
+    }
+
+    #[test]
+    fn json_output_is_deterministic_and_parseable() {
+        let mut p = Program::new();
+        let _ = p.types.alloc(Type::Primitive(PrimitiveType::U32));
+        let a = to_json(&p);
+        let b = to_json(&p);
+        assert_eq!(a, b);
+        assert!(a.starts_with("{"));
+        assert!(a.ends_with("}"));
+        // Shape probe: counts are keys.
+        assert!(a.contains("\"types\""));
+        assert!(a.contains("\"components\""));
+    }
+}
+
+/// Deterministic JSON representation of a program's shape — a flat
+/// per-arena snapshot with insertion-order IDs. Intended for diffing
+/// and tooling; the textual `Printer` remains the authoritative
+/// human-facing form. No HashMap iteration anywhere in this path.
+pub fn to_json(program: &Program) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(1024);
+    out.push_str("{\n");
+    writeln!(out, "  \"root\": {},", json_opt_u32(program.root().map(|r| r.index()))).unwrap();
+    writeln!(out, "  \"types\": {},", program.types.len()).unwrap();
+    writeln!(out, "  \"packages\": {},", program.packages.len()).unwrap();
+    writeln!(out, "  \"interfaces\": {},", program.interfaces.len()).unwrap();
+    writeln!(out, "  \"worlds\": {},", program.worlds.len()).unwrap();
+    writeln!(out, "  \"functions\": {},", program.functions.len()).unwrap();
+    writeln!(out, "  \"resources\": {},", program.resources.len()).unwrap();
+    writeln!(out, "  \"instances\": {},", program.instances.len()).unwrap();
+    writeln!(out, "  \"connections\": {},", program.connections.len()).unwrap();
+    writeln!(out, "  \"binaries\": {},", program.binaries.len()).unwrap();
+    out.push_str("  \"components\": [\n");
+    let component_entries: Vec<String> = program
+        .components
+        .iter()
+        .map(|(id, c)| {
+            format!(
+                "    {{ \"id\": {}, \"name\": {}, \"imports\": {}, \"exports\": {}, \"nested\": {} }}",
+                id.index(),
+                json_opt_str(c.name.as_deref()),
+                c.imports.len(),
+                c.exports.len(),
+                c.nested.len(),
+            )
+        })
+        .collect();
+    out.push_str(&component_entries.join(",\n"));
+    if !component_entries.is_empty() {
+        out.push('\n');
+    }
+    out.push_str("  ]\n");
+    out.push('}');
+    out
+}
+
+fn json_opt_u32(x: Option<u32>) -> String {
+    match x {
+        Some(v) => v.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+fn json_opt_str(x: Option<&str>) -> String {
+    match x {
+        Some(s) => {
+            let mut out = String::from("\"");
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => {
+                        write!(out, "\\u{:04x}", c as u32).unwrap();
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+        None => "null".to_string(),
     }
 }
