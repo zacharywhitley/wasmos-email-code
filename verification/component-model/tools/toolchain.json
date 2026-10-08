@@ -1,0 +1,28 @@
+{
+  "$comment": "Pinned toolchain versions for component-model formal verification. Install via tools/install.sh. ADR-0037 FV-008 (reproducibility).",
+  "schema_version": 1,
+  "java": {
+    "major": 21,
+    "distribution": "temurin",
+    "comment": "LTS JVM. Any 21.x. tla2tools 1.8.0 is tested on 17 and 21; 21 is the current project baseline."
+  },
+  "tla_tools": {
+    "version": "1.8.0",
+    "jar": "tla2tools.jar",
+    "source": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar",
+    "sha256_comment": "Fill in on first install. tools/install.sh records the checksum of the downloaded jar in tools/_install/manifest.lock."
+  },
+  "apalache": {
+    "version": "0.47.2",
+    "optional": true,
+    "comment": "Symbolic model-checker. Introduced only when a specific contract needs it (ADR-0037 FV-005)."
+  },
+  "z3": {
+    "version": "4.13.3",
+    "comment": "Needed from FV-WP11 onwards. Install via system package manager (`brew install z3` / `apt install z3`) or the project's language-level binding."
+  },
+  "rust": {
+    "channel": "stable",
+    "comment": "Workspace rust-toolchain.toml wins; this entry is for reproducibility records."
+  }
+}

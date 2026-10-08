@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wasmos.dev/verification/manifest.schema.json",
+  "title": "WasmOS component-model verification manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "version",
+    "specification",
+    "configurations",
+    "properties",
+    "implementation",
+    "verification"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Manifest schema version. Only 1 is accepted."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^cm\\.[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Dotted contract identifier, kebab-case within the second segment."
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic contract version. Bump on breaking spec changes."
+    },
+    "specification": {
+      "type": "string",
+      "pattern": "^tla/.+\\.tla$",
+      "description": "Path (relative to verification/component-model/) of the TLA+ module."
+    },
+    "configurations": {
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]*$": {
+          "type": "string",
+          "pattern": "^tla/.+\\.cfg$"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Named TLC configuration files (small/medium/stress etc)."
+    },
+    "properties": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["safety"],
+      "properties": {
+        "safety": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
+          "minItems": 1
+        },
+        "liveness": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"}
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"},
+      "description": "Named assumptions (resolved against contracts/*.md)."
+    },
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["crate", "manifest", "adapter"],
+      "properties": {
+        "crate": {"type": "string"},
+        "manifest": {"type": "string"},
+        "adapter": {"type": "string"}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tlc", "trace_replay"],
+      "properties": {
+        "tlc": {"enum": ["required", "optional", "disabled"]},
+        "apalache": {"enum": ["required", "optional", "disabled"]},
+        "trace_replay": {"enum": ["required", "optional", "disabled"]}
+      }
+    },
+    "fixtures": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^fixtures/.+\\.json$"}
+    }
+  }
+}

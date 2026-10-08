@@ -1,0 +1,51 @@
+# Verification manifest for the resource-lifecycle contract.
+# Schema: verification/component-model/manifests/schema.json
+# Human contract: verification/component-model/contracts/resources.md
+# ADR: docs/adr/ADR-0037-formal-verification-architecture.md
+
+schema_version: 1
+id: cm.resource-lifecycle
+version: 1
+
+specification: tla/ResourceLifecycle.tla
+configurations:
+  small:  tla/ResourceLifecycle.small.cfg
+  medium: tla/ResourceLifecycle.medium.cfg
+  stress: tla/ResourceLifecycle.stress.cfg
+
+# TLA+ operator names.  cm-verification::manifest validates each one
+# resolves against ResourceLifecycle.tla at load time; typos become
+# manifest-validation errors before TLC runs.
+properties:
+  safety:
+    - TypeOK
+    - UniqueOwnership
+    - NoUseAfterDrop
+    - BorrowLifetime
+    - TransferInvalidation
+    - NoDoubleDrop
+  liveness: []
+
+assumptions:
+  - finite-resource-universe
+  - bounded-generation-no-wrap
+  - one-table-per-instance-per-rep
+  - no-destructor-side-effects
+  - stable-instance-owner
+
+implementation:
+  crate: wasmcm-resources
+  manifest: wasm-cm/crates/wasmcm-resources/Cargo.toml
+  adapter: resource-table
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: required
+
+# Fixtures to replay during trace-replay verification.
+fixtures:
+  - fixtures/hand-authored/resource-create-transfer-drop.json
+  - fixtures/hand-authored/use-after-drop.json
+  - fixtures/hand-authored/wrong-owner-drop.json
+  - fixtures/hand-authored/borrow-outlives-nothing.json
