@@ -18,13 +18,22 @@
 //!   runtime via `SessionInner::resize` (the HTTP resize
 //!   endpoint is the first session-level control message).
 //!
-//! Env the shell sees (unchanged across both shapes):
-//!   PATH   = <provisioned bin dirs>:<host PATH>
-//!   HOME   = <durable>/home
-//!   SHELL  = /bin/bash
-//!   TERM   = (from TerminalRequest, or `dumb` when non-PTY)
-//!   PWD    = <durable>
+//! Env the shell sees (unchanged across both shapes). The
+//! "machine user" portion (HOME, USER, LOGNAME, XDG_*) is
+//! supplied by `super::machine_user::apply_env`; this file sets
+//! only PATH, SHELL, TERM, PWD, and WASMMACHINE_*:
+//!   HOME            = <durable>/home                (from machine_user)
+//!   USER / LOGNAME  = machine                        (from machine_user)
+//!   XDG_*_HOME      = <durable>/home/.config, etc.   (from machine_user)
+//!   PATH            = <provisioned bin dirs>:<host PATH>
+//!   SHELL           = /bin/bash
+//!   TERM            = (from TerminalRequest, or `dumb` when non-PTY)
+//!   PWD             = $HOME
 //!   WASMMACHINE_URN / NAME / INSTANCE_ID / SESSION_ID
+//!
+//! Working directory is `$HOME`, not `<durable>`. The substrate's
+//! layout (that `$HOME` lives under `<durable>/`) is an
+//! implementation detail users should not see.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -39,6 +48,7 @@ use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify};
 
+use super::machine_user;
 use super::{Session, SessionError, SessionInner, SessionProvider};
 use crate::wire::{RuntimeState, TerminalRequest};
 
@@ -83,7 +93,7 @@ impl SessionProvider for ShellSessionProvider {
         terminal: Option<TerminalRequest>,
     ) -> Result<Session, SessionError> {
         tokio::fs::create_dir_all(realization_state_dir).await?;
-        let home_dir = machine_durable_dir.join("home");
+        let home_dir = machine_user::home_dir(machine_durable_dir);
         tokio::fs::create_dir_all(&home_dir).await?;
 
         let session_id = format!(
@@ -120,17 +130,17 @@ impl SessionProvider for ShellSessionProvider {
             .unwrap_or_else(|| "dumb".to_string());
 
         let mut cmd = Command::new("/bin/bash");
-        cmd.env_clear()
-            .env("PATH", &path_env)
-            .env("HOME", &home_dir)
+        cmd.env_clear();
+        machine_user::apply_env(&mut cmd, &home_dir);
+        cmd.env("PATH", &path_env)
             .env("SHELL", "/bin/bash")
             .env("TERM", &term_env)
-            .env("PWD", machine_durable_dir)
+            .env("PWD", &home_dir)
             .env("WASMMACHINE_URN", machine_urn)
             .env("WASMMACHINE_NAME", machine_name)
             .env("WASMMACHINE_INSTANCE_ID", instance_id)
             .env("WASMMACHINE_SESSION_ID", &session_id)
-            .current_dir(machine_durable_dir)
+            .current_dir(&home_dir)
             .kill_on_drop(false);
         // When interactive, add -i so bash enables job control
         // and emits prompts.
@@ -180,8 +190,9 @@ impl SessionProvider for ShellSessionProvider {
             ),
             format!("io-socket: {}", io_socket_path.display()),
             format!("session-log: {}", log_path.display()),
-            format!("cwd: {}", machine_durable_dir.display()),
+            format!("cwd: {} (= $HOME)", home_dir.display()),
             format!("home: {}", home_dir.display()),
+            format!("machine-user: {}", machine_user::MACHINE_USER),
         ];
         if let Some(tr) = &terminal {
             notes.push(format!(

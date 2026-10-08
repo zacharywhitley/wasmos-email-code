@@ -2897,6 +2897,553 @@ design. The right next step is run claude to `/login` and
 see what it actually writes, reads, and expects before
 designing a credentials story.
 
+## Milestone 1 — slice 9 discovery probe (claude identity)
+
+**Not an implementation slice.** The brief for the next slice
+was deliberately deferred until we interrogated the actual
+application rather than predicting what it needs. This section
+records what the probe found.
+
+Probe setup: isolated state root at `/tmp/wmprobe9`, a `dev`
+machine created with `--with claude --startup claude`, bash
+sessions driven in pipe mode so every byte is captured. No
+host integration added, no credential dirs created, no changes
+to any code path. The machine was used exactly as a user would.
+
+### Four questions, answered empirically
+
+**Q1 — what does Claude consider its home?**
+
+Observed from inside the running machine:
+
+```
+HOME=/tmp/wmprobe9/machines/dev/durable/home       (empty on first boot)
+PWD=/tmp/wmprobe9/machines/dev/durable             (NOT $HOME)
+USER=                                              (empty)
+LOGNAME=                                           (empty)
+SHELL=/bin/bash
+TERM=dumb                                          (pipe mode)
+XDG_*                                              (unset)
+```
+
+`$HOME` already points inside durable storage, so machine-
+scoped. But the guest's cwd is `durable/` itself, which is a
+substrate-shape leak into the user's view (`durable/` is a
+WasmMachine implementation detail, not a thing a user would
+think about). And `USER` / `LOGNAME` are empty, so any
+application that constructs paths or display names from them
+sees a hole where identity should be.
+
+The `claude auth status --json` output removes any ambiguity:
+
+```json
+{
+  "configDirectory": ".../durable/home/.claude",
+  "projectsDirectory": ".../durable/home/.claude/projects"
+}
+```
+
+Claude's config directory is **entirely a function of `$HOME`**.
+That is a dotfile convention; no WasmMachine-side integration
+is required to make it machine-owned. The HOME override we
+already set is sufficient.
+
+**Q2 — what does `/login` actually require?**
+
+`claude auth login` (the default `--claudeai` subscription flow)
+printed, verbatim:
+
+```
+Opening browser to sign in…
+If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?
+  code=true&client_id=...&response_type=code
+  &redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback
+  &scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference
+         +user%3Asessions%3Aclaude_code+user%3Amcp_servers
+         +user%3Afile_upload+user%3Aplugins
+  &code_challenge=...&code_challenge_method=S256&state=...
+Paste code here if prompted >
+```
+
+Flow shape: **PKCE OAuth with paste-back code**. Not device
+code. Not localhost callback. The redirect URI is
+`https://platform.claude.com/oauth/code/callback` — a page
+that renders the authorization code for the user to copy.
+
+Consequence: a machine needs **no browser, no port forward,
+no inbound reach** to authenticate. It needs:
+
+```
+outbound HTTPS to    claude.com
+                     platform.claude.com
+                     (and api.anthropic.com for inference)
+stdin                to receive the pasted code
+disk under $HOME     to store the resulting token
+```
+
+This is a dramatically kinder shape than if `/login` had been
+built around a localhost callback.
+
+Three alternative paths also exist:
+
+```
+claude auth login --console   — Anthropic Console (API billing)
+claude auth login --sso       — SSO
+claude setup-token            — long-lived subscription token
+```
+
+**Q3 — where does identity actually land, and does it survive
+instance replacement?**
+
+A `claude auth login` attempt (not completed — stopped at the
+paste-code prompt) wrote four things under `$HOME`:
+
+```
+$HOME/.claude.json                                 — primary config (not .claude/.claude.json)
+$HOME/.claude/                                     — directory
+$HOME/.claude/backups/.claude.json.backup.<ms>     — pre-write snapshot
+$HOME/.npm/_logs/<ts>-debug-0.log                  — npm's own log
+```
+
+The `.claude.json` file carried:
+
+```
+"machineID": "91602901...94f"       (opaque, claude-generated)
+"userID":    "3438389c...292"       (opaque, claude-generated)
+"firstStartTime": "2026-10-08T01:58:36.566Z"
+```
+
+Then: killed the wasmtime process (instance A), `wasmmachine
+start dev` to spawn instance B, re-read `.claude.json`. Same
+`machineID`, same `userID`, same `firstStartTime`.
+
+**Identity persistence works today, with zero WasmMachine
+changes, because `$HOME` is inside `durable/`.** The abstraction
+that was supposed to be a slice-9 goal is a consequence of
+the slice-4 abstraction already landed.
+
+**Q4 — is identity capability-owned or user-owned?**
+
+Capability-owned would mean Claude writes to
+`durable/capabilities/claude/<...>`. User-owned means Claude
+writes to `durable/home/.claude/<...>`.
+
+Observed: **every write Claude made was under `$HOME`.** The
+capability directory (`durable/capabilities/claude/`) was never
+touched. The `.claude.json` file at the top of HOME follows
+the universal dotfile pattern; `.npm/` under HOME is npm doing
+the same thing on its own account (not claude).
+
+This confirms the architectural prize the brief anticipated.
+The right shape is:
+
+```
+durable/
+├── capabilities/                   ← what the machine *has*
+│   └── claude/
+│       └── bin/claude              ← executable artifact; read-only to the app
+└── home/                           ← who the machine *is*
+    ├── .claude/                    ← this app's config, by convention
+    ├── .claude.json                ← this app's config, by convention
+    ├── .npm/                       ← npm's config, by convention
+    └── ...                         ← git, gh, cargo, aws, gcloud, …
+```
+
+and NOT:
+
+```
+durable/
+└── capabilities/
+    └── claude/
+        ├── bin/
+        └── home/.claude/           ← would require WasmMachine knowing claude's convention
+```
+
+The upside is enormous: **WasmMachine does not need to know
+any application's configuration convention.** It needs only
+to:
+
+1. Make `$HOME` point inside `durable/home/`.
+2. Set `USER`, `LOGNAME`, and possibly `XDG_*` so apps that
+   use them see consistent identity.
+3. Launch bash with cwd = `$HOME`, not cwd = `durable/`.
+
+Items 2 and 3 are the only things that need code. The dotfile
+convention does the rest.
+
+### Secondary findings surfaced by the probe
+
+Several non-target observations are worth recording because
+they will each become their own slice or finding.
+
+**M1-35 — HOME convention present, cwd/USER convention
+missing.** INTEGRATION-GAP. `$HOME` is correctly machine-owned
+but the guest's cwd is `durable/` (substrate shape) and
+`USER`/`LOGNAME` are empty. Any app that reads `USER` sees a
+hole; any app that prints `cwd` shows the user WasmMachine's
+internals. The fix is three environment lines and one chdir.
+Natural core of slice 9 if slice 9 is "machine user identity"
+instead of "credentials".
+
+**M1-36 — capability wrapper leaks host runtime.** INTEGRATION-
+GAP. The npm debug log emitted by `claude doctor` showed:
+
+```
+0 verbose cli /opt/homebrew/Cellar/node/26.9.0/bin/node /opt/homebrew/bin/npm
+5 silly config load:file:/opt/homebrew/etc/npmrc
+```
+
+The claude binary we provisioned is a thin wrapper; it spawns
+the **host's** node and npm. The capability is not self-
+contained. For reproducibility across hosts this is a problem.
+For today's product claim it is tolerable because node is
+not where identity lives.
+
+**M1-37 — host Keychain reachable from inside the machine.**
+SUBSTRATE-GAP, security-relevant. `claude doctor` reported:
+
+```
+macOS Keychain is not writable
+(security: SecKeychainItemCreateFromContent (<default>):
+ The authorization was canceled by the user.;
+ add-generic-password: returned -60006)
+```
+
+The guest process holds the host uid, so Keychain Services
+calls run against the host user's Keychain. Write failed only
+because macOS auto-cancelled an unattended auth prompt; a read
+of a key the host user already stored would succeed. The host-
+removal falsifier does not catch this: removing the host
+`claude` binary doesn't remove the host user's Keychain. A
+machine running "inside a WasmMachine" today could silently
+read an Anthropic API key stored in the host user's Keychain.
+
+The practical mitigation is to not use `claude auth login
+--console` on macOS (it is the only flow that targets the
+Keychain). The structural mitigation needs the authority
+translator to deny Keychain Services. OPEN.
+
+**M1-38 — ANTHROPIC_API_KEY env-var auth path is file-free.**
+DISCOVERY. With `ANTHROPIC_API_KEY=<key>` in the guest env,
+`claude auth status` reports:
+
+```json
+{ "loggedIn": true, "authMethod": "api_key",
+  "apiKeySource": "ANTHROPIC_API_KEY", ... }
+```
+
+No file write, no keychain, no OAuth. This is the thinnest
+possible provisioning path — if the user is willing to hand
+WasmMachine an API key, slice 9's whole implementation becomes
+"declare an env var at `create` and surface it to the guest".
+Worth evaluating against the OAuth path on hygiene (API keys
+leak more easily than tokens) and on who controls the
+credential lifecycle.
+
+**M1-39 — path-leakage in user-visible messages.** COSMETIC.
+`claude doctor` printed `/tmp/wmprobe9/machines/dev/durable/
+home/.local/bin` back to the user. Durable storage shape is
+visible. Once `$HOME` is a user-shaped path (`/home/user` or
+similar virtual root), this will go away.
+
+### What slice 9 should actually be
+
+The probe reclassifies M1-30 from "credential provisioner" to
+"**machine user**". The product claim "WasmMachine owns
+identity" has two layers; after this probe we know:
+
+```
+machine identity (claude.ai-machineID, userID,       — already works via $HOME ✓
+ .claude.json contents, project state)                 (slice 4 abstraction)
+
+user identity (USER, LOGNAME, cwd, maybe XDG_*)      — not wired, 3-env-var fix
+                                                       (what slice 9 should do)
+
+application credentials (OAuth tokens, API keys)     — delegated to the app via
+                                                       the dotfile convention,
+                                                       plus a decision on
+                                                       OAuth-flow-vs-env-var
+```
+
+Credentials are not the primary slice-9 object. **Machine user
+identity** is, and credentials fall out of it. The slice should
+be narrow:
+
+1. Launch the session shell with `cwd = $HOME`.
+2. Set `USER`, `LOGNAME` to a machine-scoped identity (e.g.
+   `machine` or the machine name).
+3. Optionally set `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`,
+   `XDG_STATE_HOME` so XDG-aware apps also land in `$HOME`.
+4. Decide whether `ANTHROPIC_API_KEY` is a first-class machine
+   spec field (M1-38 path) or whether the user is expected to
+   run `claude auth login` once per machine (M1-30 path).
+5. Hold the keychain-reachability finding (M1-37) as a
+   substrate concern, not a slice-9 blocker.
+
+Nothing in this list requires a credential provisioner.
+Nothing in this list requires knowing anything about Claude
+specifically.
+
+### Campaign map after the discovery probe
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓   ← also covers identity persistence
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ✓
+Slice 8   Interactive terminal                      ✓
+Slice 9   TBD — machine user, not credential provisioner
+                findings M1-35..M1-39 ready for brief
+```
+
+## Milestone 1 — slice 9 findings (machine user environment)
+
+**Status:** M1-30 is reclassified as *resolved by the slice-4
+abstraction*, with the identity-plumbing gap M1-35 as the
+actual slice-9 target. Both are closed here. M1-37 is
+explicitly classified, not solved. M1-36 and M1-39 remain
+open.
+
+### Scope landed
+
+Three sites changed. The sites alone define this slice:
+
+```
+crates/wasmos-machine-daemon/src/runtime/machine_user.rs   (new)
+  const MACHINE_USER: &str = "machine"
+  home_dir(durable) -> durable/home
+  apply_env(cmd, home_dir)
+    HOME, USER, LOGNAME, XDG_{CONFIG,CACHE,DATA,STATE}_HOME
+
+crates/wasmos-machine-daemon/src/runtime/shell_session.rs   (session shell)
+  env_clear → apply_env → PATH/SHELL/TERM/PWD/WASMMACHINE_*
+  current_dir(home_dir)      (was: machine_durable_dir)
+  PWD        = home_dir      (was: machine_durable_dir)
+
+crates/wasmos-machine-daemon/src/runtime/claude_exec.rs    (startup capability)
+  previously inherited the DAEMON's env
+  now env_clear → apply_env → PATH/SHELL/TERM/PWD
+  current_dir(home_dir)      (was: machine_durable_dir)
+
+wasmmachine/src/main.rs                                     (create path)
+  durable/home/ created at `wasmmachine create` time so every
+  realization and session sees a valid $HOME from first boot
+
+wasmmachine/src/main.rs                                     (create summary)
+  new line: "Machine user    machine  (durable; $HOME at …)"
+```
+
+That is the whole slice. No new wire schema. No new HTTP
+endpoints. No new readiness scope. No credential provisioner.
+No API-key env injection.
+
+### Decisions and why they are the shape they are
+
+**Fixed username `"machine"`.** The brief: "exactly one default
+machine user". A fixed string is the thinnest possible honest
+answer. The machine's own name lives in `WASMMACHINE_NAME`,
+which is a separate concept (the machine's identifier, not its
+user's name). A per-machine derived username would have
+suggested multi-user capacity we are not building and would
+have made the "who" of the machine confusable with the "which".
+
+**No new persisted state.** The machine user is a *property*
+of the durable machine, not a *record* in it. It is the
+constant `MACHINE_USER` plus the derived `home_dir(durable)`.
+Nothing in `machine.json` describes it; nothing needs to.
+This matches the campaign invariant: Desired is authority,
+not identity.
+
+**cwd = `$HOME`, not `durable/`.** The old cwd was durable
+storage root. That is a substrate-shape leak — `durable/` is a
+WasmMachine implementation detail, not something a user would
+think about. Users land in their home like they do everywhere
+else.
+
+**XDG set to `$HOME/.{config,cache,local/share,local/state}`.**
+Done because it was free and because an XDG-aware application
+that falls back to `~/.config/<app>` picks machine-scoped
+state automatically. Not done to accommodate any specific
+application. The directories are not pre-created; applications
+create them on first use (standard behaviour).
+
+**Startup capabilities get the same env.** Before this slice,
+`claude_exec.rs` set no env at all — it inherited the daemon's
+env, which meant a startup `claude` could silently write to
+the HOST user's `~/.claude.json`. That was a quiet correctness
+hole slice 9 closes. The connect-session env story and the
+startup-capability env story are now the same story.
+
+### Acceptance matrix (as the brief defined it)
+
+Probe setup: isolated state dir, `dev` machine with `claude`
+capability + `claude` startup.
+
+| Test | Expected | Observed |
+|---|---|---|
+| `$HOME` | machine-owned durable home | `/tmp/.../durable/home` ✓ |
+| `$USER` | explicit machine user | `machine` ✓ |
+| `$LOGNAME` | same machine user | `machine` ✓ |
+| `pwd` after connect | `$HOME` | identical to `$HOME` ✓ |
+| `claude /login` flow | normal PKCE | unchanged — browser URL + paste-back prompt ✓ |
+| auth writes land | under machine HOME | `$HOME/.claude.json`, `$HOME/.claude/backups/` ✓ |
+| kill/recreate instance | user state survives | same `machineID`/`userID`/`firstStartTime` after instance B ✓ |
+| machine.json content | no credentials | only authority-model `secrets: []` field, no values ✓ |
+| host API key absent | auth still works from state | no `ANTHROPIC_API_KEY` set anywhere; `.claude.json` persists correctly ✓ |
+| host Claude removed | machine Claude usable | `which claude` → machine-owned path; `claude --version` succeeds ✓ |
+| machine-user env in PTY | identical to pipe mode | PTY probe shows `USER=machine HOME=... pwd=$HOME` ✓ |
+| host Keychain visibility | explicitly classified | PARTIAL, see below (M1-37) |
+
+Twelfth row (money test — `dev$ claude` reaches TUI) is
+inherited from slice 8 and re-verified under the new env.
+
+### M1-30 — reclassified as resolved by slice 4
+
+The brief's framing "credential provisioner" presupposed that
+WasmMachine would own some new storage, data model, or
+process to hand credentials to applications. The probe showed
+that was the wrong level. Claude authenticates by writing
+tokens into `$HOME/.claude/` using the ordinary dotfile
+convention. Slice 4 made `$HOME` durable. Slice 9 pointed
+`$HOME`, `USER`, and cwd at the right place and gave the
+dotfile convention a coherent machine user to live under.
+There is no credential provisioner. There is a durable `$HOME`.
+That is enough. **M1-30 RESOLVED.**
+
+### M1-35 — resolved
+
+`$HOME` was already machine-owned; `cwd` was `durable/`,
+`USER`/`LOGNAME` were empty, and `XDG_*` were unset.
+Fixed as described above. **M1-35 RESOLVED.**
+
+### M1-37 — classified, deliberately not solved
+
+The brief said: "the output and observation model must not
+claim `Host identity isolation: Yes` when it isn't true." The
+probe produced a more nuanced result than slice-8's framing of
+M1-37 anticipated.
+
+Observation on the macOS development provider, running
+`security list-keychains` and `security default-keychain`
+from inside a machine session:
+
+```
+host baseline:                 host-user login keychain visible
+HOST=<machine HOME> security:  host-user login keychain NOT in search list
+inside wasmmachine session:    host-user login keychain NOT in search list
+```
+
+Why: the `security(1)` tool and much of Keychain Services
+resolve "the user's login keychain" via `$HOME/Library/
+Keychains/login.keychain-db`. By overriding `$HOME`, we
+side-effectually remove the user's login keychain from the
+process's search list. The host's **system** keychain
+(`/Library/Keychains/System.keychain`) remains visible.
+
+Classification:
+
+```
+Host identity isolation (macOS dev provider):  PARTIAL / UNRELIABLE
+
+login keychain:          not reachable via standard HOME-based lookup
+                         (coincidental, from the HOME override)
+system keychain:         visible to `security list-keychains`
+uid:                     inherited from host user
+other credential APIs:   uid-scoped services (iCloud Keychain,
+                         Keychain Services called with an explicit
+                         keychain path, SecCode, file-permission
+                         based host services) remain reachable
+structural isolation:    NONE
+```
+
+This is **not** structural containment. It is a side-effect
+of the HOME-override that happens to blind the one most
+common lookup path for host user credentials. An application
+that references `~zacharywhitley/Library/Keychains/
+login.keychain-db` by absolute path, or that queries iCloud
+Keychain, or that opens any other uid-scoped host service,
+still reaches host identity.
+
+The resolution of M1-37 lives in a real containment
+realization (Firecracker, where guest uid is meaningful only
+inside the guest). We will not pursue it on the macOS
+provider. **M1-37 remains OPEN, now classified rather than
+latent.** Any machine summary this provider emits must not
+claim "Host identity isolation: Yes".
+
+### M1-36 — preserved; next ownership violation
+
+Unchanged from the discovery probe. The slice-9 code *mentions*
+the finding in `claude_exec.rs`'s PATH comment, but does not
+address it. The capability wrapper still shells out to host
+`node`/`npm`. The brief said "That's the next ownership
+violation" — a strong candidate for slice 10 because it asks
+the deeper question "what does it mean for a capability to be
+self-contained?" which may revisit the slice-5 definition.
+**M1-36 OPEN.**
+
+### M1-38 — recorded, intentionally not used
+
+`ANTHROPIC_API_KEY` in the guest env yields `loggedIn: true,
+authMethod: api_key` with no filesystem writes. This slice
+does NOT exploit that path. The brief ruled it out: "secret
+material masquerading as configuration" is not permitted in
+Desired. If a later secrets abstraction materializes, it
+would route through its own mechanism; this slice makes no
+accommodation for it. **M1-38 OPEN by choice, not oversight.**
+
+### M1-39 — preserved; stays cosmetic
+
+Error messages and `claude doctor` still echo the host-visible
+substrate path (`/tmp/wmp9/machines/dev/durable/home/...`).
+Not virtualized here — Firecracker will give us guest-native
+paths naturally. Building a path-rewriting illusion into the
+macOS provider was explicitly ruled out by the brief.
+**M1-39 OPEN, cosmetic.**
+
+### Machine-user semantics summary
+
+```
+Machine
+├── machine_id        urn:wasmmachine:local:<name>
+├── durable storage   <machines>/<name>/durable/
+├── capabilities      durable/capabilities/<id>/
+└── user  (default; one per machine)
+    ├── username      "machine"          constant
+    ├── $HOME         durable/home       created at `wasmmachine create`
+    ├── env           HOME, USER, LOGNAME, XDG_*_HOME
+    │                 applied by machine_user::apply_env in every
+    │                 process the machine owns (session + startup)
+    └── application state   dotfiles under $HOME, owned by the apps
+```
+
+What this does NOT include, and what makes it honest:
+
+```
+NOT ├── host-identity isolation      — M1-37, structural, open
+    ├── self-contained capability    — M1-36, orthogonal, open
+    ├── credential provisioning      — delegated to the dotfile convention
+    └── multi-user                   — not a Campaign II goal
+```
+
+### Campaign map after slice 9
+
+```
+Slice 3   Machine exists while running             ✓
+Slice 4   Machine owns durable state                ✓
+Slice 5   Machine owns installed capabilities       ✓
+Slice 6   Machine starts capabilities               ✓
+Slice 7   Human connects to machine                 ✓
+Slice 8   Interactive terminal                      ✓
+Slice 9   Machine user environment                  ✓   ← this slice
+                M1-30 resolved (by slice-4 abstraction)
+                M1-35 resolved
+                M1-37 classified (OPEN; needs containment)
+Slice 10  TBD — M1-36 is the leading candidate
+                "what makes a capability self-contained?"
+```
+
 ## Milestone 1 — upgraded acceptance test
 
 Replaces the "make `start dev` do something real" scope.

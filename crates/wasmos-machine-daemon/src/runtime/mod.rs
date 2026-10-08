@@ -239,6 +239,7 @@ pub fn default_session_provider() -> Box<dyn SessionProvider> {
 
 pub mod wasmtime_child;
 pub mod claude_exec;
+pub mod machine_user;
 pub mod shell_session;
 
 #[cfg(target_os = "linux")]

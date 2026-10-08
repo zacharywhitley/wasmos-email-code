@@ -479,9 +479,19 @@ fn create(args: CreateArgs) -> Result<ExitCode, String> {
     // it into the guest as a WASI preopen at /machine. The directory
     // outlives any single realization — it is the sentinel's answer
     // to "where is my stuff?"
+    //
+    // Slice 9: durable/home/ is the machine user's $HOME. Created
+    // here so startup capabilities and sessions both see a valid
+    // HOME from the first realization onward. Applications write
+    // their own config/credentials under this directory via the
+    // ordinary dotfile convention; WasmMachine does not know
+    // application layouts.
     let durable_dir = machine_dir.join("durable");
     fs::create_dir_all(&durable_dir)
         .map_err(|e| format!("create {}: {e}", durable_dir.display()))?;
+    let home_dir = durable_dir.join("home");
+    fs::create_dir_all(&home_dir)
+        .map_err(|e| format!("create {}: {e}", home_dir.display()))?;
 
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1527,6 +1537,11 @@ fn render_create_summary(record: &MachineRecord, dir: &Path) {
     println!(
         "Policy          {} ({:?})",
         record.authority.policy.engine, record.authority.policy.status
+    );
+    println!(
+        "Machine user    {}  (durable; $HOME at {})",
+        wasmos_machine_daemon::runtime::machine_user::MACHINE_USER,
+        dir.join("durable").join("home").display()
     );
     println!();
 

@@ -11,9 +11,17 @@
 //!
 //! No TTY, no PTY, no credentials wiring (slice-6 non-goals).
 //! stdin is a kept-open pipe held by the daemon — the capability
-//! blocks on it the same way the sentinel does. cwd is the
-//! machine's durable dir so the capability's working directory
-//! IS its machine state root.
+//! blocks on it the same way the sentinel does.
+//!
+//! **Env (slice 9).** The capability runs as the machine user:
+//! `HOME`, `USER`, `LOGNAME`, and `XDG_*_HOME` are set via
+//! `super::machine_user::apply_env`, and cwd is `$HOME`. Before
+//! slice 9, this launcher silently inherited the daemon's env,
+//! which meant a startup capability like `claude` could write
+//! to the host user's `~/.claude`. Fixed here. PATH is set
+//! explicitly to the machine-owned capability bin dir plus the
+//! host PATH (the latter because the capability wrapper still
+//! shells out to host `node`/`npm` — see finding M1-36).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,6 +31,7 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 
+use super::machine_user;
 use super::{
     CapabilityInstance, CapabilityInstanceInner, CapabilityRuntime,
     CapabilityRuntimeError,
@@ -68,6 +77,8 @@ impl CapabilityRuntime for ClaudeExecCapabilityRuntime {
         }
 
         tokio::fs::create_dir_all(realization_state_dir).await?;
+        let home_dir = machine_user::home_dir(machine_durable_dir);
+        tokio::fs::create_dir_all(&home_dir).await?;
         let log_path =
             realization_state_dir.join(format!("capability-{capability_id}.log"));
         let log = std::fs::OpenOptions::new()
@@ -84,8 +95,32 @@ impl CapabilityRuntime for ClaudeExecCapabilityRuntime {
             CapabilityRuntimeError::Other(format!("clone log fd: {e}"))
         })?;
 
+        // PATH: machine-owned capability bin dir first, then
+        // host PATH. The host path appears because the capability
+        // wrapper itself shells out to host `node`/`npm` (M1-36),
+        // which is a known boundary leak we are not closing in
+        // this slice.
+        let host_path = std::env::var("PATH").unwrap_or_default();
+        let cap_bin = artifact_path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let path_env = if host_path.is_empty() {
+            cap_bin
+        } else if cap_bin.is_empty() {
+            host_path
+        } else {
+            format!("{cap_bin}:{host_path}")
+        };
+
         let mut cmd = Command::new(artifact_path);
-        cmd.current_dir(machine_durable_dir)
+        cmd.env_clear();
+        machine_user::apply_env(&mut cmd, &home_dir);
+        cmd.env("PATH", &path_env)
+            .env("SHELL", "/bin/bash")
+            .env("TERM", "dumb")
+            .env("PWD", &home_dir)
+            .current_dir(&home_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -123,7 +158,8 @@ impl CapabilityRuntime for ClaudeExecCapabilityRuntime {
 
         let notes = vec![
             format!("artifact: {}", artifact_path.display()),
-            format!("cwd: {}", machine_durable_dir.display()),
+            format!("cwd: {} (= $HOME)", home_dir.display()),
+            format!("machine-user: {}", machine_user::MACHINE_USER),
             format!("capability-log: {}", log_path.display()),
             "note: slice-6 macOS exec is modeled containment, not sandboxed; \
              real isolation lands on Firecracker"
