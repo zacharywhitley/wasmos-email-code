@@ -13,11 +13,19 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TLA_DIR="$HERE/../tla"
 JAR="$HERE/_install/tla2tools.jar"
 
+# The FC verification root is designed to reuse the component-model
+# install via a symlink. The symlink is a per-developer convenience
+# (gitignored); in a fresh CI checkout only the component-model
+# install exists, so fall back to it before erroring out.
 if [[ ! -f "$JAR" ]]; then
-  echo "tla2tools.jar not found at $JAR" >&2
-  echo "The FC verification root reuses the CM-side jar via a symlink;" >&2
-  echo "run verification/component-model/tools/install.sh if the jar is missing." >&2
-  exit 2
+  CM_JAR="$HERE/../../component-model/tools/_install/tla2tools.jar"
+  if [[ -f "$CM_JAR" ]]; then
+    JAR="$CM_JAR"
+  else
+    echo "tla2tools.jar not found at $JAR (also tried $CM_JAR)" >&2
+    echo "Run verification/component-model/tools/install.sh if the jar is missing." >&2
+    exit 2
+  fi
 fi
 
 overall=0

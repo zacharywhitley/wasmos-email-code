@@ -187,6 +187,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # Under local act the catthehacker/ubuntu:act-24.04 image
+      # has no node on PATH, so setup-java@v4's post-cleanup fails
+      # (nektos/act#107). On real GHA runners node is always
+      # preinstalled; this step is a no-op there (apt skips an
+      # already-installed package). Keep it before the first JS
+      # action so cleanup can find `node` on PATH.
+      - name: Ensure nodejs on PATH (for JS action cleanup under act)
+        run: sudo apt-get update && sudo apt-get install -y nodejs
       - name: Set up JDK 21 (temurin)
         uses: actions/setup-java@v4
         with:
@@ -370,6 +378,9 @@ jobs:
         config: [medium, stress]
     steps:
       - uses: actions/checkout@v4
+      # Same post-cleanup node fix as standard-tier (see comment there).
+      - name: Ensure nodejs on PATH (for JS action cleanup under act)
+        run: sudo apt-get update && sudo apt-get install -y nodejs
       - name: Set up JDK 21 (temurin)
         uses: actions/setup-java@v4
         with:
