@@ -1330,6 +1330,11 @@ dependencies = [
  "blake3",
  "clap",
  "component-opt",
+ "fc-authz-cap",
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2549,6 +2554,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
+name = "fc-audit"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "fc-authz-cap"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "fc-authz-request",
+ "security-model-core",
+ "security-model-fc-verify",
+ "serde",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "fc-authz-manager"
+version = "0.1.0"
+dependencies = [
+ "fc-audit",
+ "fc-authz-cap",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "fc-authz-request"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "fc-authz-store"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "fc-resolver"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "serde",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2648,6 +2715,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fortunecookie-formal-conformance"
+version = "0.1.0"
+dependencies = [
+ "cm-verification",
+ "fc-authz-cap",
+ "fc-authz-request",
+ "fc-authz-store",
 ]
 
 [[package]]
@@ -5295,6 +5372,27 @@ checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
 dependencies = [
  "core-foundation-sys",
  "libc",
+]
+
+[[package]]
+name = "security-model-core"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "security-model-fc-verify"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "security-model-core",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

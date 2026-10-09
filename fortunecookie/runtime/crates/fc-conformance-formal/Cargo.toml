@@ -1,0 +1,13 @@
+[package]
+name        = "fc-conformance-formal"
+version     = "0.1.0"
+description = "FortuneCookie formal-verification observation hook. Dev-time crate factored out of fc-conformance so its tests build with only serde + serde_json — no wasmtime-adapter dev-deps and no facade check. Plan §4 reference."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde       = { workspace = true, features = ["derive"] }
+serde_json  = { workspace = true }

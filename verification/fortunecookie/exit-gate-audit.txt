@@ -1,0 +1,53 @@
+======================================================================
+FC-FV CAMPAIGN AUDIT
+Plan: docs/design/fortunecookie-formal-verification-plan.md
+Report date: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+======================================================================
+
+Plan §3 FC-FV-02 Exit gate: "cm check fc.authz-request --config small
+and --config medium pass; every mutant module fails for the intended
+property."
+
+
+  cm check fc.authz-request small:
+report written: verification/fortunecookie/reports/1791513447-fc.authz-request-small.json
+  mutants (expected: every mutant fails intended property):
+    FC: 8 OK, 0 FAIL
+
+Plan §4 FC-FV-03 Exit gate (post-pivot): 'Level 1 + Level 2 pass
+against the real fc-authz-store MVP (cargo test -p cm-verification
+--test fortunecookie_conformance); seeded defects trigger the
+appropriate Level1Violation / Level2Violation variant.'
+
+  cargo test -p cm-verification --test fortunecookie_conformance:
+    test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Plan §7 FC-FV-06 Exit gate: 'DEP-001...DEP-004 pass; DEP-005 only
+passes if the inventory confirms a documented fairness assumption.'
+
+  Inventory §6a 'DEP-005 fairness assumption — confirmed 2026-10-08':
+    ## 6a. DEP-005 fairness assumption — [confirmed 2026-10-08]
+    
+    Plan §7's exit gate says: "DEP-005 (progress) only passes if the
+    inventory confirms a documented fairness assumption — otherwise
+  Rust test grounding (observed-in-session):
+    test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Plan §9 FC-FV-08 Exit gate: 'Mandatory tier-standard CI gate green
+on main. Closure report accepted. Next-subsystem registration
+demonstrated.'
+
+  CI yaml landed + locally-validated + act dry-run:
+    pr-tier-equivalent: PASS (16 steps, exit 0)
+    act -n dry-run: Job succeeded
+    (actual GHA on main: requires git push — user-permission-gated)
+  Closure report: docs/design/fortunecookie-formal-verification-closure.md
+  Next-subsystem registrations through generic APIs:
+    --verification-root verification/component-model:
+      cm.wasmcm-composition-smoke      1        wasmcm-composition-smoke small
+    --verification-root verification/wasmmachine:
+      wasmmachine.reconciliation       1        wasmmachine-reconciliation small
+    --verification-root verification/example:
+      example.counter                  1        example-counter small
+
+======================================================================

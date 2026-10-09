@@ -1,0 +1,32 @@
+# FC-FV-08 reuse proof — WasmMachine reconciliation (candidate from
+# proposal §22). Smoke-level only; the full campaign is a separate arc.
+# Schema shared with verification/component-model/manifests/schema.json.
+
+schema_version: 1
+id: wasmmachine.reconciliation
+version: 1
+
+specification: tla/WasmMachineReconciliation.tla
+configurations:
+  small: tla/WasmMachineReconciliation.small.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - ActualNeverContradictsDesiredTerminated
+  liveness:
+    - ConvergenceEventual
+
+assumptions:
+  - weak-fairness-of-reconcile
+  - bounded-machine-universe
+
+implementation:
+  crate: cm-verification
+  manifest: crates/cm-verification/Cargo.toml
+  adapter: wasmmachine-reconciliation
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: disabled

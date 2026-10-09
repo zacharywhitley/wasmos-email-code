@@ -1,0 +1,20 @@
+[package]
+name        = "fortunecookie-formal-conformance"
+version     = "0.1.0"
+description = "FC-FV campaign formal-conformance test suite. Level 1 (state), Level 2 (transition), and Level 3 (history) conformance against the real fc-authz-* implementation. Dev-only; does not ship."
+edition     = "2021"
+publish     = false
+
+[lib]
+# This crate exists solely to host the plan-specified tests/
+# layout (docs/design/fortunecookie-formal-verification-plan.md §4).
+# No library code lives here.
+path        = "src/lib.rs"
+
+[dependencies]
+cm-verification  = { path = "../../../crates/cm-verification" }
+fc-authz-request = { path = "../../../fortunecookie/runtime/crates/fc-authz-request" }
+fc-authz-store   = { path = "../../../fortunecookie/runtime/crates/fc-authz-store" }
+fc-authz-cap     = { path = "../../../fortunecookie/runtime/crates/fc-authz-cap" }
+
+[dev-dependencies]

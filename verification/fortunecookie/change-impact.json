@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "description": "FC-FV campaign machine-readable change-impact manifest. Edit verification/fortunecookie/change-impact.md and this file together; crates/cm-verification/tests/fortunecookie_change_impact.rs enforces consistency.",
+  "entries": [
+    {
+      "changed_crate": "fc-authz-request",
+      "tla_specs": [
+        "FortuneCookieAuthzRequest",
+        "FortuneCookieAuthzRequestConcurrency",
+        "FortuneCookieDependencies"
+      ],
+      "rust_tests": [
+        "cm-verification",
+        "fortunecookie-formal-conformance"
+      ]
+    },
+    {
+      "changed_crate": "fc-authz-store",
+      "tla_specs": [
+        "FortuneCookieAuthzRequest",
+        "FortuneCookieAuthzRequestConcurrency",
+        "FortuneCookieDependencies",
+        "FortuneCookieRetry"
+      ],
+      "rust_tests": [
+        "cm-verification"
+      ]
+    },
+    {
+      "changed_crate": "fc-authz-cap",
+      "tla_specs": [
+        "FortuneCookieAuthorization",
+        "FortuneCookieRevocation"
+      ],
+      "rust_tests": [
+        "cm-verification"
+      ]
+    },
+    {
+      "changed_crate": "fc-admission-component",
+      "tla_specs": [
+        "FortuneCookieAuthorization"
+      ],
+      "rust_tests": [
+        "fc-admission-component-tests"
+      ]
+    }
+  ]
+}

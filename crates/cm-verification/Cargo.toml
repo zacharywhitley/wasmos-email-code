@@ -13,6 +13,14 @@ crate-type = ["rlib"]
 name = "cm-verification"
 path = "src/bin/cm_verification.rs"
 
+# FC-FV-08 — change-impact resolver. Reads
+# verification/fortunecookie/change-impact.json and prints the
+# affected TLA+ specs + Rust test crates for a given changed-crate
+# set. CI uses this to drive selective verification.
+[[bin]]
+name = "fc-fv-impact"
+path = "src/bin/fc_fv_impact.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 thiserror = { workspace = true }
@@ -51,6 +59,17 @@ wasmos-runtime-differential = { workspace = true }
 wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime", features = ["verification-hooks"] }
 wasmcm-parser = { path = "../../wasm-cm/crates/wasmcm-parser" }
 wasmcm-adapter-wasmtime-core = { path = "../../wasm-cm/adapters/wasmtime-core" }
+
+# FC-FV-03 — FortuneCookie authz-request lifecycle subsystem adapter.
+# Path deps across the fortunecookie/ subtree. Dev-time arrow only
+# (FV-009): neither crate depends back on cm-verification.
+fc-authz-request = { path = "../../fortunecookie/runtime/crates/fc-authz-request" }
+fc-authz-store   = { path = "../../fortunecookie/runtime/crates/fc-authz-store" }
+fc-authz-cap     = { path = "../../fortunecookie/runtime/crates/fc-authz-cap" }
+# FC-FV-06 DEP-005 — grounds the WF-fairness assumption in a Rust
+# test that drives fc-authz-manager::expire against the real store.
+fc-authz-manager = { path = "../../fortunecookie/runtime/crates/fc-authz-manager" }
+fc-resolver      = { path = "../../fortunecookie/runtime/crates/fc-resolver" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

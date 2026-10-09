@@ -40,5 +40,9 @@ sha2.workspace = true
 # need it. Kept in dev-dependencies (below) if only tests use it.
 
 [dev-dependencies]
-# Nothing today — the integration tests use the lib API this crate
-# exposes and standard-library facilities.
+# FC-FV-05 — dev-only path dep across the nested-workspace boundary
+# into the shared formal-verification facility. Used by the
+# formal_subsystem_adapter.rs integration test to drive the real
+# wasm through cm-verification's fc_admission subsystem adapter.
+# The arrow is one-way per ADR-0037 §FV-009.
+cm-verification = { path = "../../../../crates/cm-verification" }

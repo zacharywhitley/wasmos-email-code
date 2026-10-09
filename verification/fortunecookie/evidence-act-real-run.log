@@ -1,0 +1,399 @@
+[component-verification/PR tier (manifest + replay)] ⭐ Run Set up job
+[component-verification/PR tier (manifest + replay)] 🚀  Start image=catthehacker/ubuntu:act-24.04
+[component-verification/PR tier (manifest + replay)]   🐳  docker pull image=catthehacker/ubuntu:act-24.04 platform=linux/amd64 username= forcePull=true
+[component-verification/PR tier (manifest + replay)] using DockerAuthConfig authentication for docker pull
+[component-verification/PR tier (manifest + replay)]   🐳  docker create image=catthehacker/ubuntu:act-24.04 platform=linux/amd64 entrypoint=["tail" "-f" "/dev/null"] cmd=[] network="host"
+[component-verification/PR tier (manifest + replay)]   🐳  docker run image=catthehacker/ubuntu:act-24.04 platform=linux/amd64 entrypoint=["tail" "-f" "/dev/null"] cmd=[] network="host"
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[node --no-warnings -e console.log(process.execPath)] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Set up job
+[component-verification/PR tier (manifest + replay)]   ☁  git clone 'https://github.com/dtolnay/rust-toolchain' # ref=stable
+[component-verification/PR tier (manifest + replay)] Non-terminating error while running 'git clone': some refs were not updated
+[component-verification/PR tier (manifest + replay)] ⭐ Run Pre Install Rust (stable)
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Pre Install Rust (stable) [19.113833ms]
+[component-verification/PR tier (manifest + replay)]   ☁  git clone 'https://github.com/Swatinem/rust-cache' # ref=v2
+[component-verification/PR tier (manifest + replay)] Non-terminating error while running 'git clone': some refs were not updated
+[component-verification/PR tier (manifest + replay)]   ☁  git clone 'https://github.com/actions/setup-java' # ref=v4
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main actions/checkout@v4
+[component-verification/PR tier (manifest + replay)]   🐳  docker cp src=/Users/zacharywhitley/git/wasmos/. dst=/Users/zacharywhitley/git/wasmos
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main actions/checkout@v4 [28.829408125s]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main Install Rust (stable)
+[component-verification/PR tier (manifest + replay)]   🐳  docker cp src=/Users/zacharywhitley/.cache/act/dtolnay-rust-toolchain@stable/ dst=/var/run/act/actions/dtolnay-rust-toolchain@stable/
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : parse toolchain version
+if [[ -z $toolchain ]]; then
+  # GitHub does not enforce `required: true` inputs itself. https://github.com/actions/runner/issues/1070
+  echo "'toolchain' is a required input" >&2
+  exit 1
+elif [[ $toolchain =~ ^stable' '[0-9]+' '(year|month|week|day)s?' 'ago$ ]]; then
+  if [[ Linux == macOS ]]; then
+    echo "toolchain=1.$((($(date -v-$(sed 's/stable \([0-9]*\) \(.\).*/\1\2/' <<< $toolchain) +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT
+  else
+    echo "toolchain=1.$((($(date --date "${toolchain#stable }" +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT
+  fi
+elif [[ $toolchain =~ ^stable' 'minus' '[0-9]+' 'releases?$ ]]; then
+  echo "toolchain=1.$((($(date +%s)/60/60/24-16569)/7/6-${toolchain//[^0-9]/}))" >> $GITHUB_OUTPUT
+elif [[ $toolchain =~ ^1\.[0-9]+$ ]]; then
+  echo "toolchain=1.$((i=${toolchain#1.}, c=($(date +%s)/60/60/24-16569)/7/6, i+9*i*(10*i<=c)+90*i*(100*i<=c)))" >> $GITHUB_OUTPUT
+else
+  echo "toolchain=$toolchain" >> $GITHUB_OUTPUT
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-parse.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : parse toolchain version
+if [[ -z $toolchain ]]; then
+  # GitHub does not enforce `required: true` inputs itself. https://github.com/actions/runner/issues/1070
+  echo "'toolchain' is a required input" >&2
+  exit 1
+elif [[ $toolchain =~ ^stable' '[0-9]+' '(year|month|week|day)s?' 'ago$ ]]; then
+  if [[ Linux == macOS ]]; then
+    echo "toolchain=1.$((($(date -v-$(sed 's/stable \([0-9]*\) \(.\).*/\1\2/' <<< $toolchain) +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT
+  else
+    echo "toolchain=1.$((($(date --date "${toolchain#stable }" +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT
+  fi
+elif [[ $toolchain =~ ^stable' 'minus' '[0-9]+' 'releases?$ ]]; then
+  echo "toolchain=1.$((($(date +%s)/60/60/24-16569)/7/6-${toolchain//[^0-9]/}))" >> $GITHUB_OUTPUT
+elif [[ $toolchain =~ ^1\.[0-9]+$ ]]; then
+  echo "toolchain=1.$((i=${toolchain#1.}, c=($(date +%s)/60/60/24-16569)/7/6, i+9*i*(10*i<=c)+90*i*(100*i<=c)))" >> $GITHUB_OUTPUT
+else
+  echo "toolchain=$toolchain" >> $GITHUB_OUTPUT
+fi
+ [73.525459ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: toolchain=stable
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : construct rustup command line
+echo "targets=$(for t in ${targets//,/ }; do echo -n ' --target' $t; done)" >> $GITHUB_OUTPUT
+echo "components=$(for c in ${components//,/ }; do echo -n ' --component' $c; done)" >> $GITHUB_OUTPUT
+echo "downgrade=" >> $GITHUB_OUTPUT
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-flags.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : construct rustup command line
+echo "targets=$(for t in ${targets//,/ }; do echo -n ' --target' $t; done)" >> $GITHUB_OUTPUT
+echo "components=$(for c in ${components//,/ }; do echo -n ' --component' $c; done)" >> $GITHUB_OUTPUT
+echo "downgrade=" >> $GITHUB_OUTPUT
+ [76.858958ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: targets=
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: components=
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: downgrade=
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : set $CARGO_HOME
+echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-2.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : set $CARGO_HOME
+echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+ [87.711042ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-env:: CARGO_HOME=/root/.cargo
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : install rustup if needed
+if ! command -v rustup &>/dev/null; then
+  curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y
+  echo "$CARGO_HOME/bin" >> $GITHUB_PATH
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-3.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | info: downloading installer
+[component-verification/PR tier (manifest + replay)]   | warn: it looks like you have an existing rustup settings file at:
+[component-verification/PR tier (manifest + replay)]   | warn: /root/.rustup/settings.toml
+[component-verification/PR tier (manifest + replay)]   | info: profile set to default
+[component-verification/PR tier (manifest + replay)]   | info: default host tuple is x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | info: skipping toolchain installation
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Rust is installed now. Great!
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | To get started you may need to restart your current shell.
+[component-verification/PR tier (manifest + replay)]   | This would reload your PATH environment variable to include
+[component-verification/PR tier (manifest + replay)]   | Cargo's bin directory ($HOME/.cargo/bin).
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | To configure your current shell, you need to source the
+[component-verification/PR tier (manifest + replay)]   | corresponding env file under $HOME/.cargo.
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Consider running the right command for your shell (note the leading DOT):
+[component-verification/PR tier (manifest + replay)]   | . "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | CC_x86_64-unknown-linux-gnu = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+[component-verification/PR tier (manifest + replay)]   | CC_x86_64_unknown_linux_gnu = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=HOST_CC
+[component-verification/PR tier (manifest + replay)]   | HOST_CC = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CC
+[component-verification/PR tier (manifest + replay)]   | CC = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+[component-verification/PR tier (manifest + replay)]   | CRATE_CC_NO_DEFAULTS = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CFLAGS
+[component-verification/PR tier (manifest + replay)]   | CFLAGS = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=HOST_CFLAGS
+[component-verification/PR tier (manifest + replay)]   | HOST_CFLAGS = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+[component-verification/PR tier (manifest + replay)]   | CFLAGS_x86_64_unknown_linux_gnu = None
+[component-verification/PR tier (manifest + replay)]   | cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | CFLAGS_x86_64-unknown-linux-gnu = None
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : install rustup if needed
+if ! command -v rustup &>/dev/null; then
+  curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y
+  echo "$CARGO_HOME/bin" >> $GITHUB_PATH
+fi
+ [3.209274792s]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::add-path:: /root/.cargo/bin
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main rustup toolchain install stable
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-5.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   |   stable-x86_64-unknown-linux-gnu unchanged - rustc 1.99.0 (b940084d7 2026-09-28)
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main rustup toolchain install stable [558.859ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main rustup default stable
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-6.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | info: using existing install for stable-x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | info: default toolchain set to stable-x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   |   stable-x86_64-unknown-linux-gnu unchanged - rustc 1.99.0 (b940084d7 2026-09-28)
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main rustup default stable [240.36575ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : create cachekey
+DATE=$(rustc +stable --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+HASH=$(rustc +stable --version --verbose | sed -ne 's/^commit-hash: //p')
+echo "cachekey=$(echo $DATE$HASH | head -c12)" >> $GITHUB_OUTPUT
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-rustc-version.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : create cachekey
+DATE=$(rustc +stable --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+HASH=$(rustc +stable --version --verbose | sed -ne 's/^commit-hash: //p')
+echo "cachekey=$(echo $DATE$HASH | head -c12)" >> $GITHUB_OUTPUT
+ [398.068334ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: cachekey=20260928b940
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : disable incremental compilation
+if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+  echo CARGO_INCREMENTAL=0 >> $GITHUB_ENV
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-8.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : disable incremental compilation
+if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+  echo CARGO_INCREMENTAL=0 >> $GITHUB_ENV
+fi
+ [78.176208ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-env:: CARGO_INCREMENTAL=0
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : enable colors in Cargo output
+if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+  echo CARGO_TERM_COLOR=always >> $GITHUB_ENV
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-9.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : enable colors in Cargo output
+if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+  echo CARGO_TERM_COLOR=always >> $GITHUB_ENV
+fi
+ [78.673708ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : enable Cargo sparse registry
+# implemented in 1.66, stabilized in 1.68, made default in 1.70
+if [ -z "${CARGO_REGISTRIES_CRATES_IO_PROTOCOL+set}" -o -f "/tmp"/.implicit_cargo_registries_crates_io_protocol ]; then
+  if rustc +stable --version --verbose | grep -q '^release: 1\.6[89]\.'; then
+    touch "/tmp"/.implicit_cargo_registries_crates_io_protocol || true
+    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse >> $GITHUB_ENV
+  elif rustc +stable --version --verbose | grep -q '^release: 1\.6[67]\.'; then
+    touch "/tmp"/.implicit_cargo_registries_crates_io_protocol || true
+    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git >> $GITHUB_ENV
+  fi
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-10.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : enable Cargo sparse registry
+# implemented in 1.66, stabilized in 1.68, made default in 1.70
+if [ -z "${CARGO_REGISTRIES_CRATES_IO_PROTOCOL+set}" -o -f "/tmp"/.implicit_cargo_registries_crates_io_protocol ]; then
+  if rustc +stable --version --verbose | grep -q '^release: 1\.6[89]\.'; then
+    touch "/tmp"/.implicit_cargo_registries_crates_io_protocol || true
+    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse >> $GITHUB_ENV
+  elif rustc +stable --version --verbose | grep -q '^release: 1\.6[67]\.'; then
+    touch "/tmp"/.implicit_cargo_registries_crates_io_protocol || true
+    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git >> $GITHUB_ENV
+  fi
+fi
+ [357.39925ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main : work around spurious network errors in curl 8.0
+# https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+if rustc +stable --version --verbose | grep -q '^release: 1\.7[01]\.'; then
+  echo CARGO_HTTP_MULTIPLEXING=false >> $GITHUB_ENV
+fi
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-11.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main : work around spurious network errors in curl 8.0
+# https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+if rustc +stable --version --verbose | grep -q '^release: 1\.7[01]\.'; then
+  echo CARGO_HTTP_MULTIPLEXING=false >> $GITHUB_ENV
+fi
+ [216.973375ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main rustc +stable --version --verbose
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash --noprofile --norc -e -o pipefail /var/run/act/workflow/1-composite-12.sh] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | rustc 1.99.0 (b940084d7 2026-09-28)
+[component-verification/PR tier (manifest + replay)]   | binary: rustc
+[component-verification/PR tier (manifest + replay)]   | commit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4
+[component-verification/PR tier (manifest + replay)]   | commit-date: 2026-09-28
+[component-verification/PR tier (manifest + replay)]   | host: x86_64-unknown-linux-gnu
+[component-verification/PR tier (manifest + replay)]   | release: 1.99.0
+[component-verification/PR tier (manifest + replay)]   | LLVM version: 23.1.1
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main rustc +stable --version --verbose [212.300208ms]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: cachekey=20260928b940
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: name=stable
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main Install Rust (stable) [6.301483083s]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main Swatinem/rust-cache@v2
+[component-verification/PR tier (manifest + replay)]   🐳  docker cp src=/Users/zacharywhitley/.cache/act/Swatinem-rust-cache@v2/ dst=/var/run/act/actions/Swatinem-rust-cache@v2/
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[/usr/bin/node /var/run/act/actions/Swatinem-rust-cache@v2/dist/restore/index.js] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | Error: The process '/root/.cargo/bin/cargo' failed with exit code 101
+[component-verification/PR tier (manifest + replay)]   |     at ExecState._setResult (/run/act/actions/Swatinem-rust-cache@v2/dist/restore/index.js:202817:25)
+[component-verification/PR tier (manifest + replay)]   |     at ExecState.CheckComplete (/run/act/actions/Swatinem-rust-cache@v2/dist/restore/index.js:202800:18)
+[component-verification/PR tier (manifest + replay)]   |     at ChildProcess.<anonymous> (/run/act/actions/Swatinem-rust-cache@v2/dist/restore/index.js:202696:27)
+[component-verification/PR tier (manifest + replay)]   |     at ChildProcess.emit (node:events:517:28)
+[component-verification/PR tier (manifest + replay)]   |     at maybeClose (node:internal/child_process:1098:16)
+[component-verification/PR tier (manifest + replay)]   |     at ChildProcess._handle.onexit (node:internal/child_process:303:5) {
+[component-verification/PR tier (manifest + replay)]   |   commandFailed: {
+[component-verification/PR tier (manifest + replay)]   |     command: 'cargo metadata --all-features --format-version 1 --no-deps',
+[component-verification/PR tier (manifest + replay)]   |     stderr: '\x1B[1m\x1B[91merror\x1B[0m: failed to load manifest for workspace member `/Users/zacharywhitley/git/wasmos/crates/wasmos-audit-boot`\n' +
+[component-verification/PR tier (manifest + replay)]   |       'referenced via `crates/*` by workspace at `/Users/zacharywhitley/git/wasmos/Cargo.toml`\n' +
+[component-verification/PR tier (manifest + replay)]   |       '\n' +
+[component-verification/PR tier (manifest + replay)]   |       'Caused by:\n' +
+[component-verification/PR tier (manifest + replay)]   |       '  failed to load manifest for dependency `wasmos-audit-secure-log`\n' +
+[component-verification/PR tier (manifest + replay)]   |       '\n' +
+[component-verification/PR tier (manifest + replay)]   |       'Caused by:\n' +
+[component-verification/PR tier (manifest + replay)]   |       '  failed to load manifest for dependency `secure-log`\n' +
+[component-verification/PR tier (manifest + replay)]   |       '\n' +
+[component-verification/PR tier (manifest + replay)]   |       'Caused by:\n' +
+[component-verification/PR tier (manifest + replay)]   |       '  failed to read `/Users/zacharywhitley/git/secure-log/crates/secure-log/Cargo.toml`\n' +
+[component-verification/PR tier (manifest + replay)]   |       '\n' +
+[component-verification/PR tier (manifest + replay)]   |       'Caused by:\n' +
+[component-verification/PR tier (manifest + replay)]   |       '  No such file or directory (os error 2)\n'
+[component-verification/PR tier (manifest + replay)]   |   }
+[component-verification/PR tier (manifest + replay)]   | }
+[component-verification/PR tier (manifest + replay)]   ❓  ::group::Cache Configuration
+[component-verification/PR tier (manifest + replay)]   | Cache Provider:
+[component-verification/PR tier (manifest + replay)]   |     github
+[component-verification/PR tier (manifest + replay)]   | Workspaces:
+[component-verification/PR tier (manifest + replay)]   |     /Users/zacharywhitley/git/wasmos
+[component-verification/PR tier (manifest + replay)]   | Cache Paths:
+[component-verification/PR tier (manifest + replay)]   |     /root/.cargo/bin
+[component-verification/PR tier (manifest + replay)]   |     /root/.cargo/.crates.toml
+[component-verification/PR tier (manifest + replay)]   |     /root/.cargo/.crates2.json
+[component-verification/PR tier (manifest + replay)]   |     /root/.cargo/registry
+[component-verification/PR tier (manifest + replay)]   |     /root/.cargo/git
+[component-verification/PR tier (manifest + replay)]   |     /Users/zacharywhitley/git/wasmos/target
+[component-verification/PR tier (manifest + replay)]   | Restore Key:
+[component-verification/PR tier (manifest + replay)]   |     v0-rust-pr-tier-Linux-x64-e6612a64
+[component-verification/PR tier (manifest + replay)]   | Cache Key:
+[component-verification/PR tier (manifest + replay)]   |     v0-rust-pr-tier-Linux-x64-e6612a64-9689d7b4
+[component-verification/PR tier (manifest + replay)]   | .. Prefix:
+[component-verification/PR tier (manifest + replay)]   |   - v0-rust-pr-tier-Linux-x64
+[component-verification/PR tier (manifest + replay)]   | .. Environment considered:
+[component-verification/PR tier (manifest + replay)]   |   - Rust Versions:
+[component-verification/PR tier (manifest + replay)]   |     - 1.99.0 x86_64-unknown-linux-gnu b940084d7eb6a299eb4bfeb8e34901bc051e7ac4
+[component-verification/PR tier (manifest + replay)]   |     - 1.99.0 x86_64-unknown-linux-gnu b940084d7eb6a299eb4bfeb8e34901bc051e7ac4
+[component-verification/PR tier (manifest + replay)]   |   - CARGO_HOME
+[component-verification/PR tier (manifest + replay)]   |   - CARGO_INCREMENTAL
+[component-verification/PR tier (manifest + replay)]   |   - CARGO_NET_RETRY
+[component-verification/PR tier (manifest + replay)]   |   - CARGO_TERM_COLOR
+[component-verification/PR tier (manifest + replay)]   | .. Lockfiles considered:
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/aws-sigv4-wasm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/browser-wasi/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/Cargo.lock
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/crates/adapter-wasmtime/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/crates/wasmos-transport-iroh/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-continuity-counter/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-actor/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-admission/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-compose-dynlink/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-loader-browser/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-loader/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-nested-browser-hello/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-nested/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-portable-run/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo-portable/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-demo/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/examples/guest-nested-endpoint-provider/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/feature-creature/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/fortunecookie/components/verifier-sigstore/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/fortunecookie/runtime/crates/fc-admission-component/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/fortunecookie/runtime/crates/fc-opa-bridge/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/fortunecookie/runtime/crates/security-model-predicate-fixture-verified-user/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/fortunecookie/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/s3-wasm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/tvm-wasm/examples/rust-cdylib-consumer-indirect/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/tvm-wasm/vendor/tvm-wasm/examples/rust-cdylib-consumer-indirect/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/vela-wasm/crates/wasmos-form-workspace-component/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/vela-wasm/crates/wasmos-settings-pane-component/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/vela-wasm/crates/wasmos-task-list-component/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasi-rs/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-cm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-cm/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-continuity/crates/wasm-continuity-example-counter-wasm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-continuity/crates/wasm-continuity-example-form-recovery/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-continuity/crates/wasm-continuity-example-girder-counter/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-machine/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-machine/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wasm-machine/vendor/v86/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/wit-js-bindgen/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/crates/zenoh-wasm-link-wasi-tcp/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/crates/zenoh-wasm-m4b-demo/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/crates/zenoh-wasm-m4c-demo/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/upstream/zenoh/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/upstream/zenoh/ci/nostd-check/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zenoh-wasm/upstream/zenoh/rust-toolchain.toml
+[component-verification/PR tier (manifest + replay)]   |   - /Users/zacharywhitley/git/wasmos/zerofs-wasm/.cargo/config.toml
+[component-verification/PR tier (manifest + replay)]   ❓  ::endgroup::
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | ... Restoring cache ...
+[component-verification/PR tier (manifest + replay)]   | No cache found.
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main Swatinem/rust-cache@v2 [5.239145708s]
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-env:: CACHE_ON_FAILURE=false
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-env:: CARGO_INCREMENTAL=0
+[component-verification/PR tier (manifest + replay)]   ⚙  ::set-output:: cache-hit=false
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main Stub sibling-repo paths for workspace parse
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash -e /var/run/act/workflow/3] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/secure-log/crates/secure-log (as crate 'secure-log')
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/secure-log/crates/secure-log-sqlite (as crate 'secure-log-sqlite')
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/datalink/crates/datalink-contract (as crate 'datalink-contract')
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/datalink/crates/datalink-dynlink (as crate 'datalink-dynlink')
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/sqlink/sqlite-wasm/core (as crate 'sqlite-component-core')
+[component-verification/PR tier (manifest + replay)]   | stubbed /Users/zacharywhitley/git/ducklink/crates/ducklink-runtime (as crate 'ducklink-runtime')
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Main Stub sibling-repo paths for workspace parse [338.76675ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Main cargo build -p cm-verification
+[component-verification/PR tier (manifest + replay)]   🐳  docker exec cmd=[bash -e /var/run/act/workflow/4] user= workdir=
+[component-verification/PR tier (manifest + replay)]   | [1m[33mwarning[0m: crates/wasmos-node-cli/Cargo.toml: file `/Users/zacharywhitley/git/wasmos/crates/wasmos-node-cli/src/main.rs` found to be present in multiple build targets:
+[component-verification/PR tier (manifest + replay)]   |   * `bin` target `wasmos-node`
+[component-verification/PR tier (manifest + replay)]   |   * `bin` target `wasmos-npm`
+[component-verification/PR tier (manifest + replay)]   |   * `bin` target `wasmos-npx`
+[component-verification/PR tier (manifest + replay)]   |   * `bin` target `wasmos-pnpm`
+[component-verification/PR tier (manifest + replay)]   |   * `bin` target `wasmos-yarn`
+[component-verification/PR tier (manifest + replay)]   | [1m[33mwarning[0m: `wasmos-node-cli` (manifest) generated 1 warning
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/tegmentum/wasm-tools.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git submodule `https://github.com/WebAssembly/testsuite`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m crates.io index
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m crates.io index
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/tegmentum/secure-log.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/tegmentum/wasm-tools.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/bytecodealliance/wamr-rust-sdk`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git submodule `https://github.com/bytecodealliance/wasm-micro-runtime`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/bytecodealliance/wamr-rust-sdk`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git submodule `https://github.com/bytecodealliance/wasm-micro-runtime`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/tegmentum/sqlite-wasm.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git submodule `https://github.com/tegmentum/sqlite-wit.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[92m    Updating[0m git repository `https://github.com/tegmentum/wasmos.git`
+[component-verification/PR tier (manifest + replay)]   | [1m[91merror[0m: failed to get `wasmos-runtime-api` as a dependency of package `tvm-wasmtime v0.1.0 (/Users/zacharywhitley/git/wasmos/tvm-wasm/crates/tvm-wasmtime)`
+[component-verification/PR tier (manifest + replay)]   |     ... which satisfies path dependency `tvm-wasmtime` (locked to 0.1.0) of package `girder-wasmtime v0.5.0 (/Users/zacharywhitley/git/wasmos/girder/crates/girder-wasmtime)`
+[component-verification/PR tier (manifest + replay)]   |     ... which satisfies path dependency `girder-wasmtime` (locked to 0.5.0) of package `girder-runtime v0.5.0 (/Users/zacharywhitley/git/wasmos/girder/crates/girder-runtime)`
+[component-verification/PR tier (manifest + replay)]   |     ... which satisfies path dependency `girder-runtime` (locked to 0.5.0) of package `wasmos-girder-continuity v0.1.0 (/Users/zacharywhitley/git/wasmos/crates/wasmos-girder-continuity)`
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Caused by:
+[component-verification/PR tier (manifest + replay)]   |   failed to load source for dependency `wasmos-runtime-api`
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Caused by:
+[component-verification/PR tier (manifest + replay)]   |   unable to update https://github.com/tegmentum/wasmos.git?tag=v0.3.2
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Caused by:
+[component-verification/PR tier (manifest + replay)]   |   failed to clone into: /root/.cargo/git/db/wasmos-f9fffecc4e5a20f9
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Caused by:
+[component-verification/PR tier (manifest + replay)]   |   failed to authenticate when downloading repository
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   |   * attempted to find username/password via git's `credential.helper` support, but failed
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   |   if the git CLI succeeds then `net.git-fetch-with-cli` may help here
+[component-verification/PR tier (manifest + replay)]   |   https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli
+[component-verification/PR tier (manifest + replay)]   | 
+[component-verification/PR tier (manifest + replay)]   | Caused by:
+[component-verification/PR tier (manifest + replay)]   |   failed to acquire username/password from local configuration
+[component-verification/PR tier (manifest + replay)]   ❌  Failure - Main cargo build -p cm-verification [18.724105625s]
+[component-verification/PR tier (manifest + replay)] exitcode '101': failure
+[component-verification/PR tier (manifest + replay)] ⭐ Run Post Install Rust (stable)
+[component-verification/PR tier (manifest + replay)]   🐳  docker cp src=/Users/zacharywhitley/.cache/act/dtolnay-rust-toolchain@stable/ dst=/var/run/act/actions/dtolnay-rust-toolchain@stable/
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Post Install Rust (stable) [106.449084ms]
+[component-verification/PR tier (manifest + replay)] ⭐ Run Complete job
+[component-verification/PR tier (manifest + replay)]   ✅  Success - Complete job
+[component-verification/PR tier (manifest + replay)] 🏁  Job failed

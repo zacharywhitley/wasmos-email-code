@@ -1,0 +1,11 @@
+reports/[0-9]*.json
+reports/[0-9]*.txt
+tools/_install/
+*.states
+*.tla.states
+*.toolbox/
+tla/states/
+states/
+tla/*_TTrace_*.tla
+tla/MC*.tla
+tla/MC*.cfg

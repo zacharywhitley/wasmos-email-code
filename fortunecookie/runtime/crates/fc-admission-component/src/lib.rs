@@ -187,7 +187,31 @@ impl Guest for Component {
                 name: iface.canonical(),
                 scope: None,
             })
-            .filter(|c| requested_contains(c, &request.requested_caps))
+            .filter(|c| {
+                // FC-FV-03/05 seeded defect — plan §4 names "patch
+                // fc-admission behind a cfg flag." Activated by a
+                // bare `--cfg seeded_defect_cap_widening` build
+                // flag (NOT a cargo feature; this is the plan's
+                // literal cfg-flag form). When active, the cap-
+                // subset filter is a no-op and every static_grants
+                // cap flows through regardless of whether the
+                // workload requested it, producing a provable
+                // AUTH-002 violation the Level-1 adapter must
+                // catch. See
+                // `fc-admission-component-tests/tests/seeded_defect_wasm.rs`.
+                // Build with:
+                //   RUSTFLAGS="--cfg seeded_defect_cap_widening" \
+                //     cargo component build --release
+                #[cfg(seeded_defect_cap_widening)]
+                {
+                    let _ = c;
+                    return true;
+                }
+                #[cfg(not(seeded_defect_cap_widening))]
+                {
+                    requested_contains(c, &request.requested_caps)
+                }
+            })
             .collect();
 
         Decision::Allow(caps)

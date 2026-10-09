@@ -1,0 +1,39 @@
+# Verification manifest for the FortuneCookie authz-request lifecycle
+# (FC-0029 §17). Schema: verification/component-model/manifests/schema.json
+# (shared across subsystems; `id` prefix identifies the subsystem).
+# Human contract: verification/fortunecookie/contracts/authz-request.md
+# ADR: docs/adr/ADR-0037-formal-verification-architecture.md
+# Campaign plan: docs/design/fortunecookie-formal-verification-plan.md
+
+schema_version: 1
+id: fc.authz-request
+version: 1
+
+specification: tla/FortuneCookieAuthzRequest.tla
+configurations:
+  small:  tla/FortuneCookieAuthzRequest.small.cfg
+  medium: tla/FortuneCookieAuthzRequest.medium.cfg
+  stress: tla/FortuneCookieAuthzRequest.stress.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - OutcomeCorrespondence
+  liveness: []
+
+assumptions:
+  - finite-request-universe
+  - bounded-version-no-wrap
+  - no-concurrent-store-writes-in-single-step
+  - resolver-fan-out-abstracted
+  - audit-emission-abstracted
+
+implementation:
+  crate: fc-authz-store
+  manifest: fortunecookie/runtime/crates/fc-authz-store/Cargo.toml
+  adapter: fc-authz-request-lifecycle
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: optional   # Slice FC-FV-03 will flip to required.

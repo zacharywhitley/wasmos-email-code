@@ -2,6 +2,12 @@
 members = [
     "crates/*",
     "examples/*",
+    # FC-FV campaign — plan §4 specified test layout. Dev-only
+    # crate that hosts Level 1/2/3 conformance tests under
+    # tests/formal-conformance/fortunecookie/tests/*.rs. The
+    # abstraction + checkers live in cm-verification; this crate
+    # re-uses them so the plan's path exists on disk.
+    "tests/formal-conformance/fortunecookie",
     # ADR-0029 §6 runtime abstraction layer. `runtime/api` is the
     # wasmtime-independent contract; `runtime/wasmtime/v48` is the LTS
     # adapter (Phase 2); `runtime/conformance` is the executable

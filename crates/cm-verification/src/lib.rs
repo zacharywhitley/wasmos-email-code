@@ -36,6 +36,7 @@ pub mod replay_authority;
 pub mod replay_instantiation;
 pub mod replay_instantiation_real;
 pub mod report;
+pub mod subsystems;
 pub mod tlc;
 pub mod trace;
 pub mod trace_extract;

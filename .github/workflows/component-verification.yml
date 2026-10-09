@@ -13,6 +13,12 @@ on:
       - 'wasm-cm/crates/wasmcm-resources/**'
       - 'wasm-cm/crates/wasmcm-canonical/**'
       - 'wasm-cm/crates/wasmcm-ir/**'
+      # FC-FV campaign (ADR-0037 + fortunecookie-formal-verification-plan.md):
+      # any change to the FortuneCookie authz-request + authz-store +
+      # authz-cap crates must trigger FC verification.
+      - 'fortunecookie/runtime/crates/fc-authz-request/**'
+      - 'fortunecookie/runtime/crates/fc-authz-store/**'
+      - 'fortunecookie/runtime/crates/fc-authz-cap/**'
       - '.github/workflows/component-verification.yml'
   pull_request:
     paths:
@@ -21,6 +27,9 @@ on:
       - 'wasm-cm/crates/wasmcm-resources/**'
       - 'wasm-cm/crates/wasmcm-canonical/**'
       - 'wasm-cm/crates/wasmcm-ir/**'
+      - 'fortunecookie/runtime/crates/fc-authz-request/**'
+      - 'fortunecookie/runtime/crates/fc-authz-store/**'
+      - 'fortunecookie/runtime/crates/fc-authz-cap/**'
       - '.github/workflows/component-verification.yml'
   schedule:
     # Nightly at 05:30 UTC — the medium/stress TLC tiers run here.
@@ -47,6 +56,18 @@ jobs:
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The wasmos workspace Cargo.toml references four sibling
+      # crates (secure-log, datalink, sqlink, ducklink) that live
+      # at parent-sibling paths on the dev workstation but are
+      # absent in a clean CI checkout. The FC-FV-08 pr-tier job
+      # doesn't BUILD those crates — but cargo's workspace
+      # resolver reads every member's Cargo.toml, so a bare
+      # `cargo build -p cm-verification` fails on the missing
+      # paths. The stub script writes minimal placeholder
+      # Cargo.toml + src/lib.rs for each path. See
+      # verification/fortunecookie/tools/stub-sibling-deps.sh.
+      - name: Stub sibling-repo paths for workspace parse
+        run: ./verification/fortunecookie/tools/stub-sibling-deps.sh
       - name: cargo build -p cm-verification
         run: cargo build -p cm-verification --locked
       - name: cargo test -p cm-verification
@@ -55,6 +76,78 @@ jobs:
         run: cargo run -p cm-verification --locked -- cm list --strict
       - name: cm verify check cm.resource-lifecycle
         run: cargo run -p cm-verification --locked -- cm check cm.resource-lifecycle
+      # FC-FV campaign: list + validate FC manifests through the same
+      # orchestrator (ADR-0037 §22 "reusable facility" exit gate).
+      - name: cm verify list --strict (verification/fortunecookie)
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/fortunecookie \
+            cm list --strict
+      - name: cm verify check fc.authz-request
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/fortunecookie \
+            cm check fc.authz-request
+      # FC-FV-08 reuse proof: two additional subsystems register and
+      # validate through only generic facility APIs (plan §9).
+      # - `example.counter` is a smoke-level sanity check.
+      # - `wasmmachine.reconciliation` is a plan-§22 candidate
+      #   subsystem (safety + liveness).
+      - name: cm verify list --strict (verification/example)
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/example \
+            cm list --strict
+      - name: cm verify check example.counter
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/example \
+            cm check example.counter
+      - name: cm verify list --strict (verification/wasmmachine)
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/wasmmachine \
+            cm list --strict
+      - name: cm verify check wasmmachine.reconciliation
+        run: |
+          cargo run -p cm-verification --locked -- \
+            --verification-root verification/wasmmachine \
+            cm check wasmmachine.reconciliation
+      # FC-FV-03 plan §4 layout — the formal-conformance test crate
+      # at tests/formal-conformance/fortunecookie/ runs Level 1/2/3
+      # conformance against the real fc-authz-store.
+      - name: cargo test fortunecookie-formal-conformance
+        run: cargo test -p fortunecookie-formal-conformance --locked
+      # FC-FV-03/04 — fc-conformance-formal is a standalone crate
+      # (factored out of fc-conformance) so its own tests build
+      # with only serde + serde_json — no wasmtime adapter dev-dep
+      # and no facade check. Native cargo test.
+      - name: cargo test fc-conformance-formal
+        working-directory: fortunecookie/runtime
+        run: cargo test -p fc-conformance-formal --locked
+      # FC-FV-08 §16.2 — selective verification driven by the
+      # machine-readable dependency manifest. The resolver reports
+      # the affected TLA+ specs for the detected changed-crate
+      # set; selective-tlc.sh actually runs TLC on exactly those
+      # specs (not the full matrix) and fails non-zero on any
+      # violation. This is gated on the resolver output: zero
+      # resolved specs → zero TLC invocations.
+      - name: fc-fv-impact (selective-verification resolver)
+        run: |
+          cargo build -p cm-verification --locked --bin fc-fv-impact
+      - name: Set up JDK 21 (temurin) for selective-TLC
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install TLA+ tools for selective-TLC
+        run: ./verification/component-model/tools/install.sh
+      - name: Selective TLC — fc-authz-store changeset
+        run: ./verification/fortunecookie/tools/selective-tlc.sh --changed fc-authz-store
+      - name: Selective TLC — fc-authz-cap changeset
+        run: ./verification/fortunecookie/tools/selective-tlc.sh --changed fc-authz-cap
+      - name: Selective TLC — fc-admission-component changeset
+        run: ./verification/fortunecookie/tools/selective-tlc.sh --changed fc-admission-component
       - name: FV-009 — no production crate depends on cm-verification
         # Mechanical enforcement of ADR-0037 §FV-009. See
         # runtime/dep-check/src/fv009.rs. A violation is any
@@ -113,6 +206,94 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/AsyncLifecycle.small.cfg \
                verification/component-model/tla/AsyncLifecycle.tla
+      # FC-FV campaign — authz-request lifecycle + concurrency +
+      # authorization + dependencies + retry (small configs). The
+      # FC verification root uses symlinked tooling so the jar
+      # install under verification/component-model/ is enough.
+      - name: TLC — FortuneCookieAuthzRequest (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieAuthzRequest.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieAuthzRequest.tla
+      - name: TLC — FortuneCookieAuthzRequestConcurrency (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieAuthzRequestConcurrency.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieAuthzRequestConcurrency.tla
+      - name: TLC — FortuneCookieAuthorization (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieAuthorization.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieAuthorization.tla
+      - name: TLC — FortuneCookieDependencies (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieDependencies.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieDependencies.tla
+      - name: TLC — FortuneCookieRetry (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieRetry.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieRetry.tla
+      - name: TLC — FortuneCookieRevocation (small)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieRevocation.small.cfg \
+               verification/fortunecookie/tla/FortuneCookieRevocation.tla
+      # FC-FV-06 dependency-graph topologies: each topology is a
+      # separate TLA+ submodule EXTENDing FortuneCookieDependencyGraph.
+      - name: TLC — FortuneCookieDependencyGraph (five topologies)
+        run: |
+          for mod in FortuneCookieDependencyGraph_Acyclic \
+                     FortuneCookieDependencyGraph_TwoNodeCycle \
+                     FortuneCookieDependencyGraph_ThreeNodeCycle \
+                     FortuneCookieDependencyGraph_SharedDep \
+                     FortuneCookieDependencyGraph_InitFailure; do
+            java -XX:+UseParallelGC \
+                 -cp verification/component-model/tools/_install/tla2tools.jar \
+                 tlc2.TLC \
+                 -config verification/fortunecookie/tla/$mod.cfg \
+                 verification/fortunecookie/tla/$mod.tla
+          done
+      # Third-subsystem reuse proof (FC-FV-08 plan §9). Two subsystems:
+      # example.counter (smoke) and wasmmachine.reconciliation (plan
+      # §22 candidate).
+      - name: TLC — example.counter (reuse proof)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/example/tla/ExampleCounter.small.cfg \
+               verification/example/tla/ExampleCounter.tla
+      - name: TLC — wasmmachine.reconciliation (reuse proof)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/wasmmachine/tla/WasmMachineReconciliation.small.cfg \
+               verification/wasmmachine/tla/WasmMachineReconciliation.tla
+      # FC-FV-06 DEP-005 progress — liveness under WF fairness.
+      - name: TLC — FortuneCookieDependencies (liveness)
+        run: |
+          java -XX:+UseParallelGC \
+               -cp verification/component-model/tools/_install/tla2tools.jar \
+               tlc2.TLC \
+               -config verification/fortunecookie/tla/FortuneCookieDependencies.liveness.cfg \
+               verification/fortunecookie/tla/FortuneCookieDependencies.tla
+      - name: FC-FV mutant detection — every injected defect must be caught
+        run: ./verification/fortunecookie/tools/run-mutants.sh
       - name: Mutant detection — every injected defect must be caught
         # Fails CI if any mutant TLA+ file passes TLC. A mutant that
         # passes means the invariant set is vacuous for that defect
@@ -208,3 +389,32 @@ jobs:
                tlc2.TLC \
                -config verification/component-model/tla/AsyncLifecycle.${{ matrix.config }}.cfg \
                verification/component-model/tla/AsyncLifecycle.tla
+      # FC-FV campaign — medium configuration under nightly. (Only
+      # the base authz-request lifecycle has a medium config today;
+      # extend as other FC specs grow richer tiers.)
+      - name: TLC — FortuneCookieAuthzRequest (${{ matrix.config }})
+        if: ${{ matrix.config == 'medium' || matrix.config == 'stress' }}
+        run: |
+          CFG=verification/fortunecookie/tla/FortuneCookieAuthzRequest.${{ matrix.config }}.cfg
+          if [ -f "$CFG" ]; then
+            java -XX:+UseParallelGC \
+                 -cp verification/component-model/tools/_install/tla2tools.jar \
+                 tlc2.TLC \
+                 -config "$CFG" \
+                 verification/fortunecookie/tla/FortuneCookieAuthzRequest.tla
+          else
+            echo "No ${{ matrix.config }} config for FortuneCookieAuthzRequest — skipping."
+          fi
+      - name: TLC — FortuneCookieAuthzRequestConcurrency (${{ matrix.config }})
+        if: ${{ matrix.config == 'medium' || matrix.config == 'stress' }}
+        run: |
+          CFG=verification/fortunecookie/tla/FortuneCookieAuthzRequestConcurrency.${{ matrix.config }}.cfg
+          if [ -f "$CFG" ]; then
+            java -XX:+UseParallelGC \
+                 -cp verification/component-model/tools/_install/tla2tools.jar \
+                 tlc2.TLC \
+                 -config "$CFG" \
+                 verification/fortunecookie/tla/FortuneCookieAuthzRequestConcurrency.tla
+          else
+            echo "No ${{ matrix.config }} config for FortuneCookieAuthzRequestConcurrency — skipping."
+          fi

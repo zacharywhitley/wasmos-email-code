@@ -14,6 +14,12 @@ publish     = false
 [lib]
 crate-type = ["cdylib"]
 
+[lints.rust]
+# FC-FV-03/05 — the `seeded_defect_cap_widening` cfg flag is
+# plain `--cfg`, not a cargo feature. Declare it so rustc doesn't
+# warn under the stricter unexpected_cfgs lint.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(seeded_defect_cap_widening)"] }
+
 [dependencies]
 # Guest-side runtime for wit-bindgen'd bindings. Version tracked to the
 # same 0.44.x line the sibling wasmos guest-demo-admission uses so the

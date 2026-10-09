@@ -1,0 +1,36 @@
+# FC-FV-08 reuse proof — NEW manifest added post-FC inside the
+# existing wasmcm verification root. Proves the shared facility
+# accepts a new subsystem manifest without any orchestrator
+# modification. Plan §9 exit gate wording.
+#
+# No new verification root, no --verification-root rebate: just a
+# new YAML + TLA+ spec dropped into verification/component-model/.
+# The orchestrator picks it up automatically via `cm list --strict`.
+
+schema_version: 1
+id: cm.wasmcm-composition-smoke
+version: 1
+
+specification: tla/WasmcmCompositionSmoke.tla
+configurations:
+  small: tla/WasmcmCompositionSmoke.small.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - ImportsSatisfiedWhenLinked
+  liveness: []
+
+assumptions:
+  - bounded-component-universe
+  - bounded-interface-universe
+
+implementation:
+  crate: wasmcm-canonical
+  manifest: wasm-cm/crates/wasmcm-canonical/Cargo.toml
+  adapter: wasmcm-composition-smoke
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: disabled

@@ -1,0 +1,30 @@
+# Example subsystem manifest — reuse-proof for FC-FV-08.
+# Schema: shared with verification/component-model/manifests/schema.json
+# Reads through the same cm-verification::manifest::load entry point.
+
+schema_version: 1
+id: example.counter
+version: 1
+
+specification: tla/ExampleCounter.tla
+configurations:
+  small: tla/ExampleCounter.small.cfg
+
+properties:
+  safety:
+    - TypeOK
+    - Bounded
+  liveness: []
+
+assumptions:
+  - bounded-counter-no-wrap
+
+implementation:
+  crate: cm-verification
+  manifest: crates/cm-verification/Cargo.toml
+  adapter: example-counter
+
+verification:
+  tlc: required
+  apalache: optional
+  trace_replay: disabled
