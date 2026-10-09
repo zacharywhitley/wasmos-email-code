@@ -68,6 +68,26 @@ make ci-triangle         # e2e-triangle (needs sibling-repo creds)
 
 `make ci-list` prints the full act plan without executing it.
 
+## Running the component-verification workflow
+
+`.github/workflows/component-verification.yml` is the ADR-0037
+formal-verification workflow — manifest validation + replay (PR
+tier), TLC small-tier (standard), and medium/stress TLC + fuzz
+(nightly). Same private-repo gate as `ci.yml`, so while the repo
+is private the only path that runs it is local act.
+
+```sh
+make verify              # PR tier + standard-tier TLC under a push event
+make verify-list         # list the four jobs act would run
+make verify-pr           # just the always-on PR tier
+make verify-standard     # just the small-tier TLC run
+make verify-nightly-fuzz # the nightly fuzz job via a synthetic schedule event
+make verify-nightly-tlc  # the medium + stress TLC run via a synthetic schedule event
+```
+
+The nightly jobs gate on `github.event_name == 'schedule'`, which
+is why their make targets pass `schedule` to act instead of `push`.
+
 ## Iterating fast
 
 `--reuse` in `.actrc` keeps the container between runs, so a second
