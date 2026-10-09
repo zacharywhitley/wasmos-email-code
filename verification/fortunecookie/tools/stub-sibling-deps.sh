@@ -51,3 +51,7 @@ make_stub "$PARENT/datalink/crates/datalink-contract"    datalink-contract
 make_stub "$PARENT/datalink/crates/datalink-dynlink"     datalink-dynlink
 make_stub "$PARENT/sqlink/sqlite-wasm/core"              sqlite-component-core
 make_stub "$PARENT/ducklink/crates/ducklink-runtime"     ducklink-runtime
+# fortunecookie/runtime nested workspace references passkey-server
+# via `../../../../../passkey-server`. Stub it so the FC-FV workflow
+# can parse the fortunecookie runtime workspace cleanly.
+make_stub "$PARENT/passkey-server"                       passkey-server

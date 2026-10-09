@@ -5,6 +5,10 @@ edition = "2021"
 description = "Development-time formal-verification orchestrator for wasm-cm. Validates manifests, runs TLC, replays canonical traces against the real wasmcm-resources implementation, aggregates evidence. ADR-0037. Not a runtime dependency: no production WasmOS crate may depend on this crate."
 license = "MIT OR Apache-2.0"
 publish = false
+# FC-FV-07 added a second binary (fc-fv-impact); declare the
+# orchestrator as the default so `cargo run -p cm-verification`
+# stays unambiguous.
+default-run = "cm-verification"
 
 [lib]
 crate-type = ["rlib"]

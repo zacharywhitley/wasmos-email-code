@@ -12,9 +12,12 @@ publish     = false
 path        = "src/lib.rs"
 
 [dependencies]
+# Deliberately empty — this crate's lib is a doc-only shell. All
+# real deps are integration-test deps and belong in dev to keep
+# FV-009 (no prod-edge to cm-verification) satisfied.
+
+[dev-dependencies]
 cm-verification  = { path = "../../../crates/cm-verification" }
 fc-authz-request = { path = "../../../fortunecookie/runtime/crates/fc-authz-request" }
 fc-authz-store   = { path = "../../../fortunecookie/runtime/crates/fc-authz-store" }
 fc-authz-cap     = { path = "../../../fortunecookie/runtime/crates/fc-authz-cap" }
-
-[dev-dependencies]
