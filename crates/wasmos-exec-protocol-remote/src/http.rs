@@ -82,14 +82,43 @@ impl BrokerClient {
         .sign(&self.key)
     }
 
-    /// Wrap a `RemoteJobRequest` in a signed `AuthEnvelope`, POST to
-    /// `<worker_url>/v1/remote/jobs`, parse the terminal reply.
-    pub async fn submit_job(
+    /// K-full-slice-3 — stream newline-delimited `RemoteTerminalEvent`
+    /// JSON from a worker that chunks its response. Returns a Vec of
+    /// events in arrival order; a future `_stream` variant returns a
+    /// `futures::Stream` for truly incremental consumption.
+    pub async fn submit_job_streaming(
         &self,
         request: RemoteJobRequest,
-    ) -> Result<RemoteTerminalEvent, HttpTransportError> {
+    ) -> Result<Vec<RemoteTerminalEvent>, HttpTransportError> {
+        let env = self.sign_request(request);
+        let url = format!("{}/v1/remote/jobs/stream", self.worker_url);
+        let resp = self.http.post(&url).json(&env).send().await?;
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(HttpTransportError::Status {
+                status: status.as_u16(),
+                url,
+                body: body_text,
+            });
+        }
+        let mut out = Vec::new();
+        for line in body_text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let ev: RemoteTerminalEvent = serde_json::from_str(line)
+                .map_err(|e| HttpTransportError::BadResponseJson(format!("{line}: {e}")))?;
+            out.push(ev);
+        }
+        Ok(out)
+    }
+
+    /// Shared signing path for POST payloads.
+    fn sign_request(&self, request: RemoteJobRequest) -> AuthEnvelope<RemoteJobRequest> {
         let now = unix_ms();
-        let env: AuthEnvelope<RemoteJobRequest> = AuthEnvelope {
+        AuthEnvelope {
             payload: request,
             issuer: self.broker_id.clone(),
             audience: self.worker_id.clone(),
@@ -97,8 +126,16 @@ impl BrokerClient {
             issued_at_ms: now,
             expires_at_ms: now + 30_000,
         }
-        .sign(&self.key);
+        .sign(&self.key)
+    }
 
+    /// Wrap a `RemoteJobRequest` in a signed `AuthEnvelope`, POST to
+    /// `<worker_url>/v1/remote/jobs`, parse the terminal reply.
+    pub async fn submit_job(
+        &self,
+        request: RemoteJobRequest,
+    ) -> Result<RemoteTerminalEvent, HttpTransportError> {
+        let env = self.sign_request(request);
         let url = format!("{}/v1/remote/jobs", self.worker_url);
         let resp = self.http.post(&url).json(&env).send().await?;
         let status = resp.status();
@@ -249,6 +286,73 @@ mod tests {
         let lease = mk_lease();
         let err = client.submit_job(mk_job_request(lease)).await.unwrap_err();
         assert!(matches!(err, HttpTransportError::BadResponseJson(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn submit_job_streaming_parses_multiple_newline_delimited_events() {
+        let server = MockServer::start().await;
+        let body = format!(
+            "{}\n{}\n{}\n",
+            json!({"kind": "Exited", "code": 0}),
+            json!({"kind": "Failed", "reason": "transient"}),
+            json!({"kind": "LeaseExpired"}),
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/remote/jobs/stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let key = Arc::new(mk_key());
+        let client = BrokerClient::new(server.uri(), "w-1", "broker-A", key);
+        let events = client
+            .submit_job_streaming(mk_job_request(mk_lease()))
+            .await
+            .expect("submit_job_streaming ok");
+        assert_eq!(events.len(), 3);
+        assert!(matches!(events[0], RemoteTerminalEvent::Exited { code: Some(0) }));
+        assert!(matches!(events[1], RemoteTerminalEvent::Failed { .. }));
+        assert!(matches!(events[2], RemoteTerminalEvent::LeaseExpired));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn submit_job_streaming_rejects_invalid_json_line() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/remote/jobs/stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json\n"))
+            .mount(&server)
+            .await;
+
+        let key = Arc::new(mk_key());
+        let client = BrokerClient::new(server.uri(), "w-1", "broker-A", key);
+        let err = client
+            .submit_job_streaming(mk_job_request(mk_lease()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpTransportError::BadResponseJson(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn submit_job_streaming_tolerates_blank_lines() {
+        let server = MockServer::start().await;
+        let body = format!(
+            "\n{}\n\n{}\n",
+            json!({"kind": "Exited", "code": 7}),
+            json!({"kind": "LeaseExpired"}),
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/remote/jobs/stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let key = Arc::new(mk_key());
+        let client = BrokerClient::new(server.uri(), "w-1", "broker-A", key);
+        let events = client
+            .submit_job_streaming(mk_job_request(mk_lease()))
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 2);
     }
 
     #[tokio::test]

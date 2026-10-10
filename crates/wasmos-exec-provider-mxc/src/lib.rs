@@ -294,7 +294,31 @@ impl ExecutionProvider for MxcProvider {
         let command_line = shell_join(&invocation.argv);
 
         let mut req = mxc::ContainerRequest::new(command_line);
-        req.containment = mxc::Containment::Bubblewrap;
+        // D.2-full — pick containment from the chosen backend. Live
+        // execution per-backend is Linux-only (Bubblewrap, LXC) or
+        // Hyperlight-dependent (Hyperlight-advertising Linux). Falls
+        // back to Bubblewrap if nothing matched.
+        req.containment = match self.choose_backend() {
+            Some(MxcBackend::Lxc) => mxc::Containment::Lxc(Default::default()),
+            Some(MxcBackend::Hyperlight) => {
+                // mxc 1.0.0 does not expose a Containment::Hyperlight
+                // variant yet — the enum covers Bubblewrap/LXC/
+                // Seatbelt/ProcessContainer/WSLC/IsolationSession
+                // only. Fall back to Bubblewrap with a tracing warn
+                // when the operator asked for Hyperlight, so the
+                // choice is visible until mxc exposes the variant.
+                tracing::warn!(
+                    provider = %self.name,
+                    "operator chose Hyperlight but mxc-sdk 1.0.0 exposes no Containment::Hyperlight; falling back to Bubblewrap"
+                );
+                mxc::Containment::Bubblewrap
+            }
+            #[cfg(feature = "windows-wslc")]
+            Some(MxcBackend::Wslc) => {
+                mxc::Containment::Wslc(mxc::configs::WslcConfig::default())
+            }
+            _ => mxc::Containment::Bubblewrap,
+        };
         req.working_directory = Some(invocation.cwd.to_string_lossy().into_owned());
         if let Some(timeout) = invocation.timeout {
             req.timeout_ms = Some(u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX));
