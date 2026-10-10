@@ -1,0 +1,81 @@
+/// `tegmentum:cargo@0.1.0` — the agent-facing Cargo capability.
+///
+/// Per the MXC-WasmMachine Integration design doc §5. Agents invoke
+/// `cargo`; this interface exposes only product-oriented verbs
+/// (`build`, `check`, `test`) with constrained flags. It does NOT
+/// expose MXC, Bubblewrap, or any infrastructure concept.
+///
+/// Deliberately narrow:
+/// - The `workspace` field is a logical workspace identifier scoped
+///   through the host's capability authority, never a raw host path.
+/// - Arbitrary Cargo subcommands, custom shell commands, and
+///   user-supplied environment variables are rejected until a
+///   concrete workload requires them.
+/// - The service constructs the actual command (`cargo <op> --locked
+///   --offline`), honouring the design brief's §11 two-stage model
+///   (dependency snapshot read-only, source read-only, writable build
+///   output private per job).
+package tegmentum:cargo@0.1.0;
+
+interface build {
+    /// Which Cargo verb to invoke. The service maps each to the
+    /// fixed command line in §5 of the design doc.
+    enum operation {
+        build,
+        check,
+        test,
+    }
+
+    /// Submit arguments for a single build. All field choices are
+    /// bounded by the service's capability policy.
+    record build-request {
+        /// Logical workspace handle; resolved to a host-controlled
+        /// staging dir via FortuneCookie policy. Never a raw path.
+        workspace: string,
+        operation: operation,
+        /// Append `--release`.
+        release: bool,
+        /// Optional explicit target triple (e.g.
+        /// `wasm32-wasip2`). Rejected if the service's toolchain
+        /// manifest doesn't advertise it.
+        target: option<string>,
+        /// Approved cargo features to pass as `--features`. Each
+        /// entry must match the service's feature-allowlist.
+        features: list<string>,
+    }
+
+    /// Opaque job id for subsequent `cancel` / status / output
+    /// stream calls (status + stream interfaces live separately so
+    /// this record stays submit-shaped).
+    record build-result {
+        job-id: string,
+    }
+
+    /// Agent-visible error surface. Infrastructure-flavored failures
+    /// collapse to `service-unavailable` so the agent never learns
+    /// which backend was selected.
+    variant build-error {
+        unauthorized,
+        invalid-workspace,
+        unsupported-toolchain,
+        resource-exhausted,
+        service-unavailable,
+        internal-error(string),
+    }
+
+    submit: func(request: build-request) -> result<build-result, build-error>;
+
+    cancel: func(job-id: string) -> result<_, build-error>;
+}
+
+/// Agent-facing worlds that import `build`. Follow-up: status +
+/// output-stream interfaces will reuse existing WasmOS job/process
+/// interfaces (`wit/cache.wit` + `wit/debug.wit`) rather than
+/// introducing duplicate mechanisms, per design-doc §5.
+world cargo-agent {
+    import build;
+}
+
+world cargo-service {
+    export build;
+}

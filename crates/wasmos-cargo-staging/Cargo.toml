@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-cargo-staging"
+version = "0.1.0"
+edition = "2021"
+description = "Per-job workspace layout + source staging + fixed command wrapper for the Cargo capability. Implements the design doc's §7 filesystem policy. Backend-neutral — the MXC provider mounts the staged dirs into its sandbox; the local provider uses them directly."
+
+[[bin]]
+name = "wasmos-cargo-wrapper"
+path = "src/wrapper_main.rs"
+
+[dependencies]
+wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
