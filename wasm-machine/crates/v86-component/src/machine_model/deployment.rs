@@ -339,6 +339,29 @@ mod tests {
         assert_eq!(t.config.get("reference").unwrap(), "library/go:latest");
     }
 
+    // C.3 — serde round-trip for the wire form (confirms the
+    // `rename_all = "lowercase"` on TargetKind lets the smol kind
+    // ride through the controld / webmachine-daemon wire as the
+    // JSON string `"smol"`).
+    #[test]
+    fn target_kind_smol_serializes_as_lowercase_string() {
+        let json = serde_json::to_string(&TargetKind::Smol).unwrap();
+        assert_eq!(json, "\"smol\"");
+        let parsed: TargetKind = serde_json::from_str("\"smol\"").unwrap();
+        assert_eq!(parsed, TargetKind::Smol);
+    }
+
+    #[test]
+    fn smol_deployment_target_full_json_roundtrip() {
+        let t = smol_target("library/go:latest");
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"kind\":\"smol\""), "kind wire form: {json}");
+        assert!(json.contains("\"reference\""), "config carried: {json}");
+        let parsed: DeploymentTarget = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.kind, TargetKind::Smol);
+        assert_eq!(parsed.config.get("reference").unwrap(), "library/go:latest");
+    }
+
     #[test]
     fn resource_requirements_json_roundtrip() {
         let r = ResourceRequirements::developer();

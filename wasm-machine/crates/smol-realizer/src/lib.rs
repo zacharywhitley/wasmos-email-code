@@ -178,6 +178,27 @@ pub struct SmolSnapshotShape {
     pub memory_mib: u32,
 }
 
+impl SmolSnapshotIdentity {
+    /// Compute the identity digest.
+    ///
+    /// `blake3(canonical_shape_json || smol_checkpoint_id_bytes)`,
+    /// hex-prefixed with `"blake3:"` to match
+    /// `wasm-machine/docs/machine-storage-model.md`'s digest convention.
+    ///
+    /// Determinism note: shape JSON is produced via `serde_json`, which
+    /// serializes struct fields in declaration order; the digest is
+    /// therefore stable as long as `SmolSnapshotShape`'s field order is
+    /// stable. Breaking changes to the shape layout must bump a
+    /// `kind` discriminator (e.g. `"smol-microvm/v2"`).
+    pub fn identity_digest(&self) -> String {
+        let shape_json = serde_json::to_string(&self.shape).unwrap_or_default();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(shape_json.as_bytes());
+        hasher.update(self.smol_checkpoint_id.as_bytes());
+        format!("blake3:{}", hasher.finalize().to_hex())
+    }
+}
+
 /// Deploy a sealed WasmMachine spec to smol.
 ///
 /// With the `sdk` feature on, this body uses the published
@@ -569,6 +590,52 @@ mod tests {
     }
 
     // ---- K: checkpoint/branch types --------------------------------------
+
+    #[test]
+    fn smol_snapshot_identity_digest_is_deterministic() {
+        let id = SmolSnapshotIdentity {
+            smol_checkpoint_id: "ck_abc123".into(),
+            shape: SmolSnapshotShape {
+                kind: "smol-microvm".into(),
+                registry_ref: "library/go:latest".into(),
+                arch: "arm64".into(),
+                cpus: 2,
+                memory_mib: 512,
+            },
+        };
+        let d1 = id.identity_digest();
+        let d2 = id.identity_digest();
+        assert_eq!(d1, d2);
+        assert!(d1.starts_with("blake3:"));
+        assert_eq!(d1.len(), "blake3:".len() + 64);
+    }
+
+    #[test]
+    fn smol_snapshot_identity_digest_changes_with_shape_fields() {
+        let base = SmolSnapshotIdentity {
+            smol_checkpoint_id: "ck_abc".into(),
+            shape: SmolSnapshotShape {
+                kind: "smol-microvm".into(),
+                registry_ref: "library/go:latest".into(),
+                arch: "arm64".into(),
+                cpus: 2,
+                memory_mib: 512,
+            },
+        };
+        let base_d = base.identity_digest();
+
+        let mut diff_cpus = base.clone();
+        diff_cpus.shape.cpus = 4;
+        assert_ne!(base_d, diff_cpus.identity_digest());
+
+        let mut diff_arch = base.clone();
+        diff_arch.shape.arch = "amd64".into();
+        assert_ne!(base_d, diff_arch.identity_digest());
+
+        let mut diff_ck = base.clone();
+        diff_ck.smol_checkpoint_id = "ck_xyz".into();
+        assert_ne!(base_d, diff_ck.identity_digest());
+    }
 
     #[test]
     fn smol_snapshot_shape_roundtrips_as_json() {

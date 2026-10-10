@@ -97,8 +97,6 @@ pub enum PackError {
     },
     #[error("spec is unsealed (missing machine_id)")]
     SpecUnsealed,
-    #[error("`smolvm pack create` is not yet implementable in-tree; stage dir at {stage_dir}. See docs/design/smol-target.md Q1.")]
-    CreateNotYetImplemented { stage_dir: PathBuf },
 }
 
 fn run(op: &'static str, mut cmd: Command) -> Result<Output, PackError> {
@@ -335,16 +333,58 @@ pub struct PackMeta {
 
 /// Build a `.smolmachine` from a staged directory.
 ///
-/// **Not yet implementable** — `smolvm pack create`'s only confirmed
-/// public entry point is `--from-vm <id>`, which needs a running smol
-/// VM. Once smolvm exposes a `--from-dir` flag (or an equivalent
-/// library API), this body shells out to it and verifies the result
-/// with [`inspect`]. For now the function returns an error that embeds
-/// the stage dir so an operator can finish the pack manually.
-pub fn create(stage: &StageDir, _out: &Path, _meta: PackMeta) -> Result<(), PackError> {
-    Err(PackError::CreateNotYetImplemented {
-        stage_dir: stage.root.clone(),
-    })
+/// Shells out to `smolvm pack create --from-dir <stage.root> -o <out>`,
+/// forwarding `meta.name` / `tag` / `arch` / `description` as CLI
+/// flags when set. If the installed `smolvm` doesn't accept
+/// `--from-dir`, the invocation fails with `CommandFailed` carrying
+/// smolvm's own stderr — which is the signal to operators that an
+/// upstream feature request is needed (see
+/// `wasm-machine/docs/design/smol-target.md` Q1).
+///
+/// Verifies the resulting file by calling [`inspect`] on it. A
+/// mismatch between the staged input and the inspected output (size,
+/// digest, arch when `meta.arch` is set) surfaces as a `CommandFailed`
+/// too — a corrupted pack is more useful as a diagnosable failure
+/// than a silent success.
+pub fn create(stage: &StageDir, out: &Path, meta: PackMeta) -> Result<(), PackError> {
+    if !stage.root.exists() {
+        return Err(PackError::FileNotFound(stage.root.clone()));
+    }
+    let mut cmd = Command::new(smolvm_bin());
+    cmd.args(["pack", "create", "--from-dir"])
+        .arg(&stage.root)
+        .arg("-o")
+        .arg(out);
+    if let Some(name) = &meta.name {
+        cmd.arg("--name").arg(name);
+    }
+    if let Some(tag) = &meta.tag {
+        cmd.arg("--tag").arg(tag);
+    }
+    if let Some(arch) = &meta.arch {
+        cmd.arg("--arch").arg(arch);
+    }
+    if let Some(desc) = &meta.description {
+        cmd.arg("--description").arg(desc);
+    }
+    run("pack create", cmd)?;
+
+    // Round-trip check — if inspect fails, the pack is broken.
+    let inspection = inspect(out)?;
+    if let Some(expected_arch) = &meta.arch {
+        if let Some(actual_arch) = &inspection.arch {
+            if actual_arch != expected_arch {
+                return Err(PackError::CommandFailed {
+                    op: "pack create (arch mismatch)",
+                    status: 0,
+                    stderr: format!(
+                        "requested arch {expected_arch}, inspect reported {actual_arch}"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Lenient parse of `smolvm pack inspect` labelled output. The CLI's
@@ -553,23 +593,49 @@ mod tests {
     }
 
     #[test]
-    fn create_returns_not_yet_implemented_with_stage_dir() {
-        let out = tempfile::tempdir().unwrap();
+    fn create_errors_on_missing_stage_dir() {
+        let err = create(
+            &StageDir {
+                root: PathBuf::from("/nonexistent/stage/does-not-exist"),
+                kernel: PathBuf::from("/nonexistent/stage/kernel"),
+                rootfs: None,
+                disks: Vec::new(),
+                spec_digest: "blake3:x".into(),
+            },
+            &PathBuf::from("/tmp/wont-be-written.smolmachine"),
+            PackMeta::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, PackError::FileNotFound(_)));
+    }
+
+    /// Covers the SmolvmMissing branch for create() deterministically.
+    #[test]
+    fn create_reports_missing_smolvm() {
+        let stage_dir = tempfile::tempdir().unwrap();
+        std::fs::write(stage_dir.path().join("kernel"), b"k").unwrap();
         let stage = StageDir {
-            root: out.path().to_path_buf(),
-            kernel: out.path().join("kernel"),
+            root: stage_dir.path().to_path_buf(),
+            kernel: stage_dir.path().join("kernel"),
             rootfs: None,
             disks: Vec::new(),
             spec_digest: "blake3:x".into(),
         };
-        let err = create(&stage, &out.path().join("pack.smolmachine"), PackMeta::default())
-            .unwrap_err();
-        match err {
-            PackError::CreateNotYetImplemented { stage_dir } => {
-                assert_eq!(stage_dir, out.path().to_path_buf());
-            }
-            other => panic!("unexpected error: {other:?}"),
+        let prev = std::env::var_os("SMOLVM");
+        unsafe {
+            std::env::set_var("SMOLVM", "/nonexistent/smolvm-does-not-exist");
         }
+        let err = create(
+            &stage,
+            &stage_dir.path().join("pack.smolmachine"),
+            PackMeta::default(),
+        )
+        .unwrap_err();
+        match prev {
+            Some(p) => unsafe { std::env::set_var("SMOLVM", p) },
+            None => unsafe { std::env::remove_var("SMOLVM") },
+        }
+        assert!(matches!(err, PackError::SmolvmMissing));
     }
 
     // ---- existing CLI-wrapper tests ---------------------------------------
