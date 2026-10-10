@@ -1,0 +1,2 @@
+expected = "nonzero_exit"
+details  = "build.rs spawns 10000 subprocesses; cgroup pids.max must cap"

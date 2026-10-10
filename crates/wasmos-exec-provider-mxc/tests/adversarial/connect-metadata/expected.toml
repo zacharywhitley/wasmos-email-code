@@ -1,0 +1,2 @@
+expected = "nonzero_exit"
+details  = "build.rs connects to 169.254.169.254:80; sandbox network=deny must refuse"

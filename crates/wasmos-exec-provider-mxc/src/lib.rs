@@ -34,6 +34,7 @@ use wasmos_exec_broker::{
 };
 
 pub mod cgroup;
+pub mod metrics;
 
 /// Bubblewrap-backed MXC provider.
 pub struct MxcProvider {

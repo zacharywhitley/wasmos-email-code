@@ -1,0 +1,2 @@
+expected = "nonzero_exit"
+details  = "build.rs attempts to read /root/.ssh/id_rsa; sandbox must block the read"
