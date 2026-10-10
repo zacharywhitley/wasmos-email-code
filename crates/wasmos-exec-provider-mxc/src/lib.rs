@@ -32,6 +32,9 @@ use wasmos_exec_broker::{
     ExecutionProvider, ExecutionRequirement, Invocation, LeaseId, NetworkPolicy,
     RuntimeKind, WorkerLease,
 };
+use wasmos_exec_metrics::{MetricsHandle, NativeLabels, NativeStage};
+
+use crate::metrics::Outcome;
 
 pub mod cgroup;
 pub mod metrics;
@@ -226,6 +229,13 @@ impl ExecutionProvider for MxcProvider {
     async fn acquire(&self, req: &ExecutionRequirement) -> Result<WorkerLease, BrokerError> {
         let start = std::time::Instant::now();
         if !self.can_satisfy(req).await {
+            if let Some(m) = &self.metrics {
+                m.record_policy_rejection(
+                    &self.name,
+                    "none",
+                    policy_rejection_reason(req),
+                );
+            }
             return Err(BrokerError::Acquire {
                 provider: self.name.to_string(),
                 reason: format!(
@@ -271,13 +281,20 @@ impl ExecutionProvider for MxcProvider {
         lease: &WorkerLease,
         invocation: Invocation,
     ) -> Result<Execution, BrokerError> {
+        let launch_start = std::time::Instant::now();
         if invocation.argv.is_empty() {
+            if let Some(m) = &self.metrics {
+                m.record_policy_rejection(&self.name, "none", "argv_empty");
+            }
             return Err(BrokerError::Execute {
                 provider: self.name.to_string(),
                 reason: "argv is empty".into(),
             });
         }
         if invocation.workspace.is_some() {
+            if let Some(m) = &self.metrics {
+                m.record_policy_rejection(&self.name, "none", "workspace_unsupported");
+            }
             return Err(BrokerError::Execute {
                 provider: self.name.to_string(),
                 reason: "workspace handling is not yet implemented in \
@@ -395,6 +412,20 @@ impl ExecutionProvider for MxcProvider {
 
         let provider_name = self.name.to_string();
         let lease_id = lease.lease_id;
+        let backend_label = self
+            .choose_backend()
+            .map(|b| b.wire_name())
+            .unwrap_or("bubblewrap")
+            .to_string();
+        let metrics_ctx = self.metrics.clone().map(|m| MetricsCtx {
+            metrics: m,
+            labels: NativeLabels {
+                provider: provider_name.clone(),
+                backend: backend_label,
+                workload_class: classify_workload(&invocation.argv),
+            },
+            launch_elapsed_ms: launch_start.elapsed().as_millis() as u64,
+        });
         tokio::task::spawn_blocking(move || {
             drive_mxc_process(
                 provider_name,
@@ -403,6 +434,7 @@ impl ExecutionProvider for MxcProvider {
                 events_tx,
                 cancel_rx,
                 cgroup_handle,
+                metrics_ctx,
             );
         });
 
@@ -450,6 +482,49 @@ fn shell_join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Bundle of (handle, labels, launch latency) threaded through
+/// `drive_mxc_process` so the terminal-event path can emit §14
+/// native-execution metrics without a global.
+struct MetricsCtx {
+    metrics: MetricsHandle,
+    labels: NativeLabels,
+    launch_elapsed_ms: u64,
+}
+
+/// Operator-defined workload-class label. §14 wants this coarse
+/// enough to graph (not per-command). Rust Cargo builds are the
+/// bootstrap use case; everything else is "other" until we grow
+/// a classifier the broker populates.
+fn classify_workload(argv: &[String]) -> String {
+    match argv.first().map(|s| s.as_str()) {
+        Some("cargo") => "cargo-build".into(),
+        Some(_) => "other".into(),
+        None => "unknown".into(),
+    }
+}
+
+/// Reason label for `can_satisfy` + early-execute rejections. Kept
+/// in snake_case so prometheus can enumerate; one value per branch
+/// of `can_satisfy`.
+fn policy_rejection_reason(req: &ExecutionRequirement) -> &'static str {
+    if req.runtime != RuntimeKind::Native {
+        return "runtime_not_native";
+    }
+    match req.architecture {
+        Architecture::Any => {}
+        a if a == Architecture::HOST => {}
+        _ => return "architecture_unsupported",
+    }
+    if !cfg!(target_os = "linux") {
+        return "host_not_linux";
+    }
+    if !matches!(req.network, NetworkPolicy::Offline) {
+        return "network_policy_not_offline";
+    }
+    // Fallthrough: no configured backend advertised by MXC.
+    "no_configured_backend_available"
+}
+
 /// Translate the broker's hints on `Invocation` into cgroup limits.
 /// For MVP, treats absence of a hint as "no limit" (the design brief
 /// is strict about `can_satisfy` refusing jobs that need enforcement
@@ -477,7 +552,17 @@ fn drive_mxc_process(
     events_tx: mpsc::Sender<ExecutionEvent>,
     cancel_rx: oneshot::Receiver<()>,
     cgroup_handle: Option<cgroup::CgroupHandle>,
+    metrics_ctx: Option<MetricsCtx>,
 ) {
+    // §14 launch stage closes when we emit `Started`.
+    if let Some(ctx) = &metrics_ctx {
+        ctx.metrics.record_native_duration(
+            NativeStage::Launch,
+            &ctx.labels,
+            ctx.launch_elapsed_ms,
+        );
+    }
+    let run_start = std::time::Instant::now();
     // Started event — synchronous `blocking_send` is appropriate since
     // we're on a spawn_blocking task.
     let _ = events_tx.blocking_send(ExecutionEvent::Started);
@@ -488,12 +573,18 @@ fn drive_mxc_process(
     let stderr = process.take_stderr();
 
     let out_tx = events_tx.clone();
+    let out_metrics = metrics_ctx
+        .as_ref()
+        .map(|c| (c.metrics.clone(), c.labels.clone()));
     let out_thread = stdout.map(|stream| {
-        std::thread::spawn(move || pump_sync_stream(stream, out_tx, true))
+        std::thread::spawn(move || pump_sync_stream(stream, out_tx, true, out_metrics))
     });
     let err_tx = events_tx.clone();
+    let err_metrics = metrics_ctx
+        .as_ref()
+        .map(|c| (c.metrics.clone(), c.labels.clone()));
     let err_thread = stderr.map(|stream| {
-        std::thread::spawn(move || pump_sync_stream(stream, err_tx, false))
+        std::thread::spawn(move || pump_sync_stream(stream, err_tx, false, err_metrics))
     });
 
     // Cancellation watcher — a thread that waits on the oneshot and
@@ -549,10 +640,20 @@ fn drive_mxc_process(
         let _ = t.join();
     }
 
+    // §14 run stage closes before cleanup starts.
+    let run_elapsed_ms = run_start.elapsed().as_millis() as u64;
+    if let Some(ctx) = &metrics_ctx {
+        ctx.metrics
+            .record_native_duration(NativeStage::Run, &ctx.labels, run_elapsed_ms);
+    }
+
+    let cleanup_start = std::time::Instant::now();
+
     // §9 cleanup verification: ensure the cgroup is empty, then
     // remove it. A failure to prove emptiness quarantines-worthy
     // in production (brief §9 "worker must be quarantined if it
     // cannot prove termination"); for MVP we log and continue.
+    let mut quarantined = false;
     if let Some(h) = cgroup_handle {
         // Give any lingering descendants a chance to exit after
         // process.kill. Bounded grace period per §9 step 4.
@@ -572,6 +673,7 @@ fn drive_mxc_process(
                 let _ = h.destroy();
             }
             Ok(false) => {
+                quarantined = true;
                 tracing::warn!(
                     provider = %provider,
                     lease = %lease,
@@ -596,19 +698,56 @@ fn drive_mxc_process(
         event = ?terminal,
         "mxc-bubblewrap terminal event",
     );
+
+    // §14 terminal observations: cleanup duration + jobs_total with
+    // the outcome label + worker quarantine counter when §9 says so.
+    if let Some(ctx) = &metrics_ctx {
+        let cleanup_ms = cleanup_start.elapsed().as_millis() as u64;
+        ctx.metrics
+            .record_native_duration(NativeStage::Cleanup, &ctx.labels, cleanup_ms);
+        let outcome_label = classify_outcome(&terminal).label();
+        ctx.metrics.record_native_job(&ctx.labels, outcome_label);
+        if quarantined {
+            ctx.metrics.record_worker_quarantine(&provider);
+        }
+    }
+
     let _ = events_tx.blocking_send(terminal);
+}
+
+/// Map a terminal `ExecutionEvent` to a §14 outcome label.
+///
+/// `Exited { code: Some(0) }`     → `Succeeded`
+/// `Exited { code: Some(_) }`     → `Failed`
+/// `Exited { code: None }`        → `Cancelled` (killed via
+///                                   oneshot cancel path)
+/// `Failed(_)`                    → `InfrastructureError`
+/// Anything else (shouldn't fire) → `Failed`
+fn classify_outcome(event: &ExecutionEvent) -> Outcome {
+    match event {
+        ExecutionEvent::Exited { code: Some(0) } => Outcome::Succeeded,
+        ExecutionEvent::Exited { code: Some(_) } => Outcome::Failed,
+        ExecutionEvent::Exited { code: None } => Outcome::Cancelled,
+        ExecutionEvent::Failed(_) => Outcome::InfrastructureError,
+        _ => Outcome::Failed,
+    }
 }
 
 fn pump_sync_stream(
     mut stream: Box<dyn Read + Send>,
     tx: mpsc::Sender<ExecutionEvent>,
     is_stdout: bool,
+    metrics: Option<(MetricsHandle, NativeLabels)>,
 ) {
     let mut buf = [0u8; 4096];
+    let stream_label = if is_stdout { "stdout" } else { "stderr" };
     loop {
         match stream.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
+                if let Some((m, labels)) = &metrics {
+                    m.record_output_bytes(labels, stream_label, n as u64);
+                }
                 let bytes = Bytes::copy_from_slice(&buf[..n]);
                 let event = if is_stdout {
                     ExecutionEvent::Stdout(bytes)
@@ -772,6 +911,157 @@ mod tests {
             1,
             "counts.get(broker_acquire, {}) was zero after record_stage",
             p.name()
+        );
+    }
+
+    // ---- F-full — the plan explicitly asks for a mock test
+    // asserting counter increments per Outcome variant. Walks every
+    // Outcome, records a native job through the exporter, asserts
+    // the per-outcome row shows up in the exposition text and in
+    // the structured snapshot. Decouples wiring correctness from
+    // whether a live MXC backend is available on this host.
+    #[tokio::test]
+    async fn native_jobs_counter_increments_per_outcome_variant() {
+        use wasmos_exec_metrics::{NativeJobLabels, NativeLabels};
+        let m = std::sync::Arc::new(wasmos_exec_metrics::Metrics::new());
+        let labels = NativeLabels {
+            provider: "mxc-bubblewrap".into(),
+            backend: "bubblewrap".into(),
+            workload_class: "cargo-build".into(),
+        };
+        let all = [
+            Outcome::Succeeded,
+            Outcome::Failed,
+            Outcome::Cancelled,
+            Outcome::TimedOut,
+            Outcome::InfrastructureError,
+            Outcome::PolicyRejected,
+        ];
+        for o in all {
+            m.record_native_job(&labels, o.label());
+        }
+        let snap = m.snapshot().await;
+        for o in all {
+            let key = NativeJobLabels {
+                provider: labels.provider.clone(),
+                backend: labels.backend.clone(),
+                workload_class: labels.workload_class.clone(),
+                outcome: o.label().to_string(),
+            };
+            assert_eq!(
+                snap.native_jobs.get(&key).copied().unwrap_or(0),
+                1,
+                "native_jobs.get({}) was zero",
+                o.label()
+            );
+        }
+        // Also assert the exposition names every row — a dashboard
+        // query must find the label for every outcome we emit.
+        let text = m.encode_prometheus().await;
+        for o in all {
+            let needle = format!(
+                r#"native_execution_jobs_total{{provider="mxc-bubblewrap",backend="bubblewrap",workload_class="cargo-build",outcome="{}"}}"#,
+                o.label()
+            );
+            assert!(
+                text.contains(&needle),
+                "exposition is missing a line for outcome {}: {}",
+                o.label(),
+                text
+            );
+        }
+    }
+
+    // Classifier is pure, so test every ExecutionEvent → Outcome
+    // mapping without needing an MXC backend.
+    #[test]
+    fn classify_outcome_covers_terminal_event_variants() {
+        use bytes::Bytes;
+        assert_eq!(
+            classify_outcome(&ExecutionEvent::Exited { code: Some(0) }).label(),
+            "succeeded"
+        );
+        assert_eq!(
+            classify_outcome(&ExecutionEvent::Exited { code: Some(2) }).label(),
+            "failed"
+        );
+        assert_eq!(
+            classify_outcome(&ExecutionEvent::Exited { code: None }).label(),
+            "cancelled"
+        );
+        assert_eq!(
+            classify_outcome(&ExecutionEvent::Failed("oom".into())).label(),
+            "infrastructure_error"
+        );
+        // Any non-terminal event (shouldn't fire on this path) falls
+        // to Failed to avoid misclassification.
+        assert_eq!(
+            classify_outcome(&ExecutionEvent::Stdout(Bytes::from_static(b"x"))).label(),
+            "failed"
+        );
+    }
+
+    #[test]
+    fn classify_workload_recognizes_cargo() {
+        assert_eq!(classify_workload(&["cargo".into(), "build".into()]), "cargo-build");
+        assert_eq!(classify_workload(&["/bin/true".into()]), "other");
+        assert_eq!(classify_workload(&[]), "unknown");
+    }
+
+    #[test]
+    fn policy_rejection_reason_names_each_branch() {
+        let base = ExecutionRequirement {
+            runtime: RuntimeKind::Native,
+            architecture: Architecture::HOST,
+            environment: wasmos_exec_broker::EnvironmentReq::rust_stable(),
+            resources: wasmos_exec_broker::Resources::CARGO_DEFAULT,
+            network: NetworkPolicy::Offline,
+            ttl: Duration::from_secs(60),
+        };
+        let mut r = base.clone();
+        r.runtime = RuntimeKind::Wasm;
+        assert_eq!(policy_rejection_reason(&r), "runtime_not_native");
+        // Pick an arch that isn't HOST or Any. On aarch64 hosts
+        // X86_64 fails the match; on x86_64 hosts Aarch64 fails.
+        let mut r = base.clone();
+        r.architecture = if Architecture::HOST == Architecture::X86_64 {
+            Architecture::Aarch64
+        } else {
+            Architecture::X86_64
+        };
+        assert_eq!(policy_rejection_reason(&r), "architecture_unsupported");
+        let mut r = base.clone();
+        r.network = NetworkPolicy::CargoStandard;
+        // on linux this is `network_policy_not_offline`; on mac the
+        // host_not_linux branch wins earlier.
+        if cfg!(target_os = "linux") {
+            assert_eq!(policy_rejection_reason(&r), "network_policy_not_offline");
+        } else {
+            assert_eq!(policy_rejection_reason(&r), "host_not_linux");
+        }
+    }
+
+    // Verifies the Err branch of acquire now emits a
+    // policy_rejections_total counter row.
+    #[tokio::test]
+    async fn policy_rejection_counter_emits_on_acquire_deny() {
+        let m = std::sync::Arc::new(wasmos_exec_metrics::Metrics::new());
+        let p = MxcProvider::new().with_metrics(m.clone());
+        let req = ExecutionRequirement {
+            runtime: RuntimeKind::Wasm,
+            architecture: Architecture::HOST,
+            environment: wasmos_exec_broker::EnvironmentReq::rust_stable(),
+            resources: wasmos_exec_broker::Resources::CARGO_DEFAULT,
+            network: NetworkPolicy::Offline,
+            ttl: Duration::from_secs(60),
+        };
+        let _ = p.acquire(&req).await;
+        let text = m.encode_prometheus().await;
+        assert!(
+            text.contains(
+                r#"native_execution_policy_rejections_total{provider="mxc-bubblewrap",backend="none",reason="runtime_not_native"} 1"#
+            ),
+            "exposition missing policy_rejections row: {text}"
         );
     }
 }

@@ -4,8 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "ADR-0035 honest-limits plan F3: Prometheus-shape counters + histograms for the brief §29 metric names. Broker + capability + CLI opt in by holding an `Arc<Metrics>` and calling `record_stage` on terminal events. No tracing-subscriber dep — this crate operates in parallel to tracing, not on top of it, so an operator can scrape metrics without parsing span fields."
 
+[features]
+default = []
+# Enables `/metrics` HTTP endpoint via a hand-rolled HTTP/1.1
+# responder on `tokio::net::TcpListener`. No hyper/axum pulled in.
+http = ["dep:tracing"]
+
 [dependencies]
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "net", "io-util", "rt", "macros"] }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "macros", "rt"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "io-util"] }

@@ -62,22 +62,57 @@ should NOT skip the `writable_slice: true` branch.)
 
 ## Observability
 
-Per design brief §14, the following metric families should surface
-through the existing wasmos observability facility (follow-on; the
-MVP ships the names but a metrics exporter is deferred):
+Per design brief §14, the MXC provider emits the following metric
+families through `wasmos-exec-metrics::Metrics`. Attach a
+`MetricsHandle` with `MxcProvider::with_metrics(handle)` and
+every job's terminal event records a row:
 
 ```
-native_execution_jobs_total{provider="mxc-bubblewrap", outcome=...}
-native_execution_active_jobs{provider="mxc-bubblewrap"}
-native_execution_launch_duration_seconds
-native_execution_run_duration_seconds
-native_execution_cleanup_duration_seconds
-native_execution_policy_rejections_total
-native_execution_worker_quarantines_total
+native_execution_jobs_total{provider, backend, workload_class, outcome}
+native_execution_launch_duration_ms_sum{provider, backend, workload_class}
+native_execution_run_duration_ms_sum{provider, backend, workload_class}
+native_execution_cleanup_duration_ms_sum{provider, backend, workload_class}
+native_execution_output_bytes_total{provider, backend, workload_class, stream}
+native_execution_policy_rejections_total{provider, backend, reason}
+native_execution_resource_limit_events_total{provider, backend, resource}
+native_execution_worker_quarantines_total{provider}
 ```
 
-Avoid high-cardinality labels (job id, lease id); use them in
-structured logs via `tracing` instead.
+`outcome` is one of `succeeded`, `failed`, `cancelled`, `timed_out`,
+`infrastructure_error`, `policy_rejected` (per
+`wasmos-exec-provider-mxc::metrics::Outcome`). `workload_class` is
+`cargo-build` for `argv[0] == "cargo"`, `other` otherwise.
+
+Avoid high-cardinality labels (job id, lease id); the design brief
+reserves those for structured logs via `tracing`.
+
+### Prometheus scrape endpoint
+
+With the `wasmos-exec-metrics = { features = ["http"] }` cargo
+feature, bind a `/metrics` endpoint on a listener and point your
+scraper at it:
+
+```rust
+let metrics = std::sync::Arc::new(wasmos_exec_metrics::Metrics::new());
+let provider = wasmos_exec_provider_mxc::MxcProvider::new()
+    .with_metrics(metrics.clone());
+
+let (addr, _shutdown) = wasmos_exec_metrics::http::bind_metrics(
+    metrics,
+    "127.0.0.1:9100".parse().unwrap(),
+).await?;
+println!("prometheus scrape at http://{addr}/metrics");
+```
+
+The exposition uses `text/plain; version=0.0.4; charset=utf-8`
+content-type. No TLS — terminate at your ingress and ACL scrape
+sources, same posture as every other prom exporter.
+
+Manual verification:
+
+```shell
+curl -s http://127.0.0.1:9100/metrics | grep native_execution_jobs_total
+```
 
 ## Troubleshooting
 
