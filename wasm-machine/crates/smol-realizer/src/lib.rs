@@ -119,6 +119,65 @@ pub enum SmolError {
     InvalidReference(String),
 }
 
+/// Options for `smol_checkpoint`. Mirrors the subset of
+/// `smolmachines::CheckpointOptions` that WasmMachine cares about.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmolCheckpointOpts {
+    /// Local output path; omit for cloud checkpoints (the control plane
+    /// stores the capture and hands back a download URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<PathBuf>,
+    /// Content-addressed store for incremental captures (local only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_dir: Option<PathBuf>,
+}
+
+/// Options for `smol_branch`. Mirrors the subset of
+/// `smolmachines::BranchOptions` relevant to the WasmMachine seam.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmolBranchOpts {
+    /// Make the branch checkpointable in turn (costs some branch time).
+    #[serde(default)]
+    pub checkpointable: bool,
+    /// Keep the source paused as a reusable branch base.
+    #[serde(default)]
+    pub freeze_source: bool,
+}
+
+/// Snapshot-identity projection for a smol checkpoint.
+///
+/// Smol checkpoints are not interchangeable with v86 snapshots — they
+/// capture a microVM-level state (CPU + RAM + attached disks) that
+/// cannot be restored into the v86 wasm interpreter. The shape carries
+/// enough for an identity model layered on top of smol checkpoints
+/// alone; projection into `wasm-machine/docs/r5.2-snapshot-identity.md`'s
+/// cross-realizer identity space is deliberately out of scope here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmolSnapshotIdentity {
+    /// Opaque smol-side checkpoint id (`Checkpoint::Local` path or
+    /// `CloudCheckpoint.id`).
+    pub smol_checkpoint_id: String,
+    /// Shape used in `blake3(canonical_json(shape) || smol_checkpoint_id)`.
+    pub shape: SmolSnapshotShape,
+}
+
+/// Shape component of a smol snapshot identity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmolSnapshotShape {
+    /// `"smol-microvm"` — a discriminator carried in the shape so a
+    /// future cross-realizer identity model cannot collide with v86.
+    pub kind: String,
+    /// Registry reference the machine was created from.
+    pub registry_ref: String,
+    /// Architecture the capture was taken on; smol will only restore a
+    /// capture on its own architecture.
+    pub arch: String,
+    /// vCPU count at capture time.
+    pub cpus: u32,
+    /// RAM in MiB at capture time.
+    pub memory_mib: u32,
+}
+
 /// Deploy a sealed WasmMachine spec to smol.
 ///
 /// With the `sdk` feature on, this body uses the published
@@ -204,6 +263,122 @@ fn build_sdk_machine_builder(spec: &SmolDeploySpec) -> smolmachines::MachineBuil
         builder = builder.arch(a.name());
     }
     builder
+}
+
+// -----------------------------------------------------------------------------
+// K — checkpoint / branch surface (sdk-only).
+// -----------------------------------------------------------------------------
+//
+// `SmolMachineHandle` only carries the smol-side id; checkpoint and branch
+// need a live `smolmachines::Machine`, so these helpers re-connect by name
+// (smol identifies machines by name on reconnect) under spawn_blocking.
+
+/// Capture a smol machine as a checkpoint. See [`SmolCheckpointOpts`].
+///
+/// Returns an opaque identifier plus the shape fields a caller needs to
+/// project into [`SmolSnapshotIdentity`].
+#[cfg(feature = "sdk")]
+pub async fn smol_checkpoint(
+    handle: &SmolMachineHandle,
+    opts: SmolCheckpointOpts,
+    api_base: Option<String>,
+) -> Result<SmolCheckpointInfo, SmolError> {
+    let name = handle.id.clone();
+    tokio::task::spawn_blocking(move || -> Result<SmolCheckpointInfo, SmolError> {
+        let mut connect = smolmachines::ConnectOptions::cloud();
+        if let Some(base) = api_base {
+            connect = connect.base_url(base);
+        }
+        let machine = smolmachines::Machine::connect_with(name, &connect)
+            .map_err(|e| SmolError::Sdk(e.to_string()))?;
+        let mut sdk_opts = smolmachines::CheckpointOptions::new();
+        if let Some(dir) = opts.store_dir {
+            sdk_opts = sdk_opts.store_dir(dir);
+        }
+        let ck = machine
+            .checkpoint_with(opts.output.as_deref(), sdk_opts)
+            .map_err(|e| SmolError::Sdk(e.to_string()))?;
+        Ok(SmolCheckpointInfo::from_sdk(&ck))
+    })
+    .await
+    .map_err(|e| SmolError::Sdk(format!("join error: {e}")))?
+}
+
+/// Branch a running smol machine, sharing its live RAM and disks CoW.
+/// Returns a `SmolMachineHandle` for the new branch.
+#[cfg(feature = "sdk")]
+pub async fn smol_branch(
+    source: &SmolMachineHandle,
+    new_name: String,
+    opts: SmolBranchOpts,
+    api_base: Option<String>,
+) -> Result<SmolMachineHandle, SmolError> {
+    let source_name = source.id.clone();
+    let source_ref = source.registry_ref.clone();
+    tokio::task::spawn_blocking(move || -> Result<SmolMachineHandle, SmolError> {
+        let mut connect = smolmachines::ConnectOptions::cloud();
+        if let Some(base) = api_base {
+            connect = connect.base_url(base);
+        }
+        let machine = smolmachines::Machine::connect_with(source_name, &connect)
+            .map_err(|e| SmolError::Sdk(e.to_string()))?;
+        let mut sdk_opts = smolmachines::BranchOptions::new();
+        sdk_opts = sdk_opts.checkpointable(opts.checkpointable);
+        sdk_opts = sdk_opts.freeze_source(opts.freeze_source);
+        let branch = machine
+            .branch_with(&new_name, sdk_opts)
+            .map_err(|e| SmolError::Sdk(e.to_string()))?;
+        Ok(SmolMachineHandle {
+            id: branch.id().to_string(),
+            state: format!("{:?}", branch.state()),
+            registry_ref: source_ref,
+        })
+    })
+    .await
+    .map_err(|e| SmolError::Sdk(format!("join error: {e}")))?
+}
+
+/// Result of a `smol_checkpoint` call. Projection to the shape half of
+/// [`SmolSnapshotIdentity`] belongs to the caller (needs the registry
+/// ref + arch + resources the machine was created with — this struct
+/// only carries what the SDK's `Checkpoint` enum reports).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmolCheckpointInfo {
+    /// Local path if captured locally, cloud id otherwise.
+    pub id: String,
+    /// Captured artifact size in bytes.
+    pub size_bytes: u64,
+    /// Capture target: `"local"` | `"cloud"`.
+    pub target: String,
+    /// Architecture the capture was taken on; always set for cloud,
+    /// empty-string for local (not reported by the SDK's local shape).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    /// Pre-signed download URL (cloud only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+}
+
+#[cfg(feature = "sdk")]
+impl SmolCheckpointInfo {
+    fn from_sdk(ck: &smolmachines::Checkpoint) -> Self {
+        match ck {
+            smolmachines::Checkpoint::Local(local) => Self {
+                id: String::new(),
+                size_bytes: local.size_bytes,
+                target: "local".into(),
+                arch: String::new(),
+                download_url: None,
+            },
+            smolmachines::Checkpoint::Cloud(cloud) => Self {
+                id: cloud.id.clone(),
+                size_bytes: cloud.size_bytes,
+                target: "cloud".into(),
+                arch: cloud.arch.clone(),
+                download_url: cloud.download_url.clone(),
+            },
+        }
+    }
 }
 
 #[cfg(feature = "sdk")]
@@ -391,5 +566,56 @@ mod tests {
         let cfg = build_sdk_machine_builder(&spec).build();
         assert_eq!(cfg.resources.cpus, None);
         assert_eq!(cfg.resources.memory_mib, None);
+    }
+
+    // ---- K: checkpoint/branch types --------------------------------------
+
+    #[test]
+    fn smol_snapshot_shape_roundtrips_as_json() {
+        let shape = SmolSnapshotShape {
+            kind: "smol-microvm".into(),
+            registry_ref: "library/go:latest".into(),
+            arch: "arm64".into(),
+            cpus: 2,
+            memory_mib: 512,
+        };
+        let id = SmolSnapshotIdentity {
+            smol_checkpoint_id: "ck_abc123".into(),
+            shape,
+        };
+        let j = serde_json::to_string(&id).unwrap();
+        let parsed: SmolSnapshotIdentity = serde_json::from_str(&j).unwrap();
+        assert_eq!(parsed.smol_checkpoint_id, "ck_abc123");
+        assert_eq!(parsed.shape.kind, "smol-microvm");
+        assert_eq!(parsed.shape.cpus, 2);
+    }
+
+    #[test]
+    fn smol_checkpoint_opts_defaults_to_cloud_mode() {
+        let opts = SmolCheckpointOpts::default();
+        assert!(opts.output.is_none());
+        assert!(opts.store_dir.is_none());
+    }
+
+    #[test]
+    fn smol_branch_opts_defaults_to_all_false() {
+        let opts = SmolBranchOpts::default();
+        assert!(!opts.checkpointable);
+        assert!(!opts.freeze_source);
+    }
+
+    #[test]
+    fn smol_checkpoint_info_roundtrips_as_json() {
+        let info = SmolCheckpointInfo {
+            id: "ck_abc".into(),
+            size_bytes: 42,
+            target: "cloud".into(),
+            arch: "arm64".into(),
+            download_url: Some("https://.../download".into()),
+        };
+        let j = serde_json::to_string(&info).unwrap();
+        let parsed: SmolCheckpointInfo = serde_json::from_str(&j).unwrap();
+        assert_eq!(parsed.target, "cloud");
+        assert_eq!(parsed.size_bytes, 42);
     }
 }
