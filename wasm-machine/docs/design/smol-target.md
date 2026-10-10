@@ -1,7 +1,31 @@
 # Smol Machines as a WasmMachine deployment target
 
-**Status**: Slices 0–5 landed with visual-review verification;
-controld/daemon dispatch wiring deferred (pending baseline recovery)
+**Status**: Slices 0–5 landed; follow-up plan at
+`smol-target-followup.md`.
+
+## Follow-up progress (2026-10-10)
+
+- [x] **S** — vendor/v86 submodule state resolved; `pic::diag_*` on
+      branch `fix/pic-diag-accessors` of `tegmentum/v86` (`5cf9dab3`),
+      parent bumped (`fed3f7c45`).
+- [x] **A** — Baseline recovery: `pic::{PIC_SERIALIZATION_VERSION,
+      save_snapshot, load_snapshot}` + `memory::FirmwareWindow` +
+      `install/clear/in_firmware_window` landed in vendor/v86 at
+      `3db4b7f6`; `v86-host-shim` mmap handlers now serve ROM bytes
+      from `firmware_window`. 1899 v86-component tests green.
+- [x] **V.1 + V.3** — machine_model Slice-1 edits verified; smol-realizer
+      SDK mapping covered by 3 unit tests. Live-smol smoke (V.2)
+      deferred (needs `SMOL_CLOUD_TOKEN`).
+- [x] **C** — `POST /v1/machines/smol` dispatch endpoint on
+      webmachine-controld (feature-gated `smol`); 3 integration tests.
+      CLI→controld wire from v86 bin is a separate arc.
+- [x] **P** — `stage_from_spec` + `BlobReader` + `LocalBlobReader` in
+      smol-pack; `create()` returns `NotYetImplemented` with stage dir
+      embedded. Round-trip test (P.3) deferred until `create()` can
+      land.
+- [x] **K** — `smol_checkpoint` + `smol_branch` + `SmolSnapshotIdentity`
+      types + helpers (sdk-feature only).
+- [x] **H** — ADR-0039, operator-setup doc, these checkboxes.
 **Date**: 2026-10-09
 **Scope**: Make [smol machines](https://smolmachines.com/) a first-class
 `DeploymentTarget` kind for WasmMachine, so a sealed `MachineSpec` can be
