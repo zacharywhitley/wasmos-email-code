@@ -90,35 +90,98 @@ pub unsafe extern "C" fn get_rand_int() -> i32 {
 }
 
 // ---- cpu::memory::ext -------------------------------------------------------
+//
+// v86's memory read/write path routes any above-RAM address (addr >=
+// memory_size, outside VGA/APIC/IOAPIC) through these extern "C" callbacks.
+// We serve ROM reads from `v86_core::cpu::memory::firmware_window`; everything
+// else returns the default garbage pattern (`0xFF` byte, `-1` word) and drops
+// writes silently.
 
-#[no_mangle]
-pub unsafe extern "C" fn mmap_read8(_addr: u32) -> i32 {
-    0xFF
+#[inline]
+unsafe fn fw_read_byte(addr: u32) -> Option<u8> {
+    let fw_ptr = &raw const v86_core::cpu::memory::firmware_window;
+    match &*fw_ptr {
+        Some(fw) if addr >= fw.base => {
+            let off = (addr - fw.base) as usize;
+            fw.data.get(off).copied()
+        }
+        _ => None,
+    }
+}
+
+#[inline]
+unsafe fn fw_write_byte(addr: u32, value: u8) -> bool {
+    // &raw mut can't be aliased with any shared reference, so we grab the
+    // outer Option by raw pointer, then project to the inner data vec.
+    let fw_ptr = &raw mut v86_core::cpu::memory::firmware_window;
+    match &mut *fw_ptr {
+        Some(fw) if fw.writable && addr >= fw.base => {
+            let off = (addr - fw.base) as usize;
+            if let Some(slot) = fw.data.get_mut(off) {
+                *slot = value;
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mmap_read32(_addr: u32) -> i32 {
-    -1
+pub unsafe extern "C" fn mmap_read8(addr: u32) -> i32 {
+    fw_read_byte(addr).map(|b| b as i32).unwrap_or(0xFF)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mmap_write8(_addr: u32, _value: i32) {}
+pub unsafe extern "C" fn mmap_read32(addr: u32) -> i32 {
+    let b0 = fw_read_byte(addr);
+    let b1 = fw_read_byte(addr.wrapping_add(1));
+    let b2 = fw_read_byte(addr.wrapping_add(2));
+    let b3 = fw_read_byte(addr.wrapping_add(3));
+    match (b0, b1, b2, b3) {
+        (Some(a), Some(b), Some(c), Some(d)) => {
+            i32::from_le_bytes([a, b, c, d])
+        }
+        _ => -1,
+    }
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn mmap_write16(_addr: u32, _value: i32) {}
+pub unsafe extern "C" fn mmap_write8(addr: u32, value: i32) {
+    let _ = fw_write_byte(addr, value as u8);
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn mmap_write32(_addr: u32, _value: i32) {}
+pub unsafe extern "C" fn mmap_write16(addr: u32, value: i32) {
+    let v = value as u16;
+    let _ = fw_write_byte(addr, v as u8);
+    let _ = fw_write_byte(addr.wrapping_add(1), (v >> 8) as u8);
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn mmap_write64(_addr: u32, _v0: i32, _v1: i32) {}
+pub unsafe extern "C" fn mmap_write32(addr: u32, value: i32) {
+    let bytes = value.to_le_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        let _ = fw_write_byte(addr.wrapping_add(i as u32), *b);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmap_write64(addr: u32, v0: i32, v1: i32) {
+    mmap_write32(addr, v0);
+    mmap_write32(addr.wrapping_add(4), v1);
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn mmap_write128(
-    _addr: u32,
-    _v0: i32,
-    _v1: i32,
-    _v2: i32,
-    _v3: i32,
+    addr: u32,
+    v0: i32,
+    v1: i32,
+    v2: i32,
+    v3: i32,
 ) {
+    mmap_write32(addr, v0);
+    mmap_write32(addr.wrapping_add(4), v1);
+    mmap_write32(addr.wrapping_add(8), v2);
+    mmap_write32(addr.wrapping_add(12), v3);
 }

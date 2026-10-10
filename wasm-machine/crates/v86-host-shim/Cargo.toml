@@ -9,3 +9,5 @@ crate-type = ["rlib"]
 
 [dependencies]
 v86-devices = { path = "../v86-devices" }
+# Firmware-window state used by mmap_read/write handlers lives in v86-core.
+v86-core = { path = "../v86-core" }

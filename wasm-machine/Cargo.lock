@@ -3657,6 +3657,7 @@ dependencies = [
 name = "v86-host-shim"
 version = "0.1.0"
 dependencies = [
+ "v86-core",
  "v86-devices",
 ]
 
