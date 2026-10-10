@@ -1,0 +1,188 @@
+# MXC integration — follow-up plan
+
+**Status**: Plan — none of the follow-ons below have landed as of
+2026-10-10. The core MXC arc (Slices 1–7 + Phase 0 reconciliation)
+is on `main` across commits `e6c2106f5`, `224f2e263`, `ed1fab1e3`,
+`ed54f4074`, `be3bc2fac`. See
+[ADR-0040](../adr/ADR-0040-mxc-native-execution-provider.md),
+[mxc-integration-reconciliation.md](./mxc-integration-reconciliation.md),
+and the design brief pasted during the implementation session for
+context.
+
+This document plans everything the MXC arc deliberately deferred,
+plus three smol-side carryovers that properly belong to a follow-up
+cycle rather than the original smol-target arc.
+
+## Dependency graph
+
+```
+                       ┌────────────────────────────────┐
+                       │ A — Live Linux cgroup v2       │
+                       │     verification               │
+                       │     (unblocks B, C, G, I)      │
+                       └────────────────────────────────┘
+                                      │
+       ┌──────────────────────────────┼──────────────────────────────┐
+       │                              │                              │
+       ▼                              ▼                              ▼
+┌──────────────┐             ┌──────────────────┐          ┌─────────────────┐
+│ B — Live     │             │ C — Pre-fork     │          │ G — Benchmark   │
+│   adversarial│             │   cgroup join    │          │   suite (§13)   │
+│   corpus run │             │   (close race)   │          └─────────────────┘
+└──────────────┘             └──────────────────┘
+       │                              │
+       ▼                              │
+┌──────────────┐                      │
+│ I — Build-   │◀─────────────────────┘
+│   Provenance │
+│   signing    │
+└──────────────┘
+
+   Independent of A:
+   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+   │ E — WIT      │  │ F — Metrics  │  │ J — Worker   │  │ H — Stage A  │
+   │   bindgen    │  │   exporter   │  │   health     │  │   deps       │
+   │   generation │  │   wiring     │  │   self-test  │  │   service    │
+   └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘
+
+   Independent + optional expansion:
+   ┌──────────────┐  ┌──────────────┐
+   │ D — Second   │  │ K — Remote   │
+   │   backend    │  │   worker     │
+   │   (LXC /     │  │   transport  │
+   │   Hyperlight │  │   (§10)      │
+   │   / MicroVM) │  └──────────────┘
+   └──────────────┘
+
+   Smol-side carryovers (independent of MXC):
+   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+   │ L — Q2       │  │ M — v86-bin  │  │ N — MXC WSLC │
+   │   digest     │  │   wasm32-    │  │   Windows    │
+   │   reference  │  │   wasip2     │  │   backend    │
+   │   V.2 subtest│  │   HTTP wire  │  │              │
+   └──────────────┘  └──────────────┘  └──────────────┘
+```
+
+The critical path is **A → B/C/G/I**. Everything else proceeds in
+parallel. S-sized items (J, L) can land in any session.
+
+## What each track actually requires
+
+Per the smol-target-followup.md convention — pin the scope so
+transcript evidence can match plan semantics without inferring
+expanded intent.
+
+| Track | Scope | Verification shape |
+|---|---|---|
+| **A** | Run `wasmos-exec-provider-mxc`'s existing cgroup v2 code against a real Linux kernel with cgroup v2 unified + bubblewrap + a writable `wasmos.slice/`. Does not require writing new cgroup code — the module already exists; only live-execution evidence is missing. | Add Linux integration tests under `tests/live_cgroup.rs` that create a cgroup, write a limit, attach a known pid, kill it, verify emptiness, destroy. `#[ignore]` by default; CI runner removes the ignore. |
+| **B** | Fill in the `execute_corpus_against_mxc` body (currently scaffold at `tests/adversarial_corpus.rs:execute_corpus_against_mxc`). Iterate the corpus entries, acquire a lease on MxcProvider, build Invocation with `argv=["cargo","build"]` + `cwd=dir`, call `execute`, drain `ExecutionEvent`s, assert the terminal matches each project's `expected.toml`. | `#[ignore]` live-run test; CI runner uses `--ignored`. Fail only if any project exits with code 0 (attack landed). |
+| **C** | Close the post-spawn cgroup-attach race by either (c1) a wrapper that joins the cgroup before `exec`'ing cargo, or (c2) moving cgroup create pre-fork. Design-decision needed; `wasmos-cargo-wrapper` from Slice 4 is the natural attach point for c1. | Add a `tests/cgroup_race_proof.rs` test that spawns cargo + a build.rs that immediately forks N children in a tight loop, then asserts `h.is_empty()` is true after `h.kill()`. Must be Linux + cgroup. |
+| **D** | Per additional backend: add `Containment::Lxc` (or `Hyperlight`, etc.) to `MxcProvider::can_satisfy`'s acceptance set gated on `MxcProvider::new_with_backends(...)`; add live run of the adversarial corpus against that backend. Each backend is its own session. | Linux (LXC) or Windows (Hyperlight) + MXC's per-backend availability check + corpus run. |
+| **E** | Run `wit-bindgen generate` on `wit/cargo/build.wit`; add generated bindings as a module under `wasmos-capability-cargo`; wire the generated host-side `Build` trait to the existing `CargoCapability` so a wit-driven consumer can bind to `tegmentum:cargo@0.1.0`. | Compile check passes; a smoke test instantiates the generated types and calls `submit`. |
+| **F** | New crate `wasmos-exec-metrics` (or extend the existing one) that subscribes to `tracing` events emitted by MxcProvider + emits the metric names in `wasmos-exec-provider-mxc::metrics::MetricName` through a prometheus exporter. Label with `provider`, `backend`, `workload_class`, `outcome` per design brief §14. | Mock test asserts counter increments per Outcome variant; manual prometheus scrape against a dev deploy. |
+| **G** | `criterion` benchmarks under `wasmos-exec-provider-mxc/benches/` covering design brief §13 scenarios (small/medium clean, incremental, test suite, 8 concurrent, sandbox startup, cancellation). Baseline is direct `tokio::process::Command` cargo; candidate is MxcProvider. | `cargo bench` outputs; needs Linux + bubblewrap for realistic numbers. Compare against §13 thresholds (≤10% incremental overhead, ≤15% clean, ≤100 ms p95 launch). |
+| **H** | New service `wasmos-cargo-deps` that resolves + verifies + snapshots Cargo.lock dependencies BEFORE the MXC sandbox runs Stage B. Separate HTTP service, authenticated, with its own policy. Produces an immutable dependency snapshot the sandbox mounts read-only. | Wiremock test for the fetch path + end-to-end test with a tiny Cargo.lock. |
+| **I** | Wire TegmentumIAM signing into `BuildProvenance` record emission at job completion. Record source digest, dependency digest, toolchain digest, policy digest, worker id, provider id, output digests per design brief §11. | Unit test asserts the signed envelope round-trips; integration test with a real IAM key verifies the signature. |
+| **J** | Add a `MxcProvider::startup_self_test()` that: validates `bubblewrap_available()`, `cgroup::probe_support()`, and the toolchain path; returns a structured health report. Call from `wasmos-cargo-cli` on `--features mxc` startup; refuse to serve if any required check fails. | Unit test with a mocked cgroup support probe (via trait injection). |
+| **K** | Per design brief §10. Authenticated transport (mTLS or signed envelopes), mutually verified worker identity, bounded streaming, explicit job leases. Must not embed MXC-specific types in the wire protocol so a future Firecracker/Cloud-Hypervisor worker drops in. | Full remote-worker arc; separate ADR; outside the scope of this plan. |
+| **L** | Set `SMOL_SMOKE_DIGEST_REF=library/foo@sha256:...` and run the already-shipped `live_smol_smoke_digest_reference` test. Resolves smol-target Q2 ("does smolfleet accept `@sha256:…` digests on create?"). | Add the chosen digest reference as a documented env var in `smol-target.md`; one live run with user-supplied `SMOL_CLOUD_TOKEN` + the ref. |
+| **M** | Make v86-component (wasm32-wasip2 bin) carry a `wsti::http` or `waki` HTTP client that POSTs to webmachine-controld's `/v1/machines/smol`. Alternative to the host-side `webmachine-smol-deploy` CLI. | Compile check + wiremock test; the test target spawns v86 wasm bin against a mock HTTP server. |
+| **N** | Enable MXC's `wslc` build feature on Windows targets; add `Containment::Wslc` to the accepted backends; test on a Windows host with `wslcsdk.dll` + the `wxc-wslc-daemon.exe`. | Windows-only live run; the adversarial corpus runs against WSLC. |
+
+## Items that are NOT in this plan
+
+- **A hardware VM boundary strong enough for highly adversarial
+  multi-tenant execution.** The design brief §6.1 is explicit:
+  "An MXC backend is not automatically equivalent to a hardware-
+  isolated VM." If a workload class needs that, pair MXC with a
+  VM-based provider (Firecracker today, or an MXC MicroVM backend
+  via track D).
+- **A general-purpose agent shell.** Explicitly out of scope per
+  the design brief's non-goals in §1.
+- **A second identity, policy, or service-discovery system.**
+  TegmentumIAM + FortuneCookie + the ADR-0035 broker remain the
+  single sources of truth.
+- **Multi-backend auto-rollout.** Each backend requires its own
+  qualification pass (track D); no backend becomes default without
+  explicit sign-off.
+
+## Suggested session order
+
+1. **J** (worker health self-test, S) — small, isolated, improves
+   operator posture immediately.
+2. **E** (WIT bindgen, M) — unblocks wit-driven agent consumers;
+   no infrastructure dependency.
+3. **F** (metrics exporter, M) — turns the metric names into
+   actual dashboards; depends only on existing tracing.
+4. **A** (live Linux cgroup v2 verification, M) — critical-path
+   unlocker. Needs a Linux host or Linux CI run.
+5. **C** (pre-fork cgroup race, M, after A) — hardens cleanup.
+6. **B** (adversarial corpus live, M–L, after A) — the actual
+   security gate.
+7. **G** (benchmarks, M–L, after A) — produces the §13 numbers.
+8. **I** (BuildProvenance signing, M) — supply-chain story.
+9. **H** (Stage A deps service, L) — enables fully-offline Stage B
+   builds against a prepared snapshot.
+10. **D.1** (LXC backend, M) — most-direct second backend.
+11. **D.2, D.3** (Hyperlight, MicroVM, M each) — as workloads
+    demand them.
+12. **L** (smol Q2, S) — opportunistic cleanup when a digest ref
+    is available.
+13. **N** (MXC WSLC Windows, L) — only if Windows execution
+    becomes a product requirement.
+14. **M** (v86-bin wasm32-wasip2 HTTP wire, M) — only if a
+    direct bin-to-controld path becomes architecturally desired
+    (today the host-side `webmachine-smol-deploy` CLI covers the
+    operator case).
+15. **K** (remote worker transport, L) — separate arc; land after
+    the local-worker story is solid in production.
+
+Rough total: 10–15 focused sessions. Critical path (J + E + F + A +
+C + B + G + I) is 6–8 sessions; the remaining tracks are optional
+depending on product priority.
+
+## Blockers categorically outside the implementation
+
+- **A real Linux host (or Linux CI runner) for live cgroup v2 +
+  bubblewrap** — needed for tracks A, B, C, D, G. Development on
+  macOS/Windows is compile-only beyond this point.
+- **A real Windows host with WSLC installed** — needed for track N.
+- **An `SMOL_CLOUD_TOKEN` + a digest reference** — needed for
+  track L (user provides).
+- **An upstream MXC change if a specific MVP capability isn't
+  available in `mxc-sdk 1.0.0`** — e.g. a `--rootfs-dir` for
+  smolvm turned out not to exist as a user overlay; an MXC
+  equivalent would be filed upstream rather than worked around
+  locally. Pin bumps go through the adversarial-corpus
+  qualification campaign per ADR-0040 §Negative/residual risks.
+
+## Known limitations the plan does not try to remove
+
+Mirrored from `docs/mxc-operator-setup.md` so this plan is a
+one-stop view:
+
+- **Pre-attach cgroup race** (track C removes it).
+- **Only `Containment::Bubblewrap`** in the MVP (track D expands).
+- **Adversarial corpus live run is scaffolded, not run in CI**
+  (track B activates).
+- **Live cgroup v2 execution not verified on macOS**
+  (track A verifies).
+- **Metrics names shipped, exporter not wired** (track F wires).
+- **BuildProvenance structure not yet signed** (track I signs).
+- **Stage A deps preparation not yet a separate service**
+  (track H splits).
+
+## References
+
+- `docs/adr/ADR-0040-mxc-native-execution-provider.md`
+- `docs/design/mxc-integration-reconciliation.md`
+- `docs/mxc-operator-setup.md`
+- `crates/wasmos-exec-provider-mxc/src/{lib,cgroup,metrics}.rs`
+- `crates/wasmos-cargo-staging/src/{lib,request,wrapper_main}.rs`
+- `wit/cargo/build.wit`
+- `crates/wasmos-exec-provider-mxc/tests/adversarial/` (corpus)
+- Smol-target carryovers:
+  - `wasm-machine/docs/design/smol-target.md`
+  - `wasm-machine/docs/design/smol-target-followup.md`
+  - `wasm-machine/crates/smol-realizer/tests/live_smol_smoke.rs`
+  - `wasm-machine/crates/webmachine-smol-deploy/`
