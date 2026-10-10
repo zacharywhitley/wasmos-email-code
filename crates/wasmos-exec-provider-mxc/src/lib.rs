@@ -192,6 +192,25 @@ impl MxcProvider {
             .iter()
             .any(|b| b.backend == "bubblewrap")
     }
+
+    /// Track J — bounded worker self-test (design brief §14). Checks
+    /// that bubblewrap is advertised by `mxc_sdk::v1::available_backends()`,
+    /// cgroup v2 is enforceable (the probe's own result cached at
+    /// construction time), and a rust toolchain path is reachable.
+    /// Returns a structured [`health::HealthReport`]; the caller decides
+    /// whether to serve on a non-healthy report. `wasmos-cargo-cli`
+    /// refuses to serve when `--features mxc` is on and
+    /// `HealthReport::is_healthy()` is false.
+    pub fn startup_self_test(
+        &self,
+        opts: &health::SelfTestOptions,
+    ) -> health::HealthReport {
+        health::startup_self_test_from(
+            Self::bubblewrap_available(),
+            self.cgroup_support,
+            opts,
+        )
+    }
 }
 
 #[async_trait]
@@ -341,10 +360,58 @@ impl ExecutionProvider for MxcProvider {
             req.timeout_ms = Some(u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX));
         }
 
+        // Track C — create the cgroup BEFORE spawn so the pre-exec
+        // join inside the sandbox has a target to write to. The
+        // wrapper (wasmos-cargo-wrapper) reads $WASMOS_JOB_CGROUP and
+        // writes its own pid into cgroup.procs BEFORE exec'ing cargo,
+        // which puts every build.rs + rustc + linker descendant into
+        // the cgroup from birth. This closes the post-spawn-attach
+        // race where fast-forking descendants could escape before
+        // the parent-side attach landed.
+        let cgroup_id = format!(
+            "lease-{}",
+            lease.lease_id.as_uuid().simple()
+        );
+        let cgroup_handle = if self.cgroup_support.can_enforce() {
+            let limits = resource_limits_from(&invocation);
+            match cgroup::CgroupHandle::create(&cgroup_id, &limits) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        lease = %lease.lease_id,
+                        error = ?e,
+                        "cgroup create failed; proceeding without cgroup",
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         // Explicit, empty-by-default environment — matches
-        // `cmd.env_clear()` in the local provider.
-        let env_entries: Vec<(String, String)> =
-            invocation.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        // `cmd.env_clear()` in the local provider. If a cgroup was
+        // created, inject WASMOS_JOB_CGROUP so the wrapper's pre-exec
+        // join sees the correct path. Prepended before the invocation
+        // env so a malicious invocation.env cannot override it.
+        let mut env_entries: Vec<(String, String)> = Vec::with_capacity(
+            invocation.env.len() + 1,
+        );
+        if let Some(ref h) = cgroup_handle {
+            env_entries.push((
+                "WASMOS_JOB_CGROUP".into(),
+                h.path().to_string_lossy().into_owned(),
+            ));
+        }
+        for (k, v) in &invocation.env {
+            // Drop any caller-provided WASMOS_JOB_CGROUP — this env
+            // slot is reserved for the provider's trusted path.
+            if k == "WASMOS_JOB_CGROUP" {
+                continue;
+            }
+            env_entries.push((k.clone(), v.clone()));
+        }
         req.environment = Some(env_entries);
         req.inherit_default_environment = Some(false);
 
@@ -361,50 +428,30 @@ impl ExecutionProvider for MxcProvider {
                 reason: format!("mxc spawn: {e}"),
             })?;
 
-        // Post-spawn cgroup attach. Track C's pre-fork join via
-        // wasmos-cargo-wrapper (WASMOS_JOB_CGROUP) closes the race
-        // for descendants: when the sandbox launches cargo through
-        // the wrapper, the wrapper writes its own pid into the
-        // cgroup BEFORE exec, so all cargo + build.rs descendants
-        // inherit cgroup membership. This post-spawn attach is a
-        // defensive fallback for workloads NOT using the wrapper
-        // (e.g. a direct `cargo` command line, which §8.5
-        // discourages). Both are safe to call — the wrapper's
-        // pre-exec join + this post-spawn attach are idempotent.
+        // Defensive fallback: post-spawn attach of the top-level pid.
+        // The wrapper's pre-exec join (above) is the primary
+        // race-closer; this attach catches direct-cargo workloads
+        // that bypass the wrapper (which §8.5 discourages but doesn't
+        // forbid). Idempotent against the wrapper's own write.
         let pid = process.id();
-        let cgroup_id = format!(
-            "lease-{}",
-            lease.lease_id.as_uuid().simple()
-        );
-        let cgroup_handle = if self.cgroup_support.can_enforce() {
-            let limits = resource_limits_from(&invocation);
-            match cgroup::CgroupHandle::create(&cgroup_id, &limits) {
-                Ok(h) => {
-                    if let Err(e) = h.attach(pid) {
-                        tracing::warn!(
-                            provider = %self.name,
-                            lease = %lease.lease_id,
-                            pid,
-                            error = ?e,
-                            "cgroup attach failed; proceeding without cgroup",
-                        );
-                        None
-                    } else {
-                        Some(h)
-                    }
-                }
-                Err(e) => {
+        let cgroup_handle = match cgroup_handle {
+            Some(h) => {
+                if let Err(e) = h.attach(pid) {
                     tracing::warn!(
                         provider = %self.name,
                         lease = %lease.lease_id,
+                        pid,
                         error = ?e,
-                        "cgroup create failed; proceeding without cgroup",
+                        "post-spawn cgroup attach failed; wrapper-side pre-exec join still protects descendants",
                     );
-                    None
+                    // Keep the handle anyway — kill() + is_empty()
+                    // still work; only the top-level pid escapes.
+                    Some(h)
+                } else {
+                    Some(h)
                 }
             }
-        } else {
-            None
+            None => None,
         };
 
         let (events_tx, events_rx) = mpsc::channel::<ExecutionEvent>(64);

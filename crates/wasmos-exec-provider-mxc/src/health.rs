@@ -47,11 +47,25 @@ pub struct SelfTestOptions {
     pub toolchain_path: Option<PathBuf>,
 }
 
-/// Run the full startup self-test. Pure function on the probes +
-/// filesystem; safe to call from any thread.
+/// Run the full startup self-test. Probes bubblewrap availability +
+/// cgroup v2 enforcement + toolchain path, then builds the report via
+/// [`startup_self_test_from`]. Safe to call from any thread.
 pub fn startup_self_test(opts: &SelfTestOptions) -> HealthReport {
-    let mut summary = Vec::new();
     let bubblewrap_available = crate::MxcProvider::bubblewrap_available();
+    let cgroup_support = cgroup::probe_support();
+    startup_self_test_from(bubblewrap_available, cgroup_support, opts)
+}
+
+/// Pure build-the-report primitive. Takes raw probe results so a
+/// test can mock bubblewrap availability + cgroup support without
+/// touching the real `mxc_sdk::v1::available_backends()` or the host's
+/// cgroup filesystem.
+pub fn startup_self_test_from(
+    bubblewrap_available: bool,
+    cgroup_support: cgroup::CgroupSupport,
+    opts: &SelfTestOptions,
+) -> HealthReport {
+    let mut summary = Vec::new();
     if !bubblewrap_available {
         summary.push(
             "bubblewrap backend not advertised by MXC's available_backends() — \
@@ -59,7 +73,7 @@ pub fn startup_self_test(opts: &SelfTestOptions) -> HealthReport {
                 .to_string(),
         );
     }
-    let cgroup_v2_enforceable = cgroup::probe_support().can_enforce();
+    let cgroup_v2_enforceable = cgroup_support.can_enforce();
     if !cgroup_v2_enforceable {
         summary.push(
             "cgroup v2 enforcement not available — missing /sys/fs/cgroup/wasmos.slice \
@@ -166,6 +180,86 @@ mod tests {
             None => unsafe { std::env::remove_var("WASMOS_RUST_TOOLCHAIN") },
         }
         assert_eq!(r.toolchain_reachable.as_deref(), Some(tmp.path()));
+    }
+
+    #[test]
+    fn self_test_from_all_probes_pass_is_healthy() {
+        let r = startup_self_test_from(
+            true,
+            cgroup::CgroupSupport {
+                platform_supported: true,
+                writable_slice: true,
+            },
+            &SelfTestOptions::default(),
+        );
+        assert!(r.is_healthy());
+        assert!(r.bubblewrap_available);
+        assert!(r.cgroup_v2_enforceable);
+    }
+
+    #[test]
+    fn self_test_from_bubblewrap_missing_surfaces_summary() {
+        let r = startup_self_test_from(
+            false,
+            cgroup::CgroupSupport {
+                platform_supported: true,
+                writable_slice: true,
+            },
+            &SelfTestOptions::default(),
+        );
+        assert!(!r.is_healthy());
+        assert!(!r.bubblewrap_available);
+        assert!(r.cgroup_v2_enforceable);
+        let joined = r.summary.join("\n");
+        assert!(joined.contains("bubblewrap"), "{joined}");
+        assert!(!joined.contains("cgroup v2"), "{joined}");
+    }
+
+    #[test]
+    fn self_test_from_cgroup_missing_surfaces_summary() {
+        let r = startup_self_test_from(
+            true,
+            cgroup::CgroupSupport::UNSUPPORTED,
+            &SelfTestOptions::default(),
+        );
+        assert!(!r.is_healthy());
+        assert!(r.bubblewrap_available);
+        assert!(!r.cgroup_v2_enforceable);
+        let joined = r.summary.join("\n");
+        assert!(joined.contains("cgroup v2"), "{joined}");
+        assert!(!joined.contains("bubblewrap"), "{joined}");
+    }
+
+    #[test]
+    fn self_test_from_both_missing_lists_both() {
+        let r = startup_self_test_from(
+            false,
+            cgroup::CgroupSupport::UNSUPPORTED,
+            &SelfTestOptions::default(),
+        );
+        assert!(!r.is_healthy());
+        let joined = r.summary.join("\n");
+        assert!(joined.contains("bubblewrap"), "{joined}");
+        assert!(joined.contains("cgroup v2"), "{joined}");
+    }
+
+    #[test]
+    fn self_test_from_cgroup_platform_without_writable_is_unhealthy() {
+        // The partial case: kernel exposes cgroup v2 but wasmos.slice
+        // isn't writable (common in a locked-down operator deploy).
+        // can_enforce() must be false; is_healthy() must be false.
+        let r = startup_self_test_from(
+            true,
+            cgroup::CgroupSupport {
+                platform_supported: true,
+                writable_slice: false,
+            },
+            &SelfTestOptions::default(),
+        );
+        assert!(!r.is_healthy());
+        assert!(!r.cgroup_v2_enforceable);
+        let joined = r.summary.join("\n");
+        assert!(joined.contains("cgroup v2"), "{joined}");
     }
 
     #[test]

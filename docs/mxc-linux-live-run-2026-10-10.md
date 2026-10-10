@@ -334,6 +334,47 @@ chunked body — body JSON matches our serializer byte-for-byte with
 sorted keys. Replay recipe at
 `wasm-machine/scripts/live-smol-dispatch.sh`.
 
+## Track C-full — pre-exec cgroup join race-proof (live)
+
+Beyond the shell-level §C probe (which proved the wrapper's
+mechanism works), this is the `cargo test`-level run of the new
+`tests/cgroup_race_proof.rs` against real Linux cgroup v2. Both
+tests are `#[ignore]`'d; the Linux-CI (or smol-VM) runner passes
+`-- --ignored`.
+
+```
+=== cargo test --test cgroup_race_proof -- --ignored --nocapture ===
+running 2 tests
+test linux::pre_exec_join_captures_all_descendants ... ok
+test linux::without_pre_exec_join_descendants_escape_cgroup ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+```
+
+**Verified**:
+
+- `pre_exec_join_captures_all_descendants`: a child shell mimics
+  the wrapper's §C mechanism (`echo $$ > $WASMOS_JOB_CGROUP/cgroup.procs`
+  before forking 16 descendants). `cgroup.procs` peaks at 17 pids
+  (parent + 16 children). A single `cgroup.kill` emptied the whole
+  tree within the 3s deadline. Proves the fix catches fast-forking
+  descendants a build.rs could spawn.
+- `without_pre_exec_join_descendants_escape_cgroup`: counter-case —
+  a shell that forks children WITHOUT ever joining the cgroup, then
+  the parent-side attaches only the top-level pid (the post-spawn-
+  attach scenario). Documents the problem the wrapper's mechanism
+  solves. Children survive the cgroup.kill, cleaned up via `pkill`.
+
+The `MxcProvider::execute` path was also flipped to create the
+cgroup BEFORE `mxc::spawn` and inject `WASMOS_JOB_CGROUP` into the
+sandbox env (empty-baseline, caller-provided value dropped so the
+slot is trusted). The post-spawn attach of the top-level pid stays
+as a defensive fallback for workloads that bypass the wrapper. Full
+`cargo test --lib` + `--test live_cgroup -- --ignored` +
+`--test adversarial_corpus -- --ignored` re-run in the same VM
+confirms no regression from the flip (39 lib + 2 live_cgroup + 1
+adversarial_corpus all green).
+
 ## What this evidence does NOT cover
 
 - The full wasmos monorepo (27 GiB with vendored trees + target).

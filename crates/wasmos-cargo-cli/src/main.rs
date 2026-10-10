@@ -73,7 +73,43 @@ async fn main() -> ExitCode {
     // requests prefer the sandbox over the host process.
     let mut broker = Broker::new();
     #[cfg(feature = "mxc")]
-    broker.register(Arc::new(wasmos_exec_provider_mxc::MxcProvider::new()));
+    {
+        // Track J — bounded worker self-test. If `--features mxc` is
+        // on and MxcProvider can't actually enforce (missing
+        // bubblewrap or cgroup v2), refuse to serve rather than
+        // silently fall through to the host-local provider on every
+        // Offline request. `WASMOS_MXC_IGNORE_SELFTEST=1` is an
+        // operator override for local dev on non-Linux hosts, where
+        // the mxc feature stays on at compile time but the actual
+        // sandbox is only expected to work under a Linux target
+        // deploy.
+        let provider = wasmos_exec_provider_mxc::MxcProvider::new();
+        let report = provider.startup_self_test(
+            &wasmos_exec_provider_mxc::health::SelfTestOptions::default(),
+        );
+        if !report.is_healthy() {
+            eprintln!(
+                "wasmos-cargo: mxc self-test FAILED; refusing to serve"
+            );
+            for line in &report.summary {
+                eprintln!("  - {line}");
+            }
+            if std::env::var("WASMOS_MXC_IGNORE_SELFTEST").ok().as_deref() == Some("1") {
+                eprintln!(
+                    "wasmos-cargo: WASMOS_MXC_IGNORE_SELFTEST=1 — \
+                     proceeding WITHOUT mxc enforcement; the local provider will serve instead"
+                );
+            } else {
+                eprintln!(
+                    "wasmos-cargo: hint — set WASMOS_MXC_IGNORE_SELFTEST=1 \
+                     to proceed with the local provider only (dev-only)"
+                );
+                return ExitCode::from(71);
+            }
+        } else {
+            broker.register(Arc::new(provider));
+        }
+    }
     broker.register(Arc::new(LocalProvider::new()));
     let capability = CargoCapability::new(Arc::new(broker));
 
