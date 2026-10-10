@@ -67,8 +67,13 @@ async fn main() -> ExitCode {
         workspace: None,
     };
 
-    // Wire the chain.
+    // Wire the chain. Provider registration order determines
+    // preference when more than one `can_satisfy` returns true for a
+    // given ExecutionRequirement; register MXC first so Offline
+    // requests prefer the sandbox over the host process.
     let mut broker = Broker::new();
+    #[cfg(feature = "mxc")]
+    broker.register(Arc::new(wasmos_exec_provider_mxc::MxcProvider::new()));
     broker.register(Arc::new(LocalProvider::new()));
     let capability = CargoCapability::new(Arc::new(broker));
 

@@ -7526,6 +7526,7 @@ dependencies = [
  "wasmos-capability-cargo",
  "wasmos-exec-broker",
  "wasmos-exec-provider-local",
+ "wasmos-exec-provider-mxc",
 ]
 
 [[package]]
@@ -8020,6 +8021,7 @@ dependencies = [
  "tracing",
  "uuid",
  "wasmos-exec-broker",
+ "wasmos-exec-provider-local",
  "wasmos-exec-workspace",
 ]
 

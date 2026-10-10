@@ -12,7 +12,19 @@ path = "src/main.rs"
 wasmos-exec-broker = { path = "../wasmos-exec-broker" }
 wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
 wasmos-capability-cargo = { path = "../wasmos-capability-cargo" }
+# M-Slice 3 of the MXC integration arc. Feature-gated so the CLI
+# builds on hosts without bubblewrap support in their path; when
+# enabled, MxcProvider registers FIRST so NetworkPolicy::Offline
+# requests prefer the sandbox over the host-process local provider.
+wasmos-exec-provider-mxc = { path = "../wasmos-exec-provider-mxc", optional = true }
 
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "io-std", "sync", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+default = []
+# Register the MXC Bubblewrap provider alongside the local provider,
+# ahead of local in the broker's registration order so Offline
+# requests prefer the sandbox.
+mxc = ["dep:wasmos-exec-provider-mxc"]
