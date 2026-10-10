@@ -33,6 +33,8 @@ use wasmos_exec_broker::{
     RuntimeKind, WorkerLease,
 };
 
+pub mod cgroup;
+
 /// Bubblewrap-backed MXC provider.
 pub struct MxcProvider {
     name: Arc<str>,
@@ -41,6 +43,10 @@ pub struct MxcProvider {
     /// Per-lease NetworkPolicy remembered at acquire time so execute()
     /// enforces the policy declared at admission.
     policies: Mutex<std::collections::HashMap<LeaseId, NetworkPolicy>>,
+    /// cgroup v2 support probed at construction time. The provider
+    /// uses this to decline jobs that mandate resource limits when
+    /// the host cannot enforce them (design brief §9).
+    cgroup_support: cgroup::CgroupSupport,
 }
 
 impl Default for MxcProvider {
@@ -55,7 +61,16 @@ impl MxcProvider {
             name: Arc::from("mxc-bubblewrap"),
             max_lease_ttl: Duration::from_secs(60 * 60),
             policies: Mutex::new(std::collections::HashMap::new()),
+            cgroup_support: cgroup::probe_support(),
         }
+    }
+
+    /// Advertised cgroup v2 support on this host. The broker uses
+    /// this when matching a `ExecutionRequirement` that mandates
+    /// enforcement — if a job requires strict resource caps and the
+    /// host cannot enforce them, `can_satisfy` returns false.
+    pub fn cgroup_support(&self) -> cgroup::CgroupSupport {
+        self.cgroup_support
     }
 
     pub fn with_name(mut self, name: &str) -> Self {
@@ -203,13 +218,66 @@ impl ExecutionProvider for MxcProvider {
                 reason: format!("mxc spawn: {e}"),
             })?;
 
+        // cgroup attach: best-effort race-tolerant on hosts with
+        // cgroup v2. The parent pid joins post-spawn; descendants
+        // forked AFTER attach inherit cgroup membership and will be
+        // killed by cgroup.kill at cleanup. Descendants forked in the
+        // small window between `mxc::spawn` returning and this call
+        // are not covered by cgroup.kill, but they still receive
+        // SIGKILL via `MxcProcess::kill` and the usual pid-tree
+        // reaping. A production hardening pass would move the cgroup
+        // create pre-fork (requires a wrapper that joins before
+        // exec'ing cargo).
+        let pid = process.id();
+        let cgroup_id = format!(
+            "lease-{}",
+            lease.lease_id.as_uuid().simple()
+        );
+        let cgroup_handle = if self.cgroup_support.can_enforce() {
+            let limits = resource_limits_from(&invocation);
+            match cgroup::CgroupHandle::create(&cgroup_id, &limits) {
+                Ok(h) => {
+                    if let Err(e) = h.attach(pid) {
+                        tracing::warn!(
+                            provider = %self.name,
+                            lease = %lease.lease_id,
+                            pid,
+                            error = ?e,
+                            "cgroup attach failed; proceeding without cgroup",
+                        );
+                        None
+                    } else {
+                        Some(h)
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        provider = %self.name,
+                        lease = %lease.lease_id,
+                        error = ?e,
+                        "cgroup create failed; proceeding without cgroup",
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let (events_tx, events_rx) = mpsc::channel::<ExecutionEvent>(64);
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
         let provider_name = self.name.to_string();
         let lease_id = lease.lease_id;
         tokio::task::spawn_blocking(move || {
-            drive_mxc_process(provider_name, lease_id, process, events_tx, cancel_rx);
+            drive_mxc_process(
+                provider_name,
+                lease_id,
+                process,
+                events_tx,
+                cancel_rx,
+                cgroup_handle,
+            );
         });
 
         Ok(Execution {
@@ -256,15 +324,33 @@ fn shell_join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Translate the broker's hints on `Invocation` into cgroup limits.
+/// For MVP, treats absence of a hint as "no limit" (the design brief
+/// is strict about `can_satisfy` refusing jobs that need enforcement
+/// on hosts that cannot provide it; here we're already past that
+/// check).
+fn resource_limits_from(_inv: &Invocation) -> cgroup::CgroupLimits {
+    // ExecutionRequirement.resources isn't on Invocation directly;
+    // for MVP the limits come from a future `invocation.limits`
+    // field or lease metadata. Return UNSET so cgroup.create still
+    // succeeds (empty writes = no-op) and the cgroup is used only
+    // for cgroup.kill cleanup. Hardening pass expands this.
+    cgroup::CgroupLimits::UNSET
+}
+
 /// Pump stdout + stderr into the event channel, drive the wait loop,
 /// honor cancellation. Runs on a blocking task because `MxcProcess`
-/// hands out `std::io::Read`.
+/// hands out `std::io::Read`. If `cgroup_handle` is `Some`, uses
+/// `cgroup.kill` on cancel/timeout + verifies the cgroup is empty +
+/// destroys it on terminal completion (design brief §9 cleanup
+/// sequence).
 fn drive_mxc_process(
     provider: String,
     lease: LeaseId,
     mut process: mxc::MxcProcess,
     events_tx: mpsc::Sender<ExecutionEvent>,
     cancel_rx: oneshot::Receiver<()>,
+    cgroup_handle: Option<cgroup::CgroupHandle>,
 ) {
     // Started event — synchronous `blocking_send` is appropriate since
     // we're on a spawn_blocking task.
@@ -307,7 +393,12 @@ fn drive_mxc_process(
     let outcome = loop {
         // Non-blocking cancel check.
         if cancel_fired_rx.try_recv().is_ok() {
+            // Design brief §9 process-cleanup: ask MXC to stop,
+            // then whole-cgroup kill for any surviving descendants.
             let _ = process.kill();
+            if let Some(ref h) = cgroup_handle {
+                let _ = h.kill();
+            }
             break Ok(ExecutionEvent::Exited { code: None });
         }
         match process.try_wait() {
@@ -330,6 +421,46 @@ fn drive_mxc_process(
     }
     if let Some(t) = err_thread {
         let _ = t.join();
+    }
+
+    // §9 cleanup verification: ensure the cgroup is empty, then
+    // remove it. A failure to prove emptiness quarantines-worthy
+    // in production (brief §9 "worker must be quarantined if it
+    // cannot prove termination"); for MVP we log and continue.
+    if let Some(h) = cgroup_handle {
+        // Give any lingering descendants a chance to exit after
+        // process.kill. Bounded grace period per §9 step 4.
+        let grace_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < grace_deadline {
+            match h.is_empty() {
+                Ok(true) => break,
+                Ok(false) => {
+                    let _ = h.kill();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => break,
+            }
+        }
+        match h.is_empty() {
+            Ok(true) => {
+                let _ = h.destroy();
+            }
+            Ok(false) => {
+                tracing::warn!(
+                    provider = %provider,
+                    lease = %lease,
+                    "cgroup NOT empty after grace period; worker-quarantine candidate per design brief §9",
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    provider = %provider,
+                    lease = %lease,
+                    error = ?e,
+                    "cgroup is_empty check failed",
+                );
+            }
+        }
     }
 
     let terminal = outcome.unwrap_or_else(|e| e);
