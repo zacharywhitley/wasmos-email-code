@@ -35,6 +35,8 @@ use wasmos_exec_broker::{
 
 pub mod cgroup;
 pub mod metrics;
+pub mod health;
+pub mod provenance;
 
 /// Bubblewrap-backed MXC provider.
 pub struct MxcProvider {
@@ -48,6 +50,9 @@ pub struct MxcProvider {
     /// uses this to decline jobs that mandate resource limits when
     /// the host cannot enforce them (design brief §9).
     cgroup_support: cgroup::CgroupSupport,
+    /// Track F — optional handle to wasmos-exec-metrics for
+    /// Metrics::record_stage emissions on acquire/execute/cleanup.
+    metrics: Option<wasmos_exec_metrics::MetricsHandle>,
 }
 
 impl Default for MxcProvider {
@@ -63,7 +68,16 @@ impl MxcProvider {
             max_lease_ttl: Duration::from_secs(60 * 60),
             policies: Mutex::new(std::collections::HashMap::new()),
             cgroup_support: cgroup::probe_support(),
+            metrics: None,
         }
+    }
+
+    /// Attach a `wasmos-exec-metrics::Metrics` handle. When set,
+    /// `acquire` and the terminal-event path call `record_stage`
+    /// with the stage name + provider name + elapsed millis.
+    pub fn with_metrics(mut self, metrics: wasmos_exec_metrics::MetricsHandle) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     /// Advertised cgroup v2 support on this host. The broker uses
@@ -130,6 +144,7 @@ impl ExecutionProvider for MxcProvider {
     }
 
     async fn acquire(&self, req: &ExecutionRequirement) -> Result<WorkerLease, BrokerError> {
+        let start = std::time::Instant::now();
         if !self.can_satisfy(req).await {
             return Err(BrokerError::Acquire {
                 provider: self.name.to_string(),
@@ -162,6 +177,9 @@ impl ExecutionProvider for MxcProvider {
             network = ?req.network,
             "mxc-bubblewrap lease issued",
         );
+        if let Some(m) = &self.metrics {
+            m.record_stage("mxc_acquire", &self.name, start.elapsed().as_millis() as u64);
+        }
         Ok(lease)
     }
 
