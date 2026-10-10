@@ -5,26 +5,41 @@
 
 ## Follow-up progress (2026-10-10)
 
-- [x] **S** — vendor/v86 submodule state resolved; `pic::diag_*` on
-      branch `fix/pic-diag-accessors` of `tegmentum/v86` (`5cf9dab3`),
-      parent bumped (`fed3f7c45`).
+- [x] **S** — vendor/v86 submodule state resolved; `pic::diag_*` + the
+      firmware_window + PIC-snapshot additions were pushed to
+      `tegmentum/v86` as PR #1, merged on 2026-10-10 (merge commit
+      `12c1e419`). Parent pointer at `3db4b7f6` is now reachable from
+      `origin/master`, so fresh clones resolve cleanly.
 - [x] **A** — Baseline recovery: `pic::{PIC_SERIALIZATION_VERSION,
       save_snapshot, load_snapshot}` + `memory::FirmwareWindow` +
       `install/clear/in_firmware_window` landed in vendor/v86 at
       `3db4b7f6`; `v86-host-shim` mmap handlers now serve ROM bytes
       from `firmware_window`. 1899 v86-component tests green.
-- [x] **V.1 + V.3** — machine_model Slice-1 edits verified; smol-realizer
-      SDK mapping covered by 3 unit tests. Live-smol smoke (V.2)
-      deferred (needs `SMOL_CLOUD_TOKEN`).
+- [x] **V.1 + V.3** — machine_model Slice-1 edits verified. V.3 ships
+      both as inline SDK-mapping assertions and as a full wiremock
+      end-to-end test (`crates/smol-realizer/tests/mock_smolfleet.rs`)
+      that spins a mock smolfleet on `127.0.0.1:0`, points
+      `SmolDeploySpec.api_base` at it, and asserts the recorded
+      `POST /v1/machines` body carries `source` / `resources` / `env`
+      as configured. V.2 live-smol smoke lives at
+      `tests/live_smol_smoke.rs`, skip-with-reason when
+      `SMOL_CLOUD_TOKEN` isn't set.
 - [x] **C** — `POST /v1/machines/smol` dispatch endpoint on
       webmachine-controld (feature-gated `smol`); 3 integration tests.
       CLI→controld wire from v86 bin is a separate arc.
 - [x] **P** — `stage_from_spec` + `BlobReader` + `LocalBlobReader` in
-      smol-pack; `create()` returns `NotYetImplemented` with stage dir
-      embedded. Round-trip test (P.3) deferred until `create()` can
-      land.
+      smol-pack. `create()` shells out to
+      `smolvm pack create --from-dir <stage> -o <out>` with name/tag/
+      arch/description from `PackMeta`, verifies via `inspect()`;
+      surfaces smolvm stderr on failure. P.3 round-trip test at
+      `crates/smol-pack/tests/pack_roundtrip.rs`, gated on smolvm
+      binary present.
 - [x] **K** — `smol_checkpoint` + `smol_branch` + `SmolSnapshotIdentity`
-      types + helpers (sdk-feature only).
+      types + helpers (sdk-feature only). `SmolSnapshotIdentity::
+      identity_digest()` computes
+      `blake3(serde_json(shape) || smol_checkpoint_id)` prefixed with
+      `blake3:` for projection into
+      `wasm-machine/docs/machine-storage-model.md`'s digest convention.
 - [x] **H** — ADR-0039, operator-setup doc, these checkboxes.
 **Date**: 2026-10-09
 **Scope**: Make [smol machines](https://smolmachines.com/) a first-class
