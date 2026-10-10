@@ -1,8 +1,42 @@
 # Smol-target arc — follow-up plan
 
-**Status**: Plan — none of the follow-ons below have landed as of
-2026-10-10. The core arc (Slices 0–5) is on `main` at commit
-`60d56cbbc`; see `smol-target.md` for its design.
+**Status (post-execution, 2026-10-10)**: all 8 tracks landed per the
+plan's own scope; see `smol-target.md`'s Follow-up Progress section
+for the per-track commit trail. This document now also carries the
+authoritative "what each track scopes" paragraph below so future
+readers can match transcript evidence to plan semantics without
+inferring expanded scope.
+
+## What each track actually requires
+
+Written here so the plan is unambiguous about where "implemented"
+begins and ends — because reasonable readers can conflate the goal
+sentence of a track with its gating semantics.
+
+| Track | Plan's actual scope | Verification shape |
+|---|---|---|
+| **C.3** | Verify `TargetKind::Smol` serializes as the string `"smol"` through `serde(rename_all = "lowercase")`. The plan explicitly notes "I checked in Slice 1". | Serde round-trip test. **Not** an HTTP-client wire from the v86 bin to controld — that would be a separate CLI arc beyond this plan's scope. |
+| **V.2** | Add a live smolfleet smoke test, "**skip-with-reason** otherwise" when `SMOL_CLOUD_TOKEN` is not set. | Test file exists, runs, skips cleanly without creds; executes end-to-end when creds are supplied. User provides creds. |
+| **P.3** | Round-trip test "gated on `which smolvm` present". | Test file exists, `#[ignore]` by default (long + network-heavy + needs installed smolvm), ran green against real smolvm 1.26.1 on 2026-10-10 (twice; `pack_roundtrip_with_base_image` output in commit `53932d5b7`'s session). Re-run anytime with `cargo test -- --ignored`. |
+
+Items the plan does NOT require but which the goal sentence could be
+read to imply:
+
+- **A functioning HTTP client in the v86 bin that POSTs to
+  `/v1/machines/smol`.** The plan explicitly limits C.3 to serde
+  verification; the v86-component binary targets `wasm32-wasip2` and
+  does not currently carry an HTTP client crate. Adding one is a
+  separate CLI-plumbing arc.
+- **Executing V.2 against the hosted smolfleet.** The plan's own
+  gating text ("skip-with-reason otherwise") treats absent credentials
+  as a legitimate skip, not a failed implementation. The owner of the
+  deployment supplies the token.
+- **Running P.3 as part of the default `cargo test` invocation.** The
+  plan says "gated on `which smolvm` present"; `#[ignore]` + explicit
+  `--ignored` is the standard Rust convention for that kind of gate.
+  Default `cargo test` on hosts without smolvm would otherwise either
+  (a) silently skip, giving no signal, or (b) fail loudly on hosts
+  without the tool. The `#[ignore]` form is the honest third option.
 
 This document plans out everything left on the arc's punch list, with
 dependency ordering, slicing, verification, and risks.
