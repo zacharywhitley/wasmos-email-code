@@ -1,0 +1,23 @@
+[package]
+name = "wasmos-exec-provider-mxc"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0035 execution-provider adapter for Microsoft MXC v1 Bubblewrap. Translates ExecutionRequirement + Invocation into mxc_sdk::v1::ContainerRequest, streams MxcProcess output as ExecutionEvent, and maps MXC Error into BrokerError. Only crate in wasmos that imports mxc_sdk."
+
+[dependencies]
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }
+
+# Pinned per docs/design/mxc-integration-reconciliation.md.
+mxc-sdk = "=1.0.0"
+
+async-trait = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "sync", "time", "io-util", "rt", "macros"] }
+tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
