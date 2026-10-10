@@ -30,7 +30,11 @@
       that is user-provided infrastructure, not a defect.
 - [x] **C** — `POST /v1/machines/smol` dispatch endpoint on
       webmachine-controld (feature-gated `smol`); 3 integration tests.
-      CLI→controld wire from v86 bin is a separate arc.
+      **Expanded-C.3 host-side CLI**: new
+      `wasm-machine/crates/webmachine-smol-deploy/` reads flags or a
+      stdin-piped `SmolDeploySpec` and POSTs to the controld endpoint.
+      3 wiremock tests spawn the built binary and assert the exact
+      body shape, dry-run output, and non-2xx error surface.
 - [x] **P** — `stage_from_spec` + `BlobReader` + `LocalBlobReader` in
       smol-pack. **Live-verified against smolvm 1.26.1 on 2026-10-10**
       with a real `alpine:latest` pull: 18.6 MB `.smolmachine`

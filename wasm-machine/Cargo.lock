@@ -4616,6 +4616,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "webmachine-smol-deploy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "smol-realizer",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "webmachine-types"
 version = "0.1.0"
 dependencies = [

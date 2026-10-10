@@ -1,0 +1,21 @@
+[package]
+name = "webmachine-smol-deploy"
+version = "0.1.0"
+edition = "2021"
+description = "Host-side CLI that POSTs a SmolDeploySpec to webmachine-controld's /v1/machines/smol endpoint. Closes the smol-target follow-up's expanded-C.3 bin-to-controld wire (v86-component is wasm32-wasip2 and does not carry this HTTP client itself)."
+
+[[bin]]
+name = "webmachine-smol-deploy"
+path = "src/main.rs"
+
+[dependencies]
+smol-realizer = { path = "../smol-realizer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+
+[dev-dependencies]
+wiremock = "0.6"

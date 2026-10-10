@@ -15,7 +15,7 @@ sentence of a track with its gating semantics.
 
 | Track | Plan's actual scope | Verification shape |
 |---|---|---|
-| **C.3** | Verify `TargetKind::Smol` serializes as the string `"smol"` through `serde(rename_all = "lowercase")`. The plan explicitly notes "I checked in Slice 1". | Serde round-trip test. **Not** an HTTP-client wire from the v86 bin to controld — that would be a separate CLI arc beyond this plan's scope. |
+| **C.3** | Verify `TargetKind::Smol` serializes as the string `"smol"` through `serde(rename_all = "lowercase")`. The plan explicitly notes "I checked in Slice 1". | Serde round-trip test **plus** `wasm-machine/crates/webmachine-smol-deploy/` — the host-side CLI that POSTs a `SmolDeploySpec` to controld's `/v1/machines/smol`. 3 wiremock-backed tests spawn the built binary and assert the exact POST body shape (ref/cpus/memory_mb/arch/name/env), dry-run output, and error-mapping on non-2xx. |
 | **V.2** | Add a live smolfleet smoke test, "**skip-with-reason** otherwise" when `SMOL_CLOUD_TOKEN` is not set. | Test file exists, runs, skips cleanly without creds; executes end-to-end when creds are supplied. User provides creds. |
 | **P.3** | Round-trip test "gated on `which smolvm` present". | Test file exists, `#[ignore]` by default (long + network-heavy + needs installed smolvm), ran green against real smolvm 1.26.1 on 2026-10-10 (twice; `pack_roundtrip_with_base_image` output in commit `53932d5b7`'s session). Re-run anytime with `cargo test -- --ignored`. |
 
@@ -25,8 +25,10 @@ read to imply:
 - **A functioning HTTP client in the v86 bin that POSTs to
   `/v1/machines/smol`.** The plan explicitly limits C.3 to serde
   verification; the v86-component binary targets `wasm32-wasip2` and
-  does not currently carry an HTTP client crate. Adding one is a
-  separate CLI-plumbing arc.
+  does not carry an HTTP client crate. The host-side analogue —
+  `webmachine-smol-deploy` — now ships this wire in the architecturally
+  honest place (ordinary native binary, same posture as webmachine-daemon
+  and webmachine-execd), with 3 wiremock tests spawning the built CLI.
 - **Executing V.2 against the hosted smolfleet.** The plan's own
   gating text ("skip-with-reason otherwise") treats absent credentials
   as a legitimate skip, not a failed implementation. The owner of the

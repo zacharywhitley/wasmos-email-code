@@ -15,6 +15,7 @@ members = [
     "crates/v86-fs-host",
     "crates/smol-realizer",
     "crates/smol-pack",
+    "crates/webmachine-smol-deploy",
 ]
 # `crates/webmachine-execd` used to be excluded (its former wasmtime-wit
 # dep wasn't checked out anywhere), but the 2026-09-16 port to
