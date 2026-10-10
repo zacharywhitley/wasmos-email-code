@@ -431,9 +431,11 @@ fn select_execution(target: &DeploymentTarget) -> ExecutionStrategy {
         TargetKind::Local => ExecutionStrategy::WasmtimeDirect,
         TargetKind::Docker | TargetKind::Kubernetes => ExecutionStrategy::Container,
         TargetKind::Ssh => ExecutionStrategy::RemoteSsh,
-        TargetKind::Fly | TargetKind::Cloudflare | TargetKind::Ec2 | TargetKind::Nomad => {
-            ExecutionStrategy::CloudApi
-        }
+        TargetKind::Fly
+        | TargetKind::Cloudflare
+        | TargetKind::Ec2
+        | TargetKind::Nomad
+        | TargetKind::Smol => ExecutionStrategy::CloudApi,
     }
 }
 

@@ -81,6 +81,8 @@ pub fn parse_target(arg: &str) -> TargetSpec {
         TargetSpec::Cloud { kind: TargetKind::Nomad, identifier: job.into() }
     } else if let Some(ns) = arg.strip_prefix("k8s://") {
         TargetSpec::Cloud { kind: TargetKind::Kubernetes, identifier: ns.into() }
+    } else if let Some(r#ref) = arg.strip_prefix("smol://") {
+        TargetSpec::Cloud { kind: TargetKind::Smol, identifier: r#ref.into() }
     } else {
         // Treat as SSH host if no scheme
         TargetSpec::Ssh(arg.into())
@@ -749,6 +751,7 @@ mod tests {
         assert_eq!(parse_target("k8s://n"), TargetSpec::Cloud { kind: TargetKind::Kubernetes, identifier: "n".into() });
         assert_eq!(parse_target("cloudflare://w"), TargetSpec::Cloud { kind: TargetKind::Cloudflare, identifier: "w".into() });
         assert_eq!(parse_target("nomad://j"), TargetSpec::Cloud { kind: TargetKind::Nomad, identifier: "j".into() });
+        assert_eq!(parse_target("smol://library/go:latest"), TargetSpec::Cloud { kind: TargetKind::Smol, identifier: "library/go:latest".into() });
     }
 
     // ---- Source parsing coverage ----

@@ -70,7 +70,13 @@ Where a machine instance runs. Completely orthogonal to identity.
 }
 ```
 
-8 target kinds: `local`, `ssh`, `docker`, `kubernetes`, `fly`, `cloudflare`, `ec2`, `nomad`.
+9 target kinds: `local`, `ssh`, `docker`, `kubernetes`, `fly`, `cloudflare`, `ec2`, `nomad`, `smol`.
+
+The `smol` target realizes a sealed MachineSpec on a smol-machines microVM
+via smolfleet. See `docs/design/smol-target.md` for the publish flow
+(`.smolmachine` artifact via `smolvm pack push` → OCI-conventions
+registry → `MachineSource { type: "smolmachine", reference }` on
+`POST /v1/machines`). Operator URL shorthand: `smol://namespace/name:tag`.
 
 ## Key Invariants
 
@@ -110,6 +116,7 @@ Where a machine instance runs. Completely orthogonal to identity.
 webmachine run my-machine --target local
 webmachine run my-machine --target ssh://host01
 webmachine run my-machine --target fly://app-name
+webmachine run my-machine --target smol://library/go:latest
 webmachine machine publish my-machine
 webmachine machine pull my-machine
 ```

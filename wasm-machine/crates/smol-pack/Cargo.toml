@@ -1,0 +1,12 @@
+[package]
+name = "smol-pack"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Wrapper around the `smolvm pack` CLI for publishing and inspecting .smolmachine artifacts."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+
+[dev-dependencies]

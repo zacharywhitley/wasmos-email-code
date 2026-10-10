@@ -39,6 +39,7 @@ pub enum TargetKind {
     Cloudflare,
     Ec2,
     Nomad,
+    Smol,
 }
 
 impl TargetKind {
@@ -52,6 +53,7 @@ impl TargetKind {
             Self::Cloudflare => "cloudflare",
             Self::Ec2 => "ec2",
             Self::Nomad => "nomad",
+            Self::Smol => "smol",
         }
     }
 
@@ -221,6 +223,23 @@ pub fn ssh_target(host: &str) -> DeploymentTarget {
     }
 }
 
+/// Smol microVM target. `reference` is a `namespace/name:tag` or
+/// `namespace/name@sha256:...` string that smolfleet pulls from an
+/// OCI-conventions registry on machine creation.
+///
+/// See `docs/design/smol-target.md` for the full config schema (D4).
+pub fn smol_target(reference: &str) -> DeploymentTarget {
+    let mut config = std::collections::BTreeMap::new();
+    config.insert("reference".into(), reference.into());
+    DeploymentTarget {
+        kind: TargetKind::Smol,
+        resources: ResourceRequirements::developer(),
+        trust_policy: TrustPolicy::standard(),
+        placement: PlacementPolicy::default(),
+        config,
+    }
+}
+
 pub fn cloud_target(kind: TargetKind, region: &str) -> DeploymentTarget {
     DeploymentTarget {
         kind,
@@ -303,12 +322,21 @@ mod tests {
         let kinds = [
             TargetKind::Local, TargetKind::Ssh, TargetKind::Docker,
             TargetKind::Kubernetes, TargetKind::Fly, TargetKind::Cloudflare,
-            TargetKind::Ec2, TargetKind::Nomad,
+            TargetKind::Ec2, TargetKind::Nomad, TargetKind::Smol,
         ];
         for kind in &kinds {
             assert!(!kind.name().is_empty());
         }
-        assert_eq!(kinds.len(), 8);
+        assert_eq!(kinds.len(), 9);
+    }
+
+    #[test]
+    fn smol_target_carries_reference() {
+        let t = smol_target("library/go:latest");
+        assert_eq!(t.kind, TargetKind::Smol);
+        assert_eq!(t.kind.name(), "smol");
+        assert!(t.kind.is_remote());
+        assert_eq!(t.config.get("reference").unwrap(), "library/go:latest");
     }
 
     #[test]

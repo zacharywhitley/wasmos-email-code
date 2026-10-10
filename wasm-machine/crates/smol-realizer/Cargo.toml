@@ -1,0 +1,31 @@
+[package]
+name = "smol-realizer"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Realizer for DeploymentTarget{kind:Smol} — composes smol-pack + smolmachines SDK (Slice 4 fills in the SDK path)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+smol-pack = { path = "../smol-pack" }
+
+# Try the published smolmachines SDK first (see smol-target.md D1). If
+# resolution fails or the API proves inadequate, swap for a hand-rolled
+# reqwest client against api.smolmachines.com.
+smolmachines = { version = "1.25", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+tokio = { version = "1", features = ["rt", "net"], optional = true }
+
+[features]
+# Default: types + validation only. The real `deploy()` body comes from
+# one of the backend features below.
+default = []
+# smolmachines SDK is synchronous; the backend wraps calls in
+# `tokio::task::spawn_blocking`, so tokio is pulled in here too.
+sdk = ["dep:smolmachines", "dep:tokio"]
+rest = ["dep:reqwest", "dep:tokio"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
