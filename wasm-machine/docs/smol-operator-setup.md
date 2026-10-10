@@ -90,6 +90,31 @@ Follow-up calls (checkpoint, branch, delete) are not yet wired at the
 HTTP layer; use `smol_realizer::{smol_checkpoint, smol_branch}` from
 Rust directly for now. See `smol-target-followup.md`.
 
+## 4.1 V.2 digest-reference subtest (resolves Q2)
+
+Beyond the default tag-reference live smoke, the test file also
+contains `live_smol_smoke_digest_reference` — gated on a digest
+reference supplied via env. To resolve the design-doc **Q2** ("does
+smolfleet accept `@sha256:…` digests on `machine_create`?"):
+
+```shell
+export SMOL_CLOUD_TOKEN=$(cat ~/.smol_cloud_token | tr -d '[:space:]')
+# Replace with a reference from `smolvm pack push`'s output, or one
+# listed in your registry (both forms are valid):
+export SMOL_SMOKE_DIGEST_REF="library/alpine@sha256:THE-FULL-64-HEX-DIGEST"
+cd ~/git/wasmos/wasm-machine
+cargo test -p smol-realizer --features sdk \
+  --test live_smol_smoke live_smol_smoke_digest_reference -- --nocapture
+```
+
+Expected outcomes:
+- **Ok**: smolfleet accepts `@sha256:...` on create — Q2 resolves **yes**.
+- **Err(SmolError::Sdk(_))** citing a bad-reference 400/404: smolfleet
+  rejects digest refs on create — Q2 resolves **tag-only**; file an
+  upstream request if digest refs are needed for operator reproducibility.
+
+Record the outcome in `smol-target.md`'s Follow-up Progress section.
+
 ## 5. Troubleshooting
 
 - `PackError::SmolvmMissing` — `smolvm` not on PATH; see step 1.

@@ -48,6 +48,11 @@ pub mod provenance;
 pub enum MxcBackend {
     Bubblewrap,
     Lxc,
+    /// Track N — Windows WSLC. Requires the `windows-wslc` feature
+    /// (enables mxc-sdk's `wslc` build feature + the Windows runtime
+    /// `wslcsdk.dll` + `wxc-wslc-daemon.exe` per upstream docs).
+    #[cfg(feature = "windows-wslc")]
+    Wslc,
 }
 
 impl MxcBackend {
@@ -56,6 +61,8 @@ impl MxcBackend {
         match self {
             MxcBackend::Bubblewrap => "bubblewrap",
             MxcBackend::Lxc => "lxc",
+            #[cfg(feature = "windows-wslc")]
+            MxcBackend::Wslc => "wslc",
         }
     }
 }

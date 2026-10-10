@@ -26,6 +26,12 @@ use wasmos_exec_broker::{
     EnvironmentReq,
 };
 
+/// Track E — generated bindings for `tegmentum:cargo@0.1.0`.
+/// Exposes `tegmentum::cargo::build::{Operation, BuildRequest,
+/// BuildResult, BuildError}` as Rust types. A WIT-driven consumer
+/// imports from this module.
+pub mod wit_bindings;
+
 /// A Cargo invocation plus the broker it should run against.
 pub struct CargoCapability {
     broker: Arc<Broker>,

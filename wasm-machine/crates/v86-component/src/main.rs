@@ -1,5 +1,8 @@
 #[allow(dead_code, unused_imports)]
 mod boot;
+
+#[allow(dead_code)]
+mod smol_dispatch;
 #[allow(dead_code, unused_imports)]
 mod control;
 #[allow(dead_code, unused_imports)]

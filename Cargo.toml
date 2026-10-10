@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "crates/*",
+    # wasmos-cargo-deps (track H) added via the crates/* glob above;
+    # explicit entry retained for documentation.
     "examples/*",
     # FC-FV campaign — plan §4 specified test layout. Dev-only
     # crate that hosts Level 1/2/3 conformance tests under

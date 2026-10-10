@@ -4,6 +4,19 @@ version = "0.1.0"
 edition = "2021"
 description = "ADR-0035 execution-provider adapter for Microsoft MXC v1 Bubblewrap. Translates ExecutionRequirement + Invocation into mxc_sdk::v1::ContainerRequest, streams MxcProcess output as ExecutionEvent, and maps MXC Error into BrokerError. Only crate in wasmos that imports mxc_sdk."
 
+[features]
+default = []
+# Track N — scaffold acceptance for MXC's WSLC backend on Windows.
+# Enables mxc-sdk's `wslc` feature + makes MxcBackend::Wslc selectable
+# via new_with_backends(). Requires Windows host + wslcsdk.dll +
+# wxc-wslc-daemon.exe per MXC's upstream docs.
+windows-wslc = ["mxc-sdk/wslc"]
+
+[[bench]]
+name = "launch_latency"
+harness = false
+required-features = []
+
 [dependencies]
 wasmos-exec-broker = { path = "../wasmos-exec-broker" }
 wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }
@@ -39,3 +52,6 @@ wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
 # Track B — the adversarial corpus harness uses the broker types
 # directly to construct ExecutionRequirement + Invocation.
 wasmos-exec-broker = { path = "../wasmos-exec-broker" }
+# Track G — criterion benches comparing MxcProvider launch latency
+# to a direct tokio::process::Command baseline.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }

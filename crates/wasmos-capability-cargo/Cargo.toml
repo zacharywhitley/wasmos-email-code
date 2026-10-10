@@ -10,3 +10,5 @@ async-trait = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
+# Track E — generated bindings for tegmentum:cargo@0.1.0.
+wit-bindgen = { workspace = true, default-features = false }

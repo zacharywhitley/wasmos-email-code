@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-cargo-deps"
+version = "0.1.0"
+edition = "2021"
+description = "Follow-up track H — Stage A dependency preparation service. Resolves + verifies + snapshots Cargo.lock deps for Stage B's offline MXC sandbox build. Network-capable; its own policy (never executes dependency build scripts). Produces an immutable DependencySnapshot the sandbox mounts read-only."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+sha2 = "0.10"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
