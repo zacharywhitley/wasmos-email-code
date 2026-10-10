@@ -158,10 +158,24 @@ async fn live_smol_smoke_digest_reference() {
     };
 
     match deploy(spec).await {
-        Ok(handle) => eprintln!(
-            "live smol smoke OK (digest): id={} ref={}",
-            handle.id, digest_ref
-        ),
+        Ok(handle) => {
+            eprintln!(
+                "live smol smoke OK (digest): id={} ref={}",
+                handle.id, digest_ref
+            );
+            // Teardown — mirror the tag test's cleanup so repeat runs
+            // don't accumulate orphans.
+            let id = handle.id.clone();
+            let _ = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let connect = smolmachines::ConnectOptions::cloud();
+                let m = smolmachines::Machine::connect_with(&id, &connect)
+                    .map_err(|e| format!("connect {id}: {e}"))?;
+                m.delete().map_err(|e| format!("delete {id}: {e}"))?;
+                eprintln!("teardown OK (deleted {id})");
+                Ok(())
+            })
+            .await;
+        }
         Err(e) => panic!("digest-ref deploy failed; Q2 answer is tag-only: {e}"),
     }
 }

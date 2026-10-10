@@ -136,6 +136,54 @@ EOF
 - **G** (benchmarks): baseline direct-spawn latency measured; the
   §13 "sandbox startup ≤ 100 ms p95" gate is comfortably met.
 
+## Track L — Q2 digest-reference live resolution (bonus)
+
+Not a Linux-via-smol track per se, but a credentialed smol-cloud
+live-run that resolves the smol-target follow-up's track L / design-doc
+Q2: *does smolfleet accept `@sha256:…` digest references on
+`machine_create`?*
+
+**Answer: YES**, with a caveat on *which* sha256 is accepted.
+
+### First attempt: smolvm pack-level sha256 (REJECTED)
+
+```shell
+export SMOL_SMOKE_DIGEST_REF="library/alpine@sha256:2ffb2ff4aab3...<pack-sha>"
+cargo test ... live_smol_smoke_digest_reference -- --nocapture
+```
+
+Result: machine created (`mach-704ced4b6ad141fb96aa969913fe870d` returned),
+but start failed on image pull with `MANIFEST_SCHEMA_UNSUPPORTED` —
+smolfleet forwards the digest to `docker.io/library/alpine@sha256:…`
+and docker rejected the pack-level sha256 as not a valid docker manifest
+digest.
+
+### Second attempt: real docker.io manifest sha256 (ACCEPTED)
+
+```shell
+TOKEN=$(curl -sL 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/alpine:pull' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -sI "https://registry-1.docker.io/v2/library/alpine/manifests/latest" \
+  -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+  -H "Authorization: Bearer $TOKEN" | grep -i docker-content-digest
+# docker-content-digest: sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+
+export SMOL_SMOKE_DIGEST_REF="library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
+cargo test ... live_smol_smoke_digest_reference -- --nocapture
+# live smol smoke OK (digest): id=mach-4fde11be2fb04fc4b75c32c5d41a1d61 ref=library/alpine@sha256:294b...
+```
+
+### Q2 answer recorded
+
+Operators supplying `library/<name>@sha256:…` references must obtain
+the digest from docker.io's manifest endpoint, not from
+`smolvm pack inspect <ref>`. The pack-level sha256 that smolvm
+exposes is the smol artifact's hash; smolfleet's image-pull path
+resolves against docker.io instead and wants the docker manifest
+sha256.
+
+Documentation added to this file + the test case's inline comment
+clarifying the two sha256 flavors.
+
 ## What this evidence does NOT cover
 
 - The actual wasmos-exec-provider-mxc crate running `cargo test
