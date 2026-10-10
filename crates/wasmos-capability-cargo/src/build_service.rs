@@ -167,6 +167,182 @@ pub fn map_cargo_error(e: &CargoError) -> BuildError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    use tokio::sync::{mpsc, oneshot};
+
+    use wasmos_exec_broker::{
+        Broker, BrokerError, Execution, ExecutionCapability, ExecutionEvent,
+        ExecutionProvider, ExecutionRequirement, LeaseId, LeaseState,
+        RetryPolicy, WorkerLease,
+    };
+
+    // ---- E-full smoke infrastructure ----
+    //
+    // In-crate ExecutionProvider that accepts any requirement and
+    // emits a single `Exited { code: Some(0) }` event. Replaces the
+    // live MxcProvider for the end-to-end submit smoke test — the
+    // bindings path shouldn't need bubblewrap/cgroup to prove it
+    // routes through CargoCapability correctly.
+    struct NullProvider {
+        invocations: AtomicU32,
+    }
+
+    #[async_trait]
+    impl ExecutionProvider for NullProvider {
+        fn name(&self) -> &str {
+            "null-test"
+        }
+        async fn can_satisfy(&self, _req: &ExecutionRequirement) -> bool {
+            true
+        }
+        async fn acquire(
+            &self,
+            _req: &ExecutionRequirement,
+        ) -> Result<WorkerLease, BrokerError> {
+            let now = SystemTime::now();
+            Ok(WorkerLease {
+                lease_id: LeaseId::new(),
+                provider: "null-test".into(),
+                worker_id: "w1".into(),
+                issued_at: now,
+                expires_at: now + Duration::from_secs(60),
+                execution_capability: ExecutionCapability(bytes::Bytes::new()),
+            })
+        }
+        async fn execute(
+            &self,
+            _lease: &WorkerLease,
+            _invocation: wasmos_exec_broker::Invocation,
+        ) -> Result<Execution, BrokerError> {
+            let _ = self.invocations.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = mpsc::channel::<ExecutionEvent>(4);
+            let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+            // Emit Started + Exited(0) synchronously; the capability
+            // code never requires an async yield between them.
+            let _ = tx.try_send(ExecutionEvent::Started);
+            let _ = tx.try_send(ExecutionEvent::Exited { code: Some(0) });
+            Ok(Execution {
+                events: rx,
+                cancel: cancel_tx,
+            })
+        }
+        async fn release(&self, _lease: WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+        async fn renew(
+            &self,
+            lease: &WorkerLease,
+            extra: Duration,
+        ) -> Result<SystemTime, BrokerError> {
+            Ok(lease.expires_at + extra)
+        }
+        async fn cancel(&self, _lease: &WorkerLease) -> Result<(), BrokerError> {
+            Ok(())
+        }
+        async fn inspect(
+            &self,
+            lease: &WorkerLease,
+        ) -> Result<wasmos_exec_broker::LeaseInfo, BrokerError> {
+            Ok(wasmos_exec_broker::LeaseInfo {
+                lease_id: lease.lease_id,
+                provider: lease.provider.clone(),
+                worker_id: lease.worker_id.clone(),
+                issued_at: lease.issued_at,
+                expires_at: lease.expires_at,
+                state: LeaseState::Ready,
+            })
+        }
+    }
+
+    fn test_bridge() -> CargoBuildBridge {
+        let provider = Arc::new(NullProvider {
+            invocations: AtomicU32::new(0),
+        });
+        let mut broker = Broker::new().with_retry_policy(RetryPolicy::NONE);
+        broker.register(provider);
+        let capability = Arc::new(CargoCapability::new(Arc::new(broker)));
+        CargoBuildBridge::new(capability)
+    }
+
+    #[tokio::test]
+    async fn submit_through_wit_types_returns_job_id() {
+        let bridge = test_bridge();
+        // Construct the request using exactly the wit-bindgen types
+        // — if a generated field name drifts, this won't compile.
+        let request = BuildRequest {
+            workspace: "/tmp".into(),
+            operation: Operation::Check,
+            release: false,
+            target: None,
+            features: vec![],
+        };
+        let result = BuildService::submit(&bridge, request)
+            .await
+            .expect("submit returned Err");
+        assert!(
+            result.job_id.starts_with("job-"),
+            "unexpected job_id shape: {}",
+            result.job_id
+        );
+        // Give the spawned task a short beat to run through
+        // acquire → execute → release in-process. 100ms is
+        // generous — the NullProvider returns immediately.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn submit_then_cancel_removes_job() {
+        let bridge = test_bridge();
+        let request = BuildRequest {
+            workspace: "/tmp".into(),
+            operation: Operation::Build,
+            release: true,
+            target: Some("wasm32-wasip2".into()),
+            features: vec!["offline".into()],
+        };
+        let result = BuildService::submit(&bridge, request)
+            .await
+            .expect("submit");
+        BuildService::cancel(&bridge, result.job_id.clone())
+            .await
+            .expect("cancel");
+        // Second cancel for same id should fail-cleanly.
+        let err = BuildService::cancel(&bridge, result.job_id).await.unwrap_err();
+        assert!(matches!(err, BuildError::InternalError(_)));
+    }
+
+    #[tokio::test]
+    async fn submit_rejects_invalid_workspace() {
+        let bridge = test_bridge();
+        let request = BuildRequest {
+            workspace: "../escape".into(),
+            operation: Operation::Build,
+            release: false,
+            target: None,
+            features: vec![],
+        };
+        let err = BuildService::submit(&bridge, request).await.unwrap_err();
+        assert!(matches!(err, BuildError::InvalidWorkspace));
+    }
+
+    #[tokio::test]
+    async fn each_submit_mints_a_unique_job_id() {
+        let bridge = test_bridge();
+        let request = || BuildRequest {
+            workspace: "/tmp".into(),
+            operation: Operation::Check,
+            release: false,
+            target: None,
+            features: vec![],
+        };
+        let r1 = BuildService::submit(&bridge, request()).await.unwrap();
+        let r2 = BuildService::submit(&bridge, request()).await.unwrap();
+        assert_ne!(r1.job_id, r2.job_id, "job ids collided: {r1:?} {r2:?}");
+    }
+
+    // ---- Static-shape tests for the generated bindings ----
 
     #[test]
     fn request_argv_includes_locked_offline() {

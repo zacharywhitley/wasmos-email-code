@@ -7572,6 +7572,7 @@ name = "wasmos-capability-cargo"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "thiserror 2.0.20",
  "tokio",
  "tracing",

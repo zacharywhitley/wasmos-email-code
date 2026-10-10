@@ -878,15 +878,18 @@ mod tests {
         assert!(p.allowed_backends().contains(&MxcBackend::Hyperlight));
     }
 
-    // ---- F-mock — exporter-level mock test. Verifies that an
-    // attached wasmos-exec-metrics::Metrics handle actually
-    // observes an increment on the "mxc_acquire" stage when the
-    // provider's acquire runs through can_satisfy + lease issuance.
-    // can_satisfy returns false on macOS (no bubblewrap) so this
-    // exercises the Err branch — but on the Err branch we don't
-    // record_stage. For a reliable macOS-side test, call the stage
-    // directly through the attached handle. (Linux CI with
-    // bubblewrap would exercise the Ok branch too.)
+    // Exporter-level mock test. Verifies that an attached
+    // wasmos-exec-metrics::Metrics handle actually observes an
+    // increment on the "broker_acquire" stage when the provider's
+    // acquire runs through can_satisfy + lease issuance. Platform
+    // sensitivity:
+    //   - macOS (no bubblewrap): acquire returns Err, so the Ok
+    //     path doesn't record_stage. We call record_stage manually
+    //     to prove the handle is reachable + observable → count=1.
+    //   - Linux with bubblewrap: acquire succeeds and the Ok path
+    //     records_stage automatically → count>=1 after the manual
+    //     call. Assert `>= 1` so both platforms pass under the
+    //     same test name.
     #[tokio::test]
     async fn metrics_handle_records_stages_when_attached() {
         let m = std::sync::Arc::new(wasmos_exec_metrics::Metrics::new());
@@ -899,16 +902,13 @@ mod tests {
             network: NetworkPolicy::Offline,
             ttl: Duration::from_secs(60),
         };
-        // acquire fails on macOS (bubblewrap not advertised); doesn't
-        // record. Call record_stage directly through the attached
-        // Metrics to prove the handle is reachable + observable.
         let _ = p.acquire(&req).await;
         m.record_stage("broker_acquire", p.name(), 42);
         let snap = m.snapshot().await;
         let key = ("broker_acquire".to_string(), p.name().to_string());
-        assert_eq!(
-            snap.counts.get(&key).copied().unwrap_or(0),
-            1,
+        let count = snap.counts.get(&key).copied().unwrap_or(0);
+        assert!(
+            count >= 1,
             "counts.get(broker_acquire, {}) was zero after record_stage",
             p.name()
         );
