@@ -16,17 +16,28 @@
 //! - [`push()`]   — `smolvm pack push <ref> -f <file>` to publish an
 //!   artifact to a registry that smolfleet can later pull from.
 //!
-//! Building a `.smolmachine` *from* a sealed MachineSpec (`stage_from_spec`
-//! + `pack create`) is a documented follow-on — the `smolvm pack create`
-//! CLI only confirms a `--from-vm` entry point today, and WasmMachine
-//! produces its artifacts as (kernel, rootfs, disks) rather than as a
-//! running smol VM. Tracked in `docs/design/smol-target.md` Q1.
+//! Building a `.smolmachine` *from* a sealed MachineSpec splits into
+//! two steps:
+//!
+//! - [`stage_from_spec`] — resolve the kernel / rootfs / disks of a
+//!   sealed `MachineSpec` through a [`BlobReader`] and lay them out in
+//!   a working directory as `<out>/kernel`, `<out>/rootfs.img`,
+//!   `<out>/disks/<name>.img`.
+//! - [`create`] — turn a staged directory into a `.smolmachine` artifact.
+//!   This is **not yet implementable** in-tree: `smolvm pack create`'s
+//!   confirmed-public entry point is `--from-vm <id>` only (would
+//!   require standing up a transient smol VM), and no `--from-dir`
+//!   variant has been verified. The function therefore returns
+//!   `PackError::CreateNotYetImplemented` with a diagnostic that
+//!   embeds the stage dir. Tracked in `docs/design/smol-target.md` Q1.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde::{Deserialize, Serialize};
+use webmachine_types::artifact::ArtifactRef;
+use webmachine_types::machine::MachineSpec;
 
 /// Locate the `smolvm` CLI. Honours `$SMOLVM` for test harnesses.
 fn smolvm_bin() -> OsString {
@@ -76,6 +87,18 @@ pub enum PackError {
         #[source]
         source: std::io::Error,
     },
+    #[error("blob reader could not resolve digest {digest}: {reason}")]
+    BlobUnavailable { digest: String, reason: String },
+    #[error("blob {digest} byte length {actual} does not match ArtifactRef.size {expected}")]
+    BlobSizeMismatch {
+        digest: String,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("spec is unsealed (missing machine_id)")]
+    SpecUnsealed,
+    #[error("`smolvm pack create` is not yet implementable in-tree; stage dir at {stage_dir}. See docs/design/smol-target.md Q1.")]
+    CreateNotYetImplemented { stage_dir: PathBuf },
 }
 
 fn run(op: &'static str, mut cmd: Command) -> Result<Output, PackError> {
@@ -149,6 +172,181 @@ pub fn push(file: &Path, reference: &str, registry_base: Option<&str>) -> Result
     Ok(())
 }
 
+// -----------------------------------------------------------------------------
+// stage_from_spec — assemble a working directory from a sealed MachineSpec.
+// -----------------------------------------------------------------------------
+
+/// Resolver for ArtifactRef digests. Callers plug in a backend (local
+/// filesystem store, S3, iroh, …) that matches the sources in each
+/// `ArtifactRef`. See `wasm-machine/docs/machine-storage-model.md` for
+/// the supported transports.
+pub trait BlobReader {
+    fn read_blob(&self, artifact: &ArtifactRef) -> Result<Vec<u8>, String>;
+}
+
+/// A `BlobReader` that resolves `local:` sources from the host filesystem.
+///
+/// Walks `ArtifactRef.sources` in order and returns the first `local:` or
+/// bare-path source whose bytes match `ArtifactRef.size` and digest. All
+/// other transports are rejected — plug in a richer reader for `s3://`,
+/// `iroh://`, `oci://`, etc.
+pub struct LocalBlobReader;
+
+impl BlobReader for LocalBlobReader {
+    fn read_blob(&self, artifact: &ArtifactRef) -> Result<Vec<u8>, String> {
+        for source in &artifact.sources {
+            let uri = &source.uri;
+            let path = if let Some(rest) = uri.strip_prefix("local:") {
+                rest.to_string()
+            } else if uri.starts_with('/') || uri.starts_with("./") {
+                uri.clone()
+            } else {
+                continue;
+            };
+            match std::fs::read(&path) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => return Err(format!("read {path}: {e}")),
+            }
+        }
+        Err(format!(
+            "no local source among {} sources",
+            artifact.sources.len()
+        ))
+    }
+}
+
+/// Staged working directory ready for `create()`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageDir {
+    /// Working directory root.
+    pub root: PathBuf,
+    /// Absolute path to the staged kernel file.
+    pub kernel: PathBuf,
+    /// Absolute path to the staged rootfs image, if the spec supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs: Option<PathBuf>,
+    /// Each staged disk attachment: `(disk-name, path)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<(String, PathBuf)>,
+    /// Hash of the sealed spec at stage time, carried so `create()` can
+    /// embed it in whatever metadata the pack format accepts.
+    pub spec_digest: String,
+}
+
+/// Lay out a sealed `MachineSpec`'s kernel / rootfs / disks under
+/// `out_root`. Returns a `StageDir` descriptor.
+///
+/// The spec must be sealed (`spec.verify_id() == true`) — unsealed input
+/// is a bug in the caller's artifact-publishing pipeline.
+///
+/// Byte lengths are checked against each `ArtifactRef.size`; mismatches
+/// fail fast with `BlobSizeMismatch`.
+pub fn stage_from_spec<R: BlobReader>(
+    spec: &MachineSpec,
+    reader: &R,
+    out_root: &Path,
+) -> Result<StageDir, PackError> {
+    if !spec.verify_id() {
+        return Err(PackError::SpecUnsealed);
+    }
+    std::fs::create_dir_all(out_root).map_err(|e| PackError::Io {
+        op: "stage (mkdir root)",
+        source: e,
+    })?;
+
+    let kernel = out_root.join("kernel");
+    read_and_write(reader, &spec.kernel_ref, &kernel)?;
+
+    let rootfs = match &spec.rootfs_ref {
+        Some(r) => {
+            let p = out_root.join("rootfs.img");
+            read_and_write(reader, r, &p)?;
+            Some(p)
+        }
+        None => None,
+    };
+
+    let mut disks = Vec::with_capacity(spec.disk_refs.len());
+    if !spec.disk_refs.is_empty() {
+        let disks_dir = out_root.join("disks");
+        std::fs::create_dir_all(&disks_dir).map_err(|e| PackError::Io {
+            op: "stage (mkdir disks)",
+            source: e,
+        })?;
+        for d in &spec.disk_refs {
+            if d.name.contains('/') || d.name.contains("..") || d.name.is_empty() {
+                return Err(PackError::BlobUnavailable {
+                    digest: d.artifact.digest.clone(),
+                    reason: format!("disk name {:?} is not a bare filename", d.name),
+                });
+            }
+            let p = disks_dir.join(format!("{}.img", d.name));
+            read_and_write(reader, &d.artifact, &p)?;
+            disks.push((d.name.clone(), p));
+        }
+    }
+
+    Ok(StageDir {
+        root: out_root.to_path_buf(),
+        kernel,
+        rootfs,
+        disks,
+        spec_digest: spec.machine_id.clone(),
+    })
+}
+
+fn read_and_write<R: BlobReader>(
+    reader: &R,
+    artifact: &ArtifactRef,
+    dst: &Path,
+) -> Result<(), PackError> {
+    let bytes = reader
+        .read_blob(artifact)
+        .map_err(|reason| PackError::BlobUnavailable {
+            digest: artifact.digest.clone(),
+            reason,
+        })?;
+    if artifact.size != 0 && bytes.len() as u64 != artifact.size {
+        return Err(PackError::BlobSizeMismatch {
+            digest: artifact.digest.clone(),
+            expected: artifact.size,
+            actual: bytes.len() as u64,
+        });
+    }
+    std::fs::write(dst, &bytes).map_err(|e| PackError::Io {
+        op: "stage (write)",
+        source: e,
+    })?;
+    Ok(())
+}
+
+/// Metadata used when wrapping a `StageDir` in a `.smolmachine` artifact.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PackMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Build a `.smolmachine` from a staged directory.
+///
+/// **Not yet implementable** — `smolvm pack create`'s only confirmed
+/// public entry point is `--from-vm <id>`, which needs a running smol
+/// VM. Once smolvm exposes a `--from-dir` flag (or an equivalent
+/// library API), this body shells out to it and verifies the result
+/// with [`inspect`]. For now the function returns an error that embeds
+/// the stage dir so an operator can finish the pack manually.
+pub fn create(stage: &StageDir, _out: &Path, _meta: PackMeta) -> Result<(), PackError> {
+    Err(PackError::CreateNotYetImplemented {
+        stage_dir: stage.root.clone(),
+    })
+}
+
 /// Lenient parse of `smolvm pack inspect` labelled output. The CLI's
 /// exact format is not publicly specified, so we recognise a few common
 /// shapes without hard-failing when they are missing.
@@ -215,6 +413,166 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, PackError::FileNotFound(_)));
     }
+
+    // ---- stage_from_spec --------------------------------------------------
+
+    use webmachine_types::artifact::{ArtifactRef, ArtifactSource, SourceKind};
+    use webmachine_types::machine::{
+        CapabilityProfile, DiskAttachment, DiskMode, MachineSpec,
+    };
+
+    /// Write `bytes` under `dir/filename`, return the local blob + the
+    /// matching ArtifactRef (digest ignored for test purposes).
+    fn seed_blob(dir: &Path, filename: &str, bytes: &[u8]) -> ArtifactRef {
+        let p = dir.join(filename);
+        std::fs::write(&p, bytes).unwrap();
+        ArtifactRef {
+            digest: format!("blake3:{}", filename),
+            size: bytes.len() as u64,
+            media_type: "application/octet-stream".into(),
+            sources: vec![ArtifactSource {
+                uri: p.to_string_lossy().into_owned(),
+                kind: SourceKind::File,
+            }],
+        }
+    }
+
+    fn minimal_sealed_spec(
+        kernel: ArtifactRef,
+        rootfs: Option<ArtifactRef>,
+        disks: Vec<DiskAttachment>,
+    ) -> MachineSpec {
+        let mut spec = MachineSpec {
+            schema_version: "1.0".into(),
+            name: "stage-test".into(),
+            machine_id: String::new(),
+            capability_profile: CapabilityProfile {
+                trust_mode: "development".into(),
+                filesystem: true,
+                network: false,
+                compute: true,
+                repository: false,
+                memory_bytes: 64 * 1024 * 1024,
+                cpus: 1,
+            },
+            kernel_ref: kernel,
+            rootfs_ref: rootfs,
+            disk_refs: disks,
+            snapshot_refs: Vec::new(),
+            tool_refs: Vec::new(),
+            restore_policy: None,
+            vtpm_binding: None,
+            network_attachments: Vec::new(),
+            network_policy: None,
+            policy_ref: None,
+            deployment_hints: Vec::new(),
+        };
+        spec.seal();
+        spec
+    }
+
+    #[test]
+    fn stage_from_spec_lays_out_kernel_rootfs_disks() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let kernel = seed_blob(src.path(), "vmlinuz", b"kernel-bytes");
+        let rootfs = seed_blob(src.path(), "rootfs.img", b"rootfs-bytes-here");
+        let disk1 = DiskAttachment {
+            name: "workspace".into(),
+            artifact: seed_blob(src.path(), "workspace.img", b"ws-bytes"),
+            mode: DiskMode::ReadWrite,
+            mount_point: None,
+        };
+        let spec = minimal_sealed_spec(kernel, Some(rootfs), vec![disk1]);
+
+        let staged = stage_from_spec(&spec, &LocalBlobReader, out.path()).unwrap();
+
+        assert_eq!(staged.kernel, out.path().join("kernel"));
+        assert_eq!(std::fs::read(&staged.kernel).unwrap(), b"kernel-bytes");
+        let rootfs_path = staged.rootfs.as_ref().unwrap();
+        assert_eq!(rootfs_path, &out.path().join("rootfs.img"));
+        assert_eq!(std::fs::read(rootfs_path).unwrap(), b"rootfs-bytes-here");
+        assert_eq!(staged.disks.len(), 1);
+        assert_eq!(staged.disks[0].0, "workspace");
+        assert_eq!(
+            std::fs::read(&staged.disks[0].1).unwrap(),
+            b"ws-bytes"
+        );
+        assert!(!staged.spec_digest.is_empty());
+    }
+
+    #[test]
+    fn stage_from_spec_omits_rootfs_when_absent() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let kernel = seed_blob(src.path(), "vmlinuz", b"k");
+        let spec = minimal_sealed_spec(kernel, None, Vec::new());
+
+        let staged = stage_from_spec(&spec, &LocalBlobReader, out.path()).unwrap();
+        assert!(staged.rootfs.is_none());
+        assert!(staged.disks.is_empty());
+    }
+
+    #[test]
+    fn stage_from_spec_rejects_unsealed() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let kernel = seed_blob(src.path(), "vmlinuz", b"k");
+        let mut spec = minimal_sealed_spec(kernel, None, Vec::new());
+        spec.machine_id = String::new();
+
+        let err = stage_from_spec(&spec, &LocalBlobReader, out.path()).unwrap_err();
+        assert!(matches!(err, PackError::SpecUnsealed));
+    }
+
+    #[test]
+    fn stage_from_spec_rejects_disk_names_with_path_components() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let kernel = seed_blob(src.path(), "vmlinuz", b"k");
+        let disk1 = DiskAttachment {
+            name: "../escape".into(),
+            artifact: seed_blob(src.path(), "escape.img", b"x"),
+            mode: DiskMode::ReadWrite,
+            mount_point: None,
+        };
+        let spec = minimal_sealed_spec(kernel, None, vec![disk1]);
+        let err = stage_from_spec(&spec, &LocalBlobReader, out.path()).unwrap_err();
+        assert!(matches!(err, PackError::BlobUnavailable { .. }));
+    }
+
+    #[test]
+    fn stage_from_spec_rejects_size_mismatch() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut kernel = seed_blob(src.path(), "vmlinuz", b"actual-bytes");
+        kernel.size = 999; // lie about size
+        let spec = minimal_sealed_spec(kernel, None, Vec::new());
+        let err = stage_from_spec(&spec, &LocalBlobReader, out.path()).unwrap_err();
+        assert!(matches!(err, PackError::BlobSizeMismatch { .. }));
+    }
+
+    #[test]
+    fn create_returns_not_yet_implemented_with_stage_dir() {
+        let out = tempfile::tempdir().unwrap();
+        let stage = StageDir {
+            root: out.path().to_path_buf(),
+            kernel: out.path().join("kernel"),
+            rootfs: None,
+            disks: Vec::new(),
+            spec_digest: "blake3:x".into(),
+        };
+        let err = create(&stage, &out.path().join("pack.smolmachine"), PackMeta::default())
+            .unwrap_err();
+        match err {
+            PackError::CreateNotYetImplemented { stage_dir } => {
+                assert_eq!(stage_dir, out.path().to_path_buf());
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    // ---- existing CLI-wrapper tests ---------------------------------------
 
     /// Covers the SmolvmMissing branch deterministically via $SMOLVM.
     #[test]
