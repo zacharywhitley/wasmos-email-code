@@ -32,6 +32,11 @@ use wasmos_exec_broker::{
 /// imports from this module.
 pub mod wit_bindings;
 
+/// Track E-full — host-side BuildService trait + CargoBuildBridge
+/// implementation that routes a WIT BuildRequest through the
+/// existing CargoCapability.
+pub mod build_service;
+
 /// A Cargo invocation plus the broker it should run against.
 pub struct CargoCapability {
     broker: Arc<Broker>,

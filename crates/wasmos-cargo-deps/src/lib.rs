@@ -122,6 +122,101 @@ pub fn snapshot_from_lockfile(path: &Path) -> Result<DependencySnapshot, DepsErr
     Ok(make_snapshot(packages))
 }
 
+/// H-full-slice-1 — adapt the output of `cargo vendor` into a
+/// DependencySnapshot without touching the network.
+///
+/// `cargo vendor` writes a `vendor/` tree where each immediate
+/// subdirectory is a crate's extracted source + a
+/// `.cargo-checksum.json` recording the registry's sha256 of the
+/// original `.crate` tarball. We walk that tree, read the
+/// `(name, version, package)` triple from each crate's `Cargo.toml`
+/// + the "package" sha256 from `.cargo-checksum.json`, and build a
+/// `DependencySnapshot`. The resulting digest matches
+/// `snapshot_from_lockfile` on the same lockfile iff the vendor dir
+/// was produced from that same lockfile.
+///
+/// Operators run `cargo vendor` on the host network, then pass the
+/// resulting dir into the sandbox read-only — this function is how
+/// the sandbox-side cargo-service verifies and records what it saw.
+pub fn snapshot_from_vendor_dir(vendor_dir: &Path) -> Result<DependencySnapshot, DepsError> {
+    if !vendor_dir.is_dir() {
+        return Err(DepsError::Io {
+            path: vendor_dir.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "vendor dir does not exist or is not a directory",
+            ),
+        });
+    }
+    let mut packages = Vec::new();
+    let entries = std::fs::read_dir(vendor_dir).map_err(|e| DepsError::Io {
+        path: vendor_dir.to_path_buf(),
+        source: e,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| DepsError::Io {
+            path: vendor_dir.to_path_buf(),
+            source: e,
+        })?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let cargo_toml = dir.join("Cargo.toml");
+        let checksum_json = dir.join(".cargo-checksum.json");
+        if !cargo_toml.is_file() || !checksum_json.is_file() {
+            // Not a crate dir — skip.
+            continue;
+        }
+        let cargo_bytes =
+            std::fs::read_to_string(&cargo_toml).map_err(|e| DepsError::Io {
+                path: cargo_toml.clone(),
+                source: e,
+            })?;
+        let cargo: toml::Value =
+            toml::from_str(&cargo_bytes).map_err(|e| DepsError::Toml(e.to_string()))?;
+        let name = cargo
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let version = cargo
+            .get("package")
+            .and_then(|p| p.get("version"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if name.is_empty() || version.is_empty() {
+            continue;
+        }
+        // `.cargo-checksum.json` has shape {"files": {...}, "package": "<sha256>"}.
+        let checksum_bytes =
+            std::fs::read_to_string(&checksum_json).map_err(|e| DepsError::Io {
+                path: checksum_json.clone(),
+                source: e,
+            })?;
+        let checksum_val: serde_json::Value = serde_json::from_str(&checksum_bytes)
+            .map_err(|e| DepsError::Toml(format!("{}: {e}", checksum_json.display())))?;
+        let checksum = checksum_val
+            .get("package")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        packages.push(LockedPackage {
+            name,
+            version,
+            checksum,
+            // Vendored crates lose their source URL. Record a
+            // sentinel so group_by_source can bucket them.
+            source: Some("vendor".to_string()),
+        });
+    }
+    packages.sort_by(|a, b| {
+        (a.name.as_str(), a.version.as_str()).cmp(&(b.name.as_str(), b.version.as_str()))
+    });
+    Ok(make_snapshot(packages))
+}
+
 /// Group packages by source for a future fetch service — the fetch
 /// stage walks this map to pull each (source, name, version) tuple.
 pub fn group_by_source(packages: &[LockedPackage]) -> BTreeMap<String, Vec<&LockedPackage>> {
@@ -230,5 +325,87 @@ version = "0.0.1"
     fn io_error_on_missing_file() {
         let err = parse_lockfile(Path::new("/nonexistent/Cargo.lock")).unwrap_err();
         assert!(matches!(err, DepsError::Io { .. }));
+    }
+
+    // ---- H-full-slice-1: snapshot_from_vendor_dir ----
+
+    fn seed_vendored_crate(
+        vendor: &Path,
+        name: &str,
+        version: &str,
+        checksum: &str,
+    ) {
+        let crate_dir = vendor.join(name);
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        std::fs::write(
+            crate_dir.join("Cargo.toml"),
+            format!(
+                r#"[package]
+name = "{name}"
+version = "{version}"
+edition = "2021"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            crate_dir.join(".cargo-checksum.json"),
+            format!(
+                r#"{{"files": {{}}, "package": "{checksum}"}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn snapshot_from_vendor_dir_reads_crates_and_sorts() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_vendored_crate(dir.path(), "serde", "1.0.0", "aaaa");
+        seed_vendored_crate(dir.path(), "aho-corasick", "1.1.0", "bbbb");
+        let snap = snapshot_from_vendor_dir(dir.path()).unwrap();
+        assert_eq!(snap.packages.len(), 2);
+        assert_eq!(snap.packages[0].name, "aho-corasick");
+        assert_eq!(snap.packages[1].name, "serde");
+        assert_eq!(snap.packages[0].checksum.as_deref(), Some("bbbb"));
+        assert_eq!(snap.packages[1].source.as_deref(), Some("vendor"));
+        assert!(snap.digest.starts_with("sha256:"));
+    }
+
+    #[test]
+    fn snapshot_from_vendor_dir_skips_non_crate_subdirs() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_vendored_crate(dir.path(), "real-crate", "0.1.0", "aaaa");
+        // Non-crate subdir — no Cargo.toml.
+        std::fs::create_dir_all(dir.path().join("not-a-crate")).unwrap();
+        std::fs::write(dir.path().join("not-a-crate/README.md"), "nothing").unwrap();
+        let snap = snapshot_from_vendor_dir(dir.path()).unwrap();
+        assert_eq!(snap.packages.len(), 1);
+        assert_eq!(snap.packages[0].name, "real-crate");
+    }
+
+    #[test]
+    fn snapshot_from_vendor_dir_errors_when_missing() {
+        let err =
+            snapshot_from_vendor_dir(Path::new("/nonexistent/vendor/dir")).unwrap_err();
+        assert!(matches!(err, DepsError::Io { .. }));
+    }
+
+    #[test]
+    fn snapshot_from_vendor_dir_omits_crate_without_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        // Full crate.
+        seed_vendored_crate(dir.path(), "good", "1.0.0", "aaaa");
+        // Half-vendored crate (Cargo.toml but no .cargo-checksum.json).
+        let bad = dir.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(
+            bad.join("Cargo.toml"),
+            "[package]\nname=\"bad\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+        )
+        .unwrap();
+        let snap = snapshot_from_vendor_dir(dir.path()).unwrap();
+        // "bad" is skipped because it has no .cargo-checksum.json.
+        assert_eq!(snap.packages.len(), 1);
+        assert_eq!(snap.packages[0].name, "good");
     }
 }

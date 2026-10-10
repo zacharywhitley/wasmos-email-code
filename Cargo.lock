@@ -7537,6 +7537,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "uuid",
  "wasmos-exec-broker",
  "wit-bindgen 0.60.0",
 ]
@@ -7973,6 +7974,9 @@ dependencies = [
 name = "wasmos-exec-protocol-remote"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

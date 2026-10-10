@@ -48,6 +48,11 @@ pub mod provenance;
 pub enum MxcBackend {
     Bubblewrap,
     Lxc,
+    /// Track D.2 — Hyperlight (Microsoft's VM-based lightweight
+    /// isolation). Accepted when MXC advertises `hyperlight` on this
+    /// host. Live execution path for Hyperlight-specific request
+    /// construction remains D.2-full.
+    Hyperlight,
     /// Track N — Windows WSLC. Requires the `windows-wslc` feature
     /// (enables mxc-sdk's `wslc` build feature + the Windows runtime
     /// `wslcsdk.dll` + `wxc-wslc-daemon.exe` per upstream docs).
@@ -61,6 +66,7 @@ impl MxcBackend {
         match self {
             MxcBackend::Bubblewrap => "bubblewrap",
             MxcBackend::Lxc => "lxc",
+            MxcBackend::Hyperlight => "hyperlight",
             #[cfg(feature = "windows-wslc")]
             MxcBackend::Wslc => "wslc",
         }
@@ -108,7 +114,9 @@ impl MxcProvider {
     pub fn new_with_backends(backends: Vec<MxcBackend>) -> Self {
         let name = if backends == vec![MxcBackend::Bubblewrap] {
             "mxc-bubblewrap"
-        } else if backends.contains(&MxcBackend::Lxc) {
+        } else if backends.contains(&MxcBackend::Lxc)
+            || backends.contains(&MxcBackend::Hyperlight)
+        {
             "mxc-multi"
         } else {
             "mxc-bubblewrap"
@@ -691,5 +699,16 @@ mod tests {
     fn mxc_backend_wire_names() {
         assert_eq!(MxcBackend::Bubblewrap.wire_name(), "bubblewrap");
         assert_eq!(MxcBackend::Lxc.wire_name(), "lxc");
+        assert_eq!(MxcBackend::Hyperlight.wire_name(), "hyperlight");
+    }
+
+    #[test]
+    fn hyperlight_in_backends_names_mxc_multi() {
+        let p = MxcProvider::new_with_backends(vec![
+            MxcBackend::Bubblewrap,
+            MxcBackend::Hyperlight,
+        ]);
+        assert_eq!(p.name(), "mxc-multi");
+        assert!(p.allowed_backends().contains(&MxcBackend::Hyperlight));
     }
 }

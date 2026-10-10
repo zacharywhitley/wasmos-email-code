@@ -24,6 +24,8 @@
 //!
 //! All of the above belong to the K-full arc.
 
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 /// Opaque worker-side generation number. The broker never assigns the
@@ -120,6 +122,113 @@ pub fn is_lease_expired(lease: &RemoteLease, now_ms: u64) -> bool {
     now_ms >= lease.expires_at_ms
 }
 
+// -----------------------------------------------------------------------------
+// K-full-slice-1 — ed25519 signing + verification
+// -----------------------------------------------------------------------------
+
+const B64: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// Canonical bytes for RemoteLease signing. Fields in struct order
+/// (NOT including broker_signature itself). Keep the field list in
+/// sync with [`RemoteLease`].
+fn remote_lease_canonical(l: &RemoteLease) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(l.lease_id.as_bytes());
+    v.push(0);
+    v.extend_from_slice(l.worker_id.as_bytes());
+    v.push(0);
+    v.extend_from_slice(&l.generation.0.to_le_bytes());
+    v.extend_from_slice(&l.issued_at_ms.to_le_bytes());
+    v.extend_from_slice(&l.expires_at_ms.to_le_bytes());
+    v
+}
+
+/// Canonical bytes for AuthEnvelope<T: Serialize>. Payload is
+/// serialized via `serde_json::to_vec` so the signer and verifier
+/// agree byte-for-byte (as long as T has a stable serde layout).
+fn auth_envelope_canonical<T: Serialize>(e: &AuthEnvelope<T>) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(
+        &serde_json::to_vec(&e.payload).expect("auth envelope payload serialises"),
+    );
+    v.push(0);
+    v.extend_from_slice(e.issuer.as_bytes());
+    v.push(0);
+    v.extend_from_slice(e.audience.as_bytes());
+    v.extend_from_slice(&e.issued_at_ms.to_le_bytes());
+    v.extend_from_slice(&e.expires_at_ms.to_le_bytes());
+    v
+}
+
+impl RemoteLease {
+    /// Sign the lease with the broker's ed25519 key. The signature
+    /// goes into `broker_signature` (base64 URL-safe no-pad).
+    pub fn sign(mut self, key: &SigningKey) -> Self {
+        let sig = key.sign(&remote_lease_canonical(&self));
+        self.broker_signature = B64.encode(sig.to_bytes());
+        self
+    }
+
+    /// Verify the lease signature against the broker's public key.
+    pub fn verify_with_key(&self, pk: &VerifyingKey) -> Result<(), RemoteProtocolError> {
+        let sig_bytes = B64
+            .decode(&self.broker_signature)
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)?;
+        if sig_bytes.len() != 64 {
+            return Err(RemoteProtocolError::SignatureInvalid);
+        }
+        let sig_arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)?;
+        let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+        pk.verify(&remote_lease_canonical(self), &sig)
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)
+    }
+}
+
+impl<T: Serialize + for<'de> Deserialize<'de>> AuthEnvelope<T> {
+    /// Sign an envelope with the issuer's ed25519 key. The signature
+    /// goes into `signature` (base64 URL-safe no-pad).
+    pub fn sign(mut self, key: &SigningKey) -> Self {
+        let sig = key.sign(&auth_envelope_canonical(&self));
+        self.signature = B64.encode(sig.to_bytes());
+        self
+    }
+
+    /// Verify the envelope against the issuer's public key.
+    pub fn verify_with_key(&self, pk: &VerifyingKey) -> Result<(), RemoteProtocolError> {
+        let sig_bytes = B64
+            .decode(&self.signature)
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)?;
+        if sig_bytes.len() != 64 {
+            return Err(RemoteProtocolError::SignatureInvalid);
+        }
+        let sig_arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)?;
+        let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+        pk.verify(&auth_envelope_canonical(self), &sig)
+            .map_err(|_| RemoteProtocolError::SignatureInvalid)
+    }
+
+    /// Convenience: verify + check audience matches the given worker id.
+    pub fn verify_for_worker(
+        &self,
+        pk: &VerifyingKey,
+        worker_id: &str,
+    ) -> Result<(), RemoteProtocolError> {
+        self.verify_with_key(pk)?;
+        if self.audience != worker_id {
+            return Err(RemoteProtocolError::AudienceMismatch {
+                want: self.audience.clone(),
+                have: worker_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +287,112 @@ mod tests {
             let back: RemoteTerminalEvent = serde_json::from_str(&j).unwrap();
             assert_eq!(back, ev);
         }
+    }
+
+    fn mk_key() -> SigningKey {
+        use rand_core::OsRng;
+        SigningKey::generate(&mut OsRng)
+    }
+
+    #[test]
+    fn remote_lease_sign_verify_roundtrips() {
+        let key = mk_key();
+        let lease = RemoteLease {
+            lease_id: "l-1".into(),
+            worker_id: "w-1".into(),
+            generation: Generation(1),
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+            broker_signature: String::new(),
+        }
+        .sign(&key);
+        lease.verify_with_key(&key.verifying_key()).unwrap();
+    }
+
+    #[test]
+    fn remote_lease_tampered_payload_fails_verify() {
+        let key = mk_key();
+        let mut lease = RemoteLease {
+            lease_id: "l-1".into(),
+            worker_id: "w-1".into(),
+            generation: Generation(1),
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+            broker_signature: String::new(),
+        }
+        .sign(&key);
+        lease.generation = Generation(999);
+        let err = lease.verify_with_key(&key.verifying_key()).unwrap_err();
+        assert!(matches!(err, RemoteProtocolError::SignatureInvalid));
+    }
+
+    #[test]
+    fn remote_lease_wrong_key_fails_verify() {
+        let signer = mk_key();
+        let other = mk_key();
+        let lease = RemoteLease {
+            lease_id: "l-1".into(),
+            worker_id: "w-1".into(),
+            generation: Generation(1),
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+            broker_signature: String::new(),
+        }
+        .sign(&signer);
+        let err = lease.verify_with_key(&other.verifying_key()).unwrap_err();
+        assert!(matches!(err, RemoteProtocolError::SignatureInvalid));
+    }
+
+    #[test]
+    fn auth_envelope_sign_verify_roundtrips() {
+        let key = mk_key();
+        let env: AuthEnvelope<String> = AuthEnvelope {
+            payload: "hello".into(),
+            issuer: "broker-A".into(),
+            audience: "worker-7".into(),
+            signature: String::new(),
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+        }
+        .sign(&key);
+        env.verify_with_key(&key.verifying_key()).unwrap();
+    }
+
+    #[test]
+    fn auth_envelope_tampered_payload_fails() {
+        let key = mk_key();
+        let mut env: AuthEnvelope<String> = AuthEnvelope {
+            payload: "hello".into(),
+            issuer: "broker-A".into(),
+            audience: "worker-7".into(),
+            signature: String::new(),
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+        }
+        .sign(&key);
+        env.payload = "goodbye".into();
+        let err = env.verify_with_key(&key.verifying_key()).unwrap_err();
+        assert!(matches!(err, RemoteProtocolError::SignatureInvalid));
+    }
+
+    #[test]
+    fn auth_envelope_verify_for_worker_checks_audience() {
+        let key = mk_key();
+        let env: AuthEnvelope<String> = AuthEnvelope {
+            payload: "hello".into(),
+            issuer: "broker-A".into(),
+            audience: "worker-7".into(),
+            signature: String::new(),
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+        }
+        .sign(&key);
+        env.verify_for_worker(&key.verifying_key(), "worker-7")
+            .unwrap();
+        let err = env
+            .verify_for_worker(&key.verifying_key(), "worker-8")
+            .unwrap_err();
+        assert!(matches!(err, RemoteProtocolError::AudienceMismatch { .. }));
     }
 
     #[test]
