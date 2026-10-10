@@ -1,5 +1,10 @@
 //! Stage A dependency preparation (follow-up track H, design brief §11).
 //!
+//! Feature flags:
+//! - default: parser + snapshot + vendor-dir helpers (no network).
+//! - `fetch`: adds the [`fetch::CrateFetcher`] crates.io client
+//!   (reqwest + tokio).
+//!
 //! The MXC sandbox runs with `--offline` + no network; dependencies
 //! must be prepared ahead of time by a separate stage with its own
 //! controlled network access. This crate owns:
@@ -19,6 +24,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "fetch")]
+pub mod fetch;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LockedPackage {

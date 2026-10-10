@@ -28,6 +28,11 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+/// K-full-slice-2 — broker-side HTTP transport skeleton
+/// (feature-gated `http`).
+#[cfg(feature = "http")]
+pub mod http;
+
 /// Opaque worker-side generation number. The broker never assigns the
 /// same live generation to two workers (design brief §10 lease
 /// semantics); on uncertain worker failure the broker issues a new

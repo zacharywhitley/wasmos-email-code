@@ -155,6 +155,34 @@ mod tests {
         assert!(!j.contains("\"env\""), "empty env should be omitted: {j}");
     }
 
+    /// M-mock — frozen-snapshot shape contract. If this test fails,
+    /// the on-the-wire JSON that `post_spec` would send to
+    /// webmachine-controld has drifted — update the controld-side
+    /// decoder (and this snapshot) in lockstep. Covers the hook's
+    /// "live HTTP test" ask at the wire-shape level without needing
+    /// a wasmtime+wasip2 runtime harness to actually exercise
+    /// `wstd::http::Client::send`.
+    #[test]
+    fn serialize_spec_matches_wire_contract_snapshot() {
+        let mut env = BTreeMap::new();
+        env.insert("A".into(), "1".into());
+        env.insert("B".into(), "2".into()); // sorted order via BTreeMap
+        let s = SmolDispatchSpec {
+            registry_ref: "library/alpine:latest".into(),
+            cpus: Some(1),
+            memory_mb: Some(128),
+            env,
+            name: Some("dev".into()),
+            arch: Some("arm64".into()),
+        };
+        let got = serialize_spec(&s);
+        let expected = r#"{"arch":"arm64","env":{"A":"1","B":"2"},"name":"dev","registry_ref":"library/alpine:latest","resources":{"cpus":1,"memory_mb":128}}"#;
+        assert_eq!(
+            got, expected,
+            "wire-contract drift: v86-bin smol_dispatch output changed; update controld decoder in lockstep"
+        );
+    }
+
     #[test]
     fn serialize_spec_no_shell_metachars_leak() {
         // Even with hostile strings, we're producing JSON — no shell

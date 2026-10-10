@@ -13,3 +13,16 @@ thiserror = "1"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
+# K-full-slice-2 — broker-side HTTP transport. Feature-gated so
+# wire-type-only consumers stay dep-light.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+tokio = { version = "1", features = ["rt", "macros"], optional = true }
+
+[features]
+default = []
+http = ["dep:reqwest", "dep:tokio"]
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
