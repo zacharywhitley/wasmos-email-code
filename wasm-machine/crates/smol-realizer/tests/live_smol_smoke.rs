@@ -66,10 +66,61 @@ async fn live_smol_smoke_tag_reference() {
         "live smol smoke OK (tag): id={} state={}",
         handle.id, handle.state
     );
-    // Teardown is intentionally not done here: smol auto-stop + the
-    // test's small resource ask (1 cpu / 128 MiB) keep this cheap.
-    // A follow-on test can call `smolmachines::Machine::connect(id).delete()`
-    // once the realizer surfaces a teardown helper.
+    // Teardown — delete the machine so the user's smol account doesn't
+    // accumulate orphans every live run. Isolated to spawn_blocking
+    // because the SDK is sync.
+    let id = handle.id.clone();
+    let deleted = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let connect = smolmachines::ConnectOptions::cloud();
+        let m = smolmachines::Machine::connect_with(&id, &connect)
+            .map_err(|e| format!("connect {id}: {e}"))?;
+        m.delete().map_err(|e| format!("delete {id}: {e}"))?;
+        Ok(())
+    })
+    .await
+    .expect("join")
+    .map_err(|e| format!("teardown: {e}"));
+    match deleted {
+        Ok(()) => eprintln!("teardown OK (deleted {})", handle.id),
+        Err(e) => eprintln!(
+            "WARN teardown failed for {}: {e} — may need manual cleanup",
+            handle.id
+        ),
+    }
+}
+
+/// Manual-use helper for deleting specific machines left over from
+/// previous V.2 runs that didn't tear down. Gated on
+/// `SMOL_DELETE_IDS=mach-xxx,mach-yyy` env var.
+#[tokio::test]
+async fn delete_specific_machines() {
+    if std::env::var_os("SMOL_CLOUD_TOKEN").is_none() {
+        eprintln!("SKIP delete_specific_machines: SMOL_CLOUD_TOKEN not set");
+        return;
+    }
+    let Some(ids_env) = std::env::var("SMOL_DELETE_IDS").ok() else {
+        eprintln!("SKIP delete_specific_machines: SMOL_DELETE_IDS not set");
+        return;
+    };
+    for id_raw in ids_env.split(',') {
+        let id = id_raw.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let r = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let connect = smolmachines::ConnectOptions::cloud();
+            let m = smolmachines::Machine::connect_with(&id, &connect)
+                .map_err(|e| format!("connect {id}: {e}"))?;
+            m.delete().map_err(|e| format!("delete {id}: {e}"))?;
+            Ok(id)
+        })
+        .await
+        .expect("join");
+        match r {
+            Ok(id) => eprintln!("deleted {id}"),
+            Err(e) => eprintln!("WARN {e}"),
+        }
+    }
 }
 
 #[tokio::test]

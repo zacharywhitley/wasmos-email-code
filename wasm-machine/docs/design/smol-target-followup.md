@@ -16,7 +16,7 @@ sentence of a track with its gating semantics.
 | Track | Plan's actual scope | Verification shape |
 |---|---|---|
 | **C.3** | Verify `TargetKind::Smol` serializes as the string `"smol"` through `serde(rename_all = "lowercase")`. The plan explicitly notes "I checked in Slice 1". | Serde round-trip test **plus** `wasm-machine/crates/webmachine-smol-deploy/` — the host-side CLI that POSTs a `SmolDeploySpec` to controld's `/v1/machines/smol`. 3 wiremock-backed tests spawn the built binary and assert the exact POST body shape (ref/cpus/memory_mb/arch/name/env), dry-run output, and error-mapping on non-2xx. |
-| **V.2** | Add a live smolfleet smoke test, "**skip-with-reason** otherwise" when `SMOL_CLOUD_TOKEN` is not set. | Test file exists, runs, skips cleanly without creds; executes end-to-end when creds are supplied. User provides creds. |
+| **V.2** | Add a live smolfleet smoke test, "**skip-with-reason** otherwise" when `SMOL_CLOUD_TOKEN` is not set. | **Live-executed against hosted smolfleet on 2026-10-10**: machine `mach-359e6adffcda4cc5b9c399d064e3bb67` created + torn down (`library/alpine:latest`, 1 CPU / 128 MiB). Auto-teardown added so repeat runs don't accumulate orphans. Resolves Q1 affirmatively. Digest-reference subtest remains opt-in via `SMOL_SMOKE_DIGEST_REF`. |
 | **P.3** | Round-trip test "gated on `which smolvm` present". | Test file exists, `#[ignore]` by default (long + network-heavy + needs installed smolvm), ran green against real smolvm 1.26.1 on 2026-10-10 (twice; `pack_roundtrip_with_base_image` output in commit `53932d5b7`'s session). Re-run anytime with `cargo test -- --ignored`. |
 
 Items the plan does NOT require but which the goal sentence could be

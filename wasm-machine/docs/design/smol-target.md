@@ -21,13 +21,20 @@
       that spins a mock smolfleet on `127.0.0.1:0`, points
       `SmolDeploySpec.api_base` at it, and asserts the recorded
       `POST /v1/machines` body carries `source` / `resources` / `env`
-      as configured. V.2 live-smol smoke lives at
-      `tests/live_smol_smoke.rs`, confirmed-skipping with the
-      `"SMOL_CLOUD_TOKEN not set"` diagnostic on 2026-10-10 (both
-      tag + digest subtests ran, both printed SKIP, both passed).
-      Live execution requires `SMOL_CLOUD_TOKEN=smk_...` + the
-      optional `SMOL_SMOKE_DIGEST_REF` for the digest-flavor test;
-      that is user-provided infrastructure, not a defect.
+      as configured.
+- [x] **V.2** — **live-executed against the hosted smolfleet** on
+      2026-10-10 with `SMOL_CLOUD_TOKEN` sourced from
+      `~/.smol_cloud_token`. `library/alpine:latest`, 1 CPU / 128 MiB
+      — real machine `mach-359e6adffcda4cc5b9c399d064e3bb67` created
+      with `state=Started`, then auto-torn-down via a new
+      `Machine::connect_with(id).delete()` call added at the end of
+      the tag test. Resolves **Q1** affirmatively: `.image(reference)`
+      accepts a smol-shaped registry reference and smolfleet creates
+      a machine from it. A `delete_specific_machines` manual-use
+      test (gated on `SMOL_DELETE_IDS` + `SMOL_CLOUD_TOKEN`) is also
+      shipped for cleaning up orphans from earlier runs that
+      pre-dated the teardown. The digest-reference subtest remains
+      opt-in via `SMOL_SMOKE_DIGEST_REF` (Q2 still open).
 - [x] **C** — `POST /v1/machines/smol` dispatch endpoint on
       webmachine-controld (feature-gated `smol`); 3 integration tests.
       **Expanded-C.3 host-side CLI**: new
