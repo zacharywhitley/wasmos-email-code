@@ -14,6 +14,11 @@ wireguard-core = { path = "../../../../wireguard-wasm/wireguard-core" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+# Smol-target dispatch glue: when a StartRequest arrives carrying
+# `TargetHint { kind: "smol" }`, daemon routes through smol-realizer
+# instead of spawning a local wasmtime subprocess. Feature-gated so
+# builds without smol support stay dep-light.
+smol-realizer = { path = "../smol-realizer", features = ["sdk"], optional = true }
 
 # HTTP server
 axum = "0.8"
@@ -41,3 +46,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Utilities
 uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = ["smol"]
+# Enable the daemon-side smol dispatch (src/smol.rs); pulls in
+# smol-realizer with its sdk feature (reqwest + tokio + smolmachines
+# + smol-cloud).
+smol = ["dep:smol-realizer"]

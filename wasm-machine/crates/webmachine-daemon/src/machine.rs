@@ -54,6 +54,41 @@ impl MachineManager {
         self.event_log.emit(&instance_id, EventKind::RequestReceived, &req.spec.name);
         self.event_log.emit(&instance_id, EventKind::AdmissionCompleted, "admitted");
 
+        // C.1 — if the StartRequest carries a smol target hint, route
+        // through smol-realizer instead of spawning a local wasmtime
+        // subprocess. See crates/webmachine-daemon/src/smol.rs.
+        #[cfg(feature = "smol")]
+        if let Some(target) = req.target.as_ref() {
+            if target.kind == "smol" {
+                let handle = crate::smol::dispatch(&req.spec, target)
+                    .await
+                    .map_err(|e| format!("smol dispatch: {e}"))?;
+                let record = InstanceRecord {
+                    instance_id: instance_id.clone(),
+                    machine_id: machine_id.clone(),
+                    state: InstanceState::Running,
+                    exit_code: None,
+                    error: String::new(),
+                };
+                self.instances.insert(instance_id.clone(), ManagedInstance {
+                    record,
+                    name: req.spec.name.clone(),
+                    child: None,
+                    started_at: std::time::Instant::now(),
+                });
+                self.event_log.emit(
+                    &instance_id,
+                    EventKind::Running,
+                    &format!("smol dispatched: smolfleet id={}", handle.id),
+                );
+                return Ok(StartResponse {
+                    instance_id,
+                    machine_id,
+                    status: AdmissionStatus::Admitted,
+                });
+            }
+        }
+
         // Spawn wasmtime
         let name = req.spec.name.clone();
         let env_vars = self.build_env(&req);

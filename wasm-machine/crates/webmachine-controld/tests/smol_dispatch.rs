@@ -52,6 +52,45 @@ async fn smol_route_rejects_missing_pack_file_with_400() {
     assert!(body.get("error").is_some(), "no error field: {body}");
 }
 
+/// C.2 verification. `webmachine-types::admission::HostPolicy` has
+/// no target-kind field — only resource caps (`max_instances`,
+/// `max_memory_bytes`, `max_cpus`, `allow_network`, `allow_compute`,
+/// `trust_mode`). The `POST /v1/machines/smol` route therefore accepts
+/// a `SmolDeploySpec` with no admission check beyond the authenticated
+/// principal; the smol control plane applies its own admission via
+/// `SMOL_CLOUD_TOKEN` scopes. Covered by
+/// `smol_route_accepts_authless_request_in_dev_mode` too; this one
+/// pins the invariant via a direct `HostPolicy` field inspection so a
+/// future addition of a target filter forces a conscious update to the
+/// route handler.
+#[test]
+fn admission_hostpolicy_has_no_target_filter_field() {
+    use webmachine_types::admission::HostPolicy;
+    // Serializing to JSON and walking keys avoids any hard dependency
+    // on the struct's private field list.
+    let hp = HostPolicy::local_dev();
+    let as_json = serde_json::to_value(&hp).unwrap();
+    let keys: Vec<&str> = as_json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
+    for forbidden in &[
+        "supported_targets",
+        "target_kinds",
+        "target_filter",
+        "allowed_targets",
+    ] {
+        assert!(
+            !keys.contains(forbidden),
+            "HostPolicy grew a {forbidden} field — review the smol \
+             dispatch route and add a filter check before this test \
+             passes again"
+        );
+    }
+}
+
 #[tokio::test]
 async fn smol_route_accepts_authless_request_in_dev_mode() {
     // Dev mode: AuthedPrincipal short-circuits to a synthetic `dev`

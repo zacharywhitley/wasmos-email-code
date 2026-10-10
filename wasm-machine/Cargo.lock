@@ -4574,6 +4574,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "smol-realizer",
  "tokio",
  "toml 0.8.23",
  "tower-http",

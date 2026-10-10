@@ -136,6 +136,7 @@ mod tests {
         let req = webmachine_types::admission::StartRequest {
             spec: dev_spec(),
             restore_from: None,
+            target: None,
         };
         let exec = ctrl.admit(&req, Some("alice"), Some("sess-a"), &key).unwrap();
         assert_eq!(exec.caller.as_deref(), Some("alice"));
@@ -164,6 +165,7 @@ mod tests {
         let req = webmachine_types::admission::StartRequest {
             spec: dev_spec(),
             restore_from: None,
+            target: None,
         };
         let a = ctrl.admit(&req, Some("alice"), None, &key).unwrap();
         let b = ctrl.admit(&req, Some("mallory"), None, &key).unwrap();
@@ -177,6 +179,7 @@ mod tests {
         let req = webmachine_types::admission::StartRequest {
             spec: dev_spec(),
             restore_from: None,
+            target: None,
         };
         let a = ctrl.admit(&req, Some("alice"), Some("sess-a"), &key).unwrap();
         let b = ctrl.admit(&req, Some("alice"), Some("sess-b"), &key).unwrap();

@@ -85,6 +85,7 @@ pub fn mk_start_request() -> StartRequest {
     StartRequest {
         spec: mk_machine_spec(),
         restore_from: None,
+        target: None,
     }
 }
 

@@ -55,12 +55,31 @@ impl HostPolicy {
     }
 }
 
+/// Minimal wire shape for a deployment-target hint carried on a
+/// StartRequest.
+///
+/// `v86-component::machine_model::DeploymentTarget` lives in a
+/// bin-only crate; this hint is the subset external daemons need to
+/// route a request: a kind string that round-trips the TargetKind
+/// serde form (`"smol"`, `"fly"`, …) and a free-form config BTreeMap.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TargetHint {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub config: std::collections::BTreeMap<String, String>,
+}
+
 /// Start request for a machine.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StartRequest {
     pub spec: MachineSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<String>,
+    /// Optional target hint. `None` means local wasmtime (default).
+    /// `Some(TargetHint { kind: "smol", config })` routes to the
+    /// smol realizer in webmachine-daemon (feature `smol`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetHint>,
 }
 
 /// Start response.

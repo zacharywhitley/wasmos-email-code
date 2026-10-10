@@ -17,6 +17,9 @@ mod client;
 mod packages;
 mod run;
 
+#[cfg(feature = "smol")]
+mod smol;
+
 use clap::Parser;
 use std::path::PathBuf;
 

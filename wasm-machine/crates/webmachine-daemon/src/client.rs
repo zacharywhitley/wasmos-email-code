@@ -31,6 +31,7 @@ pub async fn machine_start(config: &DaemonConfig, spec_path: &Path) {
     let req = webmachine_types::admission::StartRequest {
         spec,
         restore_from: None,
+        target: None,
     };
 
     let client = reqwest::Client::new();
