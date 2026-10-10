@@ -54,6 +54,11 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 wiremock = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
+# I-full — real IAM credential path end-to-end. Pairs with the
+# wiremock integration test; this one drives sign + public-key via
+# identity-wasm's SoftwareProvider so the production IAM dispatch
+# shape is exercised, not just the wire envelope.
+wasmos-credentials = { path = "../../identity-wasm/wasmos-credentials" }
 # M-Slice 3 cross-provider integration test registers both local and
 # mxc on a broker and asserts registration-order preference.
 wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }

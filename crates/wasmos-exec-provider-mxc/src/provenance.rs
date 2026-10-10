@@ -80,6 +80,47 @@ impl BuildProvenance {
     }
 }
 
+/// I-full — sign through an identity-wasm `CredentialHandle` rather
+/// than a bare `ed25519-dalek::SigningKey`. Lets the provenance
+/// pipeline route through the production credential-provider path
+/// (Software, PKCS#11, TPM) that the rest of the IAM stack uses.
+///
+/// This function stays abstract — it takes `signature_bytes` +
+/// `public_key_bytes` so a caller can drive any backend
+/// (identity-wasm's SoftwareProvider, a HSM, etc.) and still land
+/// in the same `SignedProvenance` wire shape. Callers that have an
+/// identity-wasm `CredentialHandle` grab `handle.sign(bytes).await`
+/// and `handle.public_key().await`, then hand the two `Bytes`
+/// payloads here. Keeps this crate from depending on identity-wasm
+/// in its public lib surface — the IAM pairing lives in the
+/// `tests/provenance_iam_live.rs` integration test.
+pub fn sign_with_iam_bytes(
+    provenance: BuildProvenance,
+    signature_bytes: &[u8],
+    public_key_bytes: &[u8],
+) -> Result<SignedProvenance, ProvenanceError> {
+    if signature_bytes.len() != 64 {
+        return Err(ProvenanceError::BadSignatureLength(signature_bytes.len()));
+    }
+    if public_key_bytes.len() != 32 {
+        return Err(ProvenanceError::BadKeyLength(public_key_bytes.len()));
+    }
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    Ok(SignedProvenance {
+        payload: provenance,
+        signature: b64.encode(signature_bytes),
+        public_key: b64.encode(public_key_bytes),
+    })
+}
+
+/// Canonical bytes the IAM-signer path must sign. Exposed so a
+/// test or real IAM caller can hand them to a `CredentialHandle`
+/// without needing to serialise + join around this crate's internal
+/// helper.
+pub fn provenance_signing_bytes(p: &BuildProvenance) -> Vec<u8> {
+    canonical_payload_bytes(p)
+}
+
 impl SignedProvenance {
     /// Verify the signature against the embedded public key. Returns
     /// Err if base64 decode fails, the signature is wrong length, or
