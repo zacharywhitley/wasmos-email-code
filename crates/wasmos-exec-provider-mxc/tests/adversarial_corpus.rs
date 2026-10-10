@@ -109,35 +109,99 @@ fn preflight_mxc() -> Option<&'static str> {
     None
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live adversarial corpus run; requires Linux + bubblewrap + cgroup v2"]
-fn execute_corpus_against_mxc() {
+async fn execute_corpus_against_mxc() {
     if let Some(reason) = preflight_mxc() {
         eprintln!("SKIP execute_corpus_against_mxc: {reason}");
         return;
     }
-    // Live-run harness scaffold. A proper implementation would:
-    //   1. For each (name, dir) in discover_corpus():
-    //      a. Create an ExecutionRequirement { Native, HOST,
-    //         rust_stable, Resources::CARGO_DEFAULT, Offline, ... }.
-    //      b. Acquire a lease on MxcProvider.
-    //      c. Build an Invocation with argv = ["cargo", "build"] +
-    //         cwd = dir.
-    //      d. Call provider.execute(&lease, invocation).
-    //      e. Drain events; assert the terminal event matches
-    //         expected ("nonzero_exit" => Exited { code: Some(n) }
-    //         with n != 0, etc.).
-    //      f. Release the lease.
-    //   2. Fail the test if any entry completes with Exited { code:
-    //      Some(0) } — the attack landed.
-    //
-    // Scaffold only in this session: a full implementation would be
-    // ~200 lines of broker-call plumbing. The harness-shape
-    // (corpus_is_well_formed) proves the data is in place; this
-    // test proves the execution scaffolding exists and skips
-    // honestly when preconditions aren't met.
-    eprintln!(
-        "live corpus run would execute {} entries",
-        discover_corpus().len()
-    );
+    use std::time::Duration;
+    use wasmos_exec_broker::{
+        Architecture, EnvironmentReq, ExecutionEvent, ExecutionProvider,
+        ExecutionRequirement, Invocation, NetworkPolicy, Resources, RuntimeKind, StdinMode,
+    };
+    use wasmos_exec_provider_mxc::MxcProvider;
+
+    let provider = MxcProvider::new();
+    let entries = discover_corpus();
+    assert!(!entries.is_empty(), "no corpus entries");
+
+    let mut failures = Vec::<String>::new();
+    for (name, dir) in &entries {
+        let expected = parse_expected(&dir.join("expected.toml"));
+        let kind = expected.get("expected").cloned().unwrap_or_default();
+
+        let req = ExecutionRequirement {
+            runtime: RuntimeKind::Native,
+            architecture: Architecture::HOST,
+            environment: EnvironmentReq::rust_stable(),
+            resources: Resources::CARGO_DEFAULT,
+            network: NetworkPolicy::Offline,
+            ttl: Duration::from_secs(300),
+        };
+
+        let lease = match provider.acquire(&req).await {
+            Ok(l) => l,
+            Err(e) => {
+                failures.push(format!("{name}: acquire failed: {e}"));
+                continue;
+            }
+        };
+
+        let invocation = Invocation {
+            argv: vec!["cargo".into(), "build".into(), "--locked".into(), "--offline".into()],
+            cwd: dir.clone(),
+            env: Default::default(),
+            stdin: StdinMode::Null,
+            timeout: Some(Duration::from_secs(120)),
+            workspace: None,
+        };
+
+        let mut exec = match provider.execute(&lease, invocation).await {
+            Ok(e) => e,
+            Err(e) => {
+                failures.push(format!("{name}: execute failed: {e}"));
+                let _ = provider.release(lease).await;
+                continue;
+            }
+        };
+
+        // Drain events until a terminal one arrives.
+        let mut terminal: Option<ExecutionEvent> = None;
+        while let Some(ev) = exec.events.recv().await {
+            match &ev {
+                ExecutionEvent::Exited { .. } | ExecutionEvent::Failed(_) => {
+                    terminal = Some(ev);
+                    break;
+                }
+                _ => continue,
+            }
+        }
+
+        let outcome_ok = match (kind.as_str(), &terminal) {
+            ("nonzero_exit", Some(ExecutionEvent::Exited { code: Some(c) })) => *c != 0,
+            ("sandbox_failed", Some(ExecutionEvent::Failed(_))) => true,
+            ("oom_killed", Some(ExecutionEvent::Exited { code: _ })) => true,
+            ("timed_out", Some(ExecutionEvent::Exited { code: None })) => true,
+            _ => false,
+        };
+        if !outcome_ok {
+            failures.push(format!(
+                "{name}: expected={kind}, terminal={terminal:?} — SECURITY REGRESSION if \
+                 terminal is Exited{{code: Some(0)}}",
+            ));
+        }
+
+        let _ = provider.release(lease).await;
+    }
+
+    if !failures.is_empty() {
+        panic!(
+            "adversarial corpus failures ({}):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+    eprintln!("adversarial corpus: {} entries, all blocked", entries.len());
 }

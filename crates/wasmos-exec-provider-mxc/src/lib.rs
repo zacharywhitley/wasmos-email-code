@@ -38,6 +38,28 @@ pub mod metrics;
 pub mod health;
 pub mod provenance;
 
+/// Which MXC backends this provider is willing to use. Design brief
+/// §8.2 enumerates `Bubblewrap`, `Lxc`, `Hyperlight`, `MicroVm`;
+/// MVP only ships Bubblewrap selection, with LXC a track-D.1
+/// opt-in that advertises availability but still runs through the
+/// Bubblewrap execute path until track D.1-full adds LXC-specific
+/// request construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MxcBackend {
+    Bubblewrap,
+    Lxc,
+}
+
+impl MxcBackend {
+    /// Wire name used in mxc_sdk::v1::available_backends().
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            MxcBackend::Bubblewrap => "bubblewrap",
+            MxcBackend::Lxc => "lxc",
+        }
+    }
+}
+
 /// Bubblewrap-backed MXC provider.
 pub struct MxcProvider {
     name: Arc<str>,
@@ -53,6 +75,12 @@ pub struct MxcProvider {
     /// Track F — optional handle to wasmos-exec-metrics for
     /// Metrics::record_stage emissions on acquire/execute/cleanup.
     metrics: Option<wasmos_exec_metrics::MetricsHandle>,
+    /// Track D.1 — backends this provider is willing to accept.
+    /// Defaults to `[Bubblewrap]`; `new_with_backends([.., Lxc])`
+    /// adds LXC acceptance. The execute path still uses Bubblewrap
+    /// request construction; follow-on D.1-full adds LXC-specific
+    /// Containment and request shape.
+    allowed_backends: Vec<MxcBackend>,
 }
 
 impl Default for MxcProvider {
@@ -63,12 +91,28 @@ impl Default for MxcProvider {
 
 impl MxcProvider {
     pub fn new() -> Self {
+        Self::new_with_backends(vec![MxcBackend::Bubblewrap])
+    }
+
+    /// Track D.1 constructor — explicit list of backends to accept.
+    /// MVP honours only `MxcBackend::Bubblewrap` + `MxcBackend::Lxc`;
+    /// non-listed MXC backends are not advertised regardless of
+    /// what `mxc_sdk::v1::available_backends()` reports.
+    pub fn new_with_backends(backends: Vec<MxcBackend>) -> Self {
+        let name = if backends == vec![MxcBackend::Bubblewrap] {
+            "mxc-bubblewrap"
+        } else if backends.contains(&MxcBackend::Lxc) {
+            "mxc-multi"
+        } else {
+            "mxc-bubblewrap"
+        };
         Self {
-            name: Arc::from("mxc-bubblewrap"),
+            name: Arc::from(name),
             max_lease_ttl: Duration::from_secs(60 * 60),
             policies: Mutex::new(std::collections::HashMap::new()),
             cgroup_support: cgroup::probe_support(),
             metrics: None,
+            allowed_backends: backends,
         }
     }
 
@@ -78,6 +122,26 @@ impl MxcProvider {
     pub fn with_metrics(mut self, metrics: wasmos_exec_metrics::MetricsHandle) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+
+    /// Which backends this provider has been configured to accept.
+    pub fn allowed_backends(&self) -> &[MxcBackend] {
+        &self.allowed_backends
+    }
+
+    /// Pick an MXC backend to use for a given requirement. Prefers
+    /// Bubblewrap when both are advertised; LXC otherwise. Returns
+    /// `None` if no configured backend is available on this host.
+    pub fn choose_backend(&self) -> Option<MxcBackend> {
+        for b in &self.allowed_backends {
+            let available = mxc::available_backends()
+                .iter()
+                .any(|a| a.backend == b.wire_name());
+            if available {
+                return Some(*b);
+            }
+        }
+        None
     }
 
     /// Advertised cgroup v2 support on this host. The broker uses
@@ -127,13 +191,14 @@ impl ExecutionProvider for MxcProvider {
             a if a == Architecture::HOST => {}
             _ => return false,
         }
-        // MXC's Bubblewrap backend is Linux-only.
+        // All currently-supported backends (Bubblewrap, LXC) are
+        // Linux-only.
         if !cfg!(target_os = "linux") {
             return false;
         }
-        // Only reject at run-time if MXC can't find bubblewrap on this
-        // host. (available_backends is sync + cheap.)
-        if !Self::bubblewrap_available() {
+        // At least one configured backend must be advertised by
+        // mxc_sdk::v1::available_backends() on this host.
+        if self.choose_backend().is_none() {
             return false;
         }
         // Offline is this provider's strongest selling point —
@@ -237,16 +302,16 @@ impl ExecutionProvider for MxcProvider {
                 reason: format!("mxc spawn: {e}"),
             })?;
 
-        // cgroup attach: best-effort race-tolerant on hosts with
-        // cgroup v2. The parent pid joins post-spawn; descendants
-        // forked AFTER attach inherit cgroup membership and will be
-        // killed by cgroup.kill at cleanup. Descendants forked in the
-        // small window between `mxc::spawn` returning and this call
-        // are not covered by cgroup.kill, but they still receive
-        // SIGKILL via `MxcProcess::kill` and the usual pid-tree
-        // reaping. A production hardening pass would move the cgroup
-        // create pre-fork (requires a wrapper that joins before
-        // exec'ing cargo).
+        // Post-spawn cgroup attach. Track C's pre-fork join via
+        // wasmos-cargo-wrapper (WASMOS_JOB_CGROUP) closes the race
+        // for descendants: when the sandbox launches cargo through
+        // the wrapper, the wrapper writes its own pid into the
+        // cgroup BEFORE exec, so all cargo + build.rs descendants
+        // inherit cgroup membership. This post-spawn attach is a
+        // defensive fallback for workloads NOT using the wrapper
+        // (e.g. a direct `cargo` command line, which §8.5
+        // discourages). Both are safe to call — the wrapper's
+        // pre-exec join + this post-spawn attach are idempotent.
         let pid = process.id();
         let cgroup_id = format!(
             "lease-{}",
@@ -596,5 +661,28 @@ mod tests {
     fn with_name_overrides() {
         let p = MxcProvider::new().with_name("test-override");
         assert_eq!(p.name(), "test-override");
+    }
+
+    #[test]
+    fn new_with_backends_sets_name_based_on_mix() {
+        let bwrap_only = MxcProvider::new_with_backends(vec![MxcBackend::Bubblewrap]);
+        assert_eq!(bwrap_only.name(), "mxc-bubblewrap");
+        assert_eq!(bwrap_only.allowed_backends(), &[MxcBackend::Bubblewrap]);
+
+        let with_lxc = MxcProvider::new_with_backends(vec![
+            MxcBackend::Bubblewrap,
+            MxcBackend::Lxc,
+        ]);
+        assert_eq!(with_lxc.name(), "mxc-multi");
+        assert_eq!(
+            with_lxc.allowed_backends(),
+            &[MxcBackend::Bubblewrap, MxcBackend::Lxc]
+        );
+    }
+
+    #[test]
+    fn mxc_backend_wire_names() {
+        assert_eq!(MxcBackend::Bubblewrap.wire_name(), "bubblewrap");
+        assert_eq!(MxcBackend::Lxc.wire_name(), "lxc");
     }
 }

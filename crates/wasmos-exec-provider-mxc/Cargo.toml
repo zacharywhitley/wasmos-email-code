@@ -36,3 +36,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # M-Slice 3 cross-provider integration test registers both local and
 # mxc on a broker and asserts registration-order preference.
 wasmos-exec-provider-local = { path = "../wasmos-exec-provider-local" }
+# Track B — the adversarial corpus harness uses the broker types
+# directly to construct ExecutionRequirement + Invocation.
+wasmos-exec-broker = { path = "../wasmos-exec-broker" }

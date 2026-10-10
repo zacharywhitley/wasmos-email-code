@@ -45,6 +45,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Track C — pre-exec cgroup join. If WASMOS_JOB_CGROUP is set,
+    // write our own pid into that cgroup's cgroup.procs BEFORE
+    // exec'ing cargo. Descendants that cargo + build.rs fork then
+    // inherit cgroup membership, closing the race the MxcProvider's
+    // post-spawn attach would otherwise leave open.
+    if let Some(cgroup_path) = std::env::var_os("WASMOS_JOB_CGROUP") {
+        let path = std::path::PathBuf::from(cgroup_path).join("cgroup.procs");
+        let my_pid = std::process::id();
+        if let Err(e) = std::fs::write(&path, my_pid.to_string()) {
+            eprintln!(
+                "wasmos-cargo-wrapper: pre-exec cgroup join {path:?} failed: {e}",
+            );
+            return ExitCode::from(2);
+        }
+    }
+
     let argv = req.argv();
     // argv[0] is "cargo" — use the host-provided cargo on PATH.
     let mut cmd = Command::new(&argv[0]);
