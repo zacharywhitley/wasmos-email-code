@@ -15,12 +15,22 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
 # K-full-slice-2 — broker-side HTTP transport. Feature-gated so
 # wire-type-only consumers stay dep-light.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
-tokio = { version = "1", features = ["rt", "macros"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "sync"], optional = true }
+futures-util = { version = "0.3", optional = true }
+async-trait = { version = "0.1", optional = true }
+tracing = { version = "0.1", optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [features]
 default = []
-http = ["dep:reqwest", "dep:tokio"]
+http = ["dep:reqwest", "dep:tokio", "dep:futures-util"]
+# K-full slice 4 — worker-side HTTP server.
+worker = ["dep:tokio", "dep:async-trait", "dep:tracing"]
+# K-full slice 6 — SPKI-pinned rustls ServerCertVerifier for
+# broker→worker TLS.
+spki-pin = ["dep:rustls", "dep:sha2"]
 
 [dev-dependencies]
 wiremock = "0.6"

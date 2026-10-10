@@ -308,6 +308,32 @@ cargo bench -p wasmos-exec-provider-mxc --bench launch_latency
 EOF
 ```
 
+## Track M — v86-bin → controld live POST (live)
+
+End-to-end verification that the `wasm32-wasip2` build of
+`v86-component` can reach a real HTTP server via `wasmtime` +
+`wasi-http`:
+
+```
+=== Captured request ===
+POST /v1/machines/smol HTTP/1.1
+content-type: application/json
+host: 127.0.0.1:65347
+transfer-encoding: chunked
+
+83
+{"arch":"arm64","env":{"A":"1"},"name":"m-full-live","registry_ref":"library/alpine:latest","resources":{"cpus":1,"memory_mb":128}}
+0
+```
+
+**Verified**: `cargo build -p v86-component --target wasm32-wasip2`
+produces a 57.8 MB wasm; `wasmtime 47.0.2 run -S http v86.wasm
+smol-deploy <url> <spec-json>` loads it and dispatches via
+`wstd::http`. The sink captured the full POST line, headers, and
+chunked body — body JSON matches our serializer byte-for-byte with
+sorted keys. Replay recipe at
+`wasm-machine/scripts/live-smol-dispatch.sh`.
+
 ## What this evidence does NOT cover
 
 - The full wasmos monorepo (27 GiB with vendored trees + target).

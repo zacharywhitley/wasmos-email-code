@@ -481,6 +481,17 @@ fn run_v86() {
             cli::exec_list();
             return;
         }
+        cli::Command::SmolDeploy {
+            controld_url,
+            spec_json,
+        } => {
+            // M-full — v86-bin → webmachine-controld dispatch,
+            // runs with no v86 emulator init. Short-circuit so the
+            // wasm doesn't try to allocate 32+ MiB of guest RAM
+            // just to POST a JSON body.
+            cli::exec_smol_deploy(&controld_url, &spec_json);
+            return;
+        }
         cli::Command::None => {
             // Fall through to env-var driven path.
         }

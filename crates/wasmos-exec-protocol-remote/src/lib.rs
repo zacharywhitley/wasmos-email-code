@@ -33,6 +33,18 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "http")]
 pub mod http;
 
+/// K-full-slice-4 — worker-side HTTP server (feature-gated
+/// `worker`). Serves `/v1/remote/jobs` and
+/// `/v1/remote/leases/negotiate`.
+#[cfg(feature = "worker")]
+pub mod worker_server;
+
+/// K-full-slice-6 — SPKI-pinned rustls `ServerCertVerifier` so a
+/// broker can refuse to talk to any TLS endpoint whose certificate
+/// public key wasn't pre-authorised. Feature-gated `spki-pin`.
+#[cfg(feature = "spki-pin")]
+pub mod spki_pin;
+
 /// Opaque worker-side generation number. The broker never assigns the
 /// same live generation to two workers (design brief §10 lease
 /// semantics); on uncertain worker failure the broker issues a new

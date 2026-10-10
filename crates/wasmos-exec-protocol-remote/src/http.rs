@@ -39,6 +39,31 @@ pub enum HttpTransportError {
     Protocol(#[from] RemoteProtocolError),
     #[error("response body is not valid JSON: {0}")]
     BadResponseJson(String),
+    #[error("streaming body exceeded {max_bytes} bytes")]
+    BodyTooLarge { max_bytes: usize },
+    #[error("streaming body exceeded {max_events} events")]
+    TooManyEvents { max_events: usize },
+}
+
+/// Bounded-streaming limits applied to `submit_job_streaming`.
+/// Protect the broker against a worker that returns an unbounded
+/// NDJSON body — a hostile or buggy worker could otherwise exhaust
+/// broker memory.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamingLimits {
+    /// Max total body bytes to read before giving up. Default 1 MiB.
+    pub max_bytes: usize,
+    /// Max number of events to parse before giving up. Default 10 000.
+    pub max_events: usize,
+}
+
+impl Default for StreamingLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: 1 * 1024 * 1024,
+            max_events: 10_000,
+        }
+    }
 }
 
 /// Broker-side HTTP client for a specific remote worker.
@@ -48,6 +73,7 @@ pub struct BrokerClient {
     worker_id: String,
     broker_id: String,
     key: Arc<SigningKey>,
+    streaming_limits: StreamingLimits,
 }
 
 impl BrokerClient {
@@ -63,7 +89,15 @@ impl BrokerClient {
             worker_id: worker_id.into(),
             broker_id: broker_id.into(),
             key,
+            streaming_limits: StreamingLimits::default(),
         }
+    }
+
+    /// K-full slice 5 — tighten (or loosen) the bounded-streaming
+    /// limits for `submit_job_streaming`.
+    pub fn with_streaming_limits(mut self, limits: StreamingLimits) -> Self {
+        self.streaming_limits = limits;
+        self
     }
 
     /// Issue a new `RemoteLease` signed with the broker's key. Called
@@ -86,30 +120,67 @@ impl BrokerClient {
     /// JSON from a worker that chunks its response. Returns a Vec of
     /// events in arrival order; a future `_stream` variant returns a
     /// `futures::Stream` for truly incremental consumption.
+    ///
+    /// K-full slice 5 bounds the stream — reading stops as soon as
+    /// either `max_bytes` or `max_events` is hit; both yield the
+    /// typed `BodyTooLarge` / `TooManyEvents` errors so a caller can
+    /// distinguish "worker misbehaved" from "transport failed."
     pub async fn submit_job_streaming(
         &self,
         request: RemoteJobRequest,
     ) -> Result<Vec<RemoteTerminalEvent>, HttpTransportError> {
+        use futures_util::StreamExt;
         let env = self.sign_request(request);
         let url = format!("{}/v1/remote/jobs/stream", self.worker_url);
         let resp = self.http.post(&url).json(&env).send().await?;
         let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
             return Err(HttpTransportError::Status {
                 status: status.as_u16(),
                 url,
                 body: body_text,
             });
         }
-        let mut out = Vec::new();
-        for line in body_text.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        let limits = self.streaming_limits;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut out: Vec<RemoteTerminalEvent> = Vec::new();
+        let mut stream = resp.bytes_stream();
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if buf.len() + chunk.len() > limits.max_bytes {
+                return Err(HttpTransportError::BodyTooLarge {
+                    max_bytes: limits.max_bytes,
+                });
             }
-            let ev: RemoteTerminalEvent = serde_json::from_str(line)
-                .map_err(|e| HttpTransportError::BadResponseJson(format!("{line}: {e}")))?;
+            buf.extend_from_slice(&chunk);
+            // Drain whole lines; keep any trailing partial for the
+            // next chunk.
+            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1])
+                    .trim()
+                    .to_string();
+                if line.is_empty() {
+                    continue;
+                }
+                let ev: RemoteTerminalEvent = serde_json::from_str(&line).map_err(|e| {
+                    HttpTransportError::BadResponseJson(format!("{line}: {e}"))
+                })?;
+                out.push(ev);
+                if out.len() >= limits.max_events {
+                    return Err(HttpTransportError::TooManyEvents {
+                        max_events: limits.max_events,
+                    });
+                }
+            }
+        }
+        // Trailing line with no newline terminator.
+        let tail = String::from_utf8_lossy(&buf).trim().to_string();
+        if !tail.is_empty() {
+            let ev: RemoteTerminalEvent = serde_json::from_str(&tail)
+                .map_err(|e| HttpTransportError::BadResponseJson(format!("{tail}: {e}")))?;
             out.push(ev);
         }
         Ok(out)
@@ -353,6 +424,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(events.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_limits_cap_bytes_and_events() {
+        // One huge body, trimmed to the limit.
+        let server = MockServer::start().await;
+        let huge = (0..5000)
+            .map(|i| format!(r#"{{"kind":"Exited","code":{i}}}"#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Mock::given(method("POST"))
+            .and(path("/v1/remote/jobs/stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(huge))
+            .mount(&server)
+            .await;
+        let key = Arc::new(mk_key());
+        let client = BrokerClient::new(server.uri(), "w-1", "broker-A", key)
+            .with_streaming_limits(StreamingLimits {
+                max_bytes: 500,
+                max_events: 10_000,
+            });
+        let err = client
+            .submit_job_streaming(mk_job_request(mk_lease()))
+            .await
+            .expect_err("expected cap");
+        match err {
+            HttpTransportError::BodyTooLarge { max_bytes } => assert_eq!(max_bytes, 500),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_limits_cap_event_count() {
+        let server = MockServer::start().await;
+        let body = (0..200)
+            .map(|i| format!(r#"{{"kind":"Exited","code":{i}}}"#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Mock::given(method("POST"))
+            .and(path("/v1/remote/jobs/stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let key = Arc::new(mk_key());
+        let client = BrokerClient::new(server.uri(), "w-1", "broker-A", key)
+            .with_streaming_limits(StreamingLimits {
+                max_bytes: 10 * 1024 * 1024,
+                max_events: 5,
+            });
+        let err = client
+            .submit_job_streaming(mk_job_request(mk_lease()))
+            .await
+            .expect_err("expected event cap");
+        match err {
+            HttpTransportError::TooManyEvents { max_events } => assert_eq!(max_events, 5),
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 
     #[tokio::test]

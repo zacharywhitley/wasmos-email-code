@@ -29,6 +29,14 @@ pub enum Command {
     Publish { name: String, source: String },
     /// List all registered snapshots.
     List,
+    /// M-full — POST a serialised `SmolDispatchSpec` JSON to the
+    /// configured webmachine-controld. URL comes from the first
+    /// positional arg or `WASMOS_SMOL_DISPATCH_URL`; spec JSON from
+    /// the second positional arg, `WASMOS_SMOL_SPEC`, or stdin.
+    SmolDeploy {
+        controld_url: String,
+        spec_json: String,
+    },
     /// No subcommand — fall through to existing env-var path.
     None,
 }
@@ -75,8 +83,107 @@ pub fn parse_args() -> Command {
             }
         }
         "list" => Command::List,
+        "smol-deploy" => {
+            // Positional args take precedence; fall back to env vars;
+            // then stdin for spec_json.
+            let controld_url = args
+                .get(2)
+                .cloned()
+                .or_else(|| std::env::var("WASMOS_SMOL_DISPATCH_URL").ok())
+                .unwrap_or_else(|| {
+                    eprintln!(
+                        "Usage: webmachine smol-deploy <controld-url> <spec-json> \
+                         (or WASMOS_SMOL_DISPATCH_URL + WASMOS_SMOL_SPEC env)"
+                    );
+                    std::process::exit(1);
+                });
+            let spec_json = args
+                .get(3)
+                .cloned()
+                .or_else(|| std::env::var("WASMOS_SMOL_SPEC").ok())
+                .unwrap_or_else(|| {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    let _ = std::io::stdin().read_to_string(&mut buf);
+                    buf
+                });
+            Command::SmolDeploy {
+                controld_url,
+                spec_json,
+            }
+        }
         _ => Command::None,
     }
+}
+
+/// Execute the smol-deploy command. Parses the spec JSON into a
+/// `SmolDispatchSpec`, POSTs via `smol_dispatch::post_spec`,
+/// prints the raw response body on success, exits 1 on failure.
+///
+/// Named with the m-full suffix in a comment because this is the
+/// only wasm32-wasip2-visible entrypoint that exercises the live
+/// controld HTTP path; the operator doc points at it.
+pub fn exec_smol_deploy(controld_url: &str, spec_json: &str) {
+    let spec = match parse_smol_spec(spec_json) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("smol-deploy: spec JSON parse failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    match crate::smol_dispatch::post_spec(controld_url, &spec) {
+        Ok(body) => {
+            if let Ok(text) = std::str::from_utf8(&body) {
+                println!("{text}");
+            } else {
+                println!("<{} non-utf8 bytes>", body.len());
+            }
+        }
+        Err(e) => {
+            eprintln!("smol-deploy: post_spec failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Parse the minimal JSON shape `exec_smol_deploy` accepts into a
+/// `SmolDispatchSpec`. Matches the serializer in
+/// `smol_dispatch::serialize_spec` byte-for-byte so round-trip is
+/// trivial.
+fn parse_smol_spec(json: &str) -> Result<crate::smol_dispatch::SmolDispatchSpec, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("json: {e}"))?;
+    let obj = value.as_object().ok_or("spec is not a JSON object")?;
+    let registry_ref = obj
+        .get("registry_ref")
+        .and_then(|v| v.as_str())
+        .ok_or("missing registry_ref")?
+        .to_string();
+    let (cpus, memory_mb) = match obj.get("resources").and_then(|v| v.as_object()) {
+        Some(r) => (
+            r.get("cpus").and_then(|v| v.as_u64()).map(|n| n as u32),
+            r.get("memory_mb").and_then(|v| v.as_u64()).map(|n| n as u32),
+        ),
+        None => (None, None),
+    };
+    let name = obj.get("name").and_then(|v| v.as_str()).map(String::from);
+    let arch = obj.get("arch").and_then(|v| v.as_str()).map(String::from);
+    let mut env = std::collections::BTreeMap::new();
+    if let Some(envobj) = obj.get("env").and_then(|v| v.as_object()) {
+        for (k, v) in envobj {
+            if let Some(sv) = v.as_str() {
+                env.insert(k.clone(), sv.to_string());
+            }
+        }
+    }
+    Ok(crate::smol_dispatch::SmolDispatchSpec {
+        registry_ref,
+        cpus,
+        memory_mb,
+        env,
+        name,
+        arch,
+    })
 }
 
 /// Execute a resolve command.
