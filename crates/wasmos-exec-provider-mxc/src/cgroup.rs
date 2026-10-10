@@ -52,7 +52,18 @@ pub fn probe_support() -> CgroupSupport {
         let slice = PathBuf::from("/sys/fs/cgroup/wasmos.slice");
         if slice.exists() {
             // Writable if we can create a probe subdir and remove it.
-            let probe = slice.join(".probe");
+            // Per-thread+nanos name so concurrent probers (parallel
+            // cargo tests inside one process) don't collide — a shared
+            // ".probe" would alias and produce false negatives.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let probe = slice.join(format!(
+                ".probe-{}-{:?}-{nanos}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
             match fs::create_dir(&probe) {
                 Ok(()) => {
                     let _ = fs::remove_dir(&probe);

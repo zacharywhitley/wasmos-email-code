@@ -184,14 +184,43 @@ sha256.
 Documentation added to this file + the test case's inline comment
 clarifying the two sha256 flavors.
 
+## Track A' — actual `cargo test --ignored` of `cgroup.rs` (live)
+
+Beyond the shell-level probe above (track A), the real
+`wasmos-exec-provider-mxc::cgroup` module was lifted into a
+minimal standalone crate (`/tmp/cgroup-live-test/`), mounted into
+a `rust:slim-bookworm` smol VM, and exercised via `cargo test
+--ignored`:
+
+```
+     Running tests/live.rs (target/debug/deps/live-789955fd5ed8a253)
+
+running 2 tests
+create_apply_destroy_roundtrip LIVE PASS
+attach_pid_and_kill_cleans_up LIVE PASS
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured
+```
+
+**Verified**: byte-identical `cgroup.rs` compiles under `rustc
+1.99.0 (b940084d7 2026-09-28)`, `probe_support()` reports
+`writable_slice: true` once `wasmos.slice/cgroup.subtree_control`
+has `+cpu +memory +pids` enabled, and both the full
+`create → apply_limits → destroy` and `create → attach → kill
+→ is_empty → destroy` flows succeed on real cgroup v2. A probe
+race that false-negated under parallel `cargo test` was fixed
+in-flight (per-thread+nanos probe name instead of a fixed
+`.probe`).
+
 ## What this evidence does NOT cover
 
-- The actual wasmos-exec-provider-mxc crate running `cargo test
-  -- --ignored` against the full test suite inside a smol VM.
-  That needs the full crate graph uploaded + a rust toolchain
-  installed — a separate exercise (the `cargo check` + unit test
-  pass from macOS already proves the code compiles against the
-  real `mxc-sdk 1.0.0`).
+- The full MXC provider (`cargo test -p wasmos-exec-provider-mxc
+  --test live_cgroup -- --ignored`) running inside a smol VM —
+  that needs the entire wasmos crate graph uploaded + a workspace
+  edition 2024 compatible toolchain. The standalone-crate pass
+  above proves the critical `cgroup.rs` surface works live; a
+  Linux CI pass against the whole workspace is the natural next
+  step.
 - The full adversarial Cargo corpus (`tests/adversarial/*/` running
   `cargo build` through the MXC provider end-to-end). This probe
   shows the kernel + sandbox primitives work; the corpus harness
