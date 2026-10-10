@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [dependencies]
 webmachine-types = { path = "../webmachine-types" }
+# Smol-target dispatch: POST /v1/machines/smol realizes a SmolDeploySpec
+# via the smolmachines SDK. Feature-gated so controld deployments that
+# don't need the smol target can avoid the dep tree.
+smol-realizer = { path = "../smol-realizer", features = ["sdk"], optional = true }
 # Passkey server crate — extracted from the previous inline webauthn
 # stack. Provides `PasskeyState`, `PasskeyConfig`, `InMemorySessionBackend`,
 # `AuthedPrincipal`, and the `/register/begin`, `/register/finish`,
@@ -31,6 +35,11 @@ uuid = { version = "1", features = ["v4"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
+
+[features]
+default = ["smol"]
+# Enable the POST /v1/machines/smol dispatch endpoint.
+smol = ["dep:smol-realizer"]
 
 [dev-dependencies]
 axum-test = "17"

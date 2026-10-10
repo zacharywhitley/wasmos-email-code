@@ -4502,6 +4502,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smol-realizer",
  "tempfile",
  "tokio",
  "toml 0.8.23",

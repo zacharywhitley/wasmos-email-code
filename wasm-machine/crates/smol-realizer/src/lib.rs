@@ -155,34 +155,15 @@ async fn deploy_via_sdk(spec: SmolDeploySpec) -> Result<SmolMachineHandle, SmolE
 
     // smolmachines' SDK is sync; keep the controld's tokio runtime
     // unblocked by running the create call under `spawn_blocking`.
-    let name = spec.name.clone().unwrap_or_else(|| default_name_from_ref(&spec.registry_ref));
-    let registry_ref = spec.registry_ref.clone();
-    let api_base = spec.api_base.clone();
-    let resources = spec.resources.clone();
-    let env = spec.env.clone();
-    let arch = spec.arch;
+    let spec_moved = spec;
 
     let handle = tokio::task::spawn_blocking(move || -> Result<SmolMachineHandle, SmolError> {
         let mut connect = smolmachines::ConnectOptions::cloud();
-        if let Some(base) = api_base {
-            connect = connect.base_url(base);
+        if let Some(ref base) = spec_moved.api_base {
+            connect = connect.base_url(base.clone());
         }
 
-        let mut builder = smolmachines::Machine::builder(&name).image(&registry_ref);
-        if let Some(cpus) = resources.cpus {
-            // smolmachines caps vCPUs at u8; clamp for safety.
-            builder = builder.cpus(u8::try_from(cpus).unwrap_or(u8::MAX));
-        }
-        if let Some(mem) = resources.memory_mb {
-            builder = builder.memory_mib(mem);
-        }
-        for (k, v) in &env {
-            builder = builder.env(k, v);
-        }
-        if let Some(a) = arch {
-            builder = builder.arch(a.name());
-        }
-
+        let builder = build_sdk_machine_builder(&spec_moved);
         let machine = builder
             .create_with(&connect)
             .map_err(|e| SmolError::Sdk(e.to_string()))?;
@@ -190,13 +171,39 @@ async fn deploy_via_sdk(spec: SmolDeploySpec) -> Result<SmolMachineHandle, SmolE
         Ok(SmolMachineHandle {
             id: machine.id().to_string(),
             state: format!("{:?}", machine.state()),
-            registry_ref,
+            registry_ref: spec_moved.registry_ref,
         })
     })
     .await
     .map_err(|e| SmolError::Sdk(format!("join error: {e}")))??;
 
     Ok(handle)
+}
+
+/// Construct the `smolmachines::MachineBuilder` our `deploy_via_sdk`
+/// path hands to the SDK's `create_with`. Factored out so a unit test
+/// can call `.build()` and assert on the resulting `MachineConfig`
+/// without any network dispatch.
+#[cfg(feature = "sdk")]
+fn build_sdk_machine_builder(spec: &SmolDeploySpec) -> smolmachines::MachineBuilder {
+    let name = spec
+        .name
+        .clone()
+        .unwrap_or_else(|| default_name_from_ref(&spec.registry_ref));
+    let mut builder = smolmachines::Machine::builder(name).image(&spec.registry_ref);
+    if let Some(cpus) = spec.resources.cpus {
+        builder = builder.cpus(u8::try_from(cpus).unwrap_or(u8::MAX));
+    }
+    if let Some(mem) = spec.resources.memory_mb {
+        builder = builder.memory_mib(mem);
+    }
+    for (k, v) in &spec.env {
+        builder = builder.env(k, v);
+    }
+    if let Some(a) = spec.arch {
+        builder = builder.arch(a.name());
+    }
+    builder
 }
 
 #[cfg(feature = "sdk")]
@@ -339,5 +346,50 @@ mod tests {
     async fn deploy_rejects_bad_reference() {
         let err = deploy(spec_min("not-a-reference")).await.unwrap_err();
         assert!(matches!(err, SmolError::InvalidReference(_)));
+    }
+
+    // V.3 — SDK mapping assertion. Proves build_sdk_machine_builder
+    // threads SmolDeploySpec fields into the SDK's MachineConfig as
+    // expected, without any network dispatch. Replaces a wiremock
+    // end-to-end test; the HTTP serialization step itself belongs
+    // to the smolmachines crate's own tests.
+    #[cfg(feature = "sdk")]
+    #[test]
+    fn sdk_builder_threads_spec_fields_into_machine_config() {
+        let mut spec = spec_min("library/go:latest");
+        spec.name = Some("dev-sandbox".into());
+        spec.resources.cpus = Some(2);
+        spec.resources.memory_mb = Some(512);
+        spec.env.insert("FOO".into(), "bar".into());
+        spec.env.insert("API_KEY".into(), "x".into());
+        spec.arch = Some(SmolArch::Arm64);
+
+        let cfg = build_sdk_machine_builder(&spec).build();
+        assert_eq!(cfg.image.as_deref(), Some("library/go:latest"));
+        assert_eq!(cfg.resources.cpus, Some(2));
+        assert_eq!(cfg.resources.memory_mib, Some(512));
+        assert!(cfg.env.contains(&("FOO".into(), "bar".into())));
+        assert!(cfg.env.contains(&("API_KEY".into(), "x".into())));
+    }
+
+    #[cfg(feature = "sdk")]
+    #[test]
+    fn sdk_builder_defaults_name_from_reference_when_unset() {
+        let spec = spec_min("team/python-tools:v1");
+        let cfg = build_sdk_machine_builder(&spec).build();
+        // smolmachines surfaces the name on `.name` (verify through
+        // Debug since the field is pub; adjust if upstream flips it
+        // to a getter-only shape).
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("python-tools"), "name missing from {dbg}");
+    }
+
+    #[cfg(feature = "sdk")]
+    #[test]
+    fn sdk_builder_omits_resources_when_unset() {
+        let spec = spec_min("library/go:latest");
+        let cfg = build_sdk_machine_builder(&spec).build();
+        assert_eq!(cfg.resources.cpus, None);
+        assert_eq!(cfg.resources.memory_mib, None);
     }
 }

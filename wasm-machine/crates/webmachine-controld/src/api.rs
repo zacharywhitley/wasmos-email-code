@@ -15,9 +15,13 @@ use crate::ControlState;
 use webmachine_types::admission::StartRequest;
 use webmachine_types::execution::HostCapacity;
 
+#[cfg(feature = "smol")]
+use smol_realizer::{SmolDeploySpec, SmolError, SmolMachineHandle};
+
 pub fn router(state: ControlState) -> Router {
     let cors = CorsLayer::permissive();
 
+    #[allow(unused_mut)]
     let mut router = Router::new()
         .route("/v1/machines/admit", post(admit_machine))
         .route("/v1/machines/schedule", post(schedule_machine))
@@ -25,6 +29,11 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/hosts/register", post(register_host))
         .route("/v1/hosts/capacity", post(update_capacity))
         .route("/health", get(health));
+
+    #[cfg(feature = "smol")]
+    {
+        router = router.route("/v1/machines/smol", post(deploy_smol));
+    }
 
     // Passkey ceremony sub-router — only mounted when auth is
     // configured. Dev mode (state.auth == None) leaves `/v1/auth/*`
@@ -136,4 +145,38 @@ async fn update_capacity(
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "role": "controld"}))
+}
+
+// -----------------------------------------------------------------------------
+// POST /v1/machines/smol — deploy a sealed MachineSpec onto smolfleet.
+//
+// The body is a SmolDeploySpec (defined in smol-realizer) carrying the
+// registry reference, resources, env, and optional pack path. The handler
+// dispatches to `smol_realizer::deploy` which drives the smolmachines SDK
+// under the hood. Authentication rides on the normal AuthedPrincipal flow;
+// no extra admission step beyond the authenticated principal — the smol
+// control plane applies its own admission against the SMOL_CLOUD_TOKEN
+// scopes.
+// -----------------------------------------------------------------------------
+
+#[cfg(feature = "smol")]
+async fn deploy_smol(
+    State(_state): State<ControlState>,
+    AuthedPrincipal(_principal): AuthedPrincipal,
+    Json(spec): Json<SmolDeploySpec>,
+) -> Result<Json<SmolMachineHandle>, (StatusCode, Json<Value>)> {
+    smol_realizer::deploy(spec).await.map(Json).map_err(|e| {
+        let (code, msg) = match &e {
+            SmolError::InvalidReference(_) | SmolError::PackNotFound(_) => {
+                (StatusCode::BAD_REQUEST, e.to_string())
+            }
+            SmolError::NotYetImplemented => {
+                (StatusCode::NOT_IMPLEMENTED, e.to_string())
+            }
+            SmolError::Sdk(_) | SmolError::PackPublish(_) => {
+                (StatusCode::BAD_GATEWAY, e.to_string())
+            }
+        };
+        (code, Json(json!({"error": msg})))
+    })
 }
