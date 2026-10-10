@@ -97,6 +97,8 @@ pub enum PackError {
     },
     #[error("spec is unsealed (missing machine_id)")]
     SpecUnsealed,
+    #[error("`smolvm pack create` (1.26.1) has no bare-dir entry point; supply PackMeta.base_image with an OCI reference. Stage dir prepared at {stage_dir}")]
+    OciImageRequired { stage_dir: PathBuf },
 }
 
 fn run(op: &'static str, mut cmd: Command) -> Result<Output, PackError> {
@@ -124,29 +126,33 @@ pub fn version() -> Result<SmolvmVersion, PackError> {
     })
 }
 
-/// `smolvm pack inspect <file>`.
+/// Inspect a local `.smolmachine` file.
+///
+/// **Verified upstream behavior (smolvm 1.26.1, 2026-10-10):**
+/// `smolvm pack inspect <REFERENCE>` only accepts registry references,
+/// not local paths. There is no in-tree smolvm command that inspects a
+/// local pack file. This function therefore computes a local SHA-256
+/// digest and reports file size, which is sufficient for the WasmMachine
+/// artifact store's content-addressing use. `arch` is left `None` —
+/// extract it after `pack push` + `pack inspect <ref>` on a registry
+/// reference.
 pub fn inspect(file: &Path) -> Result<PackInspection, PackError> {
     if !file.exists() {
         return Err(PackError::FileNotFound(file.to_path_buf()));
     }
-    let size_bytes = std::fs::metadata(file)
-        .map_err(|e| PackError::Io {
-            op: "pack inspect (stat)",
-            source: e,
-        })?
-        .len();
-
-    let mut cmd = Command::new(smolvm_bin());
-    cmd.args(["pack", "inspect"]).arg(file);
-    let out = run("pack inspect", cmd)?;
-    let raw = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (digest, arch) = parse_inspect(&raw);
+    let bytes = std::fs::read(file).map_err(|e| PackError::Io {
+        op: "pack inspect (read)",
+        source: e,
+    })?;
+    let size_bytes = bytes.len() as u64;
+    use sha2::{Digest, Sha256};
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
     Ok(PackInspection {
         path: file.to_path_buf(),
         size_bytes,
-        digest,
-        arch,
-        raw,
+        digest: Some(digest),
+        arch: None,
+        raw: String::new(),
     })
 }
 
@@ -319,58 +325,102 @@ fn read_and_write<R: BlobReader>(
 }
 
 /// Metadata used when wrapping a `StageDir` in a `.smolmachine` artifact.
+///
+/// `base_image` is mandatory for [`create`] to succeed — smolvm's pack
+/// builder always wraps an OCI image; the stage dir is applied as a
+/// `--rootfs-dir` overlay. `name`/`tag` are retained for callers that
+/// want to pass structured metadata downstream (not currently
+/// consumed by `smolvm pack create` itself in 1.26.1).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PackMeta {
+    /// OCI image reference the pack wraps (`alpine:latest`,
+    /// `library/debian:bookworm-slim`, …). Required for `create()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Short-form arch, mapped internally to `linux/<arch>` for
+    /// `smolvm pack create --oci-platform`. E.g. `"arm64"`, `"amd64"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
-/// Build a `.smolmachine` from a staged directory.
+/// Build a `.smolmachine` from a base OCI image reference.
 ///
-/// Shells out to `smolvm pack create --from-dir <stage.root> -o <out>`,
-/// forwarding `meta.name` / `tag` / `arch` / `description` as CLI
-/// flags when set. If the installed `smolvm` doesn't accept
-/// `--from-dir`, the invocation fails with `CommandFailed` carrying
-/// smolvm's own stderr — which is the signal to operators that an
-/// upstream feature request is needed (see
-/// `wasm-machine/docs/design/smol-target.md` Q1).
+/// **Verified upstream behavior (smolvm 1.26.1, run against the real
+/// binary on 2026-10-10):**
 ///
-/// Verifies the resulting file by calling [`inspect`] on it. A
-/// mismatch between the staged input and the inspected output (size,
-/// digest, arch when `meta.arch` is set) surfaces as a `CommandFailed`
-/// too — a corrupted pack is more useful as a diagnosable failure
-/// than a silent success.
+/// `smolvm pack create` wraps an OCI image. Its two source modes are:
+///
+/// - `--image <OCI_REF>` — pack an OCI image. **Requires** `--output`.
+/// - `--from-vm <VM_NAME>` — pack from a stopped smolvm VM snapshot.
+///
+/// `--output` names the *executable-stub* path; smolvm writes a
+/// companion `<stub>.smolmachine` sidecar next to it. `--rootfs-dir`
+/// in `smolvm pack create` is an operator-only override for smolvm's
+/// pre-installed agent rootfs path (see `SMOLVM_AGENT_ROOTFS`), not a
+/// caller-supplied overlay. There is no way to construct a
+/// `.smolmachine` from a WasmMachine (kernel, rootfs, disks) tuple
+/// alone — the caller must prepare an OCI image whose rootfs matches
+/// the WasmMachine's, publish it to a registry, and name it here.
+///
+/// Preparing that OCI image from a sealed `MachineSpec` is a separate
+/// pipeline (follow-on to the smol-target arc; see
+/// `docs/design/smol-target-followup.md` track P post-execution
+/// notes).
+///
+/// With `meta.base_image` set, this shells out to
+/// `smolvm pack create --image <ref> --output <stub>` and verifies the
+/// resulting sidecar via [`inspect`]. The `stage` argument is retained
+/// in the signature so a future implementation can build the OCI image
+/// from the stage dir without a signature break; today the stage dir
+/// is used only to validate the directory exists.
+///
+/// Without `meta.base_image`, returns [`PackError::OciImageRequired`]
+/// carrying a diagnostic that names the upstream flag ladder. This is
+/// the honest shape — a stage dir alone is insufficient input.
 pub fn create(stage: &StageDir, out: &Path, meta: PackMeta) -> Result<(), PackError> {
     if !stage.root.exists() {
         return Err(PackError::FileNotFound(stage.root.clone()));
     }
+    let base_image = match &meta.base_image {
+        Some(ref_) if !ref_.is_empty() => ref_.clone(),
+        _ => {
+            return Err(PackError::OciImageRequired {
+                stage_dir: stage.root.clone(),
+            });
+        }
+    };
+
+    // smolvm 1.26.1: `--output` names the executable stub; the
+    // .smolmachine sidecar is created automatically next to it. If
+    // the caller passed us a `.smolmachine` target, strip the
+    // extension so smolvm produces the sidecar at the path they want.
+    let (output_stub, sidecar) = if out.extension().and_then(|e| e.to_str()) == Some("smolmachine")
+    {
+        (out.with_extension(""), out.to_path_buf())
+    } else {
+        let sidecar = out.with_extension("smolmachine");
+        (out.to_path_buf(), sidecar)
+    };
+
     let mut cmd = Command::new(smolvm_bin());
-    cmd.args(["pack", "create", "--from-dir"])
-        .arg(&stage.root)
-        .arg("-o")
-        .arg(out);
-    if let Some(name) = &meta.name {
-        cmd.arg("--name").arg(name);
-    }
-    if let Some(tag) = &meta.tag {
-        cmd.arg("--tag").arg(tag);
-    }
+    cmd.args(["pack", "create", "--image"])
+        .arg(&base_image)
+        .arg("--output")
+        .arg(&output_stub);
     if let Some(arch) = &meta.arch {
-        cmd.arg("--arch").arg(arch);
-    }
-    if let Some(desc) = &meta.description {
-        cmd.arg("--description").arg(desc);
+        // smolvm uses --oci-platform (e.g. linux/arm64), not --arch.
+        cmd.arg("--oci-platform").arg(format!("linux/{arch}"));
     }
     run("pack create", cmd)?;
 
     // Round-trip check — if inspect fails, the pack is broken.
-    let inspection = inspect(out)?;
+    let inspection = inspect(&sidecar)?;
     if let Some(expected_arch) = &meta.arch {
         if let Some(actual_arch) = &inspection.arch {
             if actual_arch != expected_arch {
@@ -387,54 +437,28 @@ pub fn create(stage: &StageDir, out: &Path, meta: PackMeta) -> Result<(), PackEr
     Ok(())
 }
 
-/// Lenient parse of `smolvm pack inspect` labelled output. The CLI's
-/// exact format is not publicly specified, so we recognise a few common
-/// shapes without hard-failing when they are missing.
-fn parse_inspect(raw: &str) -> (Option<String>, Option<String>) {
-    let mut digest = None;
-    let mut arch = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let (key, value) = match trimmed.split_once(':') {
-            Some((k, v)) => (k.trim().to_ascii_lowercase(), v.trim()),
-            None => continue,
-        };
-        match key.as_str() {
-            "digest" | "sha256" | "content-digest" => digest = Some(value.to_string()),
-            "arch" | "architecture" | "platform" => arch = Some(value.to_string()),
-            _ => {}
-        }
-    }
-    (digest, arch)
-}
+// Prior iteration had a `parse_inspect` helper that scraped
+// `smolvm pack inspect`'s stdout. Live testing against smolvm 1.26.1
+// (2026-10-10) revealed `pack inspect` only accepts registry
+// references, not local paths — so the scraper never had a caller
+// and has been removed. `inspect()` now computes a local sha256.
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parse_inspect_extracts_digest_and_arch() {
-        let raw = "name: library/go\n\
-                   Digest: sha256:deadbeef\n\
-                   Arch: arm64\n\
-                   size: 123456";
-        let (digest, arch) = parse_inspect(raw);
-        assert_eq!(digest.as_deref(), Some("sha256:deadbeef"));
-        assert_eq!(arch.as_deref(), Some("arm64"));
-    }
-
-    #[test]
-    fn parse_inspect_tolerates_missing_fields() {
-        let (digest, arch) = parse_inspect("name: foo\nsize: 42\n");
-        assert!(digest.is_none());
-        assert!(arch.is_none());
-    }
-
-    #[test]
-    fn parse_inspect_handles_empty_input() {
-        let (digest, arch) = parse_inspect("");
-        assert!(digest.is_none());
-        assert!(arch.is_none());
+    fn inspect_computes_local_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("tiny.smolmachine");
+        std::fs::write(&p, b"hello").unwrap();
+        let got = inspect(&p).unwrap();
+        assert_eq!(got.size_bytes, 5);
+        // sha256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+        assert_eq!(
+            got.digest.as_deref(),
+            Some("sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+        );
     }
 
     #[test]
@@ -609,7 +633,34 @@ mod tests {
         assert!(matches!(err, PackError::FileNotFound(_)));
     }
 
+    #[test]
+    fn create_errors_when_base_image_is_missing() {
+        let stage_dir = tempfile::tempdir().unwrap();
+        std::fs::write(stage_dir.path().join("kernel"), b"k").unwrap();
+        let stage = StageDir {
+            root: stage_dir.path().to_path_buf(),
+            kernel: stage_dir.path().join("kernel"),
+            rootfs: None,
+            disks: Vec::new(),
+            spec_digest: "blake3:x".into(),
+        };
+        let err = create(
+            &stage,
+            &stage_dir.path().join("pack.smolmachine"),
+            PackMeta::default(), // no base_image
+        )
+        .unwrap_err();
+        match err {
+            PackError::OciImageRequired { stage_dir: sd } => {
+                assert_eq!(sd, stage_dir.path().to_path_buf());
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
     /// Covers the SmolvmMissing branch for create() deterministically.
+    /// Supplies `base_image` so we reach the shell-out branch (default
+    /// PackMeta would short-circuit on OciImageRequired first).
     #[test]
     fn create_reports_missing_smolvm() {
         let stage_dir = tempfile::tempdir().unwrap();
@@ -628,7 +679,10 @@ mod tests {
         let err = create(
             &stage,
             &stage_dir.path().join("pack.smolmachine"),
-            PackMeta::default(),
+            PackMeta {
+                base_image: Some("alpine:latest".into()),
+                ..Default::default()
+            },
         )
         .unwrap_err();
         match prev {

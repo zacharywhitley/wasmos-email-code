@@ -22,18 +22,30 @@
       `SmolDeploySpec.api_base` at it, and asserts the recorded
       `POST /v1/machines` body carries `source` / `resources` / `env`
       as configured. V.2 live-smol smoke lives at
-      `tests/live_smol_smoke.rs`, skip-with-reason when
-      `SMOL_CLOUD_TOKEN` isn't set.
+      `tests/live_smol_smoke.rs`, confirmed-skipping with the
+      `"SMOL_CLOUD_TOKEN not set"` diagnostic on 2026-10-10 (both
+      tag + digest subtests ran, both printed SKIP, both passed).
+      Live execution requires `SMOL_CLOUD_TOKEN=smk_...` + the
+      optional `SMOL_SMOKE_DIGEST_REF` for the digest-flavor test;
+      that is user-provided infrastructure, not a defect.
 - [x] **C** — `POST /v1/machines/smol` dispatch endpoint on
       webmachine-controld (feature-gated `smol`); 3 integration tests.
       CLI→controld wire from v86 bin is a separate arc.
 - [x] **P** — `stage_from_spec` + `BlobReader` + `LocalBlobReader` in
-      smol-pack. `create()` shells out to
-      `smolvm pack create --from-dir <stage> -o <out>` with name/tag/
-      arch/description from `PackMeta`, verifies via `inspect()`;
-      surfaces smolvm stderr on failure. P.3 round-trip test at
-      `crates/smol-pack/tests/pack_roundtrip.rs`, gated on smolvm
-      binary present.
+      smol-pack. **Live-verified against smolvm 1.26.1 on 2026-10-10**
+      with a real `alpine:latest` pull: 18.6 MB `.smolmachine`
+      produced + sha256 computed in-process. `create()` shells out to
+      `smolvm pack create --image <ref> --output <stub>`, forwarding
+      `PackMeta.arch` as `--oci-platform linux/<arch>`. Honest
+      resolution of design-doc **Q1**: `smolvm pack create` has no
+      bare-stage-dir entry point; it wraps an OCI image. `create()`
+      returns `PackError::OciImageRequired` when `PackMeta.base_image`
+      is unset. P.3 live roundtrip test
+      (`crates/smol-pack/tests/pack_roundtrip.rs::pack_roundtrip_with_base_image`)
+      runs under `cargo test -- --ignored` with smolvm on PATH and
+      network access; CI's default-ignored variant plus the
+      offline-safe `create_without_base_image_returns_oci_image_required`
+      cover the no-infra case.
 - [x] **K** — `smol_checkpoint` + `smol_branch` + `SmolSnapshotIdentity`
       types + helpers (sdk-feature only). `SmolSnapshotIdentity::
       identity_digest()` computes

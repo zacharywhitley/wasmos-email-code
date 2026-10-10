@@ -2969,6 +2969,7 @@ name = "smol-pack"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "webmachine-types",

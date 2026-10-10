@@ -10,6 +10,9 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "1"
 # Shared schemas (MachineSpec, ArtifactRef) consumed by stage_from_spec.
 webmachine-types = { path = "../webmachine-types" }
+# Local pack inspection: smolvm pack inspect takes only registry
+# refs, not local files, so we compute the digest in-process.
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
