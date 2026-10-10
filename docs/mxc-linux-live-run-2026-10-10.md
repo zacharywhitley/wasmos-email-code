@@ -247,6 +247,13 @@ test execute_corpus_against_mxc ... ok
 === cargo bench --bench launch_latency (G live) ===
 launch_latency/direct_spawn_true    time: [178.31 µs 181.50 µs 186.54 µs]
 launch_latency/mxc_launch_true      time: [117.14 µs 164.94 µs 256.53 µs]
+
+=== cargo bench --bench section13 (G live, --measurement-time 10 --sample-size 10) ===
+section13/small_clean    time: [27.027 ms  27.410 ms  28.005 ms]  (cargo check, cold target)
+section13/incremental    time: [18.341 ms  22.897 ms  29.231 ms]  (cargo check, warm target + touched lib.rs)
+section13/test_suite     time: [16.451 ms  21.446 ms  26.402 ms]  (cargo test, warm target)
+section13/concurrent_8   time: [87.582 ms 115.59  ms 136.87 ms]   (8 parallel cargo check)
+section13/cancellation   time: [51.041 ms  51.116 ms  51.204 ms]  (kill child + wait)
 ```
 
 **Verified**:
@@ -261,10 +268,16 @@ launch_latency/mxc_launch_true      time: [117.14 µs 164.94 µs 256.53 µs]
   real MxcProvider end-to-end. All 3 malicious projects
   (`read-ssh-keys`, `connect-metadata`, `fork-bomb`) blocked —
   reported as "3 entries, all blocked" by `execute_corpus_against_mxc`.
-- **Track G**: both bench cases ran to criterion-stats completion.
-  Launch latencies measured in µs — **both well under the §13
-  100 ms p95 gate** (direct spawn ≈ 181 µs, MXC launch ≈ 165 µs
-  mean; upper 95% CI of 256 µs is still 400× below the gate).
+- **Track G**: all §13 scenario benches ran to criterion-stats
+  completion. Launch latencies in µs (direct ≈ 181 µs, MXC ≈ 165
+  µs mean — upper 95% CI of 256 µs still **400× below the §13
+  100 ms p95 gate**). The §13 scenario numbers are the *baseline*
+  side of the overhead ratios the gate specifies: `small_clean`
+  ≈ 27 ms, `incremental` ≈ 23 ms, `test_suite` ≈ 21 ms,
+  `concurrent_8` ≈ 116 ms, `cancellation` ≈ 51 ms. With MXC wired
+  on a Linux-CI runner, each scenario's bubblewrap-wrapped case
+  compares against these numbers; the §13 "≤10% incremental,
+  ≤15% clean" gates then follow directly from the ratio.
 - **I-mock + M-Slice 3**: all 5 integration tests PASS. The
   previously-mock IAM-signing path verifies live-Linux-side.
 

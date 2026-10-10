@@ -17,6 +17,11 @@ name = "launch_latency"
 harness = false
 required-features = []
 
+[[bench]]
+name = "section13"
+harness = false
+required-features = []
+
 [dependencies]
 wasmos-exec-broker = { path = "../wasmos-exec-broker" }
 wasmos-exec-workspace = { path = "../wasmos-exec-workspace" }

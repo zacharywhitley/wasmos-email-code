@@ -14,13 +14,19 @@ toml = "0.8"
 # `fetch` feature so hosts that only use the parser side stay
 # dep-light.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"], optional = true }
-tokio = { version = "1", features = ["rt", "fs", "macros"], optional = true }
+# tokio gets the superset of features either feature needs — the
+# server adds `net` + `io-util` + `sync`.
+tokio = { version = "1", features = ["rt", "fs", "macros", "net", "io-util", "sync"], optional = true }
 futures-util = { version = "0.3", optional = true }
 hex = { version = "0.4", optional = true }
+tracing = { version = "0.1", optional = true }
 
 [features]
 default = []
 fetch = ["dep:reqwest", "dep:tokio", "dep:futures-util", "dep:hex"]
+# H-full slice 5+6 — persistent HTTP /prepare service with
+# bearer-token auth. Needs tokio with net + io-util + tracing.
+serve = ["dep:tokio", "dep:tracing"]
 
 [dev-dependencies]
 tempfile = "3"

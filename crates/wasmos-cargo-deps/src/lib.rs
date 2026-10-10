@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "fetch")]
 pub mod fetch;
 
+#[cfg(feature = "serve")]
+pub mod serve;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LockedPackage {
     pub name: String,
@@ -70,7 +73,14 @@ pub fn parse_lockfile(path: &Path) -> Result<Vec<LockedPackage>, DepsError> {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let text = String::from_utf8_lossy(&bytes);
+    parse_lockfile_bytes(&bytes)
+}
+
+/// Parse a `Cargo.lock` (v3+ format) from an in-memory byte buffer.
+/// Used by the HTTP service to accept a lockfile from a request body
+/// without a disk round-trip.
+pub fn parse_lockfile_bytes(bytes: &[u8]) -> Result<Vec<LockedPackage>, DepsError> {
+    let text = String::from_utf8_lossy(bytes);
     let value: toml::Value = toml::from_str(&text).map_err(|e| DepsError::Toml(e.to_string()))?;
     let version = value
         .get("version")
@@ -104,6 +114,14 @@ pub fn parse_lockfile(path: &Path) -> Result<Vec<LockedPackage>, DepsError> {
     }
     out.sort_by(|a, b| (a.name.as_str(), a.version.as_str()).cmp(&(b.name.as_str(), b.version.as_str())));
     Ok(out)
+}
+
+/// Alias for [`make_snapshot`] — reads naturally in HTTP service
+/// code (`snapshot_from_packages(parsed)`), matching the
+/// `snapshot_from_lockfile` + `snapshot_from_vendor_dir` naming
+/// pattern.
+pub fn snapshot_from_packages(packages: Vec<LockedPackage>) -> DependencySnapshot {
+    make_snapshot(packages)
 }
 
 /// Build a snapshot from a parsed package list. Digest is sha256
