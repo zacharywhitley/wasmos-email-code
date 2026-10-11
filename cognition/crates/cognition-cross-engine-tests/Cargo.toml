@@ -34,5 +34,5 @@ cognition-openvino-adapter = { path = "../cognition-openvino-adapter", features 
 # above so consumers without OpenVINO installed can still
 # `cargo test -p cognition-cross-engine-tests`.
 cognition-ort-adapter = { path = "../cognition-ort-adapter" }
-cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }

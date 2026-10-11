@@ -34,7 +34,7 @@ name = "text_generation_runner"
 path = "src/lib.rs"
 
 [dependencies]
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 sha2 = "0.10"
 anyhow = "1"
 
@@ -57,8 +57,8 @@ wasmtime-wasi = "48.0.1"
 # no-op for the mock/scripted/llama-cpp composed guests that don't
 # import wasi:http.
 wasmtime-wasi-http = "48.0.1"
-wasmos-runtime = { path = "../../../wasmos" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime = { path = "../../.." }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 # ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
 # not the wasmtime-tied adapter directly.
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }

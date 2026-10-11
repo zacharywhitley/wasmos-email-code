@@ -39,11 +39,11 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 ] }
 wasmtime-wasi = "48.0.1"
 
-wasmos-runtime = { path = "../../../wasmos" }
+wasmos-runtime = { path = "../../.." }
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 # ADR-0029 §6.5 — depend on the sanctioned facade
 # `wasmos-runtime-select`, not the wasmtime-tied
 # `wasmos-runtime-wasmtime-v48` adapter directly (which now emits

@@ -151,8 +151,8 @@ blake3 = "1"
 # runtime + linker types byte-identical between the ExecuTorch host
 # side (this crate) and any future cognition-side consumer that also
 # takes tvm-wasm as a workspace path.
-tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-core = { path = "../../../tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # ── Wasm target: nothing — this crate is a no-op on wasm ─────────────
 [target.'cfg(target_family = "wasm")'.dependencies]

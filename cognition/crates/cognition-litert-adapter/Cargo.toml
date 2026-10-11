@@ -6,8 +6,8 @@ description = "Concrete cognition_runtime::Engine adapter for LiteRT (TensorFlow
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
-cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
 
 # LiteRT native crate. Builds as a working impl when
 # LITERT_LIB_DIR is set at build time; otherwise builds as

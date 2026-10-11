@@ -28,4 +28,4 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 # `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` at build time — that's
 # the whole reason this crate is separate.
 executorch-runtime-native = { path = "../executorch-runtime-native" }
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }

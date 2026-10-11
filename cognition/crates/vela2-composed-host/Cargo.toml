@@ -83,8 +83,8 @@ half = "2"
 # feature — the direct-fs path (which traps on wasm32 realloc for the
 # 623 MB fp16 ONNX through the browser-fs/opfs stream chain) is
 # bypassed in favour of this name-based buffered-read interface.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
 
 [package.metadata.cognition-slice]

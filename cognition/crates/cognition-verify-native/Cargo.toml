@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # and provides fatter per-capability runners that reuse the shared
 # projection layer.
 cognition-verify = { path = "../cognition-verify" }
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
 
 # Wasmtime — same 48.0.1 pin as the rest of the workspace.
 wasmtime = { version = "48.0.1", default-features = false, features = [

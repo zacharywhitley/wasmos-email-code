@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 cognition-llm = { path = "../cognition-llm" }
-cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognition-model = { path = "../../../../xet-wasm/crates/cognition-model" }
 thiserror = "1"
 sha2 = "0.10"
 

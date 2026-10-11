@@ -77,7 +77,7 @@ wasmos-host-primitives = { path = "../wasmos-host-primitives" }
 # HostImports unconditionally so the composed artifact can call
 # `lookup(name).read()` for model bytes when its guest side wires
 # to the WIT.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 # Tokio: the abstraction runs its instantiate + call_export path
 # on an async runtime, and the composed component never invokes

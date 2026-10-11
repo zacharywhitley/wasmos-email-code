@@ -24,7 +24,7 @@ wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
 wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
 wasmos-host-primitives = { path = "../wasmos-host-primitives" }
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

@@ -13,7 +13,7 @@ description = "§55 ExecutionPlan derivation.  Consumes a validated TypedPlan + 
 cognition-pipeline-types = { path = "../cognition-pipeline-types" }
 cognition-pipeline-canonical = { path = "../cognition-pipeline-canonical" }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]

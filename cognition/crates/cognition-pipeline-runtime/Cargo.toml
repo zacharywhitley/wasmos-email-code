@@ -13,11 +13,11 @@ description = "Pipeline-execution driver on top of wasmos-runtime-api.  Given an
 cognition-pipeline-types = { path = "../cognition-pipeline-types" }
 cognition-pipeline-plan = { path = "../cognition-pipeline-plan" }
 cognition-pipeline-error = { path = "../cognition-pipeline-error" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "macros", "rt"] }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }

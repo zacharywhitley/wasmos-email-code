@@ -32,8 +32,8 @@ executorch = ["dep:cognition-executorch-wasmos-satisfier"]
 openvino = ["dep:cognition-openvino-wasmos-satisfier"]
 
 [dependencies]
-girder-runtime = { path = "../../../wasmos/girder/crates/girder-runtime" }
-girder-core = { path = "../../../wasmos/girder/crates/girder-core" }
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
 cognition-ort-wasmos-satisfier = { path = "../cognition-ort-wasmos-satisfier" }
 cognition-litert-wasmos-satisfier = { path = "../cognition-litert-wasmos-satisfier", optional = true }
 cognition-executorch-wasmos-satisfier = { path = "../cognition-executorch-wasmos-satisfier", optional = true }

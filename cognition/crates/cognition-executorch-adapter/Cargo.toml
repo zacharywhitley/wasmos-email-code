@@ -17,7 +17,7 @@ default = []
 linked = ["dep:executorch-runtime-native"]
 
 [dependencies]
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
-cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
 executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
 thiserror = "1"

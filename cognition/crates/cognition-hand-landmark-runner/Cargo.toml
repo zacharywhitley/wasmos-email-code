@@ -41,8 +41,8 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 wasmtime-wasi = "48.0.1"
 
 # Wasmos runtime — same pin the LLM composed host uses.
-wasmos-runtime = { path = "../../../wasmos" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime = { path = "../../.." }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # Shared wasi:nn Layer-1 primitives (host:litert-runtime, host:onnx-
 # runtime, host:tvm-runtime; palm-detect + landmarks-model composed

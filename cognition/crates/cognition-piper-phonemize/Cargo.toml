@@ -22,5 +22,5 @@ cognition-phonemize = { path = "../cognition-phonemize" }
 # is wired in this workspace. Upstream is on crates.io as
 # `piper-phonemize = "0.3"` if you'd rather git-fetch;
 # swap when convenient. GPL upstream.
-piper-phonemize = { path = "../../../piper-phonemize/rust/piper-phonemize" }
+piper-phonemize = { path = "../../../../piper-phonemize/rust/piper-phonemize" }
 thiserror = "1"

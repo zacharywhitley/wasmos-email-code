@@ -52,14 +52,14 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 wasmtime-wasi = "48.0.1"
 
 # Wasmos runtime — path dep against the sibling checkout.
-wasmos-runtime = { path = "../../../wasmos" }
+wasmos-runtime = { path = "../../.." }
 
 # Shared native impl of `host:onnx-runtime/runtime@0.1.0`.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
 # host:artifact-service@0.2.1 satisfier + wasmtime bridge.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 # ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
 # not the wasmtime-tied adapter directly.
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }

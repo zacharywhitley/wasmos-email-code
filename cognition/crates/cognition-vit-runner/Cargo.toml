@@ -44,8 +44,8 @@ anyhow = "1"
 # exercises on every push. Optional feature to keep the plain
 # lib check lean; only enabled when a caller wants the fetch
 # binary.
-cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet", optional = true }
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest", optional = true }
+cognition-xet = { path = "../../../../xet-wasm/crates/cognition-xet", optional = true }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"], optional = true }
 futures-util = { version = "0.3", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }

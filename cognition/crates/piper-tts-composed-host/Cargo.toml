@@ -62,7 +62,7 @@ wasmtime-wasi = "48.0.1"
 
 # Wasmos runtime — path dep against the sibling checkout per
 # docs/wasmos-integration-plan.md §4.
-wasmos-runtime = { path = "../../../wasmos" }
+wasmos-runtime = { path = "../../.." }
 
 # Shared native impl of `host:onnx-runtime/runtime@0.1.0`. Extracted
 # so every wasmos-linked ORT-backed embedder in the workspace uses one
@@ -74,10 +74,10 @@ wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 # +  `sync_bridge_resource` escape-hatch is the new wiring surface.
 # Registered unconditionally; guest sees no runtime cost if it doesn't
 # call lookup().
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 # Escape-hatch bridge for consumers on a raw wasmtime linker (not on
 # HostImports). Matches the wasi-nn-native-host wiring shape.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 # ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
 # not the wasmtime-tied adapter directly.
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }

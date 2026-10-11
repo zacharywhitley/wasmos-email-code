@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 # xet-wasm crates via path — matches wasi-nn-native-host's pattern
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
-cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
 
 # ORT — same version wasmos-host-primitives-w48 uses. `download-binaries`
 # pulls the ONNX Runtime dylib at build; `copy-dylibs` staggers them
@@ -26,5 +26,5 @@ thiserror = "1"
 # For the integration smoke test — needs a real .onnx fixture.
 # Test uses env var `COGNITION_ORT_ADAPTER_TEST_ONNX` to point at
 # one; runs `--ignored` in normal CI.
-cognition-distribution = { path = "../../../xet-wasm/crates/cognition-distribution" }
-cognition-resolver = { path = "../../../xet-wasm/crates/cognition-resolver" }
+cognition-distribution = { path = "../../../../xet-wasm/crates/cognition-distribution" }
+cognition-resolver = { path = "../../../../xet-wasm/crates/cognition-resolver" }

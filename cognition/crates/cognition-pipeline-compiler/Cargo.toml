@@ -19,5 +19,5 @@ cognition-pipeline-lockfile = { path = "../cognition-pipeline-lockfile" }
 cognition-adapter-registry = { path = "../cognition-adapter-registry" }
 cognition-component-registry = { path = "../cognition-component-registry" }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 ciborium = "0.2"

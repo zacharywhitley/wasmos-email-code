@@ -454,6 +454,48 @@ exclude = [
     # boundary decision and `identity-wasm/README.md` for the
     # per-slice member roster.
     "identity-wasm",
+    # Nested workspace — cognition/ carries the on-device ML inference
+    # substrate: capability adapters (classify / detect / segment /
+    # embed / rank / retrieve / track / generate / estimate /
+    # transform / extract), pipeline + plan + lockfile machinery,
+    # engine adapters (ORT, LiteRT, OpenVINO, ExecuTorch, TVM, GGML,
+    # llama.cpp), wasi-nn components, speech (Piper + Whisper +
+    # phonemize), vision runners, and a wide fleet of
+    # wasm-component guests. Whole-repo consolidation 2026-10-11
+    # via `git subtree add --prefix=cognition` from
+    # tegmentum/cognition main (262 crates, largest consolidation
+    # to date).
+    #
+    # Cognition's own [workspace] excludes 10 standalone-workspace
+    # crates (warm-session-actor, warm-classify-* ×3,
+    # phonemize-actor, id-build-actor, stitcher-actor, driver-actor,
+    # openvino-runtime-wasm-component, cognition-verify-native-all-
+    # executorch); those build with cargo-component for wasm32-wasip2
+    # or need EXECUTORCH_RS_EXECUTORCH_LIB_DIR, and stay excluded
+    # from cognition's own top-level walk.
+    #
+    # Outward path-dep retargeting on import:
+    #   Root cognition/Cargo.toml:
+    #     ../wasmos/runtime/{api,selector,wasmtime/v48}  →  ../runtime/{…}
+    #     ../wit-bindgen-rt-0.44-jspi/…                  →  ../../wit-bindgen-rt-0.44-jspi/…
+    #     ../llama-cpp-rs/…                              →  ../../llama-cpp-rs/…
+    #     ../datalink/…                                  →  ../../datalink/…
+    #   Crate-level (cognition/crates/<name>/Cargo.toml, 3-up refs):
+    #     ../../../wasmos/…        →  ../../../…           (now one wasmos/ segment redundant)
+    #     ../../../wasmos          →  ../../..             (whole-wasmos ref)
+    #     ../../../xet-wasm/…      →  ../../../../xet-wasm/…   (still-sibling, +1 ../)
+    #     ../../../piper-phonemize/… →  ../../../../piper-phonemize/…
+    #     ../../../stringcheese/…  →  ../../../../stringcheese/…
+    #
+    # Inward retargeting: none — the inventory found zero existing
+    # consumers of cognition inside wasmos at import time.
+    #
+    # The `crates/tvm-runtime-component/vendor/tvm-rt-wasm`
+    # submodule (from tegmentum/tvm-rt-wasm) is registered in
+    # wasmos's own .gitmodules so `git submodule update --init
+    # --recursive` picks it up; subtree-add carried the gitlink
+    # but the module registration lands at the wasmos root.
+    "cognition",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

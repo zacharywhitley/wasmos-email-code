@@ -11,7 +11,7 @@ name = "cognition_litert_wasmos_satisfier"
 path = "src/lib.rs"
 
 [dependencies]
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 async-trait = "0.1"
 anyhow = "1"
 

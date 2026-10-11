@@ -66,8 +66,8 @@ thiserror = "1"
 # blobs) but with Rust-native error propagation, HF_TOKEN
 # auth via `HfTokenAuth::from_env`, and a clean upgrade
 # path when client-side Xet-reconstruction lands.
-cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet" }
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-xet = { path = "../../../../xet-wasm/crates/cognition-xet" }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
 # Client-side Xet CAS reconstruction — implements
 # `cognition_xet::XetReconstruction` so `HuggingfaceOrigin`
 # routes Xet-backed artifacts through direct-CAS byte-range
@@ -75,7 +75,7 @@ cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
 # side reconstruction path.  Falls back to `/resolve` when the
 # manifest has no `xet: { file_id }` field, so this is purely
 # additive — no regression for non-Xet-backed files.
-cognition-xet-cas = { path = "../../../xet-wasm/crates/cognition-xet-cas" }
+cognition-xet-cas = { path = "../../../../xet-wasm/crates/cognition-xet-cas" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

@@ -68,7 +68,7 @@ publish = false
 # Path form for offline dev; swap for a git dep once merged upstream:
 #   wit-bindgen-rt = { git = "https://github.com/zacharywhitley/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
 [patch.crates-io]
-wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
+wit-bindgen-rt = { path = "../../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
 
 # Phase 2 Path D — pick up the local fork's WebGPU wire-up so
 # `--features webgpu` can find the ggml-webgpu source directory
@@ -86,8 +86,8 @@ wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
 # checkout (fast dev iteration + the ability to bisect against the
 # merged fork main without a Cargo update); a `git = "…"` ref would
 # also work.  See docs/llm-runtime-phase-2-webgpu-design.md §7.1.
-llama-cpp-sys-2 = { path = "../llama-cpp-rs/llama-cpp-sys-2" }
-llama-cpp-2     = { path = "../llama-cpp-rs/llama-cpp-2" }
+llama-cpp-sys-2 = { path = "../../llama-cpp-rs/llama-cpp-sys-2" }
+llama-cpp-2     = { path = "../../llama-cpp-rs/llama-cpp-2" }
 
 # ---------------------------------------------------------------------------
 # datalink + wasmos git-dep redirects (dev convenience).
@@ -111,15 +111,15 @@ llama-cpp-2     = { path = "../llama-cpp-rs/llama-cpp-2" }
 # if you want cognition to build against exactly the ducklink-pinned
 # upstream revs.
 [patch."https://github.com/tegmentum/datalink.git"]
-datalink-contract = { path = "../datalink/crates/datalink-contract" }
-datalink-dynlink  = { path = "../datalink/crates/datalink-dynlink" }
+datalink-contract = { path = "../../datalink/crates/datalink-contract" }
+datalink-dynlink  = { path = "../../datalink/crates/datalink-dynlink" }
 
 [patch."https://github.com/tegmentum/wasmos.git"]
-wasmos-runtime-api    = { path = "../wasmos/runtime/api" }
-wasmos-runtime-select = { path = "../wasmos/runtime/selector" }
+wasmos-runtime-api    = { path = "../runtime/api" }
+wasmos-runtime-select = { path = "../runtime/selector" }
 # Piper-on-Girder pilot: pick up the local hostcall-fuel bump that
 # lets session::load carry a full Piper voice model (~60 MiB) past
 # the wasmtime 48 default 128 MiB budget.  See runtime/wasmtime/v48/src/runtime.rs
 # and cognition memory `wasmtime_hostcall_fuel_default`.  Drop the
 # override once the wasmos change is upstreamed + pinned.
-wasmos-runtime-wasmtime-v48 = { path = "../wasmos/runtime/wasmtime/v48" }
+wasmos-runtime-wasmtime-v48 = { path = "../runtime/wasmtime/v48" }

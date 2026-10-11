@@ -28,7 +28,7 @@ wasmtime-wasi = "48.0.1"
 # The composed guest then only needs wasi:* + host:onnx-runtime
 # at instantiate time — the tokenizer runs inside the composed
 # wasm.
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 sha2 = "0.10"
 
 # host:onnx-runtime@0.1.0 satisfier — same one cognition-vit-runner
@@ -51,8 +51,8 @@ cognition-perfdb = { path = "../cognition-perfdb" }
 # T5 encoder + decoder + tokenizer.json via cognition-xet's
 # HuggingfaceOrigin. Feature-gated so the plain lib check stays
 # lean.
-cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet", optional = true }
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest", optional = true }
+cognition-xet = { path = "../../../../xet-wasm/crates/cognition-xet", optional = true }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"], optional = true }
 futures-util = { version = "0.3", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }

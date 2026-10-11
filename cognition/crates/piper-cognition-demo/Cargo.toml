@@ -23,9 +23,9 @@ toml = "0.9"
 tempfile = "3"
 
 # Framework consumer bits from xet-wasm.
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
-cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
-cognitionc = { path = "../../../xet-wasm/crates/cognitionc" }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
+cognition-model = { path = "../../../../xet-wasm/crates/cognition-model" }
+cognitionc = { path = "../../../../xet-wasm/crates/cognitionc" }
 # cognition-verify — for the CapabilityRunner + VectorOutcome
 # types PiperSpeechRunner impls.
 cognition-verify = { path = "../cognition-verify" }

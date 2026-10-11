@@ -49,8 +49,8 @@ inflect-tvm-kernel = { path = "../inflect-tvm-kernel" }
 # `SharedTvmHost`. Only the `SharedTvmHost` + `BytesHost::read` bits
 # are used — no wasmtime types cross the boundary, so this dep does
 # NOT pull wasmtime into the crate's public surface.
-tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-core = { path = "../../../tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # ADR-0029 abstraction-side runtime types — HostImports,
 # HostCallContext, SyncHostCall, Resource, WitBridge derives.

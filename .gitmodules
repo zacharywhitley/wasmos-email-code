@@ -10,3 +10,6 @@
 [submodule "zenoh-wasm/upstream/zenoh"]
 	path = zenoh-wasm/upstream/zenoh
 	url = https://github.com/eclipse-zenoh/zenoh.git
+[submodule "cognition/crates/tvm-runtime-component/vendor/tvm-rt-wasm"]
+	path = cognition/crates/tvm-runtime-component/vendor/tvm-rt-wasm
+	url = https://github.com/tegmentum/tvm-rt-wasm.git

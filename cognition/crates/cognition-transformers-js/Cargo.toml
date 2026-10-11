@@ -14,7 +14,7 @@ cognition-pipeline-types = { path = "../cognition-pipeline-types" }
 cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
 cognition-pipeline-validate = { path = "../cognition-pipeline-validate" }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 cognition-vision = { path = "../cognition-vision", features = ["pipeline-types"] }
 cognition-audio-types = { path = "../cognition-audio-types", features = ["pipeline-types"] }
 cognition-text-types = { path = "../cognition-text-types", features = ["pipeline-types"] }

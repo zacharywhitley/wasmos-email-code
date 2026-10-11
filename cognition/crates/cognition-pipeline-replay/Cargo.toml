@@ -18,4 +18,4 @@ cognition-component-registry = { path = "../cognition-component-registry" }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
 
 [dev-dependencies]
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }

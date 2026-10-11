@@ -10,8 +10,8 @@ links = "openvino_c"
 # xet-wasm crates via path — matches the pattern the sibling
 # adapters (cognition-ort-adapter, cognition-tvm-adapter,
 # cognition-litert-adapter, cognition-executorch-adapter) use.
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
-cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
 # sha2: §22 CompileCacheKey hashing.  Small crate, no C deps.
 sha2 = "0.10"
 

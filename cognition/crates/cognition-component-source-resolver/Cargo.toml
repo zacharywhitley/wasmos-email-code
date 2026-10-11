@@ -12,10 +12,10 @@ description = "Resolves cognition ComponentDescriptor ids to wasmos_runtime_api:
 [dependencies]
 cognition-pipeline-plan = { path = "../cognition-pipeline-plan" }
 cognition-component-registry = { path = "../cognition-component-registry" }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 sha2 = "0.10"
 
 [dev-dependencies]
 cognition-typed-plan = { path = "../cognition-typed-plan" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 tempfile = "3"

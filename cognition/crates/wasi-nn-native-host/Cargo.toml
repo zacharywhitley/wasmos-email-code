@@ -132,7 +132,7 @@ executorch-runtime-native = { path = "../executorch-runtime-native", optional = 
 # load-by-handle(s)` and `host:graph-loader/loader.load-into-tvm[-composed]`
 # share the same region-key namespace. See
 # `docs/tvm-tiered-vm-integration-plan.md` for the design frame.
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # `host:artifact-service@0.2.1` satisfier — ADR-0029 abstraction path.
 # The crate's wasmtime bindgen surface was retired in wasmos v0.3.0
@@ -142,12 +142,12 @@ tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
 # wasmtime linker via `wasmos-runtime-wasmtime-v48`'s escape-hatch
 # bridge — see `install_artifact_service_abstraction` in `src/native.rs`
 # for the wiring shape.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 # ADR-0029 abstraction-side runtime types — the SyncHostCall trait the
 # artifact-service handler implements and that the v48 escape-hatch
 # bridge (below) consumes.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # ADR-0029 v48 wasmtime adapter — used ONLY for its
 # `sync_bridge_resource::install_host_call` escape hatch (bridges an
@@ -166,7 +166,7 @@ wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag =
 # `wasi-nn-image-classify-executorch` lane produced by
 # `scripts/compose-wasi-nn-image-classify-executorch.sh`) instantiates
 # without a Node/sharp process in-loop. Non-image lanes never touch it.
-wasmos-image-host = { path = "../../../wasmos/crates/wasmos-image-host" }
+wasmos-image-host = { path = "../../../crates/wasmos-image-host" }
 
 # `host:onnx-runtime@0.1.0` satisfier — same wasmtime pin as the
 # executorch primitive (both on 48). Registered unconditionally so
@@ -204,13 +204,13 @@ cognition-openvino-adapter-host = { path = "../cognition-openvino-adapter-host" 
 # greenfield (Phases 1-3 shipped, not published). Sibling repo at
 # ~/git/xet-wasm/ — see docs/xet-wasm-integration.md (planned) for
 # the seam design.
-cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
-cognition-store = { path = "../../../xet-wasm/crates/cognition-store" }
-cognition-resolver = { path = "../../../xet-wasm/crates/cognition-resolver" }
-cognition-certification = { path = "../../../xet-wasm/crates/cognition-certification" }
-cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet" }
-cognition-xet-cas = { path = "../../../xet-wasm/crates/cognition-xet-cas" }
+cognition-model = { path = "../../../../xet-wasm/crates/cognition-model" }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
+cognition-store = { path = "../../../../xet-wasm/crates/cognition-store" }
+cognition-resolver = { path = "../../../../xet-wasm/crates/cognition-resolver" }
+cognition-certification = { path = "../../../../xet-wasm/crates/cognition-certification" }
+cognition-xet = { path = "../../../../xet-wasm/crates/cognition-xet" }
+cognition-xet-cas = { path = "../../../../xet-wasm/crates/cognition-xet-cas" }
 futures = "0.3"
 
 # tokio — cognition-store's API is async; block_on'd around a

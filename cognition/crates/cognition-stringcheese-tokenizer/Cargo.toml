@@ -11,8 +11,8 @@ cognition-llm = { path = "../cognition-llm" }
 # Sibling repo pattern — same shape cognition-litert-adapter uses for
 # xet-wasm cross-references. stringcheese is a MIT OR Apache-2.0 workspace
 # at ~/git/stringcheese/.
-stringcheese-tokenizer = { path = "../../../stringcheese/crates/stringcheese-tokenizer" }
-stringcheese-tokenizer-hf = { path = "../../../stringcheese/crates/stringcheese-tokenizer-hf" }
+stringcheese-tokenizer = { path = "../../../../stringcheese/crates/stringcheese-tokenizer" }
+stringcheese-tokenizer-hf = { path = "../../../../stringcheese/crates/stringcheese-tokenizer-hf" }
 
 thiserror = "1"
 

@@ -16,8 +16,8 @@ default = []
 linked = ["dep:tesseract"]
 
 [dependencies]
-cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
-cognition-capability = { path = "../../../xet-wasm/crates/cognition-capability" }
+cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
+cognition-capability = { path = "../../../../xet-wasm/crates/cognition-capability" }
 tesseract = { version = "0.15", optional = true }
 thiserror = "1"
 

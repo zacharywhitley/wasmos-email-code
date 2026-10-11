@@ -38,11 +38,11 @@ wasmos-host-primitives = { path = "../wasmos-host-primitives" }
 # ADR-0029 abstraction-side runtime types — SyncHostCall (called
 # directly), HostCallContext + HostCallCtxImpl (stubbed for the
 # demo), Value (wire-shape lifting).
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # Tiered VM substrate — SharedTvmHost owns the region the demo
 # writes into.
-tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-core = { path = "../../../tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 anyhow = "1"

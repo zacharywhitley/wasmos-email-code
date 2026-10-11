@@ -15,8 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 cognition-continuity = { path = "../cognition-continuity" }
-wasm-continuity = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity" }
-wasm-continuity-transport = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity-transport" }
+wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-transport = { path = "../../../wasm-continuity/crates/wasm-continuity-transport" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -43,7 +43,7 @@ wasmos-host-primitives = { path = "../wasmos-host-primitives" }
 
 # ADR-0029 abstraction-side runtime types — SyncHostCall trait the
 # handler implements + INTERFACE_NAME constant the bridge keys on.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # ADR-0029 v48 wasmtime adapter — used for its
 # `sync_bridge_resource::install_host_call` escape hatch. Same
@@ -53,8 +53,8 @@ wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
 # not the wasmtime-tied adapter directly.
 wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
 
-tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-core = { path = "../../../tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # wasmtime + wasmtime-wasi bumped to 48.0.1 to match the v48 escape-
 # hatch bridge. The wasi p2 sync `Command` binding gives us the

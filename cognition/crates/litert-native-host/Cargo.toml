@@ -91,12 +91,12 @@ litert-runtime-native = { path = "../litert-runtime-native" }
 # wasmtime linker via `wasmos-runtime-wasmtime-v48`'s escape-hatch
 # bridge — see `install_artifact_service_abstraction` in `src/main.rs`
 # for the wiring shape, mirrored on the `wasi-nn-native-host` sibling.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 # ADR-0029 abstraction-side runtime types — the `SyncHostCall` trait
 # the artifact-service handler implements and that the v48 escape-
 # hatch bridge (below) consumes.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # ADR-0029 v48 wasmtime adapter — used ONLY for its
 # `sync_bridge_resource::install_host_call` escape hatch (bridges an

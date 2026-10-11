@@ -15,4 +15,4 @@ cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
 cognition-pipeline-validate = { path = "../cognition-pipeline-validate" }
 cognition-typed-plan = { path = "../cognition-typed-plan" }
 cognition-vision = { path = "../cognition-vision", features = ["pipeline-types"] }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }

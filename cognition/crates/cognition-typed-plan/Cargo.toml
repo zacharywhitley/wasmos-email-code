@@ -11,7 +11,7 @@ description = "TypedPlan — cognition's typed-metadata wrapper over wasmos_comp
 
 [dependencies]
 cognition-pipeline-types = { path = "../cognition-pipeline-types" }
-wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+wasmos-compose = { path = "../../../crates/wasmos-compose" }
 sha2 = "0.10"
 ciborium = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

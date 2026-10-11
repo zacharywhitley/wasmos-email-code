@@ -22,8 +22,8 @@ name = "piper-actor-bench-phase2"
 path = "src/bin/bench_phase2.rs"
 
 [dependencies]
-girder-runtime = { path = "../../../wasmos/girder/crates/girder-runtime" }
-girder-core = { path = "../../../wasmos/girder/crates/girder-core" }
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
 cognition-ort-wasmos-satisfier = { path = "../cognition-ort-wasmos-satisfier" }
 
 anyhow = "1"

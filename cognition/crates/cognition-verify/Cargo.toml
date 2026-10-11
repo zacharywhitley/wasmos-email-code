@@ -10,8 +10,8 @@ description = "Test-vector runner for .cognition archives. Reads a CMP's [[vecto
 [dependencies]
 # Same versions cognitionc uses so archive round-tripping stays
 # byte-identical when both crates parse the same CMP.
-cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
-cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
+cognition-model = { path = "../../../../xet-wasm/crates/cognition-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"

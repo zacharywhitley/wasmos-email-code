@@ -38,7 +38,7 @@ wasmos-host-primitives = { path = "../wasmos-host-primitives" }
 
 # `host:artifact-service/service@0.2.1` abstraction-path satisfier
 # (Step 2 of the arc), rooted at the caller-supplied model_dir.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 # Tokio: the abstraction runs its instantiate + call_export path on
 # an async runtime; the CLI and tests build a multi-threaded runtime.

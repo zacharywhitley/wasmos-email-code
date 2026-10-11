@@ -46,7 +46,7 @@ wasmos-host-primitives = { path = "../wasmos-host-primitives" }
 
 # `host:artifact-service/service@0.2.1` abstraction-path satisfier
 # (Step 2 of the arc), rooted at the caller-supplied model_dir.
-wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 # Tiered-VM shared host state — required for `build_host_imports_tvm`
 # which installs `HostTvmRuntime::with_tiered_vm(SharedTvmHost)`. The
@@ -56,7 +56,7 @@ wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-
 # Path dep same pattern as sibling cognition crates
 # (wasmos-host-primitives, tvm-tiered-native-host) that reach into
 # the colocated tvm-wasm checkout.
-tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 
 # Tokio: the abstraction runs its instantiate + call_export path on
