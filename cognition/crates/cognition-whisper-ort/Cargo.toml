@@ -1,0 +1,37 @@
+[package]
+name = "cognition-whisper-ort"
+version = "0.1.0"
+edition = "2021"
+description = "SpeechRecognizer backed by ONNX-exported Whisper models via ort. Peer to cognition-whisper-cpp — same model architecture, different runtime. Fits deployments that already carry ort (piper, silero-vad) and don't want to pull in whisper.cpp's C++ compile."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-audio = { path = "../cognition-audio" }
+cognition-llm = { path = "../cognition-llm" }
+
+# Same ort pin the other ort-lane crates use so one shared
+# ONNX Runtime dylib serves whisper-ort + piper + silero-vad.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+ndarray = "0.16"
+# Log-mel spectrogram needs a real FFT. rustfft is
+# pure-Rust, MIT-licensed, small.
+rustfft = "6"
+# HuggingFace tokenizer for Whisper's BPE. Handles
+# tokenizer.json directly; same crate downstream OSS
+# whisper impls use.
+tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+
+[dev-dependencies]
+# Integration tests need a real optimum-exported Whisper
+# model dir; #[ignore]d by default. Point
+# COGNITION_WHISPER_ORT_MODEL_DIR at a dir containing
+# encoder_model.onnx + decoder_model.onnx + tokenizer.json
+# + generation_config.json + preprocessor_config.json.

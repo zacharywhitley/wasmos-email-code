@@ -1,0 +1,64 @@
+package jpeg:codec@0.1.0;
+
+/// JPEG compression/decompression interface
+interface compress {
+    /// Error codes
+    enum error-code {
+        ok,
+        invalid-input,
+        buffer-too-small,
+        unsupported-format,
+        compression-failed,
+        decompression-failed,
+    }
+
+    /// Color space
+    enum color-space {
+        unknown,
+        grayscale,
+        rgb,
+        ycbcr,
+        cmyk,
+        ycck,
+    }
+
+    /// Image information
+    record image-info {
+        width: u32,
+        height: u32,
+        components: u32,
+        color-space: color-space,
+    }
+
+    /// Compression parameters
+    record compress-params {
+        quality: u32,
+        optimize-coding: bool,
+        progressive: bool,
+    }
+
+    /// Compress RGB/grayscale data to JPEG
+    compress: func(
+        pixels: list<u8>,
+        width: u32,
+        height: u32,
+        components: u32,
+        params: compress-params
+    ) -> result<list<u8>, error-code>;
+
+    /// Decompress JPEG to RGB/grayscale
+    decompress: func(data: list<u8>) -> result<tuple<list<u8>, image-info>, error-code>;
+
+    /// Get image info without decompressing
+    get-info: func(data: list<u8>) -> result<image-info, error-code>;
+}
+
+/// Version information
+interface info {
+    version: func() -> string;
+}
+
+world libjpeg {
+    export compress;
+    export info;
+}

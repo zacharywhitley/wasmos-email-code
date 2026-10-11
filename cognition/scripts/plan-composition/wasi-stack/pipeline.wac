@@ -1,0 +1,62 @@
+// Plan-v1 (wasmos-compose) rewrite of scripts/wasi-stack.wac.
+//
+// # Why cross-wired
+//
+// `wasi_p2_io` supplies `wasi:io/*` AND the tegmentum stdio /
+// file-stream factory interfaces. `wasi_p2_cli` and
+// `wasi_p2_filesystem` import those. A flat "smoke gets all
+// plugs" shape can't express these plug-to-plug edges — hence the
+// explicit `let cli = new local:cli { "wasi:io/streams@0.2.12":
+// io[...], ... }` form.
+//
+// See ADR-001 in ~/git/wasi-rs/docs/decisions/ for the io-into-cli
+// direction; downstream cognition components import `wasi:io/*`
+// directly so those exports MUST survive the compose.
+//
+// # Result
+//
+// Single remaining outer import: `wasip2:host/primitives@0.1.0`
+// (the leaf-op boundary the JS-side runtime-guest satisfies
+// natively). Every `wasi:*@0.2.12` interface a downstream cognition
+// component imports is re-exported at the top level.
+
+package cognition:wasi-stack@0.1.0;
+
+let io = new local:io { ... };
+
+let cli = new local:cli {
+    "wasi:io/streams@0.2.12": io["wasi:io/streams@0.2.12"],
+    "tegmentum:wasi-p2-io-cm/stdio-factory": io["tegmentum:wasi-p2-io-cm/stdio-factory"],
+    ...
+};
+
+let clocks = new local:clocks {
+    "wasi:io/poll@0.2.12": io["wasi:io/poll@0.2.12"],
+    ...
+};
+
+let random = new local:random { ... };
+
+let filesystem = new local:filesystem {
+    "wasi:io/error@0.2.12": io["wasi:io/error@0.2.12"],
+    "wasi:io/streams@0.2.12": io["wasi:io/streams@0.2.12"],
+    "tegmentum:wasi-p2-io-cm/file-stream-factory": io["tegmentum:wasi-p2-io-cm/file-stream-factory"],
+    "wasi:clocks/wall-clock@0.2.12": clocks["wasi:clocks/wall-clock@0.2.12"],
+    ...
+};
+
+// Re-export every wasi:* interface a downstream cognition component
+// imports today.
+export io["wasi:io/error@0.2.12"];
+export io["wasi:io/streams@0.2.12"];
+export io["wasi:io/poll@0.2.12"];
+export cli["wasi:cli/environment@0.2.12"];
+export cli["wasi:cli/exit@0.2.12"];
+export cli["wasi:cli/stdin@0.2.12"];
+export cli["wasi:cli/stdout@0.2.12"];
+export cli["wasi:cli/stderr@0.2.12"];
+export clocks["wasi:clocks/wall-clock@0.2.12"];
+export clocks["wasi:clocks/monotonic-clock@0.2.12"];
+export random["wasi:random/random@0.2.12"];
+export filesystem["wasi:filesystem/types@0.2.12"];
+export filesystem["wasi:filesystem/preopens@0.2.12"];

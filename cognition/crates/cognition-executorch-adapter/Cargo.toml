@@ -1,0 +1,23 @@
+[package]
+name = "cognition-executorch-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete cognition_runtime::Engine adapter for ExecuTorch. Fourth reference impl after ORT / LiteRT / TVM. Session wiring gated on the `linked` feature; default build is trait-binding-only to avoid pulling executorch-sys (which requires EXECUTORCH_RS_EXECUTORCH_LIB_DIR at build time)."
+license = "MIT OR Apache-2.0"
+
+[features]
+# Default: trait-only binding, no ExecuTorch native dep. Works
+# anywhere the workspace builds. `load` returns RuntimeUnavailable.
+default = []
+
+# Opt-in: pull executorch-runtime-native + wire the real session.
+# Requires EXECUTORCH_RS_EXECUTORCH_LIB_DIR to be set at build
+# time. Behind a feature so the default workspace build isn't
+# blocked when the native lib isn't installed.
+linked = ["dep:executorch-runtime-native"]
+
+[dependencies]
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+thiserror = "1"

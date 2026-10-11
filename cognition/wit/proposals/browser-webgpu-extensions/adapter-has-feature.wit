@@ -1,0 +1,52 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 7 of 8 — Adapter single-feature probe.
+///
+/// Adds `adapter.has-feature(feature)` per the WebGPU spec §
+/// "GPUAdapter.features" — a synchronous membership test on the
+/// adapter's advertised feature set, complementary to (but
+/// distinct from) the existing `enumerate-features` bulk-fetch
+/// verb.
+///
+/// Shim entry point unblocked:
+///   * `wgpuAdapterHasFeature` — cognition-webgpu-c-shim/src/lib.rs
+///     line 954 (was previously blocked on the `list<feature-name>`
+///     realloc-callback ABI that a bulk enumerate would require;
+///     this proposal reduces the same operation to a single scalar
+///     round-trip)
+///
+/// Rationale: the `webgpu.h` C API exposes `wgpuAdapterHasFeature`
+/// — a per-feature lookup — as its primary shape; every callsite
+/// in ggml-webgpu.cpp is of that form, none enumerate the whole
+/// set. Wiring the shim through `enumerate-features` forces the
+/// guest to receive an entire `list<feature-name>` back through
+/// `cabi_realloc` on every call — up to 32 feature values today,
+/// growing as the spec adds more — then linearly scan it. The
+/// direct membership test skips both the realloc-callback ABI and
+/// the linear scan, and matches the JS-side `GPUSupportedFeatures
+/// .has(name)` shape one-for-one. `enumerate-features` remains
+/// useful for bulk discovery flows (about-page dumps, debug UIs),
+/// so the two are additive rather than substitutes. The
+/// mainline `browser:webgpu@0.9.0` package already carries the
+/// `feature-name` enum on its `types` interface; upstream
+/// adoption folds this free function into
+/// `[method]adapter.has-feature(feature)` on `resource adapter`.
+///
+/// Async model: matches the file-level convention in the mainline
+/// `webgpu.wit` header — the JS-side membership test is
+/// synchronous by construction, no promise wraps it.
+interface adapter-has-feature {
+    use browser:webgpu/gpu@0.9.0.{adapter, feature-name};
+
+    /// `adapter.features.has(name)`. Returns `true` when the
+    /// adapter advertises the named feature, `false` otherwise.
+    /// Feature values the adapter has never heard of (a future
+    /// spec addition the JS binding does not yet recognise)
+    /// return `false` — the call is total, never traps.
+    ///
+    /// Wire (shim import): `browser:webgpu-ext/adapter-has-
+    /// feature.has-feature(adapter, feature)` — free function
+    /// taking a `borrow<adapter>` so the extension can slot in
+    /// without reshaping the mainline `resource adapter` block.
+    has-feature: func(adapter: borrow<adapter>, feature: feature-name) -> bool;
+}

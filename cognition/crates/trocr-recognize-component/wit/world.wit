@@ -1,0 +1,72 @@
+package tegmentum:trocr-recognize-component;
+
+/// TrOCR-family VED-transformer recognize wasi-p2 component's
+/// local world (used by wit-bindgen at build time).
+///
+/// Analog of the `whisper-transcribe-component` local world:
+/// imports the same generic `tegmentum:ai/inference` seam that
+/// every two-graph ONNX workload in cognition uses (encoder +
+/// decoder), plus a cooperative cancel port for mid-decode
+/// abort, and exports the semantic recognize interfaces
+/// (`tegmentum:ai/ocr` + `tegmentum:ai/read`).
+///
+/// Imports:
+///   - `tegmentum:ai/inference` — the generic inference-provider
+///     seam.  TrOCR needs TWO named graphs on TWO models (ViT
+///     encoder + RoBERTa/BART decoder ONNX sessions); the
+///     `model` resource's `invoke(model, graph_name, inputs)`
+///     shape handles both without any VED-specific extension.
+///   - `tegmentum:ai/cancel` — cooperative cancel polled between
+///     decoder-loop steps.
+///   - `tegmentum:tokenizer/tokenizer-source@0.1.0` — resource-based
+///     detokenizer for the VED decoder's BPE token stream.  Provided
+///     by `stringcheese-tokenizer-component-hf-source` composed at
+///     `wac plug` time; the guest reads tokenizer.json across the
+///     inference metadata seam and hands the bytes to
+///     `TokenizerHandle::from_json(...)`.  Same shape embed-component
+///     (nomic-embed-text-v1.5) uses.
+///
+/// Exports:
+///   - `tegmentum:ai/vision` — universal "what's in this image
+///     and where" verb.  Under the unified detection model landed
+///     2026-09-24, OCR is object detection with `label =
+///     recognized text`.  TrOCR receives a pre-cropped image and
+///     returns exactly one `Detection { label: text, confidence:
+///     1.0, box: whole-image }` covering the input.  A downstream
+///     `ocr-pipeline-component` composes a text-detector (per-region
+///     boxes) with this guest (per-region text) to produce a
+///     Vec<Detection> across a full unstamped page.
+///
+/// The deprecated `tegmentum:ai/ocr` + `tegmentum:ai/read` exports
+/// were retired 2026-09-24 alongside the composed-host runner's
+/// migration to `vision.detect`.  See the migration commit for
+/// the timeline.
+///
+/// Under `wac plug` composition, the inference-provider import
+/// is satisfied by inference-provider-ort; `wasi:*` and
+/// `host:onnx-runtime` remain at the composed artifact's
+/// boundary — same shape as whisper.composed.wasm.
+world trocr-recognize-component {
+    import tegmentum:ai/inference;
+    /// Cooperative cancel — polled between decoder-loop iterations
+    /// in Guest::recognize so a caller can abort a long
+    /// transcription mid-decode.  See wit/deps/tegmentum-ai/cancel.wit.
+    import tegmentum:ai/cancel;
+    /// Detokenizer — turns the VED decoder's generated BPE token
+    /// IDs back into text.  Resource-based tokenizer-source: guest
+    /// pulls tokenizer.json across the inference metadata seam,
+    /// hands the bytes to `TokenizerHandle::from_json`, and drives
+    /// the handle.  Same shape embed-component uses; satisfied by
+    /// `stringcheese-tokenizer-component-hf-source` at `wac plug`
+    /// time.
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    /// Universal "what's in this image and where" verb.
+    export tegmentum:ai/vision;
+    /// Same semantics as `vision.detect` under a different name;
+    /// exists so an `ocr-pipeline-component` can import both
+    /// roles without WIT-side ambiguity.  See wit/text-recognize.wit.
+    /// Wit-bindgen 0.44 workaround; collapses to a single
+    /// `vision.detect` import once bindgen supports aliased
+    /// instance imports.
+    export tegmentum:ai/text-recognize;
+}

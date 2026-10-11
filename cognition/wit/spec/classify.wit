@@ -1,0 +1,57 @@
+// cognition:classify@1.0.0 — §20 of docs/spec/cognition-tri.md.
+//
+// Capability TRI: teg:capability/cognition/classify-image
+//   (stable per §16 / §C amendment.)
+//
+// Image classification — assign one or more labels + scores to
+// an image. Structured `classify-options` with `top-k` per §20
+// so implementations don't have to ship the full label
+// distribution.
+
+package cognition:classify@1.0.0;
+
+interface classify {
+    record classification {
+        label: string,
+        score: f32,
+    }
+
+    // Structured options. Defaults (`top-k = none`) mean "return
+    // the model's natural distribution" — implementations MAY
+    // truncate at a natural threshold.
+    record classify-options {
+        top-k: option<u32>,
+    }
+
+    // Image payload — same shape as cognition:recognize::image.
+    // Duplicated here to keep this package standalone (no cross-
+    // package WIT dep). Callers converting between the two use
+    // the caller-side type mirror in cognition-capability.
+    record image {
+        width: u32,
+        height: u32,
+        pixel-format: pixel-format,
+        pixels: list<u8>,
+    }
+
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        bgr8,
+        bgra8,
+        gray8,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        unsupported-pixel-format(string),
+    }
+
+    classify: func(input: image, options: classify-options)
+            -> result<list<classification>, error>;
+}
+
+world classify-world {
+    export classify;
+}

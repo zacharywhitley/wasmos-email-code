@@ -1,0 +1,22 @@
+[package]
+name = "face-embed-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# FaceNet / ArcFace face embedding semantic guest (third-batch T4).
+# Exports `tegmentum:ai/face-embed`.  First-cut shape: assumes the
+# input is a pre-cropped face image or whole image with one face;
+# future revision composes with M3 face-detect internally to batch
+# multiple faces.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

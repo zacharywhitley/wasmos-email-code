@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "segment-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/segment"
+  ],
+  "priority": 100,
+  "note": "Semantic-seg family (SegFormer / DeepLabV3+ / Mask2Former), single [N, C, H, W] logits head.  SAM-family (prompt-driven, two-graph) is a separate segment-sam2-component."
+}

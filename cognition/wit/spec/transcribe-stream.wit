@@ -1,0 +1,143 @@
+// cognition:transcribe-stream@1.0.0 — streaming counterpart to
+// cognition:transcribe@1.0.0.
+//
+// Capability TRI: teg:capability/cognition/transcribe-stream
+//   (§16 / §C amendment: stable string alias, independent of
+//    this WIT contract version.)
+//
+// The streaming transcription capability turns a stream of audio
+// chunks into a stream of transcript deltas — the whisper-lite
+// / vosk / streaming-wav2vec2 shape.  Distinct capability from
+// the batch `cognition:transcribe@1.0.0`: batch produces one
+// `transcript` in one call; stream produces incremental
+// `transcript-delta` samples as audio flows in.
+//
+// # Sample record pattern
+//
+// This package is the WORKED EXAMPLE §22-§25 called for.  WIT
+// doesn't support generics, so a `sample<T>` type has no direct
+// WIT equivalent.  The convention this file establishes:
+//
+//   1. Import `sample-metadata` from `cognition:streaming@1.0.0`.
+//   2. For each per-flow payload type, declare a sample record
+//      that wraps `meta: sample-metadata` alongside payload fields.
+//   3. The capability's `stream<T>` inputs and outputs use those
+//      per-payload sample records directly — the runtime treats
+//      them uniformly by reading the `meta` field for sequence /
+//      timestamp.
+//
+// Rust callers using `cognition_pipeline::stream::Sample<T>` can
+// project either direction: split `meta` and `payload` at the WIT
+// boundary + reassemble as `Sample<T>` in Rust.
+//
+// # Backpressure + sync
+//
+// A pipeline consuming this WIT declares its
+// `execution_mode = streaming` in `PipelineManifest` and pins per-
+// edge `BackpressurePolicy` + per-stage `SyncPolicy` there;
+// nothing in this WIT expresses queue mechanics — those are
+// pipeline-level concerns per §22-§25.
+//
+// # Runtime errors
+//
+// See `cognition:streaming@1.0.0/types/stream-error` for the
+// runtime-side errors (`missing-timestamp`, `queue-full`,
+// `end-of-stream`) the scheduler may surface to a stream
+// consumer.  This WIT's capability-specific errors are separate
+// (encoding failures, unsupported audio format, decoder unloaded).
+
+package cognition:transcribe-stream@1.0.0;
+
+interface transcribe-stream {
+    // ── Streaming metadata (duplicated by convention) ────────
+    //
+    // Per the repo's WIT-cross-package discipline (see the
+    // header of `pre.wit`), shared type shapes are duplicated
+    // in each capability package rather than cross-imported —
+    // cross-package `use` statements couple release cadences.
+    // This record's shape MUST match
+    // `cognition:streaming@1.0.0/types/sample-metadata` byte-
+    // for-byte; Rust callers deduplicate via
+    // `cognition_pipeline::stream::Sample<T>`.
+    record sample-metadata {
+        sequence: u64,
+        timestamp: option<u64>,
+    }
+
+    // ── Audio input side ─────────────────────────────────────
+
+    /// One incremental audio chunk arriving on the stream.
+    /// `samples` is interleaved LE PCM (same shape as the batch
+    /// transcribe WIT's audio record — the codec side doesn't
+    /// change between batch + stream).  `is-final` marks the
+    /// last chunk (equivalent to `stream-error.end-of-stream` on
+    /// the ambient stream error channel).
+    record audio-chunk {
+        sample-rate-hz: u32,
+        channels: u16,
+        element-type: audio-element-type,
+        samples: list<u8>,
+        is-final: bool,
+    }
+
+    enum audio-element-type {
+        %f32,
+        %i16,
+    }
+
+    /// Stream payload: an audio-chunk stamped with sample metadata.
+    /// This is the record a producer emits into the streaming
+    /// transcribe input; the WIT-visible type of the stream
+    /// itself is `stream<audio-chunk-sample>`.
+    record audio-chunk-sample {
+        meta: sample-metadata,
+        payload: audio-chunk,
+    }
+
+    // ── Transcript output side ───────────────────────────────
+
+    /// Incremental piece of the transcript.  `text` is the delta
+    /// (typically 1-8 characters or 1-2 words depending on the
+    /// model's granularity); `is-final` marks whether this delta
+    /// closes a segment (analogous to whisper's punctuation-
+    /// bounded segments in the batch WIT).
+    record transcript-delta {
+        text: string,
+        /// Model-reported confidence for the delta [0.0, 1.0].
+        /// Absent when the model doesn't emit confidences.
+        confidence: option<f32>,
+        /// Language the model identified (ISO 639-1); typically
+        /// stable across a stream, but streamed to give
+        /// consumers the option of language-detection UIs.
+        language: option<string>,
+        is-final: bool,
+    }
+
+    /// Stream payload: a transcript-delta stamped with sample
+    /// metadata.  The WIT-visible output type of the stream is
+    /// `stream<transcript-delta-sample>`.
+    record transcript-delta-sample {
+        meta: sample-metadata,
+        payload: transcript-delta,
+    }
+
+    // ── Capability-specific errors ───────────────────────────
+    //
+    // Sits alongside cognition:streaming/types/stream-error —
+    // those are scheduler concerns; these are capability
+    // concerns.
+
+    variant transcribe-error {
+        unsupported-audio-format(string),
+        decoder-unloaded,
+        internal(string),
+    }
+}
+
+// Capability world.  A concrete implementation (whisper-lite,
+// vosk, streaming-wav2vec2, ...) IMPORTS the streaming primitive
+// types + EXPORTS this interface; the pipeline runtime consumes
+// the streams via `execution_mode = streaming` on the manifest.
+world transcribe-stream-capability {
+    export transcribe-stream;
+}

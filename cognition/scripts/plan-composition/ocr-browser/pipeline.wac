@@ -1,0 +1,18 @@
+package cognition:ocr-browser@0.1.0;
+
+let io = new local:io { ... };
+let cli = new local:cli { ... };
+let clocks = new local:clocks { ... };
+let random = new local:random { ... };
+let fs = new local:fs { ...io, ... };
+
+let app = new local:app {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...random,
+    ...fs,
+    ...
+};
+
+export app...;

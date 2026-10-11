@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "embed-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/embed"
+  ],
+  "priority": 100,
+  "note": "M11 (revised): tokenizer moved from inline `tokenizers`-crate bundle to hf:tokenizers/tokenizer-interface Layer-2 provider (source in ~/git/tokenizers-wasm/). Reusable across any future BERT-/WordPiece-shaped workload — same discipline as tegmentum:ai/inference being reusable across Inflect/Detect/Embed."
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "detect-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/vision"
+  ],
+  "priority": 100,
+  "note": "M10.6 bundles the `image` Rust crate directly into this component (jpeg/png/webp features); the temporary `tegmentum:vision/image-codec` WIT import from M10.5 is retired."
+}

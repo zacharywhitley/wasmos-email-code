@@ -1,0 +1,13 @@
+package tegmentum:landmarks-decode-component;
+
+/// §18 landmarks-decode wasm component.  Wraps the pure-Rust
+/// z-scale logic from
+/// `cognition-hand-landmark-runtime::landmarks_decode` in a
+/// wit-bindgen shell.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world landmarks-decode-component {
+    export tegmentum:cognition-vision/landmarks-decode@1.0.0;
+}

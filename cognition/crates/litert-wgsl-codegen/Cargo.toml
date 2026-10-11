@@ -1,0 +1,13 @@
+[package]
+name = "litert-wgsl-codegen"
+version = "0.1.0"
+edition = "2021"
+description = "Path E: WGSL codegen backend for LiteRT's GPU-op DSL. Mirrors tflite/delegates/gpu/cl/cl_operation.cc:GetCommonOpenCLDefines but emits WGSL. See docs/litert-cl-kernel-inventory.md."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+
+[dev-dependencies]
+# For golden-file diffs on the generated WGSL — makes shader-mismatch
+# errors readable in test failures.
+pretty_assertions = "1"

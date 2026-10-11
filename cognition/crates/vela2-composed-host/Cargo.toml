@@ -1,0 +1,92 @@
+[package]
+name = "vela2-composed-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Wasmtime fixture host for the composed vela2-decide artifact.
+Measures DRIFT between batched and single-question calls on
+the shipped `vela2-component` wasip2 artifact.
+
+Two drift-bench modes:
+
+  * MOCK (default, runs under `cargo test`): drives
+    `vela2-component` under wasmtime 48 with a deterministic
+    mock host (same shape as `vela2-component/tests/
+    wasmtime_integration.rs`).  Drift is zero by construction
+    — the bench proves the plumbing is wired right and that
+    the drift metric itself is correctly computed.
+
+  * REAL-MODEL (follow-up, needs wasmos sibling repo + 623 MB
+    model):  swap the mock host for an ORT satisfier and
+    stringcheese tokenizer, measure actual ModernBERT
+    sibling-attention drift.  Enabled under
+    `--features with-real-model`; today returns a specific
+    error naming the missing wiring.
+"""
+
+[lib]
+name = "vela2_composed_host"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Flip on when the sibling-repo satisfiers + model fetch are
+# wired in.  See `src/lib.rs::real_model`.
+with-real-model = []
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+
+[dev-dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+] }
+wasmtime-wasi = "48.0.1"
+# Real ORT satisfier for `tegmentum:ai/inference` (used by the
+# uncomposed-component path) OR `host:onnx-runtime` (used by the
+# composed-artifact path via `wasmos-host-primitives-w48`).
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+    "half",
+] }
+ndarray = "0.16"
+# host:onnx-runtime satisfier for the composed-artifact path.
+# The composed `dist/vela2-decider.composed.wasm` has
+# `inference-provider-ort` plugged in, so it imports
+# `host:onnx-runtime/runtime@0.1.0` instead of
+# `tegmentum:ai/inference`.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+# Real tokenizer satisfier for the `tegmentum:tokenizer/
+# tokenizer-source` import.
+tokenizers = { version = "0.21", default-features = false, features = [
+    "onig",
+    "unstable_wasm",
+] }
+half = "2"
+# Artifact-service satisfier for the browser-composed artifact.
+# The second-stage artifact imports `host:artifact-service/service@0.2.1`
+# when inference-provider-ort is built with `wasmos-artifact-service`
+# feature — the direct-fs path (which traps on wasm32 realloc for the
+# 623 MB fp16 ONNX through the browser-fs/opfs stream chain) is
+# bypassed in favour of this name-based buffered-read interface.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+[package.metadata.cognition-slice]
+slice = "vela2-drift-bench"
+description = "wasmtime fixture host for the vela2-decide artifact; mock-backed drift bench runs by default."

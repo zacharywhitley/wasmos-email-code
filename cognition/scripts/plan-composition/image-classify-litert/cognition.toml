@@ -1,0 +1,48 @@
+# Plan-v1 composition source for the image-classify-litert bench row.
+# Replaces the multi-step `wac plug` chain in
+# scripts/compose-wasi-nn-image-classify-litert.sh +
+# scripts/compose-runtime.sh with a single cognition.toml + pipeline.wac
+# routed through `cognitionc plan` + `cognitionc submit-plan`
+# (wasmos-compose / wac-graph as a library).
+#
+# The load-bearing reason to migrate: wac-graph registers packages by id,
+# so shared types (wasi:io/streams, wasi:http/types) unify by reference
+# instead of being re-embedded per component. That directly fixes the
+# `type mismatch for import wasi:http/types` ResourceId skew that
+# wac plug hits when cognition-model-component's wasi:http types collide
+# with wasi_stack.wasm's wasi:io/streams identity.
+#
+# Build:
+#   bash scripts/compose-image-classify-litert-plan.sh
+#
+# Produces:
+#   web/public/runtime/wasi-nn-image-classify-litert.runtime.wasm
+#   web/public/runtime/wasi-nn-image-classify-litert.runtime.transpiled.wasm
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "image-classify-litert"
+namespace = "cognition"
+version = "0.1.0"
+description = "wasi-nn-image-classify-smoke + wasi-nn-litert satisfier + litert-runtime-component + cognition-model-component + wasi_stack — composed via plan-v1."
+
+[[capability]]
+# The composed artifact exports whatever wasi-nn-image-classify-smoke
+# exports (its tester interface). Advisory only — cognitionc pack uses
+# this for the archive manifest; the bench harness dispatches through
+# the composed component directly.
+interface = "tegmentum:wasi-nn-image-classify-smoke/tester@0.1.0"
+implementation = "pipeline:composed"
+
+# [components] maps wac package name → path to .wasm bytes.
+# All four inner .wasm files internally declare `package root:component`
+# (cargo-component default) but wac-graph uses the map key as the alias,
+# not the file's internal metadata — so we can register them under
+# distinct `local:*` names and reference them from pipeline.wac.
+[components]
+"local:smoke" = "components/wasi_nn_image_classify_smoke.wasm"
+"local:satisfier" = "components/wasi_nn_litert_component.wasm"
+"local:runtime" = "components/litert_runtime_component.wasm"
+"local:model-store" = "components/cognition_model_component.wasm"
+"local:wasi-stack" = "components/wasi_stack.wasm"

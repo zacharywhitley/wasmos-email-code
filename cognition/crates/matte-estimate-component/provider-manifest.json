@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "matte-estimate-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/matte"
+  ],
+  "priority": 100,
+  "note": "BRIA RMBG-1.4 / RMBG-2.0 image-matting guest.  Bundles the image crate (jpeg/png/webp) for in-crate decode; the tegmentum:ai/inference seam runs the ONNX graph via a composed inference-provider variant."
+}

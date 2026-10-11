@@ -1,0 +1,26 @@
+[package]
+name = "cognition-piper-phonemize"
+version = "0.1.0"
+edition = "2021"
+description = "Phonemizer implementation backed by piper-phonemize (Rust bindings to Piper's C++ phonemizer library). In-process performance vs the espeak-ng CLI subprocess. LICENSE NOTE: this crate is GPL-3.0-or-later because piper-phonemize is; the sibling cognition-phonemize crate stays MIT/Apache via the subprocess path — deployments that need permissive licensing use that instead."
+# GPL-3.0-or-later matches piper-phonemize upstream. Do NOT
+# depend on this crate from any code that ships under a
+# license that isn't GPL-compatible (MIT + Apache-2.0 are
+# GPL-compatible for combining, but any resulting binary
+# inherits GPL obligations).
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# The Phonemizer trait + PhonemizerError live in
+# cognition-phonemize (MIT/Apache). That crate is
+# GPL-compatible for combining into this crate's GPL
+# binary; downstream users who don't want the GPL taint
+# simply don't depend on this crate and use
+# cognition-phonemize's EspeakCliPhonemizer instead.
+cognition-phonemize = { path = "../cognition-phonemize" }
+# Path dep to the local checkout — matches how llama-cpp-rs
+# is wired in this workspace. Upstream is on crates.io as
+# `piper-phonemize = "0.3"` if you'd rather git-fetch;
+# swap when convenient. GPL upstream.
+piper-phonemize = { path = "../../../piper-phonemize/rust/piper-phonemize" }
+thiserror = "1"

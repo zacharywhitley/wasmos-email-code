@@ -1,0 +1,90 @@
+[package]
+name = "cognition-t5-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime runner for cognition-t5-component-ort. Wires wasi:filesystem + host:onnx-runtime + tegmentum:tokenizer satisfiers, instantiates the guest, and drives one generate() round-trip end-to-end. Proves the slice-4 T5 stack works against a real ONNX model + HF tokenizer."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_t5_runner"
+path = "src/lib.rs"
+
+[dependencies]
+# Same wasmtime 48.0.1 pin every other cognition wasmtime
+# consumer uses so the linker types line up across satisfiers.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"
+
+# wasmos-compose lets us build a text-generation.t5.composed.wasm
+# by wiring cognition-t5-component-ort's tegmentum:tokenizer
+# import against stringcheese-tokenizer-component-t5's export.
+# The composed guest then only needs wasi:* + host:onnx-runtime
+# at instantiate time — the tokenizer runs inside the composed
+# wasm.
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+sha2 = "0.10"
+
+# host:onnx-runtime@0.1.0 satisfier — same one cognition-vit-runner
+# uses, backed by the ort crate.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+# Backs the native tegmentum:tokenizer satisfier. Same 0.20 pin
+# cognition-whisper-ort + cognition-tokenizer-huggingface use so
+# the whole workspace loads one shared tokenizers dep.
+tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
+
+anyhow = "1"
+
+# §40 perf database — bench binaries record each run so the
+# §38 planner has empirical ranking data.  Depend on the leaf
+# crate directly to avoid pulling the whole LlmEngine surface.
+cognition-perfdb = { path = "../cognition-perfdb" }
+
+# Model-fetch bin — same pattern cognition-vit-runner uses. Pulls
+# T5 encoder + decoder + tokenizer.json via cognition-xet's
+# HuggingfaceOrigin. Feature-gated so the plain lib check stays
+# lean.
+cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet", optional = true }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"], optional = true }
+futures-util = { version = "0.3", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+[[bin]]
+name = "cognition-t5-model-fetch"
+path = "src/bin/fetch_t5.rs"
+required-features = ["fetch"]
+
+# Compose cognition-t5-component-ort + stringcheese-tokenizer-
+# component-t5 into a single text-generation.t5.composed.wasm
+# via wasmos-compose::compose. No extra deps needed — the
+# compose crate is a plain dep above.
+[[bin]]
+name = "cognition-t5-compose"
+path = "src/bin/compose_t5.rs"
+
+# Head-to-head wall-clock benchmark: slice-4 (no cache) vs
+# slice-4.5 (past-kv cache) on the same prompt. No extra deps.
+[[bin]]
+name = "cognition-t5-bench-kv"
+path = "src/bin/bench_kv.rs"
+
+[features]
+default = []
+fetch = [
+    "dep:cognition-xet",
+    "dep:cognition-manifest",
+    "dep:tokio",
+    "dep:futures-util",
+    "dep:tracing-subscriber",
+]
+
+[dev-dependencies]
+tempfile = "3"

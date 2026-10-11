@@ -1,0 +1,23 @@
+[package]
+name = "cognition-http-resolver"
+version = "0.1.0"
+edition = "2021"
+description = "cognition_llm::Resolver implementation that fetches artifact bytes over HTTP — the last-mile fallback that composes behind XetStoreResolver via cognition_llm::FallbackResolver (docs/spec/cognition-llm-runtime.md §21)."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+thiserror = "1"
+sha2 = "0.10"
+
+# Blocking HTTP client keeps the sync Resolver::resolve seam
+# clean — no runtime required. rustls-tls for a pure-Rust
+# TLS stack; matches cognition-remote-adapter's choice.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+
+[dev-dependencies]
+# In-process HTTP mock so integration tests don't need a
+# live network. Uses reqwest under the hood so it composes
+# with the same client.
+httpmock = "0.7"

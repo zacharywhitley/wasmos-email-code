@@ -1,0 +1,40 @@
+[package]
+name = "cognition-tracking-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Pure-Rust tracker utilities for the Cognition capability API's
+`track` operation.
+
+Ships four primitives + one assembly:
+
+* `BBox` + `iou()` — axis-aligned box + intersection-over-union.
+* `KalmanFilter` — SORT-family 8-state constant-velocity filter
+  (state: [cx, cy, aspect, height, dcx, dcy, daspect, dheight]).
+* `hungarian()` — Kuhn-Munkres O(n^3) assignment for the
+  cost-matrix → matched-pairs step.
+* `Track` + `TrackStore` — active-track book-keeping with stable
+  monotonic IDs.
+* `ByteTrack` — the standard two-pass ByteTrack assembly built on
+  the above.
+
+Zero engine deps, zero wasm, zero external substrate.  Consumed
+by `cognition-capability-adapter-track-bytetrack` (Cognition
+adapter) — this crate stays a pure-math utility with no
+Cognition-API surface of its own so callers writing custom
+trackers reuse the primitives without a capability-API dep.
+"""
+
+[lib]
+name = "cognition_tracking_runtime"
+path = "src/lib.rs"
+
+[[example]]
+name = "mot16_run"
+path = "examples/mot16_run.rs"
+
+[dev-dependencies]
+clap = { version = "4", features = ["derive"] }

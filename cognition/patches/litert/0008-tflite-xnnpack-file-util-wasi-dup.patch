@@ -1,0 +1,30 @@
+# Guard tflite/delegates/xnnpack/file_util.cc's FileDescriptor::Duplicate()
+# call to dup() on __wasi__. wasi-libc does not declare dup() -- see
+# wasi-sysroot/include/wasm32-wasip2/unistd.h line 54 ("WASI has no dup").
+# The FD-duplication surface is only exercised by XNNPACK's weight-cache
+# feature (off by default); returning an invalid fd (-1) lets callers'
+# IsValid() checks gracefully skip the cache path under wasi.
+# Upstream-viable as a portability fix for wasi targets.
+diff --git a/tflite/delegates/xnnpack/file_util.cc b/tflite/delegates/xnnpack/file_util.cc
+index 80fd21f..ec7e0ac 100644
+--- a/tflite/delegates/xnnpack/file_util.cc
++++ b/tflite/delegates/xnnpack/file_util.cc
+@@ -56,7 +56,18 @@ namespace tflite {
+ namespace xnnpack {
+ 
+ FileDescriptor FileDescriptor::Duplicate(int fd) {
++#if defined(__wasi__)
++  // wasi-libc does not declare dup() -- see
++  // wasi-sysroot/include/wasm32-wasip2/unistd.h line 54 "WASI has no dup".
++  // The FD duplication surface is only exercised by XNNPACK's weight-cache
++  // feature (which is off by default on this build). Return an invalid fd
++  // rather than link-error; callers check IsValid() and gracefully skip
++  // the weight-cache path when duplication fails.
++  (void) fd;
++  return FileDescriptor(-1);
++#else
+   return FileDescriptor(dup(fd));
++#endif
+ }
+ 
+ FileDescriptor FileDescriptor::Duplicate() const {

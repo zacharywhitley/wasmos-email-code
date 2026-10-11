@@ -1,0 +1,55 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 follow-on arc — the substrate compute chain runs to ggml_backend_graph_compute status 0.  A tiny `c = a + b` ggml graph submits through the registered WebGPU backend without traps.  Numeric correctness (readback returning zeros) is the next debug layer.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "graph": "c = a + b where a = [1, 2, 3, 4] and b = [10, 20, 30, 40] (f32, 4 elements each)"
+  },
+  "results": {
+    "output": [
+      "backend.register returned true",
+      "backend.probe-registry: reg_count=2 webgpu_dev_count=1",
+      "  [compute-smoke] mismatch: cv=[0.0, 0.0, 0.0, 0.0] expected=[11.0, 22.0, 33.0, 44.0]",
+      "backend.run-compute-smoke returned 6: FAIL(6): readback verification (values didn't match)"
+    ],
+    "expected_c": [11.0, 22.0, 33.0, 44.0],
+    "actual_c": [0.0, 0.0, 0.0, 0.0],
+    "return_code": 6,
+    "chain_stages_reached": [
+      "ggml_backend_reg_by_name -> reg found",
+      "ggml_backend_reg_dev_get -> device 0 found",
+      "ggml_backend_dev_init -> backend created",
+      "ggml_init -> context allocated",
+      "ggml_new_tensor_1d -> a, b, c tensors allocated",
+      "ggml_add -> add op node built",
+      "ggml_new_graph + ggml_build_forward_expand -> graph built",
+      "ggml_backend_alloc_ctx_tensors -> WebGPU buffer allocated",
+      "ggml_backend_tensor_set -> a, b upload calls returned",
+      "ggml_backend_graph_compute -> status 0 (SUCCESS)",
+      "ggml_backend_tensor_get -> readback call returned",
+      "readback verification -> FAIL(6): cv=[0,0,0,0]"
+    ]
+  },
+  "notes": [
+    "First substrate-side ggml compute chain running end-to-end through the WebGPU backend via ggml's standard graph-execution path.  ggml_backend_graph_compute returned status 0 — the backend accepted the graph and reported successful execution.",
+    "The all-zeros readback is a numeric-correctness issue downstream of everything the substrate arc was built to close.  Possible causes:",
+    "  * ggml-webgpu's ADD op may not be registered in its supports_op table (falls back to nothing).  Add operations on the WebGPU backend need explicit shader registrations — most compute ops in ggml-webgpu are backed by WGSL kernels that need to be present.",
+    "  * The tensor-upload path via ggml_backend_tensor_set might not have flushed to the GPU before the graph ran.  The WebGPU backend's set-tensor callback creates staging buffers + writes; those need to be submitted before the compute pass observes them.",
+    "  * The readback path via ggml_backend_tensor_get might not be reading the actual device buffer — could be reading a zeroed staging buffer.",
+    "Session commits (cognition-side origin/main):",
+    "  * d90e3922 — run-compute-smoke WIT export + Rust trampoline + full ggml compute chain",
+    "Session commits (browser-wit, local only, remote archived):",
+    "  * 6b8d357 — device limits from adapter caps + run-compute-smoke wiring",
+    "Fixed on the way: pipeline compile was failing with 'workgroup size 1024 must be <= 256' — wgpu's default device limits capped workgroups at 256 invocations even though the adapter reports 1024.  request_device now falls back to adapter.limits() when the caller doesn't specify (rather than wgpu::Limits::default()).",
+    "Full §3.4 D2 arc timeline (this session):",
+    "  * webgpu_dev_count=0 (start of session; register succeeds but device unenumerable)",
+    "  * webgpu_dev_count=1 (after WGPULimits layout fix + get-subgroup-sizes + compute-state.constants)",
+    "  * graph_compute returns status 0 (after device-limits fix)",
+    "  * numeric-correctness = still open (this snapshot)",
+    "Downstream ggml-side work needed to close the numeric-correctness gate: (1) verify ggml-webgpu supports GGML_OP_ADD via its supports_op iface; (2) ensure the tensor-upload path flushes through the wgpu queue before graph compute reads; (3) verify the readback path materialises the actual device buffer contents, not a zero-init staging."
+  ]
+}

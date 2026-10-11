@@ -1,0 +1,27 @@
+[package]
+name = "landmarks-decode-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 landmarks-decode wasm component.  Exports the shared
+`tegmentum:cognition-vision/landmarks-decode@1.0.0` task
+interface so `build_hand_landmark_typed_plan()` composes it
+directly into the reference pipeline's `landmarks-model →
+landmarks-decode → coord-map` chain (roadmap B.3).
+
+Wraps the pure-Rust z-scale logic from
+`cognition-hand-landmark-runtime::landmarks_decode` in a
+wit-bindgen shell.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,45 @@
+{
+  "runs": 1,
+  "schema": "detect-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "workload": {
+    "dataset": "MS-COCO val2017",
+    "images_scored": 50,
+    "images_full": 5000,
+    "slice_note": "First 50 files by lexicographic filename order; a smoke slice to validate the substrate lane produces physically-correct detections. Full 5000-image scoring is a scale-up of the same driver.",
+    "model_tag": "yolov8n-onnx",
+    "model_dir": "~/git/cognition-models/yolov8n",
+    "runner": "target/release/detect-component-wasmos-linked",
+    "component": "target/wasm32-wasip1/release/detect.composed.wasm",
+    "confidence_threshold": 0.25,
+    "iou_threshold": 0.7,
+    "max_detections": 300,
+    "input_shape": "1x3x640x640 (letterboxed)",
+    "output_shape": "1x84x8400"
+  },
+  "results": {
+    "mAP_50_95": 0.332,
+    "mAP_50": 0.415,
+    "mAP_75": 0.366,
+    "mAP_small": 0.142,
+    "mAP_medium": 0.386,
+    "mAP_large": 0.596,
+    "AR_1": 0.283,
+    "AR_10": 0.354,
+    "AR_100": 0.355,
+    "detections_total": 290,
+    "wall_seconds_total": 35.72,
+    "wall_seconds_per_image": 0.714,
+    "inference_seconds_total": 26.02,
+    "inference_seconds_per_image": 0.520
+  },
+  "notes": [
+    "First substrate-side 'cognition Detect achieves N% mAP on real dataset' datapoint.",
+    "YOLOv8n's published full-val (5000 image) mAP@[0.5:0.95] is 0.372 per Ultralytics. Getting 0.332 on a 50-image slice at confidence 0.25 falls within expected slice-variance — the slice is not stratified so category-frequency skew is expected.",
+    "The 0.596 mAP on large objects vs 0.142 on small objects is the classic YOLOv8n profile: small-object recall is bottlenecked by the model's 8400-anchor grid at 640×640, not the substrate. This confirms the substrate is faithfully executing the model, not introducing spatial-precision loss.",
+    "Scoring path: target/release/detect-component-wasmos-linked (release binary) drives detect.composed.wasm via wasmos-linked runtime; per-image detections aggregate into COCO bbox JSON; pycocotools 2.0.11 scores.",
+    "Bundle: ~/git/cognition-models/yolov8n (model.onnx + labels.json + manifest.json). Note: YOLOv8 is AGPL-3.0; this run is for internal substrate validation only. Public release-facing bench numbers should route through the AGPL-clean RT-DETR bundle at onnx-community/rtdetr_r50vd_coco_o365, which requires adding an RT-DETR output-decode pathway to detect-component (currently hardcoded to YOLOv8n's 84×8400 output layout).",
+    "Wall > inference gap (0.7s vs 0.5s per image) is the wasmos-runtime component-instantiate cost per invocation. A batch driver could amortize by keeping one component instance alive across images; the current runner re-instantiates per invocation."
+  ]
+}

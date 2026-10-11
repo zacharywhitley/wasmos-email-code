@@ -1,0 +1,77 @@
+[package]
+name = "inflect-component-wasmos-linked"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ADR-0029 abstraction-side embedder for `inflect.composed.wasm`,
+# post-cognition-port. The sibling `inflect-component-wasmos-host`
+# (raw-wasmtime regression control on the M5 pin) was retired in the
+# Q3 dep-discipline revisit; this crate now stands alone on the
+# abstraction path. Same abstraction pipeline as the detect / embed
+# / embed-e5 sibling linked crates; workload-specific differences
+# here are the composed artifact target (inflect.composed.wasm —
+# speech synthesis), a writable-scratch preopen at `/` for
+# `phonemizer-provider-piper`'s espeak-ng data extraction on first
+# call, and dual model_dir preopen mounts (/models/inflect-nano +
+# /models/inflect-micro) so the wasm provider finds files under
+# either name.
+#
+# The pre-port also carried TVM scaffolding (a second bindings_tvm
+# module + add_to_linker_composed_tvm helper). Neither main.rs nor
+# tests/e2e.rs invoked it, so the port drops it — a follow-up can add
+# a HostTvmRuntime::install_on branch to build_host_imports when a
+# consumer needs it.
+
+[[bin]]
+name = "inflect-component-wasmos-linked"
+path = "src/main.rs"
+
+[lib]
+name = "inflect_component_wasmos_linked"
+path = "src/lib.rs"
+
+[dependencies]
+# ADR-0029 §6 runtime abstraction (see detect-linked's Cargo.toml for
+# the fuller comment). Same v0.2.0 pin as the sibling linked crates.
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+
+# Shared `host:onnx-runtime/runtime@0.1.0` abstraction-path satisfier
+# (Step 3a of the ADR-0029 arc). If a TVM branch lands here later
+# it also pulls the sibling abstraction::tvm::HostTvmRuntime (Step 3b).
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+
+# `host:artifact-service/service@0.2.1` abstraction-path satisfier
+# (Step 2 of the arc), rooted at the caller-supplied model_dir.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# Tiered-VM shared host state — required for `build_host_imports_tvm`
+# which installs `HostTvmRuntime::with_tiered_vm(SharedTvmHost)`. The
+# TVM helper is scaffolding for a future consumer wanting to run the
+# TVM composed artifact (`inflect.composed.tvm.wasm`) through this
+# crate; today only the ORT `run_synthesize` path is wired in lib.rs.
+# Path dep same pattern as sibling cognition crates
+# (wasmos-host-primitives, tvm-tiered-native-host) that reach into
+# the colocated tvm-wasm checkout.
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+
+# Tokio: the abstraction runs its instantiate + call_export path on
+# an async runtime; the CLI and tests build a multi-threaded runtime.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# CLI + errors + md5.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+md-5 = "0.10"
+
+# Per-instance scratch dir preopened into WASI for
+# phonemizer-provider-piper (the composed component writes espeak-ng
+# data on first call).
+tempfile = "3"
+
+[dev-dependencies]
+tempfile = "3"

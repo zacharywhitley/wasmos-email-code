@@ -1,0 +1,13 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "zero-shot-text-classify-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/zero-shot-text-classify"],
+  "priority": 100,
+  "note": "BART-MNLI / mDeBERTa-xnli zero-shot text classifier. N forward passes (one per candidate label); softmax / sigmoid reduce."
+}

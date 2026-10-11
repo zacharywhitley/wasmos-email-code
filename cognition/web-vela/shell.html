@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Vela app-shell demo</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+    <style>
+        body { max-width: 44rem; }
+        .frame {
+            padding: 1rem;
+            border: 1px dashed var(--border);
+            border-radius: 0.5rem;
+            margin-top: 1rem;
+        }
+        .frame h3 { margin: 0 0 0.5rem 0; font-size: 0.9rem; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Vela app-shell — proof of integration</h1>
+    <p class="lede">
+        The page's DOM is applied by
+        <code>@wasmos/dom-patcher</code> from a snapshot the
+        app-shell emits.  The snapshot contains a
+        <code>&lt;cognition-decision&gt;</code> tag; when the
+        patcher writes that tag to the DOM, the browser fires
+        <code>connectedCallback</code> on the custom element,
+        which boots its ML pipeline.  Vela never touches the
+        element's internals.
+    </p>
+
+    <div class="frame">
+        <h3>DomPatcher mount root</h3>
+        <div id="shell-root" data-testid="shell-root"></div>
+    </div>
+
+    <p style="color: var(--muted); font-size: 0.9rem;">
+        This shell uses a static JS-authored
+        <code>ViewSnapshot</code> to keep the demo self-contained
+        (no Rust build step).  A production app-shell would emit
+        the same snapshot shape from a wasm component; the
+        widget-integration behavior is identical either way —
+        the tag is written, the element boots, no framework
+        mediation needed.
+    </p>
+
+    <script type="module">
+        // 1. Register the widget so its `connectedCallback`
+        //    handler knows how to boot it.
+        import "/src/elements/index.mjs";
+
+        // 2. Compose a minimal ViewSnapshot that places the
+        //    widget inside the mount root.  This is the shape a
+        //    vela wasm guest would emit via `subscribePatches`;
+        //    we hand-author it here to keep the demo self-
+        //    contained.
+        import { DomPatcher } from "@wasmos/dom-patcher";
+
+        const snapshot = {
+            view: "cognition-shell",
+            version: 0n,
+            tree: {
+                root: "app-root",
+                nodes: [
+                    {
+                        tag: "element",
+                        val: {
+                            id: "app-root",
+                            namespace: undefined,
+                            tag: "div",
+                            attributes: [],
+                            children: ["decision-widget"],
+                        },
+                    },
+                    {
+                        tag: "element",
+                        val: {
+                            id: "decision-widget",
+                            namespace: undefined,
+                            tag: "cognition-decision",
+                            attributes: [],
+                            children: [],
+                        },
+                    },
+                ],
+            },
+        };
+
+        const patcher = DomPatcher.mount(
+            document.getElementById("shell-root"),
+            snapshot,
+            {
+                onAudit: (evt) => {
+                    // eslint-disable-next-line no-console
+                    console.info("[shell audit]", evt);
+                },
+            },
+        );
+
+        // 3. Observe result events bubbling up out of the widget
+        //    and (if this were a real wasm shell) forward them
+        //    to the guest via `session.command`.  Here we just
+        //    log them.
+        document.getElementById("shell-root")
+            .addEventListener("cognition-result", (e) => {
+                // eslint-disable-next-line no-console
+                console.info("[shell] widget result:", e.detail.result);
+            });
+
+        // eslint-disable-next-line no-console
+        console.info("[shell] DomPatcher mounted; <cognition-decision> lives inside the patcher-managed subtree");
+    </script>
+</body>
+</html>

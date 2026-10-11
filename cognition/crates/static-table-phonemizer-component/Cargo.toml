@@ -1,0 +1,24 @@
+[package]
+name = "static-table-phonemizer-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "wasi-p2 component exporting tegmentum:ai/phonemize backed by a small embedded word→IPA table. Pure Rust, no external deps — self-contained. For smoke-test and demo use; deployments needing real phonemization coverage plug espeak-phonemizer or piper-phonemize-provider instead."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "static-table-phonemizer-component"
+requires = ["wasm:mvp"]
+enhanced-by = ["component-model", "wasi:preview2"]
+provides = ["tegmentum:ai/phonemize"]
+priority = 10
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

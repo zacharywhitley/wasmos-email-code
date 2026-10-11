@@ -1,0 +1,63 @@
+package tegmentum:wasi-nn-landmarks-model-smoke;
+
+/// §18 hand-landmark model wasm component.  Sibling of
+/// `wasi-nn-palm-detect-smoke` but outputs a landmark-list
+/// (21 keypoints for MediaPipe hand) instead of a
+/// detection-list.
+///
+/// Imports:
+/// - `wasi:nn/*@0.2.0-rc-2024-10-28` — inference (compose-time
+///   satisfier picks the runtime lane).
+/// - `wasmos:image/image@0.1.0` — decode + resize + normalize.
+/// - `wasi:cli/imports@0.2.12` — stdio + fs preopens.
+///
+/// Exports:
+/// - `tester.landmarks(image-path, model-path)` — take a
+///   (typically RoI-cropped) image + model file, return a
+///   landmark-list.
+/// - `wasi:cli/run@0.2.12` — standard command entry.
+
+interface tester {
+    /// One keypoint, byte-identical to
+    /// `tegmentum:cognition-vision@1.0.0/types.landmark`.
+    record landmark {
+        x: f32,
+        y: f32,
+        z: f32,
+        visibility: f32,
+    }
+
+    /// The 21-keypoint (MediaPipe hand) output edge.
+    record landmark-list {
+        landmarks: list<landmark>,
+    }
+
+    /// Run hand-landmark inference over the image at
+    /// `image-path` against the model at `model-path`.
+    /// Preprocessing: decode → resize to 224×224 → normalize
+    /// to `[0, 1]` (MediaPipe hand-landmark convention) →
+    /// NHWC.
+    ///
+    /// Output landmarks are in the input tensor's normalized
+    /// `[0, 1]` coordinate frame.  A downstream `coord-map`
+    /// stage re-projects to the source-image frame using the
+    /// RoI's bounding box.
+    landmarks: func(
+        image-path: string,
+        model-path: string,
+    ) -> result<landmark-list, string>;
+}
+
+world wasi-nn-landmarks-model-smoke {
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasmos:image/image@0.1.0;
+    import wasi:cli/environment@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    export tester;
+    export wasi:cli/run@0.2.12;
+}

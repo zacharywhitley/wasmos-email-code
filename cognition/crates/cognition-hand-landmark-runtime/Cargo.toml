@@ -1,0 +1,13 @@
+[package]
+name = "cognition-hand-landmark-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust implementations of the §18 hand-landmark pipeline's non-ML utility stages (nms, roi-extract, resize-normalize, landmarks-decode, coord-map, tracker).  Consumed directly by a native `HandTracker` (Track B.3 concrete driver) and by the wasm-component skeletons that wrap each stage for the compose path.  Interface signatures mirror `crates/cognition-vision/wit/hand-landmark-stages.wit` verbatim."
+
+[lib]
+
+[dependencies]
+cognition-vision = { path = "../cognition-vision" }

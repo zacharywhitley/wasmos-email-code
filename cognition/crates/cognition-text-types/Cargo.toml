@@ -1,0 +1,19 @@
+[package]
+name = "cognition-text-types"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Text-domain type surface for the Cognition Component Pipeline Framework §17 task interfaces (text/embed, text/classify, text/generate).  Engine-neutral record shapes + WIT interfaces + a `pipeline-types` feature exposing type_tag() helpers."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+cognition-pipeline-types = { path = "../cognition-pipeline-types", optional = true }
+
+[features]
+default = []
+serde = ["dep:serde", "cognition-pipeline-types?/serde"]
+pipeline-types = ["dep:cognition-pipeline-types"]

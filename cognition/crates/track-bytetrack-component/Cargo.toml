@@ -1,0 +1,30 @@
+[package]
+name = "track-bytetrack-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Composed track-session semantic guest.  Wraps the ByteTrack
+# tracker on top of any `tegmentum:ai/vision`-exporting detect
+# guest.  Exports `tegmentum:ai/track-session` (resource-based).
+#
+# Pipeline per `session.push(frame)`:
+#   1. read frame bytes' image header for dims
+#   2. call `vision.detect(frame, options)` — the underlying
+#      detect guest handles all inference
+#   3. denormalise detection boxes to pixel-space
+#   4. feed observations into `cognition_tracking_runtime::ByteTrack`
+#   5. emit `tracked-object { id, label, confidence, box }` per
+#      surviving track
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+cognition-tracking-runtime = { path = "../cognition-tracking-runtime" }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

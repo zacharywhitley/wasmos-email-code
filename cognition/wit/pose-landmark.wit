@@ -1,0 +1,55 @@
+package tegmentum:ai;
+
+/// Pose landmarks — MediaPipe Pose / MoveNet (new-capabilities M2).
+///
+/// Image in, per-person 33 pose keypoints out.  Family target:
+/// MediaPipe's `pose_landmark_full.tflite` (two-stage: pose detector
+/// → pose landmarker, same shape as FaceMesh's two-stage pipeline)
+/// and Google's `movenet-singlepose-lightning.tflite` (single-shot,
+/// 17 COCO keypoints).  The guest auto-detects which family by
+/// output tensor shape.
+interface pose-landmark {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record keypoint {
+        x: f32,
+        y: f32,
+        /// Visibility / confidence (0 = occluded, 1 = clearly
+        /// visible).
+        visibility: f32,
+    }
+
+    record pose {
+        /// Flat (x0, y0, x1, y1) in source-image pixel coordinates;
+        /// synthesized from the keypoint envelope when the detector
+        /// stage didn't emit one (e.g. MoveNet single-pose).
+        bbox: list<f32>,
+        /// 17 (MoveNet COCO) or 33 (BlazePose) keypoints.
+        keypoints: list<keypoint>,
+        score: f32,
+    }
+
+    record pose-options {
+        max-persons: option<u32>,
+    }
+
+    variant pose-landmark-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    detect-poses: func(
+        image: image,
+        options: option<pose-options>
+    ) -> result<list<pose>, pose-landmark-error>;
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "flow-estimate-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/flow"
+  ],
+  "priority": 100,
+  "note": "RAFT-family two-frame optical-flow guest.  Bundles the image crate (jpeg/png/webp).  Runs the ONNX graph via a composed inference-provider variant."
+}

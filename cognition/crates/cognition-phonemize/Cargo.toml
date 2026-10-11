@@ -1,0 +1,13 @@
+[package]
+name = "cognition-phonemize"
+version = "0.1.0"
+edition = "2021"
+description = "Phonemizer trait + concrete implementations. Text → IPA phonemes for TTS. Ships an EspeakCliPhonemizer that shells out to espeak-ng; add-on crates can plug in the phonemizer-provider-piper WIT component or other backends."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+thiserror = "1"
+# StaticTablePhonemizer::from_json_file uses serde_json to
+# load `{"word": "ipa"}` dicts. Small, transitively depended
+# on everywhere in this workspace already.
+serde_json = "1"

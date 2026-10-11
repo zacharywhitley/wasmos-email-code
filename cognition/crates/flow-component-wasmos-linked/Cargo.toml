@@ -1,0 +1,38 @@
+[package]
+name = "flow-component-wasmos-linked"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Plan item 3b follow-on — runner crate for the optical-flow
+# composed-wasm guest.  Mirrors detect-component-wasmos-linked's
+# shape.  The guest wasm carries the RAFT / GMFlow / PWC-Net
+# network(s) + preproc + postproc; this runner boots it, hands it
+# two frames, and returns the lifted `flow-field`.
+
+[[bin]]
+name = "flow-component-wasmos-linked"
+path = "src/main.rs"
+
+[lib]
+name = "flow_component_wasmos_linked"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = "0.25"
+
+[features]
+webgpu-macos = ["wasmos-host-primitives/webgpu-macos"]
+webgpu = ["wasmos-host-primitives/webgpu"]

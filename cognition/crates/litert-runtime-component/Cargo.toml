@@ -1,0 +1,35 @@
+[package]
+name = "litert-runtime-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code. Same
+# rationale as `crates/tvm-runtime-component/Cargo.toml` in cognition
+# — the reference implementation of the wasm-side static-link pattern.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt for the exported world's Rust bindings. No other
+# Rust deps — the runtime side is entirely FFI into the vendored C++
+# libraries built by scripts/build-wasi-sdk.sh.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# definition; `host:litert-runtime` is path-resolved to the shared
+# `wit/deps/` tree so the interface stays byte-identical to what the
+# cognition satisfier crates (wasi-nn-litert-component,
+# inference-provider-litert) import.
+#
+# This crate uses a local `wit/` (rather than pointing at the repo-root
+# shared WIT tree) because it needs a new world (`litert-runtime-component`)
+# that EXPORTS `host:litert-runtime` — the opposite direction from the
+# in-tree world. Mirrors the tvm-runtime-component pattern.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

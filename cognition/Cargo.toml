@@ -1,0 +1,125 @@
+[workspace]
+members = ["crates/*"]
+exclude = [
+    # openvino-runtime-wasm-component is a C++/shell crate (no
+    # Cargo.toml) — the componentized OpenVINO runtime built via
+    # build.sh + compose.sh, producing a wasm Component.  Nothing
+    # in the Rust workspace links against it directly.
+    "crates/openvino-runtime-wasm-component",
+    # Piper-on-Girder pilot Phase 1 (docs/spec/piper-on-girder.md) —
+    # the Warm-Session guest wasm actor.  Built with cargo-component
+    # for wasm32-wasip2, standalone workspace so it can be built
+    # without the cognition host toolchain.
+    "crates/warm-session-actor",
+    # Piper-on-Girder Phase 2 (docs/spec/piper-on-girder.md §9) —
+    # the four sibling guest wasm actors that fan Phase 1 out into
+    # the five-actor pipeline.  Same standalone-workspace pattern
+    # as warm-session-actor so each builds against wasm32-wasip2
+    # via cargo-component without dragging the host toolchain in.
+    "crates/phonemize-actor",
+    "crates/id-build-actor",
+    "crates/stitcher-actor",
+    "crates/driver-actor",
+    # wasi-nn warmup pool Phase 1 (docs/spec/wasi-nn-warmup-pool.md) —
+    # sibling guest wasm actor for image-classify workloads.  Same
+    # standalone-workspace pattern as warm-session-actor.
+    "crates/warm-classify-actor",
+    # wasi-nn warmup pool Phase 2 slice 1 — LiteRT-lane sibling of
+    # warm-classify-actor.
+    "crates/warm-classify-litert-actor",
+    # wasi-nn warmup pool Phase 2 slice 2 — ExecuTorch-lane sibling.
+    "crates/warm-classify-executorch-actor",
+    # wasi-nn warmup pool Phase 2 slice 3 (5th lane) — OpenVINO sibling.
+    "crates/warm-classify-openvino-actor",
+    # Slice 8f2 — ExecuTorch add-on for cognition-verify-native.
+    # Depends on executorch-sys which requires
+    # EXECUTORCH_RS_EXECUTORCH_LIB_DIR at build time. Most
+    # workstations don't have that set; excluding the crate from
+    # the default `cargo build --workspace` walk keeps a fresh
+    # checkout building. Consumers who need the sixth engine lane
+    # `cargo build -p cognition-verify-native-all-executorch`
+    # with EXECUTORCH_RS_EXECUTORCH_LIB_DIR pointing at their
+    # ExecuTorch build.
+    "crates/cognition-verify-native-all-executorch",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+# ---------------------------------------------------------------------------
+# Local patch: wit-bindgen-rt 0.44 with the JSPI callback re-entry fix.
+#
+# `async_support::callback` in stock 0.44 nulls its context-local
+# `FutureState` for the duration of the callback body. Under
+# `WebAssembly.Suspending` / `WebAssembly.promising` (the wasmos-browser
+# adopt-mode pipeline that powers cognition's speech synthesize path),
+# the body can suspend and be re-entered by a fresh JS activation that
+# reads context = null and trips `assert!(!state.is_null())`. The patched
+# branch keeps `FutureState` visible during the body run.
+#
+# Traced in docs/wall-27-investigation.md; upstreamed as
+# https://github.com/zacharywhitley/wit-bindgen/tree/jspi-callback-reentry-0.44
+# (backport branch off v0.44.0; the main-line fix is on branch
+# `jspi-callback-reentry` for 0.60).
+#
+# Path form for offline dev; swap for a git dep once merged upstream:
+#   wit-bindgen-rt = { git = "https://github.com/zacharywhitley/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
+[patch.crates-io]
+wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
+
+# Phase 2 Path D — pick up the local fork's WebGPU wire-up so
+# `--features webgpu` can find the ggml-webgpu source directory
+# on disk.  The two forks have their WebGPU-header-only branches
+# merged into their default branches:
+#
+#   zacharywhitley/llama.cpp @ master     — WebGPU-header-only commit
+#                                            at 04d8ecdb3 on top of
+#                                            current ggml-org/master
+#   zacharywhitley/llama-cpp-rs @ main    — 5-commit stack landed at
+#                                            2ce0f8d on top of
+#                                            current utilityai/main
+#
+# This path patch stays because cognition builds against the local
+# checkout (fast dev iteration + the ability to bisect against the
+# merged fork main without a Cargo update); a `git = "…"` ref would
+# also work.  See docs/llm-runtime-phase-2-webgpu-design.md §7.1.
+llama-cpp-sys-2 = { path = "../llama-cpp-rs/llama-cpp-sys-2" }
+llama-cpp-2     = { path = "../llama-cpp-rs/llama-cpp-2" }
+
+# ---------------------------------------------------------------------------
+# datalink + wasmos git-dep redirects (dev convenience).
+#
+# The original patch existed as a workaround: ducklink used to pin an
+# older datalink rev (`9eee8be`) whose `datalink-contract` used a
+# `path = "../../../wasmos/runtime/api"` reference that only resolved
+# inside a colocated wasmos+datalink workspace. Cognition needed the
+# [patch] to redirect around the broken path dep.
+#
+# That's resolved now upstream: ducklink pins datalink at
+# `9b48e598` / `3175f1f3` (both on origin/main), which pulls
+# `wasmos-runtime-api` from a valid wasmos git rev (`2406cc70`, also
+# on origin/main). Confirmed with `cargo tree` after temporarily
+# disabling this block — cognition resolves cleanly against the git
+# revs and no [patch] is required for correctness.
+#
+# The block is retained purely for dev convenience — local changes to
+# `../datalink/` and `../wasmos/` sibling checkouts get picked up by
+# cognition's build without a git push + rev bump round-trip. Drop it
+# if you want cognition to build against exactly the ducklink-pinned
+# upstream revs.
+[patch."https://github.com/tegmentum/datalink.git"]
+datalink-contract = { path = "../datalink/crates/datalink-contract" }
+datalink-dynlink  = { path = "../datalink/crates/datalink-dynlink" }
+
+[patch."https://github.com/tegmentum/wasmos.git"]
+wasmos-runtime-api    = { path = "../wasmos/runtime/api" }
+wasmos-runtime-select = { path = "../wasmos/runtime/selector" }
+# Piper-on-Girder pilot: pick up the local hostcall-fuel bump that
+# lets session::load carry a full Piper voice model (~60 MiB) past
+# the wasmtime 48 default 128 MiB budget.  See runtime/wasmtime/v48/src/runtime.rs
+# and cognition memory `wasmtime_hostcall_fuel_default`.  Drop the
+# override once the wasmos change is upstreamed + pinned.
+wasmos-runtime-wasmtime-v48 = { path = "../wasmos/runtime/wasmtime/v48" }

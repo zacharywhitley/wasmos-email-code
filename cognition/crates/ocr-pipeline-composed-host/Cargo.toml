@@ -1,0 +1,77 @@
+[package]
+name = "ocr-pipeline-composed-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Path A composed-host embedder for the OCR pipeline's composed
+# artifact (`dist/ocr-pipeline-ort.wasm` — text-detect-component +
+# trocr-recognize-component + inference-provider-ort +
+# stringcheese-tokenizer-component-hf-source, all composed
+# together).  Structural sibling of `crates/trocr-composed-host/`;
+# same wasmos-runtime driver, same host:onnx-runtime satisfier,
+# same wasi + cancel wiring.  Differs only in the target world
+# (`ocr-pipeline-composed` vs `trocr-composed`) — the request /
+# result shape is symmetric (image bytes in, Vec<Detection> out
+# where each entry has both a source-space bbox AND the
+# recognized text).
+
+[[bin]]
+name = "ocr-pipeline-composed-host"
+path = "src/main.rs"
+
+[lib]
+name = "ocr_pipeline_composed_host"
+path = "src/lib.rs"
+
+[dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    "async",
+] }
+wasmtime-wasi = "48.0.1"
+
+wasmos-runtime = { path = "../../../wasmos" }
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+# ADR-0029 §6.5 — depend on the sanctioned facade
+# `wasmos-runtime-select`, not the wasmtime-tied
+# `wasmos-runtime-wasmtime-v48` adapter directly (which now emits
+# a compile-error via `wasmos-facade-authorized` gate).  The
+# facade re-exports `sync_bridge_resource` as of the same-day
+# wasmos change; the previous `wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`
+# call site becomes `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+# Used by main.rs's Slice B.2 shutdown-order workaround —
+# `libc::_exit(0)` bypasses the doomed Dawn+ORT teardown that
+# fires `libc++abi: mutex lock failed` from a background thread
+# during normal process exit.  Gated on `--execution-provider
+# web-gpu` at runtime so pre-existing paths keep the normal
+# Rust Drop chain.
+libc = "0.2"
+
+[features]
+# Runner-side opt-in for the WebGPU execution provider on the ORT
+# satisfier (ORT slice B, 2026-09-25).  Cascades to
+# `wasmos-host-primitives-w48/webgpu` which in turn flips `ort/webgpu`.
+# See `docs/spec/host-onnx-runtime-execution-providers.md` §3.2 for
+# the platform-availability matrix.  Linux/Windows/wasm32 use
+# `webgpu` against the prebuilt ORT; macOS uses `webgpu-macos`
+# against a source-built dylib (see the Slice B.2 build recipe).
+webgpu = ["wasmos-host-primitives-w48/webgpu"]
+webgpu-macos = ["wasmos-host-primitives-w48/webgpu-macos"]

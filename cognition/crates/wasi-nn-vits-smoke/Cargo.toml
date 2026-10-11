@@ -1,0 +1,30 @@
+[package]
+name = "wasi-nn-vits-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code (same
+# discipline as sibling `wasi-nn-tvm-component`).
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt for the guest-side wasi:nn bindings. No serde needed
+# at M16.9 — the smoke consumer bundles its inputs as raw byte slices.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration (`wasi-nn-vits-smoke`). Cross-package deps (`wasi:nn`)
+# are path-resolved to the shared `wit/deps/` tree at the repo root so
+# the smoke consumer imports the byte-identical wasi:nn WIT the sibling
+# `wasi-nn-tvm-component` exports.
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

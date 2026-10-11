@@ -1,0 +1,20 @@
+// tegmentum:cognition-openai@0.1.0 — OpenAI-compat facade
+// package. §28 of docs/spec/cognition-llm-runtime.md +
+// facade surface at `crates/cognition-openai-server`.
+//
+// A caller running the axum server exposes the WIT-blessed
+// short name so a downstream OpenAI-shaped client (SDK) can
+// point at an OpenAI-compat URL and get Cognition semantics.
+
+package tegmentum:cognition-openai@0.1.0;
+
+interface identity {
+    // The URL prefix under which the OpenAI-compat routes are
+    // mounted (e.g. `/v1`). Callers assemble
+    // `<base>/<prefix>/chat/completions`.
+    route-prefix: func() -> string;
+}
+
+world openai-world {
+    export identity;
+}

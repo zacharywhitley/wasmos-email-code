@@ -1,0 +1,18 @@
+package tegmentum:tracker-component;
+
+/// §18 tracker wasm component.  Wraps the stateless
+/// passthrough form of the tracker from
+/// `cognition-hand-landmark-runtime::tracker::run` in a
+/// wit-bindgen shell.
+///
+/// Real cross-frame smoothing needs a stateful export shape
+/// (a resource with `update(current) -> smoothed`); this
+/// component matches the current stateless WIT signature and
+/// defers state-carrying to a later interface revision.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world tracker-component {
+    export tegmentum:cognition-vision/tracker@1.0.0;
+}

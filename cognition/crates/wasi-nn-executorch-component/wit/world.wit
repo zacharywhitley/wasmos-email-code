@@ -1,0 +1,61 @@
+package tegmentum:wasi-nn-executorch-component;
+
+/// The `wasi-nn-executorch-component` world — the ExecuTorch satisfier
+/// for the standard `wasi:nn@0.2.0-rc-2024-10-28` machine-learning
+/// inference interface, backed by the ADR-0004 Layer-1
+/// `host:executorch-runtime` primitive.
+///
+/// Third sibling to cognition's `wasi-nn-ort-component` and
+/// `wasi-nn-tvm-component`. Line-for-line structurally identical to
+/// `wasi-nn-tvm-component`'s world (see
+/// `~/git/cognition/crates/wasi-nn-tvm-component/wit/world.wit`) — same
+/// four exports, one Layer-1 import, no `browser:webgpu` import. The
+/// only difference is which Layer-1 primitive is imported.
+///
+/// ## Encoding-arm decision
+///
+/// The satisfier accepts two `wasi:nn/graph.graph-encoding` arms:
+///
+///   * `pytorch` — the natural fit. ExecuTorch's `.pte` is the on-device
+///     serialization of a PyTorch program.
+///   * `autodetect` — accepted for compatibility with wasi:nn's default
+///     encoding-detection contract; the satisfier peeks the first four
+///     bytes for ExecuTorch's flatbuffer magic and returns
+///     `invalid-encoding` if it doesn't match. Callers with mixed
+///     runtimes typically prefer to route by encoding upstream and
+///     never rely on autodetect here.
+///
+/// All other arms (`openvino`, `onnx`, `tensorflow`, `tensorflowlite`,
+/// `ggml`) return `error-code::invalid-encoding` — those are the
+/// domains of the sibling satisfiers, not this one.
+///
+/// ## Execution-target mapping
+///
+/// `wasi:nn/graph.execution-target` maps to the Layer-1
+/// `host:executorch-runtime.delegate` enum:
+///
+///   * `cpu` → `delegate::cpu`
+///   * `gpu` → `delegate::gpu-auto` (native embedder picks
+///     `vulkan`/`metal`/`coreml`/`mps`)
+///   * `tpu` → returns `error-code::unsupported-operation`. ExecuTorch
+///     has no TPU delegate today; when it does the mapping lands here.
+///
+/// ## No `browser:webgpu` import
+///
+/// The satisfier is deliberately variant-agnostic — same discipline
+/// cognition's TVM satisfier uses (`docs/milestone-16-plan.md` §5.5.c).
+/// WebGPU intent enters through the Layer-1 `delegate` arm; the native
+/// embedder that implements `host:executorch-runtime` is where WebGPU
+/// actually wires (via wgpu's Vulkan / Metal backends, or via
+/// `browser:webgpu` when the embedder runs in a browser). A future
+/// `executorch-runtime-component` crate (analog of
+/// `tvm-runtime-component`) would import `browser:webgpu` directly, but
+/// building that requires an ExecuTorch-in-wasm story that does not
+/// currently exist.
+world wasi-nn-executorch-component {
+    import host:executorch-runtime/runtime@0.1.0;
+    export wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    export wasi:nn/graph@0.2.0-rc-2024-10-28;
+    export wasi:nn/inference@0.2.0-rc-2024-10-28;
+    export wasi:nn/errors@0.2.0-rc-2024-10-28;
+}

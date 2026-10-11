@@ -1,0 +1,58 @@
+Fix tflite/c/CMakeLists.txt paths for the LiteRT repo layout.
+
+Upstream `tflite/c/CMakeLists.txt` was authored when TFLite lived under
+`tensorflow/lite/` in the TensorFlow monorepo. Two derivations assume
+that layout:
+
+  1. `TF_SOURCE_DIR` auto-defaults to `${CMAKE_CURRENT_LIST_DIR}/../../../`
+     (three levels up from `tflite/c/`) — which was the TF repo root, but
+     in LiteRT it resolves to `$HOME/git/` (nothing useful).
+  2. `TFLITE_SOURCE_DIR` = `${TF_SOURCE_DIR}/tensorflow/lite` — no
+     `tensorflow/lite/` subtree exists in LiteRT; TFLite sources live at
+     `${LITERT_ROOT}/tflite/`.
+
+Consequence: pointing `cmake -S tflite/c` at LiteRT produces a build
+tree that tries to read `$HOME/git/tensorflow/lite/core/c/c_api.cc`,
+which does not exist. The failure mode is either a configure-time
+"no such file" or (if configure succeeds via missing-file tolerance) a
+build-time "No rule to make target 'tensorflowlite_c'."
+
+Fix (minimal): change the two derivations so:
+
+  * `TF_SOURCE_DIR` auto-defaults to `${CMAKE_CURRENT_LIST_DIR}/../../`
+    (two levels up from `tflite/c/` = LiteRT repo root).
+  * `TFLITE_SOURCE_DIR` = `${TF_SOURCE_DIR}/tflite`.
+
+Everything downstream — the `add_subdirectory(${TFLITE_SOURCE_DIR})`,
+the four `.cc` sources under `${TFLITE_SOURCE_DIR}/core/c/`, the two
+symbol-visibility scripts under `${TFLITE_SOURCE_DIR}/c/`, and the
+`${TF_SOURCE_DIR}/tflite/converter/core/c/tflite_types.h` header —
+resolves correctly under the LiteRT layout with these two changes.
+
+Applied at build time by `scripts/build-tflite-c.sh` and reverted on
+exit (trap) so `~/git/LiteRT/` stays clean between builds. Not proposed
+upstream because Google's build story for LiteRT is Bazel-first; the
+CMake surface here is unmaintained.
+
+---
+ tflite/c/CMakeLists.txt | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/tflite/c/CMakeLists.txt b/tflite/c/CMakeLists.txt
+--- a/tflite/c/CMakeLists.txt
++++ b/tflite/c/CMakeLists.txt
+@@ -23,12 +23,12 @@ set(TF_SOURCE_DIR "" CACHE PATH
+ )
+ if (NOT TF_SOURCE_DIR)
+   get_filename_component(TF_SOURCE_DIR
+-    "${CMAKE_CURRENT_LIST_DIR}/../../../"
++    "${CMAKE_CURRENT_LIST_DIR}/../../"
+     ABSOLUTE
+   )
+ endif()
+
+-set(TFLITE_SOURCE_DIR "${TF_SOURCE_DIR}/tensorflow/lite")
++set(TFLITE_SOURCE_DIR "${TF_SOURCE_DIR}/tflite")
+
+ add_subdirectory(
+   "${TFLITE_SOURCE_DIR}"

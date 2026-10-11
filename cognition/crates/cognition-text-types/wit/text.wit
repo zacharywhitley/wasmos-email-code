@@ -1,0 +1,60 @@
+// Text-domain type surface for the Cognition Component Pipeline
+// Framework §17 task interfaces (text/embed, text/classify,
+// text/generate).
+
+package tegmentum:cognition-text@0.1.0;
+
+interface types {
+    /// A text input with an optional language hint.
+    record text {
+        content: string,
+        language: string,
+    }
+
+    /// A dense embedding vector plus the model that produced it.
+    record embedding {
+        values: list<f32>,
+        model: string,
+    }
+
+    /// One text-classification hit.
+    record text-classification {
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    /// Top-k text-classification result.
+    record text-classification-list {
+        classifications: list<text-classification>,
+    }
+
+    /// Generation parameters for LLM inference.
+    record generation-params {
+        max-tokens: u32,
+        temperature: f32,
+        top-p: f32,
+        seed: option<u64>,
+    }
+}
+
+interface embed {
+    use types.{text, embedding};
+
+    /// Emit an embedding vector for the input text.
+    embed: func(input: text) -> embedding;
+}
+
+interface classify {
+    use types.{text, text-classification-list};
+
+    /// Classify the input text into a top-k list.
+    classify: func(input: text, %k: u32) -> text-classification-list;
+}
+
+interface generate {
+    use types.{text, generation-params};
+
+    /// Generate a continuation from a prompt.
+    generate: func(prompt: text, params: generation-params) -> text;
+}

@@ -1,0 +1,29 @@
+[package]
+name = "matte-estimate-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Semantic-side guest wasm for background-removal / image matting
+# (new-capabilities S1).  Exports `tegmentum:ai/matte` (see
+# wit/matte.wit + `world matte-estimate`), imports the generic
+# `tegmentum:ai/inference` seam which the composed artifact wires to
+# an inference-provider-* guest (ORT by default) via wasmos-compose.
+#
+# Family target: BRIA RMBG-1.4 (DIS-shaped U-Net, 1024×1024 input,
+# single-channel sigmoid output).  Preproc is 1024×1024 bilinear
+# resize + ImageNet-style normalization + CHW; postproc is sigmoid
+# interpretation + resize-back + per-pixel alpha composite against
+# the original RGB (or against a solid background when the caller
+# supplied one).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

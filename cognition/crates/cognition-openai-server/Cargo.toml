@@ -1,0 +1,94 @@
+[package]
+name = "cognition-openai-server"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 8 OpenAI-compatible HTTP surface — axum router that wraps a live LlmEngine + ChatTemplate and serves /v1/chat/completions (streaming + non-streaming), /v1/models, /health. See docs/spec/cognition-llm-runtime.md §35."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+cognition-language = { path = "../cognition-language" }
+cognition-audio = { path = "../cognition-audio" }
+cognition = { path = "../cognition" }
+
+# Composed-guest host for the D.2 follow-on: /v1/chat/completions
+# routes through a wac-composed adapter+satisfier binary hosted
+# via wasmos-runtime rather than through the Rust-native
+# Cognition::from_registry path.  Optional so callers who only
+# want the Rust path don't pay the wasmtime/wasmos-runtime build
+# cost.
+text-generation-runner = { path = "../text-generation-runner", optional = true }
+anyhow = { version = "1", optional = true }
+
+# axum + tokio for the HTTP surface. Tokio runtime is required
+# regardless of blocking engine: SSE + streaming responses need
+# an async runtime driving the socket.
+axum = { version = "0.7", features = ["macros", "multipart", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "signal"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+
+# ULID-ish request IDs. `uuid` v4 is enough for this use case;
+# OpenAI-format IDs are typically `chatcmpl-<opaque>`.
+uuid = { version = "1", features = ["v4"] }
+
+# Realtime input_audio_buffer.append frames carry PCM as
+# base64-encoded strings; decode them into the session's audio
+# buffer before handing bytes to the STT trait.
+base64 = "0.22"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+# WebSocket integration tests for /v1/realtime need a real
+# ws client — tungstenite is what tokio-tungstenite wraps and
+# is enough for the offline test loop.
+tokio-tungstenite = "0.21"
+# httpmock only if we ever exercise the client-side path in a
+# server test. Not currently needed.
+
+# ComposedPiperSynthesizer wiring proof for /v1/audio/speech —
+# tests/audio_composed_piper.rs constructs the wasmos-linked
+# embedder against dist/piper.static-table.wasm + the vendored
+# voice fixture, gated behind RUN_COMPOSED_PIPER_SMOKE=1. Only a
+# dev-dep because openai-server stays library-only; downstream
+# bins pick their own TTS backend via with_speech_synthesizer.
+piper-tts-composed-host = { path = "../piper-tts-composed-host" }
+
+# ComposedGuestChatState wiring proof for /v1/chat/completions
+# via the ggml-webgpu-consumer composed wasm — tests/
+# chat_composed_ggml_webgpu.rs POSTs a real request through
+# the composed guest.  Feature-gated via `composed-guest`
+# below so downstream bin choosers can skip.
+text-generation-runner = { path = "../text-generation-runner" }
+tempfile = "3"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+
+[features]
+default = []
+# D.2 follow-on: enable a route that hosts a composed adapter+
+# satisfier binary via wasmos-runtime + wasmtime.  See
+# src/via_composed_guest.rs.  Off by default so callers who only
+# want the Rust-native chat_runtime path don't pay the
+# wasmtime/wasmos-runtime compile cost.
+composed-guest = ["dep:text-generation-runner", "dep:anyhow"]
+
+# Turns on the `host:llama-runtime@0.1.0` satisfier on the
+# composed-guest linker, letting `serve-composed-guest` host
+# the `text-generation.via-llama-cpp.composed.wasm` binary
+# end-to-end.  Enables the C++ compile in
+# `cognition-ggml-adapter` — ~1-2 minutes first-cut.
+composed-guest-llama-runtime = [
+    "composed-guest",
+    "text-generation-runner/llama-runtime",
+]
+
+[[bin]]
+name = "serve-composed-guest"
+path = "src/bin/serve_composed_guest.rs"
+required-features = ["composed-guest"]

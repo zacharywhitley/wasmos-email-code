@@ -1,0 +1,25 @@
+package tegmentum:inflect;
+
+/// TEMPORARY — Milestone 4 unblocker per docs/milestone-4-plan.md §4.C.
+///
+/// Renamed from `internal:inflect/phonemizer` in Milestone 7 (see
+/// docs/milestone-7-plan.md §3.2) to comply with WasmOS's one-vocabulary
+/// rule (ADR-0001 hard rule 4). Semantics are unchanged.
+///
+/// Espeak-ng runs in the host and is invoked across this seam. Milestone
+/// 4.6 spikes bundling it into the component itself; if that succeeds,
+/// this interface and its import in wit/world.wit both get deleted.
+///
+/// The reference implementation of this interface is a thin wrapper around
+/// `piper-phonemize` — see `crates/inflect-component-host/scripts/phonemize.js`
+/// and the host-side binding in `crates/inflect-component-host/src/host/phonemizer.rs`.
+/// The Node CLI's phonemization path (`inference-nodejs/text.js`) is the
+/// ground-truth reference and produces identical output for the same input.
+interface phonemizer {
+    /// Takes normalized text (post normalize_text) and returns IPA
+    /// phoneme text with clause-pause punctuation preserved. Uses
+    /// espeak-ng en-us via piper-phonemize behind the scenes (see the
+    /// Node CLI for reference). The returned string is fed to
+    /// cleaned_text_to_sequence after PHONEME_OVERRIDES are applied.
+    phonemize: func(text: string) -> result<string, string>;
+}

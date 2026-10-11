@@ -1,0 +1,47 @@
+[package]
+name = "wasi-nn-actor-driver"
+version = "0.1.0"
+edition = "2021"
+description = "Native driver for the wasi-nn warmup pool pilot. Instantiates girder::Runtime, injects cognition's ORT satisfier, spawns one warm-classify-actor per (model_path, encoding), drives classify round-trips. See docs/spec/wasi-nn-warmup-pool.md."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "wasi_nn_actor_driver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasi-nn-actor-bench"
+path = "src/bin/bench.rs"
+
+[features]
+default = []
+# Pulls in the LiteRT satisfier + registers it alongside ORT so
+# actors that import host:litert-runtime work.  Requires
+# `LITERT_LIB_DIR` at BUILD time; without it the underlying
+# litert-runtime-native crate compiles as a stub and calls
+# through will surface "not linked" errors at run time.
+litert = ["dep:cognition-litert-wasmos-satisfier"]
+# Pulls in the ExecuTorch satisfier + registers it.  Requires
+# `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` at BUILD time for the
+# underlying `executorch-sys` C++ link.
+executorch = ["dep:cognition-executorch-wasmos-satisfier"]
+# Pulls in the OpenVINO satisfier + registers it.  Requires
+# OpenVINO's libopenvino_c on the linker path (typically via
+# brew install openvino or a similar prebuilt).
+openvino = ["dep:cognition-openvino-wasmos-satisfier"]
+
+[dependencies]
+girder-runtime = { path = "../../../wasmos/girder/crates/girder-runtime" }
+girder-core = { path = "../../../wasmos/girder/crates/girder-core" }
+cognition-ort-wasmos-satisfier = { path = "../cognition-ort-wasmos-satisfier" }
+cognition-litert-wasmos-satisfier = { path = "../cognition-litert-wasmos-satisfier", optional = true }
+cognition-executorch-wasmos-satisfier = { path = "../cognition-executorch-wasmos-satisfier", optional = true }
+cognition-openvino-wasmos-satisfier = { path = "../cognition-openvino-wasmos-satisfier", optional = true }
+
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+
+# For image decode + tensor prep — sized down to just what the
+# bench needs (JPEG + PNG readers, no encoders).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

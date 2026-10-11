@@ -1,0 +1,33 @@
+# Gate tflite/delegates/xnnpack/mmap_handle.cc's <sys/mman.h> include on
+# !defined(XNNPACK_CACHE_NO_FILE_MAPPING_FOR_DEBUG). LiteRT already ships an
+# escape hatch macro (XNNPACK_CACHE_NO_FILE_MAPPING_FOR_DEBUG) that routes
+# Map / UnMap / LockMemory / UnlockMemory through a new[]/delete[]/Read
+# fallback that touches zero mmap symbols. But the top-of-file
+# `#else #include <sys/mman.h>` still fires on any non-_WIN32 target,
+# including wasi -- and wasi-libc's <sys/mman.h> #error's outright without
+# _WASI_EMULATED_MMAN. Gate the include so callers who set the escape flag
+# also skip the include. Under wasi-sdk build-wasi-sdk.sh sets
+# -DXNNPACK_CACHE_NO_FILE_MAPPING_FOR_DEBUG when TFLITE_ENABLE_XNNPACK=ON;
+# other platforms get identical behavior. Upstream-viable -- the current
+# arm claims to disable the mmap path but leaves the include on, which is
+# an inconsistency the escape hatch's authors probably didn't intend.
+diff --git a/tflite/delegates/xnnpack/mmap_handle.cc b/tflite/delegates/xnnpack/mmap_handle.cc
+index 813a91e..f84a8cd 100644
+--- a/tflite/delegates/xnnpack/mmap_handle.cc
++++ b/tflite/delegates/xnnpack/mmap_handle.cc
+@@ -17,6 +17,15 @@ limitations under the License.
+ #if defined(_WIN32)
+ #include <io.h>
+ #include <windows.h>
++#elif defined(XNNPACK_CACHE_NO_FILE_MAPPING_FOR_DEBUG)
++// wasi-libc's <sys/mman.h> #error's without -D_WASI_EMULATED_MMAN and the
++// emulation shim can't back MAP_SHARED file mappings. Set the compile flag
++// XNNPACK_CACHE_NO_FILE_MAPPING_FOR_DEBUG (any target) to route the mmap
++// path through the new[]/delete[]/Read fallback below, which needs neither
++// sys/mman.h nor a real mmap implementation. Under wasi-sdk this fallback
++// is the only viable path; the XNNPACK weight-cache is a perf optimization
++// off by default, so the "degraded performance" warning is expected.
++#include <unistd.h>
+ #else
+ #include <sys/mman.h>
+ #include <unistd.h>

@@ -1,0 +1,27 @@
+[package]
+name = "inference-provider-openvino"
+version = "0.1.0"
+edition = "2021"
+description = "Cognition Phase 2N slice 3 — wasm provider component that imports host:openvino-runtime@0.1.0 and exports the portable tegmentum:ai/inference seam. Fifth engine sibling to inference-provider-{ort,tvm,executorch,litert}."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# `cdylib` produces the wasm component; `rlib` mirrors the sibling
+# providers.  Under `target_family = "wasm"` the crate body is the
+# wit-bindgen guest; native is an empty marker.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The only wasm-target dep — wit-bindgen runtime.  Pinned to the
+# 0.44 the rest of the workspace uses.
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata.  WIT lives at the repo root (../../wit),
+# same source of truth all sibling providers share.  World name is
+# `inference-provider-openvino` added to `wit/world.wit` alongside
+# this crate.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

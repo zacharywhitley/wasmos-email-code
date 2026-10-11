@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Decision</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Decision</h1>
+    <p class="lede">Real llama.cpp on WebGPU scores each candidate; JS softmaxes into a distribution.</p>
+
+    <cognition-decision></cognition-decision>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getLlamaWebgpuService } from "@cognition/adopt/llama-webgpu.js";
+import { createShimDecisionClient } from "@cognition/decision/shim-client.js";
+
+const service = await getLlamaWebgpuService({ modelId, ggufBytes });
+const client  = createShimDecisionClient(service);
+
+const r = await client.choose(state, question);
+// r.winner       → "billing"
+// r.distribution → [{ id, probability }, …]
+// r.confidence   → 1 − entropy / max_entropy</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

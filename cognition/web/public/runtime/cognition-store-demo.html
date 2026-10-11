@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Cognition Model Store — adopt-lane demo</title>
+    <style>
+        :root {
+            --bg: #f7f7f5;
+            --panel: #ffffff;
+            --rule: #d6d3c9;
+            --ink: #1a1c22;
+            --muted: #6d6f76;
+            --accent: #3d5afe;
+            --ok: #0d9548;
+            --err: #c1272d;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #14161c;
+                --panel: #1b1e24;
+                --rule: #2c313a;
+                --ink: #e8e6e0;
+                --muted: #9da0a8;
+                --accent: #7b8fff;
+                --ok: #52c281;
+                --err: #e56b70;
+            }
+        }
+        body {
+            margin: 0; padding: 32px;
+            background: var(--bg); color: var(--ink);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+            line-height: 1.5;
+        }
+        h1 { font-size: 22px; margin: 0 0 12px; letter-spacing: -0.01em; font-weight: 600; }
+        .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 24px; max-width: 65ch; }
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--rule);
+            padding: 20px;
+            margin-bottom: 16px;
+            max-width: 780px;
+        }
+        .panel h2 {
+            font-size: 12px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--muted);
+            margin: 0 0 12px;
+        }
+        button {
+            font-family: ui-monospace, "SF Mono", monospace;
+            font-size: 12px;
+            padding: 6px 12px;
+            background: var(--accent);
+            color: white;
+            border: 0;
+            cursor: pointer;
+            margin-right: 8px;
+        }
+        button:disabled { opacity: 0.5; cursor: default; }
+        pre {
+            font-family: ui-monospace, "SF Mono", monospace;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+            background: transparent;
+            color: var(--ink);
+            padding: 12px 0 0;
+            margin: 0;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+        .ok { color: var(--ok); }
+        .err { color: var(--err); }
+        label { font-size: 12px; color: var(--muted); }
+        input[type=text] {
+            font-family: ui-monospace, monospace;
+            font-size: 12px;
+            padding: 4px 8px;
+            border: 1px solid var(--rule);
+            background: var(--bg);
+            color: var(--ink);
+            width: 240px;
+            margin: 0 8px 0 4px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Cognition Model Store — adopt-lane demo</h1>
+    <div class="subtitle">
+        Smoke-tests the vendored <code>cognition_web</code> wasm-bindgen module through
+        cognition's thin adopt-lane wrapper (<code>web/src/runtime/cognition-model-store.js</code>).
+        Opens an OPFS-backed store, registers a manifest, resolves a
+        <code>ModelRef</code>, and reads the artifact bytes back — proving the
+        JS wrapper composes cleanly and the OPFS CAS layout materializes.
+    </div>
+
+    <div class="panel">
+        <h2>1. Open store</h2>
+        <label>namespace: <input type="text" id="ns" value="cognition-adopt-demo"></label>
+        <button id="btn-open">openCognitionStore()</button>
+        <pre id="log-open">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>2. Register manifest</h2>
+        <label>modelRef: <input type="text" id="model-ref" value="model://demo/hello@v1"></label>
+        <button id="btn-register" disabled>registerManifest()</button>
+        <pre id="log-register">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>3. Resolve + read</h2>
+        <button id="btn-resolve" disabled>resolveModel()</button>
+        <pre id="log-resolve">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>4. Clear cache (diagnostic)</h2>
+        <button id="btn-clear" disabled>clearCache()</button>
+        <pre id="log-clear">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>6. wasi:http router smoke (browser sync-XHR + CORS)</h2>
+        <div class="subtitle" style="margin-bottom:8px">
+            Drives <code>web/src/runtime/wasi-http-impl.js</code> +
+            <code>web/src/runtime/wasi-io-impl.js</code> DIRECTLY —
+            no composed wasm needed. Builds canonical-ABI arg
+            frames for a full wasi:http request-response cycle
+            (fields.new → outgoing-request.new → 4 setters →
+            outgoing-handler.handle → future.get → incoming-response.
+            {status, consume} → incoming-body.stream →
+            input-stream.blocking-read loop), and verifies the
+            bytes round-trip losslessly by comparing the sha256
+            against a known fixture. Proves the sync-XHR +
+            overrideMimeType path works in a real browser and
+            that HuggingFace CDN URLs are CORS-allowed.
+        </div>
+        <button id="btn-wasi-http">run wasi:http router e2e</button>
+        <pre id="log-wasi-http">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>7. One-call fetchModelViaXet (HF metadata discovery)</h2>
+        <div class="subtitle" style="margin-bottom:8px">
+            Same all-MiniLM-L6-v2 config, but goes through the
+            <code>xet-model-fetch</code> helper the browser panels use.
+            Discovers sha256 + size from HF's tree API instead of the
+            hardcoded literals in section 5 — zero manifest
+            bookkeeping. Two clicks: cold (fetches + populates OPFS)
+            and warm (OPFS hit; skips the HTTP origin entirely).
+        </div>
+        <button id="btn-xet-cold">fetchModelViaXet (cold)</button>
+        <button id="btn-xet-warm">fetchModelViaXet (warm — repeat)</button>
+        <button id="btn-xet-clear">clearXetCache</button>
+        <pre id="log-xet">—</pre>
+    </div>
+
+    <div class="panel">
+        <h2>8. putBytesIntoXet (user upload → CAS)</h2>
+        <div class="subtitle" style="margin-bottom:8px">
+            The other half of the Xet story: bytes handed in from JS
+            (typically a file the user picked off disk) get seeded
+            into the same CAS the HF-download flow uses. The wasm
+            hashes as it writes + returns the sha256 digest, which
+            round-trips through <code>readAllByDigest</code>.
+        </div>
+        <label>
+            file: <input type="file" id="xet-put-file" />
+        </label>
+        <button id="btn-xet-put" disabled>putBytesIntoXet</button>
+        <button id="btn-xet-put-verify" disabled>readByDigest (verify)</button>
+        <pre id="log-xet-put">—</pre>
+    </div>
+
+    <script type="module">
+        import {
+            openCognitionStore,
+            registerManifest,
+            resolveModel,
+            clearCache,
+        } from '/runtime/../src/runtime/cognition-model-store.js';
+        import {
+            fetchModelViaXet,
+            clearXetCache,
+            putBytesIntoXet,
+        } from '/runtime/../src/runtime/xet-model-fetch.js';
+        import { readByDigestOrNull } from '/runtime/../src/runtime/cognition-model-store.js';
+        import {
+            makeHttpTypesRouter,
+            makeHttpOutgoingHandlerRouter,
+        } from '/runtime/../src/runtime/wasi-http-impl.js';
+        import {
+            makeWasiIoPollRouter,
+            makeWasiIoStreamsRouter,
+        } from '/runtime/../src/runtime/wasi-io-impl.js';
+        import { encodeFrame, decodeFrame, val } from '/runtime/../src/runtime/codec.js';
+
+        // Synthesize a small demo blob so we can register a manifest
+        // whose ContentDigest actually matches what the fetch origin
+        // would serve. Ordinarily the manifest is authored offline
+        // and shipped; here we bake it inline so the demo needs no
+        // remote assets.
+        const demoBytes = new TextEncoder().encode(
+            "cognition adopt-lane store demo: hello from OPFS."
+        );
+
+        async function sha256Hex(bytes) {
+            const digest = await crypto.subtle.digest('SHA-256', bytes);
+            return Array.from(new Uint8Array(digest))
+                .map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        let handle = null;
+        let currentModelRef = null;
+
+        function log(id, msg, cls = '') {
+            const el = document.getElementById(id);
+            el.textContent = msg;
+            el.className = cls;
+        }
+
+        function parseModelRef(text) {
+            // model://<namespace>/<name>[@<revision>]
+            const m = text.match(/^model:\/\/([^\/]+)\/([^@]+)(?:@(.+))?$/);
+            if (!m) throw new Error(`invalid ModelRef: ${text}`);
+            return { namespace: m[1], name: m[2], revision: m[3] };
+        }
+
+        document.getElementById('btn-open').addEventListener('click', async () => {
+            const ns = document.getElementById('ns').value;
+            log('log-open', 'opening…');
+            try {
+                handle = await openCognitionStore(ns);
+                log('log-open', `opened: namespace=${handle.namespace}`, 'ok');
+                document.getElementById('btn-register').disabled = false;
+                document.getElementById('btn-clear').disabled = false;
+            } catch (e) {
+                log('log-open', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        document.getElementById('btn-register').addEventListener('click', async () => {
+            if (!handle) return;
+            const refText = document.getElementById('model-ref').value;
+            log('log-register', 'computing digest + register…');
+            try {
+                currentModelRef = parseModelRef(refText);
+                const digest = await sha256Hex(demoBytes);
+                const manifest = {
+                    model: currentModelRef,
+                    artifacts: [{
+                        runtime: 'raw',
+                        precision: null,
+                        targets: ['wasm32-unknown-unknown'],
+                        content: { algo: 'sha256', hex: digest },
+                        size: demoBytes.length,
+                        source: {
+                            provider: 'http',
+                            url: `data:application/octet-stream;base64,${btoa(String.fromCharCode(...demoBytes))}`,
+                        },
+                        xet: null,
+                        certifications: [],
+                    }],
+                };
+                await registerManifest(handle, manifest);
+                log('log-register',
+                    `registered: ${refText}\n  sha256: ${digest}\n  size: ${demoBytes.length}`,
+                    'ok');
+                document.getElementById('btn-resolve').disabled = false;
+            } catch (e) {
+                log('log-register', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        document.getElementById('btn-resolve').addEventListener('click', async () => {
+            if (!handle || !currentModelRef) return;
+            log('log-resolve', 'resolving…');
+            try {
+                const artifact = await resolveModel({
+                    store: handle,
+                    modelRef: currentModelRef,
+                    constraints: {},
+                });
+                const bytes = await artifact.readAll();
+                const text = new TextDecoder().decode(bytes);
+                log('log-resolve',
+                    `resolved:\n  digest: ${artifact.digest}\n  size:   ${artifact.size}\n  bytes:  ${bytes.length}\n  as text: "${text}"`,
+                    'ok');
+            } catch (e) {
+                log('log-resolve', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        // Section 5 (three-step Open/Register/Resolve HF fetch with a
+        // hardcoded sha256 literal) was retired 2026-09-04 — section 7
+        // covers the same all-MiniLM-L6-v2 fixture through the
+        // fetchModelViaXet one-call helper, which discovers sha + size
+        // from HF's tree API instead of baking them in.
+
+        // ── wasi:http router e2e (browser sync-XHR path) ──────────
+        //
+        // Drives the wasi:http/types + wasi:http/outgoing-handler
+        // routers plus the wasi:io/streams satisfier with canonical-
+        // ABI arg frames that mirror what a wasm guest would emit.
+        // The URL + expected sha256 come from the existing HF panel
+        // above — CORS behaviour is proven the same way.
+        document.getElementById('btn-wasi-http').addEventListener('click', async () => {
+            const log = (msg, cls = '') => {
+                const el = document.getElementById('log-wasi-http');
+                el.textContent = msg;
+                el.className = cls;
+            };
+            log('starting router e2e…');
+            try {
+                const types = makeHttpTypesRouter();
+                const outgoing = makeHttpOutgoingHandlerRouter();
+                const streams = makeWasiIoStreamsRouter();
+                const poll = makeWasiIoPollRouter();
+
+                // Wire slot indices in the reduced-set order the
+                // composed cognition-model-component emits (verified
+                // against `wasm-tools component wit` on the built
+                // .wasm — see wasi-http-impl.js HTTP_TYPES_NAMES).
+                const T = {
+                    fieldsCtor: 0,
+                    reqCtor: 1,
+                    setMethod: 2,
+                    setPathQ: 3,
+                    setScheme: 4,
+                    setAuth: 5,
+                    respStatus: 6,
+                    respConsume: 7,
+                    bodyStream: 8,
+                    futureSubscribe: 9,
+                    futureGet: 10,
+                };
+                const S = { read: 0, blockingRead: 1, subscribe: 2 };
+
+                const call = (router, idx, args) =>
+                    decodeFrame(router(idx, encodeFrame(args)));
+
+                // 1. fields.new
+                let r = call(types, T.fieldsCtor, []);
+                const fieldsH = r[0].val;
+
+                // 2. outgoing-request.new(fields)
+                r = call(types, T.reqCtor, [val.own(fieldsH)]);
+                const reqH = r[0].val;
+
+                // 3. set-method(get)     — method variant, caseIndex 0
+                call(types, T.setMethod, [val.own(reqH), val.variant('get', 0, null)]);
+                // 4. set-scheme(some(https))
+                call(types, T.setScheme, [val.own(reqH),
+                    val.some(val.variant('https', 1, null))]);
+                // 5. set-authority(some("huggingface.co"))
+                call(types, T.setAuth, [val.own(reqH),
+                    val.some(val.string('huggingface.co'))]);
+                // 6. set-path-with-query(some("/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json"))
+                call(types, T.setPathQ, [val.own(reqH),
+                    val.some(val.string('/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json'))]);
+
+                const tFetch = performance.now();
+                // 7. outgoing-handler.handle(req) — fires sync XHR
+                r = call(outgoing, 0, [val.own(reqH)]);
+                const fetchMs = (performance.now() - tFetch).toFixed(0);
+                if (!r[0].val.isOk) {
+                    throw new Error('outgoing-handler.handle returned err — likely CORS or network');
+                }
+                const futureH = r[0].val.payload.val;
+
+                // 8. future-incoming-response.get()
+                r = call(types, T.futureGet, [val.own(futureH)]);
+                if (r[0].val == null) throw new Error('future.get returned none');
+                const respH = r[0].val.val.payload.val.payload.val;
+
+                // 9. incoming-response.status
+                r = call(types, T.respStatus, [val.own(respH)]);
+                const status = r[0].val;
+
+                // 10. incoming-response.consume -> body handle
+                r = call(types, T.respConsume, [val.own(respH)]);
+                const bodyH = r[0].val.payload.val;
+
+                // 11. incoming-body.stream -> input-stream handle
+                r = call(types, T.bodyStream, [val.own(bodyH)]);
+                const streamH = r[0].val.payload.val;
+
+                // 12. drain input-stream via blocking-read
+                const CHUNK = 65536n;
+                const chunks = [];
+                let totalBytes = 0;
+                for (;;) {
+                    const readR = call(streams, S.blockingRead,
+                        [val.own(streamH), val.u64(CHUNK)]);
+                    const res = readR[0].val;
+                    if (!res.isOk) break; // closed = EOF
+                    const chunkBytes = res.payload.val; // Uint8Array via TAG_LIST_U8_VIEW
+                    if (!(chunkBytes instanceof Uint8Array)) {
+                        throw new Error('unexpected chunk shape: ' + typeof chunkBytes);
+                    }
+                    if (chunkBytes.length === 0) break;
+                    chunks.push(chunkBytes);
+                    totalBytes += chunkBytes.length;
+                }
+                const bytes = new Uint8Array(totalBytes);
+                let off = 0;
+                for (const c of chunks) { bytes.set(c, off); off += c.length; }
+
+                // Verify sha256 matches the known HF fixture
+                const digest = await crypto.subtle.digest('SHA-256', bytes);
+                const hex = Array.from(new Uint8Array(digest))
+                    .map(b => b.toString(16).padStart(2, '0')).join('');
+                const EXPECTED = '953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41';
+                const preview = new TextDecoder().decode(bytes.slice(0, 100));
+
+                if (hex === EXPECTED) {
+                    log(`OK — end-to-end router path is live in-browser.\n\n`
+                        + `  fetched:   HTTPS GET huggingface.co (config.json)\n`
+                        + `  status:    ${status}\n`
+                        + `  bytes:     ${totalBytes} B (${chunks.length} chunk(s))\n`
+                        + `  sha256:    ${hex}\n`
+                        + `             ↑ matches expected fixture — binary round-trip intact\n`
+                        + `  fetch ms:  ${fetchMs} ms  (sync XHR — main thread blocked)\n`
+                        + `  preview:   ${preview}…\n\n`
+                        + `Sync XHR + overrideMimeType('charset=x-user-defined') binary path works.\n`
+                        + `HuggingFace CDN CORS: allowed for GET from any origin.`,
+                        'ok');
+                } else {
+                    log(`FETCH SUCCEEDED but sha256 MISMATCH — binary decode is lossy!\n`
+                        + `  got:      ${hex}\n`
+                        + `  expected: ${EXPECTED}\n`
+                        + `  bytes: ${totalBytes} B, preview: ${preview}…`,
+                        'err');
+                }
+            } catch (e) {
+                log(`FAIL: ${e}\n${e?.stack || ''}\n\n`
+                    + `Likely causes:\n`
+                    + `  - CORS: HF CDN refused the sync-XHR request from this origin\n`
+                    + `  - Sync XHR deprecated + blocked by the browser\n`
+                    + `  - Network / DNS issue\n`
+                    + `Route through cognition-model-store.js JS-side origin instead.`,
+                    'err');
+            }
+        });
+
+        document.getElementById('btn-clear').addEventListener('click', async () => {
+            if (!handle) return;
+            log('log-clear', 'clearing…');
+            try {
+                await clearCache(handle);
+                log('log-clear', `cleared: ${handle.namespace}`, 'ok');
+                handle = null;
+                document.getElementById('btn-register').disabled = true;
+                document.getElementById('btn-resolve').disabled = true;
+                document.getElementById('btn-clear').disabled = true;
+            } catch (e) {
+                log('log-clear', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        // ── Section 7: one-call fetchModelViaXet demo ──────────────
+        const XET_NS = 'cognition-demo-minilm';
+        const XET_MODEL_REF = { namespace: 'sentence-transformers', name: 'all-MiniLM-L6-v2', revision: 'main' };
+        const XET_ARTIFACTS = [{ runtime: 'config', path: 'config.json' }];
+
+        async function runXetFetch(label) {
+            log('log-xet', `[${label}] fetching…`);
+            const t0 = performance.now();
+            try {
+                const { bytesByRuntime, digestByRuntime } = await fetchModelViaXet({
+                    namespace: XET_NS,
+                    modelRef: XET_MODEL_REF,
+                    repo: 'sentence-transformers/all-MiniLM-L6-v2',
+                    revision: 'main',
+                    artifacts: XET_ARTIFACTS,
+                    onProgress: (evt) => {
+                        // Progress narration into a scratch log field
+                        // would clutter; skip.
+                    },
+                });
+                const t = (performance.now() - t0).toFixed(0);
+                const bytes = bytesByRuntime.config;
+                const digest = digestByRuntime.config;
+                const text = new TextDecoder().decode(bytes).slice(0, 120);
+                log('log-xet',
+                    `[${label}] resolved in ${t} ms\n  digest: ${digest}\n  size:   ${bytes.length} B\n  preview: ${text}...`,
+                    'ok');
+            } catch (e) {
+                log('log-xet', `[${label}] error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        }
+
+        document.getElementById('btn-xet-cold').addEventListener('click',
+            () => runXetFetch('cold'));
+        document.getElementById('btn-xet-warm').addEventListener('click',
+            () => runXetFetch('warm'));
+        document.getElementById('btn-xet-clear').addEventListener('click', async () => {
+            log('log-xet', 'clearing…');
+            try {
+                await clearXetCache(XET_NS);
+                log('log-xet', `cleared: namespace=${XET_NS}`, 'ok');
+            } catch (e) {
+                log('log-xet', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        // ── Section 8: putBytesIntoXet demo ────────────────────────
+        const XET_PUT_NS = 'cognition-demo-put';
+        let lastPutDigest = null;
+        let lastPutBytes = null;
+
+        document.getElementById('xet-put-file').addEventListener('change', (e) => {
+            const enabled = (e.target.files || []).length > 0;
+            document.getElementById('btn-xet-put').disabled = !enabled;
+        });
+
+        document.getElementById('btn-xet-put').addEventListener('click', async () => {
+            const file = document.getElementById('xet-put-file').files?.[0];
+            if (!file) return;
+            log('log-xet-put', `reading ${file.name} (${file.size} B)…`);
+            try {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                const t0 = performance.now();
+                const digest = await putBytesIntoXet({ namespace: XET_PUT_NS, bytes });
+                const t = (performance.now() - t0).toFixed(0);
+                lastPutDigest = digest;
+                lastPutBytes = bytes;
+                document.getElementById('btn-xet-put-verify').disabled = false;
+                log('log-xet-put',
+                    `put in ${t} ms\n  digest: ${digest}\n  size:   ${bytes.length} B`,
+                    'ok');
+            } catch (e) {
+                log('log-xet-put', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+
+        document.getElementById('btn-xet-put-verify').addEventListener('click', async () => {
+            if (!lastPutDigest || !lastPutBytes) return;
+            log('log-xet-put', 'reading by digest…');
+            try {
+                const store = await (await import('/runtime/../src/runtime/cognition-model-store.js'))
+                    .openCognitionStore(XET_PUT_NS);
+                const back = await readByDigestOrNull(store, lastPutDigest);
+                if (!back) throw new Error('readByDigestOrNull returned null');
+                const same = back.length === lastPutBytes.length
+                    && back.every((b, i) => b === lastPutBytes[i]);
+                log('log-xet-put',
+                    `roundtrip ${same ? 'OK' : 'MISMATCH'}\n  digest: ${lastPutDigest}\n  bytes:  ${back.length} B\n  eq:     ${same}`,
+                    same ? 'ok' : 'err');
+            } catch (e) {
+                log('log-xet-put', `error: ${e}\n${e?.stack || ''}`, 'err');
+            }
+        });
+    </script>
+</body>
+</html>

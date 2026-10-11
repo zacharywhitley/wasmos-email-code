@@ -1,0 +1,44 @@
+package tegmentum:tvm-tiered-smoke-guest;
+
+/// Minimal wasm guest that imports `host:tvm-runtime@0.1.0` and
+/// exercises the Phase 6.1 tiered-load verb `session::load-by-handle`
+/// via a `wasi:cli/run.run()` main.
+///
+/// Companion of the standalone `crates/tvm-tiered-demo` CLI (which
+/// exercises the same code path at the Rust level, without a wasm
+/// guest). This crate closes the loop from the guest side — a native
+/// host that wires
+/// `wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker_with_tiered_vm`
+/// alongside `wasmtime_wasi::p2::add_to_linker_sync` can instantiate
+/// this component as a `wasi:cli/command` and drive it by argv.
+///
+/// # argv contract
+///
+/// `argv[0]` = program name (WASI convention, unused by this guest).
+/// `argv[1]` = tvm-core handle packed as a u64 decimal string.
+/// `argv[2]` = region length as a u64 decimal string.
+///
+/// Guest calls `host:tvm-runtime/runtime.session::load-by-handle` with
+/// those two values and prints one line to stdout:
+///
+///   `SMOKE OK: session::load-by-handle(handle=…, len=…) returned a live session resource.`
+///
+/// or
+///
+///   `SMOKE ERR: RuntimeError::<tag>: <host-supplied message>`
+///
+/// The Phase 6.1 wire is traversed either way; only the last-mile
+/// `HostSession::load` decides which line prints.
+world tvm-tiered-smoke-guest {
+    /// Layer-1 primitive we're demonstrating. Native hosts satisfy
+    /// this via `wasmos-host-primitives-w48::tvm::
+    /// add_tvm_runtime_to_linker_with_tiered_vm`.
+    import host:tvm-runtime/runtime@0.1.0;
+
+    /// The wasi:cli/command shape — imports the standard wasi:*
+    /// interfaces (cli/environment, cli/exit, cli/stdio, io/streams,
+    /// clocks/wall-clock, filesystem/{types,preopens}) and exports
+    /// wasi:cli/run.run() as the entry point.
+    include wasi:cli/imports@0.2.12;
+    export wasi:cli/run@0.2.12;
+}

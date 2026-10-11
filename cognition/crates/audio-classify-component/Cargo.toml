@@ -1,0 +1,20 @@
+[package]
+name = "audio-classify-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# YAMNet audio classification semantic guest (second-batch N5).
+# Exports `tegmentum:ai/audio-classify`.  LiteRT lane (YAMNet ships
+# as .tflite).  Input: 16 kHz mono f32 PCM.  Output: 521 AudioSet
+# class scores, mean-reduced across the model's internal patch loop.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

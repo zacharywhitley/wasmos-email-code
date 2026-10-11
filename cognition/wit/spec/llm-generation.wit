@@ -1,0 +1,91 @@
+// tegmentum:cognition-generation@0.1.0 — §12 of docs/spec/cognition-llm-runtime.md.
+//
+// Extracts the generation-event stream + sampling record types
+// from `tegmentum:cognition-llm-engine` into a package callers
+// can consume without pulling the full engine SPI.
+//
+// Rust surface: `cognition_llm::types::{GenerationEvent,
+// GenerationOptions, TokenEvent, TextEvent, UsageEvent,
+// FinishReason, ResponseFormat, Grammar}` +
+// `cognition_llm::sampler::{SamplerPipeline, SamplerStage}`.
+//
+// AD-10 (§60): generation is a stream primitive, not a
+// "complete string" call. Every backend emits events; a caller
+// that wants a batch shape folds the events itself.
+
+package tegmentum:cognition-generation@0.1.0;
+
+interface types {
+    // Reason a generation stopped.
+    enum finish-reason {
+        stop,           // Model emitted an EOS token.
+        length,         // Hit `max-output-tokens` cap.
+        cancelled,      // Caller cancel() fired.
+        content-filter, // Backend safety filter tripped.
+        error,          // Backend raised a runtime error.
+    }
+
+    // One emitted token — id + optional detokenized text +
+    // per-token metrics.
+    record token-event {
+        token-id: u32,
+        text: option<string>,
+        logprob: option<f32>,
+    }
+
+    // One emitted text chunk — used by backends that don't
+    // expose per-token detokenization (some remote adapters).
+    record text-event {
+        text: string,
+    }
+
+    // Cumulative usage snapshot the backend emits alongside its
+    // event stream. Typically fired once at the end; some
+    // backends emit incrementally.
+    record usage-event {
+        input-tokens: u32,
+        output-tokens: u32,
+        wall-ms: option<f64>,
+    }
+
+    // The four event shapes. Backends emit these interleaved.
+    variant generation-event {
+        token(token-event),
+        text(text-event),
+        usage(usage-event),
+        finish(finish-reason),
+    }
+
+    // Grammar dialect + payload for structured generation.
+    record grammar {
+        dialect: string,  // "gbnf" / "regex" / "json-schema" / ...
+        bytes: list<u8>,
+    }
+
+    // Response format — a §18 structured-output constraint.
+    variant response-format {
+        text,
+        json,
+        json-schema(grammar),
+        grammar-bnf(grammar),
+    }
+
+    // §13 engine-independent generation options. Every field
+    // optional; backends steer only on what's set.
+    record generation-options {
+        max-output-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        min-p: option<f32>,
+        seed: option<u64>,
+        stop: list<string>,
+        repetition-penalty: option<f32>,
+        grammar: option<grammar>,
+        response-format: option<response-format>,
+    }
+}
+
+world generation-world {
+    export types;
+}

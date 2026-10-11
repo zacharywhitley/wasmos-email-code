@@ -1,0 +1,73 @@
+package tegmentum:wasi-nn-executorch-mobilenet-smoke;
+
+/// The `wasi-nn-executorch-mobilenet-smoke` world — the ExecuTorch
+/// (CPU / xnnpack) sibling of `wasi-nn-ort-mobilenet-smoke`.
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/*@0.2.0-rc-2024-10-28` — the four standard
+///     wasi:nn interfaces the wasi-nn-executorch satisfier
+///     (`crates/wasi-nn-executorch-component/`) exports. wac plug
+///     crosses them at compose time.
+///
+///   * IMPORTS the full `wasi:cli/imports@0.2.12` surface — same shape
+///     as the ORT sibling.
+///
+///   * EXPORTS `tester` — custom harness-facing interface with one
+///     `run(model-path, input-path)` method. Node+JSPI adopt-mode
+///     bench harness invokes via `boot.driver.callExport`.
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — standard `wasi:cli/command`
+///     entry point. The `executorch-native-host` wasmtime binary
+///     (analog of `browser-webgpu-host`, but linking
+///     `executorch-runtime-native`) instantiates the composed
+///     artifact as a `wasi:cli/command` and calls `wasi:cli/run.run()`.
+
+/// One-shot smoke harness interface. Same shape as the ORT sibling's
+/// `tester`; path-argument-driven so the harness owns fixture
+/// mounting.
+interface tester {
+    record smoke-result {
+        /// Output logit count. For MobileNetV2 = 1000 (ImageNet head);
+        /// for the identity fixture = the input element count (4 for
+        /// the 1x4 default).
+        sample-count: u32,
+        /// Argmax over the output vector.
+        argmax: u32,
+        /// Top-1 value, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    run: func(model-path: string, input-path: string) -> result<smoke-result, string>;
+}
+
+world wasi-nn-executorch-mobilenet-smoke {
+    // wasi:nn imports — crossed by the wasi-nn-executorch-component
+    // satisfier at wac-plug time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // wasi:cli imports for the wasi:cli/command shape (io/stdio/env/
+    // filesystem/clocks/sockets/random).
+    include wasi:cli/imports@0.2.12;
+
+    // host:artifact-service@0.2.1 (wasmos ADR-0028) — Layer-1
+    // primitive for name-based artifact resolution. Unconditional
+    // import so the generated bindings module always exists; the
+    // `wasmos-artifact-service` cargo feature gates whether the Rust
+    // code CALLS lookup(). Native lane satisfied by executorch-native-host's
+    // registered satisfier (m5.6 Step 7).
+    import host:artifact-service/service@0.2.1;
+
+    // Custom harness-facing export (adopt/Node+JSPI callExport path).
+    export tester;
+
+    // Standard command-shaped entry point. `executorch-native-host`
+    // (native wasmtime binary linking `executorch-runtime-native`)
+    // uses this.
+    export wasi:cli/run@0.2.12;
+}

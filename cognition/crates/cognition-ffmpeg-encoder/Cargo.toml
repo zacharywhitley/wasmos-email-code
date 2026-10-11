@@ -1,0 +1,10 @@
+[package]
+name = "cognition-ffmpeg-encoder"
+version = "0.1.0"
+edition = "2021"
+description = "AudioEncoder impl that pipes PCM through system ffmpeg. Supports every format the host's ffmpeg supports (mp3/opus/flac/aac/ogg/wav/pcm/…). Mirrors ffmpeg-wasm's native backend pattern — subprocess wrapper, no linking to libav*."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-audio = { path = "../cognition-audio" }
+thiserror = "1"

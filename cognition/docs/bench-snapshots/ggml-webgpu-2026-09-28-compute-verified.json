@@ -1,0 +1,45 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 arc COMPLETE — first numerically-correct compute through the ggml WebGPU backend under the wasmtime substrate.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "graph": "c = a + b where a = [1, 2, 3, 4] and b = [10, 20, 30, 40] (f32, 4 elements each)"
+  },
+  "results": {
+    "output": [
+      "backend.register returned true",
+      "backend.probe-registry: reg_count=2 webgpu_dev_count=1",
+      "backend.run-compute-smoke returned 0: SUCCESS — c = a + b via WebGPU matches [11, 22, 33, 44]"
+    ],
+    "expected_c": [11.0, 22.0, 33.0, 44.0],
+    "actual_c": [11.0, 22.0, 33.0, 44.0],
+    "return_code": 0,
+    "verified_within_tolerance": "1e-6",
+    "compute_backend": "ggml WebGPU (backed by wgpu 26 -> Metal via browser-webgpu-host)"
+  },
+  "notes": [
+    "First substrate-side numerically-correct ggml compute through the WebGPU backend.  A tiny c = a + b graph over 4-element f32 vectors runs end-to-end via:",
+    "  1. cognition:webgpu-shim/backend#register (auto-init chain)",
+    "  2. ggml_backend_dev_init (backend instance)",
+    "  3. ggml_init (context)",
+    "  4. ggml_new_tensor_1d x3 + ggml_add + ggml_new_graph + ggml_build_forward_expand",
+    "  5. ggml_backend_alloc_ctx_tensors (WebGPU buffer allocation)",
+    "  6. ggml_backend_tensor_set x2 (upload via queue.write_buffer)",
+    "  7. ggml_backend_graph_compute (WGSL ADD kernel dispatch)",
+    "  8. ggml_backend_tensor_get (readback via CopyBufferToBuffer + MapAsync + GetConstMappedRange)",
+    "  9. Bit-for-bit verification against reference",
+    "The bug fixed to close this: wgpuBufferGetMappedRange returned a zero-init scratch buffer on MAP_READ mode instead of hydrating from the JS-side mapped bytes.  ggml_backend_webgpu_buffer_get_tensor uses MapAsync -> GetConstMappedRange -> memcpy -> Unmap pattern; without hydration the memcpy copied zeros.  Fix: call browser:webgpu-ext/buffer-mapped-range.read-mapped-range via a wit-bindgen wrapper to hydrate the scratch when the buffer's usage flags include MAP_READ.",
+    "Session commits (cognition-side origin/main):",
+    "  * 273becbb — read-mapped-range hydration in wgpuBufferGetMappedRange",
+    "  * d90e3922 — run-compute-smoke WIT export + full ggml compute chain",
+    "  * (earlier this session) 1ab97bf2, 79106418, 3c921741, ..., a215d7e1 — 5-gate closure",
+    "Session commits (browser-wit, local only, remote archived):",
+    "  * (this session's chain) 6b8d357, dd1249b, cc2f22f, 9302e4f, bcd9b35, 7dc5b24, f101e9a — full 5-gate + limits/features + compute-pipeline constants + library-mode entry",
+    "§3.4 D2 arc from register-only proof (`backend.register returned true, webgpu_dev_count=0`) at session start, to a numerically-correct compute (`c = a + b matches [11, 22, 33, 44]`) at session end.  ~50 gates closed across cognition + browser-wit + shim WIT + ggml build layers.",
+    "The substrate WebGPU compute lane is now proven end-to-end.  Downstream ggml workloads (matmul, activation, softmax) all route through the same graph_compute path this smoke exercises — same substrate infrastructure, different WGSL kernels.  Scaling to a real LLM inference is a downstream arc but no longer a substrate arc."
+  ]
+}

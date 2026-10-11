@@ -1,0 +1,27 @@
+// tegmentum:cognition-decision-guest — the guest world
+// that exports the decision capability.
+//
+// Two worlds ship in this file:
+//
+//   decision-guest        — mock-backed; no host imports beyond
+//                           the wasip2 stdio surface.  Used for
+//                           composition smoke tests + as the
+//                           default lane when no llama-runtime
+//                           satisfier is available.
+//   decision-guest-llama  — imports host:llama-runtime/runtime@0.1.0
+//                           and drives Phase-2's candidate-logits
+//                           strategy through the host's new
+//                           `session.candidate-logprob` verb.
+//                           Requires the `real-backend` cargo
+//                           feature at build time.
+
+package tegmentum:cognition-decision-guest@0.1.0;
+
+world decision-guest {
+    export tegmentum:cognition-decision/decision@0.1.0;
+}
+
+world decision-guest-llama {
+    import host:llama-runtime/runtime@0.1.0;
+    export tegmentum:cognition-decision/decision@0.1.0;
+}

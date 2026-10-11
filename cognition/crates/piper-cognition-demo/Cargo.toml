@@ -1,0 +1,34 @@
+[package]
+name = "piper-cognition-demo"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT"
+description = "End-to-end demo: opens piper.cognition, resolves xet-scheme voice bundles from a local Xet store, invokes the composed Piper wasm via wasmtime, writes the resulting WAV. Proves the CMP → running instance loop on real bytes."
+
+[lib]
+name = "piper_cognition_demo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "speak-cmp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+zip = { version = "5", default-features = false }
+toml = "0.9"
+tempfile = "3"
+
+# Framework consumer bits from xet-wasm.
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognitionc = { path = "../../../xet-wasm/crates/cognitionc" }
+# cognition-verify — for the CapabilityRunner + VectorOutcome
+# types PiperSpeechRunner impls.
+cognition-verify = { path = "../cognition-verify" }
+
+# Real wasmtime driver + host:onnx-runtime provider.
+piper-tts-composed-host = { path = "../piper-tts-composed-host" }

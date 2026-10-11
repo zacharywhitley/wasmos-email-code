@@ -1,0 +1,26 @@
+[package]
+name = "wasi-nn-landmarks-model-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 hand-landmark model wasm component — sibling to
+`wasi-nn-palm-detect-smoke`.  Takes an image path + model
+path, preprocesses via wasmos:image (decode → resize to
+224×224 → normalize to [0,1]), runs wasi:nn on the resulting
+tensor, decodes the model's 21×3 landmark tensor into a
+cognition-vision `landmark-list`.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

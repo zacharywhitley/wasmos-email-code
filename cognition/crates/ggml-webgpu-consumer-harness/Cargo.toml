@@ -1,0 +1,29 @@
+[package]
+name = "ggml-webgpu-consumer-harness"
+version = "0.1.0"
+edition = "2021"
+description = "Roadmap §1 Phase E — native wasmtime driver for the ggml-webgpu-consumer component. Loads the composed wasm, provides host stubs for cognition:ggml-webgpu-consumer/backend (returns true — no browser WebGPU in native), preopens a tempdir for wasi:filesystem GGUF staging, and drives load → create-session → generate → next through the exported tegmentum:cognition-llm-engine surface. Emits a BENCH line on success. Native counterpart to Phase E's eventual browser JSPI harness."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "ggml-webgpu-consumer-harness"
+path = "src/main.rs"
+
+[dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+    # ggml + llama.cpp lower C++ exceptions to wasm-eh
+    # instructions via wasi-sdk-33 clang++; wasmtime needs the
+    # "gc" feature to unlock the wasm-exceptions API surface,
+    # plus a collector even though we never actually raise a
+    # GC-managed value.
+    "gc",
+    "gc-drc",
+] }
+wasmtime-wasi = "48.0.1"
+anyhow = "1"
+tempfile = "3"

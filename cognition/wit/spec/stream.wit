@@ -1,0 +1,196 @@
+// cognition:streaming@1.0.0 — streaming primitive types (§22-§25 of
+// docs/spec/cognition-component-pipeline-framework.md).
+//
+// Ships the WIT surface for stream-oriented pipelines and their
+// consumers: the sample metadata record, the pipeline-level
+// execution mode enum, per-stage sync + backpressure policies.
+// A downstream capability WIT (e.g. cognition:transcribe-stream)
+// consumes `sample-metadata` alongside its payload record; the
+// pipeline runtime consults `execution-mode` + `sync-policy` +
+// `backpressure-policy` when scheduling a stream pipeline.
+//
+// # No generics
+//
+// WIT does not support parametric types — a Rust `Sample<T>` has
+// no direct WIT equivalent.  The convention this package
+// establishes: a streaming capability WIT declares its payload
+// record alongside a `sample-metadata` field, e.g.
+//
+//   package cognition:transcribe-stream@1.0.0;
+//   use cognition:stream/types@1.0.0.{sample-metadata};
+//   record transcript-delta-sample {
+//     meta: sample-metadata,
+//     delta: string,
+//     is-final: bool,
+//   }
+//
+// The metadata carries the sequence + optional timestamp; the
+// per-type sample record wraps it with the specific payload.
+// Rust callers can uniformly deserialize via the
+// `cognition_pipeline::stream::Sample<T>` shape by mapping the
+// two fields; the WIT surface stays payload-typed.
+//
+// # Runtime wiring
+//
+// This package is a TYPE-ONLY interface.  The scheduler that
+// enforces backpressure / synchronization lives in
+// wasmos-pipeline-runtime per §60 ownership boundary — this WIT
+// simply gives guests + hosts a shared vocabulary for expressing
+// what shape they want.
+
+package cognition:streaming@1.0.0;
+
+interface types {
+    // ── §23 Sample metadata ────────────────────────────────────
+
+    /// Per-sample bookkeeping.  Wraps the payload record with a
+    /// monotonic sequence counter + optional wall-clock timestamp.
+    ///
+    /// - `sequence` MUST advance monotonically per stream; the
+    ///   runtime uses it to preserve ordering across drops (a
+    ///   dropped sample leaves a gap in the sequence).
+    /// - `timestamp` is nanoseconds since an unspecified epoch;
+    ///   the runtime picks the origin (typically CLOCK_MONOTONIC
+    ///   at pipeline start).  Absent when the pipeline doesn't
+    ///   care about wall-clock semantics — a text-generation
+    ///   stream doesn't need it; a video pipeline does.
+    record sample-metadata {
+        sequence: u64,
+        timestamp: option<u64>,
+    }
+
+    // ── §22 Pipeline execution mode ────────────────────────────
+
+    /// Distinguishes the three execution shapes a pipeline can
+    /// take.  Mirrored on
+    /// `cognition_pipeline::stream::ExecutionMode` and
+    /// `cognition_manifest::pipeline::ExecutionMode`.
+    ///
+    /// - `request-response` — one request in, one response out.
+    ///   Every pre-§22 pipeline is this shape.  Default.
+    /// - `stream` — long-running: pipeline consumes samples and
+    ///   emits samples.  Edges MUST be `value` or `stream`; a
+    ///   `resource` edge on a stream pipeline is rejected at
+    ///   validation (E1050).
+    /// - `session` — interleaved requests over a session with
+    ///   state persisted across calls.  Requires at least one
+    ///   stateful stage (`resource` or `stream-processor`
+    ///   lifecycle); a stateless session pipeline is a shape
+    ///   error (E1051).
+    enum execution-mode {
+        request-response,
+        streaming,
+        session,
+    }
+
+    // ── §24 Synchronization policy ─────────────────────────────
+
+    /// Rule for combining multiple stream inputs at a single
+    /// stage.  Mirror of `cognition_pipeline::stream::SyncPolicy`.
+    ///
+    /// - `zip` — consume one value from each input; block until
+    ///   every input has produced.  Deterministic pairing.
+    ///   Default.
+    /// - `latest` — trigger on `trigger-port`; use each other
+    ///   input's most recent value.  Best for trigger-and-annotate
+    ///   patterns.
+    /// - `timestamp` — match inputs whose timestamps fall within
+    ///   `tolerance-ns` on either side.  Every input MUST carry
+    ///   timestamps; the runtime raises `missing-timestamp` at
+    ///   execution time if any doesn't.
+    variant sync-policy {
+        zip,
+        latest(latest-policy),
+        timestamp(timestamp-policy),
+    }
+
+    record latest-policy {
+        /// Index of the input port that triggers execution.
+        /// Bounded by the stage's input count; validation
+        /// rejects out-of-range values (E1053).
+        trigger-port: u32,
+    }
+
+    record timestamp-policy {
+        /// Match tolerance in nanoseconds on either side.
+        tolerance-ns: u64,
+    }
+
+    // ── §25 Backpressure policy ────────────────────────────────
+
+    /// Rule for when a stream edge's queue fills up.  Mirror of
+    /// `cognition_pipeline::stream::BackpressurePolicy` — same
+    /// variants + defaults.
+    ///
+    /// - `backpressure` (default) — producer blocks until
+    ///   consumer drains.  Preserves every sample; slows the
+    ///   whole pipeline to the slowest stage.
+    /// - `drop-oldest` — producer proceeds; oldest queued sample
+    ///   is dropped.  Preserves order + freshness, loses history.
+    /// - `drop-newest` — producer proceeds; producer's newest
+    ///   sample is dropped.  Preserves history, loses freshness.
+    ///   Rare.
+    /// - `latest-only` — queue capacity 1; producer overwrites the
+    ///   single slot.  Standard for real-time video where
+    ///   processing an obsolete frame is worse than dropping it.
+    /// - `bounded` — fixed capacity; producer raises
+    ///   `queue-full` when the buffer fills.  Best for pipelines
+    ///   that need to detect starvation explicitly.
+    variant backpressure-policy {
+        backpressure,
+        drop-oldest,
+        drop-newest,
+        latest-only,
+        bounded(bounded-policy),
+    }
+
+    record bounded-policy {
+        capacity: u32,
+    }
+
+    // ── Runtime errors ─────────────────────────────────────────
+
+    /// Errors the stream runtime may raise at execution time.
+    /// These are complements to the pipeline-validation E1050+
+    /// errors (which fire at pipeline-load time before any
+    /// samples flow) — these are hot-path failures a scheduler
+    /// needs to surface to a stream consumer.
+    variant stream-error {
+        /// A `sync-policy.timestamp` matcher saw an input sample
+        /// without a timestamp.  Every input on a timestamp-
+        /// synchronized node MUST carry timestamps.
+        missing-timestamp(missing-timestamp-detail),
+        /// A `backpressure-policy.bounded` queue filled up.
+        /// Carries the capacity so callers can distinguish
+        /// "small buffer overwhelmed" from "stall".
+        queue-full(queue-full-detail),
+        /// The upstream producer closed the stream cleanly.
+        /// Signalled once per stream at end-of-input.
+        end-of-stream,
+    }
+
+    record missing-timestamp-detail {
+        /// Input port that produced the timestamp-less sample.
+        input-port: u32,
+        /// Sample's sequence number, for the error trailer.
+        sequence: u64,
+    }
+
+    record queue-full-detail {
+        /// The bounded capacity.
+        capacity: u32,
+        /// Sequence number of the sample the producer tried to
+        /// enqueue when the buffer was full.
+        sequence: u64,
+    }
+}
+
+// A stream-oriented capability world doesn't get bundled here —
+// each downstream capability WIT (transcribe-stream, embed-stream,
+// LLM chat-stream, ...) exports its own world that IMPORTS this
+// package's types.  Keeping the primitive types in their own
+// package avoids version-coupling every stream capability to
+// every other one.
+world stream-primitives {
+    export types;
+}

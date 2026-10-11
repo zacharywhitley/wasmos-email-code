@@ -1,0 +1,46 @@
+package tegmentum:litert-runtime-component;
+
+/// The `litert-runtime-component` world. Exports the
+/// `host:litert-runtime/runtime@0.1.0` layer-1 primitive from a wasm
+/// component, so `wac plug` can satisfy the import that
+/// `wasi-nn-litert-component.wasm` and `inference-provider-litert.wasm`
+/// declare — with a fully-wasm runtime instead of the native
+/// host-side satisfaction from Phase 4.
+///
+/// Introduced by Phase 4.5. Sibling in purpose (not shape) to the
+/// `wasi-nn-litert-component` satisfier and `inference-provider-litert`
+/// component that IMPORT `host:litert-runtime`; this one EXPORTS it.
+/// Together they form the composed
+/// `inflect.composed.litert-wasm.wasm` artifact — a pure wasm-side
+/// inference stack that eliminates the Phase 4 `litert-native-host`
+/// escape hatch.
+///
+/// Shape mirrors `crates/tvm-runtime-component/wit/world.wit` in
+/// cognition — the reference implementation of the wasm-side
+/// static-link pattern (executorch-wasm has no equivalent runtime
+/// component; its `wasi-nn-executorch-component` explicitly notes
+/// "no wasm-side executorch-runtime-component exists"). The world
+/// lives locally in this crate's `wit/` rather than the shared
+/// `wit/` tree so the Phase 4.5 scaffold can land without touching
+/// the shared WIT vocabulary.
+world litert-runtime-component {
+    export host:litert-runtime/runtime@0.1.0;
+}
+
+/// WebGPU-imported variant of `litert-runtime-component`. Mirrors
+/// `tvm-runtime-component-webgpu` in
+/// `crates/tvm-runtime-component/wit/world.wit`. Selects the LiteRT
+/// `delegate::ml-drift` / `delegate::gpu-auto` execution path when
+/// available. The `browser:webgpu@0.9.0` import is the same seam
+/// cognition's WebGPU pathway (M15 migration) uses across every
+/// wasm-side runtime component; wac plug fuses it with a host or
+/// browser embedder that supplies the GPU device on the outside.
+///
+/// Introduced on the litert-wasm→cognition fold (Phase 5.4b mirror,
+/// authored 2026-08-23) so the ml-drift bench leg has a runtime-side
+/// world to build against. Purely additive semver — no arms change on
+/// existing types.
+world litert-runtime-component-webgpu {
+    export host:litert-runtime/runtime@0.1.0;
+    import browser:webgpu/gpu@0.9.0;
+}

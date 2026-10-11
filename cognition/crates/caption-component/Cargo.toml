@@ -1,0 +1,21 @@
+[package]
+name = "caption-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ViT-GPT2 / BLIP image-captioning semantic guest (new-capabilities M4).
+# Exports `tegmentum:ai/caption`.  Shape analog of TrOCR: ViT image
+# encoder + GPT-2 autoregressive text decoder with KV cache; two
+# ONNX sessions behind a single composed artifact.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

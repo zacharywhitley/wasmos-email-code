@@ -1,0 +1,20 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "wasi-nn-openvino-component",
+  "requires": [
+    "wasm:mvp",
+    "host:openvino-runtime"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:openvino-runtime"
+  ],
+  "provides": [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors"
+  ],
+  "priority": 90
+}

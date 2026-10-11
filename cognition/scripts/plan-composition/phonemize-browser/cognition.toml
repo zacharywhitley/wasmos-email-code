@@ -1,0 +1,23 @@
+# Plan-v1 composition source for the phonemize browser lane.
+# Replaces compose-phonemize-wit-components.sh's wac compose with
+# cognitionc plan + submit-plan (wasmos-compose via wac-graph as
+# library) per [[wac-compose-vs-wasmos-compose-resource-identity]].
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "phonemize-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "phonemize composed artifact + wasi-browser-* — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/phonemize@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/static_table_phonemizer_component.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

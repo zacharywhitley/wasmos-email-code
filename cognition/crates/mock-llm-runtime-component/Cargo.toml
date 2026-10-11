@@ -1,0 +1,41 @@
+[package]
+name = "mock-llm-runtime-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Reference-mock runtime satisfier for the LLM engine SPI.
+Exports `tegmentum:cognition-llm-engine/llm-engine@0.1.0`
+with the same echo-tokenize-user-turn behavior that
+`cognition_llm::MockEngine` implements on the Rust side.
+
+This is the first satisfier for the LLM-engine WIT slot
+(the wasi:nn-equivalent for LLMs).  Follows the wasi:nn
+pattern: consumers import `llm-engine`, satisfier components
+export it; at compose time `wasmos_compose::compose` wires a
+chosen satisfier into the consumer (see
+`text-generation-runner`).  Real backends (llama-cpp /
+tvm-llm / ort-llm / remote-OpenAI) follow the same shape
+with a native binding shim behind the export.
+
+Purpose:
+  - Prove the WIT surface actually shapes correctly end-to-end
+    (engine-model + session + generation resources + generation-
+    event streaming through the ABI).
+  - Give integration tests + downstream consumer authorship a
+    concrete satisfier to compose against without model
+    weights.
+  - Establish the pattern the real runtime satisfier components
+    follow.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

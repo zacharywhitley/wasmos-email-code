@@ -1,0 +1,20 @@
+[package]
+name = "cognition-greedy-decoder"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Shared iterative greedy autoregressive decoder loop for VED-family guest components (whisper-transcribe, trocr-recognize, and the follow-on Donut / Nougat crates). ONNX invoke is passed in as a callback so the loop is testable natively without any inference provider."
+publish = false
+
+[lib]
+# Pure library — no cdylib since consumers are guest crates that
+# build their own wasm components.  Kept `rlib` (default) so both
+# native `cargo test` and guest wasm builds link against the
+# compiled artifact.
+
+[dependencies]
+# No dependencies: the module is a pure autoregressive-decode
+# loop over an in-memory `Vec<i64>` and an f32 logits slice.
+# Both guest consumers already have `alloc` available via wasi's
+# std-shim on wasm32-wasip1 and by default on native, so the
+# `Vec` types resolve without a feature flag.

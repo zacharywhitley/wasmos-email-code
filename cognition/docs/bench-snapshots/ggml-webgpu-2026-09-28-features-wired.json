@@ -1,0 +1,30 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "Follow-on to compute-verified: wire GPUFeatureName request/reply so ggml-webgpu can enable SHADER_F16 on the device.  MUL_MAT / real GGUF exploration deferred — the shader-lib produces empty WGSL for small tensor shapes.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "graph": "c = a + b where a = [1, 2, 3, 4] and b = [10, 20, 30, 40]"
+  },
+  "results": {
+    "smoke_status": "backend.run-compute-smoke returned 0: SUCCESS — c = a + b via WebGPU matches [11, 22, 33, 44]",
+    "feature_wiring": "SHADER_F16 correctly propagated from ggml-webgpu -> shim -> WIT -> browser-webgpu-host -> wgpu::Features::SHADER_F16"
+  },
+  "notes": [
+    "Follow-on to `ggml-webgpu-2026-09-28-compute-verified.json` — ADD op still passes bit-exact.  This session's additions: feature-string wiring end-to-end + externs prepared for ggml_new_tensor_2d + ggml_mul_mat.",
+    "MUL_MAT exploration this session revealed a deeper shader-lib gap.  For 4x4 f32 tensors, ggml-webgpu's mul_mat variant selection (mul_mat_reg_tile / mul_mat_vec / mul_mat_subgroup_matrix) produces EMPTY WGSL — the compiled shader library filters our smoke shape out.  Traced via create_shader_module logging: two matmul-pipeline compiles receive `wgsl.len()=0` and predictably fail with `Unable to find entry point 'main'`.",
+    "Path to close MUL_MAT (and real GGUF inference):",
+    "  1. Use larger tensor shapes that hit a compiled matmul variant (e.g. 64x64 or 128x128 matrices).  The shader lib's variants are tuned for LLM-scale workloads.",
+    "  2. OR add a small-tensor matmul kernel to ggml-webgpu's shader lib upstream.",
+    "  3. Once matmul works, layer in llama.cpp: link libllama.a into the shim's wasm, add extern declarations for llama_backend_init / llama_model_load_from_file / llama_new_context_with_model / llama_decode / llama_get_logits / llama_token_to_piece.  Add a `run-llm-generate: func(prompt: string) -> string` WIT verb that loads a small GGUF from a WASI preopen and runs a real generate loop.",
+    "  4. Downstream ggml workloads (transformer attention, softmax, normalization) work through the same substrate as ADD does today.",
+    "Real GGUF inference through this substrate needs steps 1-3.  Estimated arc size ~1-2 days after today's substrate closure.",
+    "What LANDED this session that keeps the arc moving:",
+    "  * cognition@ea27e319 — WGPUFeatureName -> GPUFeatureName spec-string translation in adapter_request_device.  ggml-webgpu's SHADER_F16 request now reaches the device.",
+    "  * browser-wit@de32f5d (local only) — host maps spec strings to wgpu::Features bits.  Unknown names surface as Validation errors.",
+    "  * Externs prepared: ggml_new_tensor_2d + ggml_mul_mat (ready for MUL_MAT experiments with larger tensors)."
+  ]
+}

@@ -1,0 +1,31 @@
+[package]
+name = "regression-estimate-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Semantic-side guest for scalar-regression heads.  Exports
+# `tegmentum:ai/scalar-regression`, imports `tegmentum:ai/inference`.
+#
+# Family target: image-in regression heads — age estimation
+# (FairFace / DEX), aesthetic quality (NIMA), image quality
+# scoring, etc.  Text-in regression heads (sentiment intensity,
+# readability, formality) trip `unsupported` here since they
+# need a tokenizer plug that lives outside this crate; those
+# route through `text-regression-component` once it lands.
+#
+# Preproc mirrors the classify family: bilinear resize to the
+# graph's declared input size, ImageNet normalisation, CHW pack.
+# Postproc extracts the first f32 output as the scalar; optional
+# `low` / `high` output tensors turn into a `quantile-interval`.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

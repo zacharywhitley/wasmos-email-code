@@ -1,0 +1,24 @@
+{
+  "choice": {
+    "cells": 18,
+    "max": 0.08442097902297974,
+    "p50": 0.01838541030883789,
+    "p95": 0.08374793082475662
+  },
+  "composed_artifact": "web/public/runtime/vela2-decide.wit-composed.wasm",
+  "fixtures": 6,
+  "noul": {
+    "cells": 6,
+    "max": 0.21280544996261597,
+    "p50": 0.13931694626808167,
+    "p95": 0.21280544996261597
+  },
+  "pipeline": "web/public/runtime/vela2-decide.wit-composed.wasm (wac plug vela2-component + inference-provider-ort[feature=wasmos-artifact-service] ; cognitionc wrapped with wasi-browser-{io,cli,clocks,fs}) + wasmtime + host-side wasmos:browser/* + wasmos-host-primitives-w48::onnx + tokenizers + wasmos-artifact-service-host::FsRootBackend",
+  "schema": "vela2-drift-report-browser-composed@v1",
+  "score": {
+    "cells": 18,
+    "max": 0.36492854356765747,
+    "p50": 0.1280449777841568,
+    "p95": 0.2749468684196472
+  }
+}

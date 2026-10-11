@@ -1,0 +1,25 @@
+[package]
+name = "phonemize-actor"
+version = "0.1.0"
+edition = "2021"
+description = "Piper-on-Girder Phase 2 — Phonemize guest wasm actor. Text-in, IPA-phonemes-out over the mailbox. Turn-actor; stateless across turns (espeak-ng is deterministic and phase-2 keeps it out-of-actor)."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Guest-side wit-bindgen runtime. Standalone build (excluded
+# from workspace) so it can be built with cargo-component for
+# wasm without dragging the host toolchain in.
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+# Standalone — excluded from the cognition workspace so
+# cargo-component can build it against wasm32-wasip2 without
+# the host toolchain (matches warm-session-actor).
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

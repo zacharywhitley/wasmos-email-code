@@ -1,0 +1,71 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 1 of 6 — Error scopes.
+///
+/// Adds `push-error-scope` / `pop-error-scope` per the WebGPU spec §
+/// "Errors and debugging". A scope collects `GPUValidationError` /
+/// `GPUOutOfMemoryError` / `GPUInternalError` raised between the push
+/// and matching pop, filtered by kind; `pop-error-scope` returns the
+/// first captured error (or `none`).
+///
+/// Shim entry points unblocked:
+///   * `wgpuDevicePushErrorScope`  — cognition-webgpu-c-shim/src/lib.rs
+///     line 1005
+///   * `wgpuDevicePopErrorScope`   — cognition-webgpu-c-shim/src/lib.rs
+///     line 1020
+///
+/// Rationale: ggml-webgpu wraps every backend operation in a
+/// push/pop pair for validation tracking; without it every host-side
+/// validation failure crashes the guest by way of an uncaptured error
+/// on the JS `GPUDevice`. This is the single most requested surface
+/// among the seven blocked shim entry points — the compute path
+/// cannot be productionised without it. The additions are pure
+/// growth: no existing signature or type in `browser:webgpu@0.9.0`
+/// changes shape. Upstream adoption of this proposal into
+/// `browser:webgpu@0.10.0` is a mechanical rename from
+/// `browser:webgpu-ext/error-scope.push-error-scope(dev, filter)`
+/// to `[method]device.push-error-scope(filter)` at the caller,
+/// with `error-filter` folding into the `types` interface.
+///
+/// Async model: matches the file-level convention in the mainline
+/// `webgpu.wit` header — every entrypoint that wraps a JS `Promise`
+/// is declared synchronous here; the JS glue in
+/// `tegmentum/wit-js-bindgen` blocks the guest thread until the
+/// promise settles (JSPI-suspends on preview3-async hosts). When
+/// preview3 async lands both packages, `pop-error-scope`'s return
+/// becomes `future<option<gpu-error>>` mechanically.
+interface error-scope {
+    use browser:webgpu/gpu@0.9.0.{device, gpu-error};
+
+    /// Which kind of error the scope collects. Mirrors the WebGPU
+    /// spec's `GPUErrorFilter` string enum 1:1 (kebab-case per WIT).
+    /// The mainline `gpu-error` variant carries a `device-lost` arm
+    /// and an `other` arm that no filter selects — those errors are
+    /// never captured by a scope and propagate uncaptured (matching
+    /// the spec's `unknown` bucket).
+    enum error-filter {
+        validation,
+        out-of-memory,
+        internal,
+    }
+
+    /// `device.pushErrorScope(filter)`. Pushes a fresh error scope
+    /// onto the device's stack; every subsequent `gpu-error` of the
+    /// selected filter kind is redirected into this scope until a
+    /// matching `pop-error-scope`. Scopes nest per the spec (LIFO).
+    ///
+    /// Wire (shim import): `browser:webgpu-ext/error-scope.push-
+    /// error-scope(dev, filter)` — free function taking a
+    /// `borrow<device>` so the extension can slot in without
+    /// reshaping the mainline `resource device` block.
+    push-error-scope: func(dev: borrow<device>, filter: error-filter);
+
+    /// `device.popErrorScope()`. Pops the top scope and returns the
+    /// first error it captured (or `none` if none). If the scope
+    /// stack is empty the outer `result` arm is `err(validation("no
+    /// error scope on the stack"))`, per spec §"Error Scopes".
+    ///
+    /// Sync in WIT / async on the wire — see the async-model note
+    /// in this file's header comment.
+    pop-error-scope: func(dev: borrow<device>) -> result<option<gpu-error>, gpu-error>;
+}

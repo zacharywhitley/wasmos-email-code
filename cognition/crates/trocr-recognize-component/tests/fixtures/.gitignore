@@ -1,0 +1,15 @@
+# Real-bundle numerics fixtures (produced by
+# `scripts/compute_reference.py --model <local-snapshot>`) are
+# operator-generated one-shot artifacts.  Each is ~10 MB per
+# committed bundle — too large for the source tree.
+#
+# The soft-gate in `tests/reference_numerics.rs` iterates every
+# subdirectory here; ignore everything by default so a regenerated
+# fixture activates the harness locally without accidentally
+# growing the repo.  Explicitly commit the self-check that has NO
+# real-bundle data + the README.
+*
+!.gitignore
+!README.md
+!synthetic-4x4/
+!synthetic-4x4/**

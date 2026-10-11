@@ -1,0 +1,46 @@
+[package]
+name = "cognition-capability-adapter-executor"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Minimal sequential executor for `cognition_capability_api::pipeline::PipelinePlan`.
+
+The shipped pipeline planner emits `PipelinePlan`s but has no
+executor — its own docs say `Actual execution — the pipeline
+planner emits plans; downstream adapter chains run them.`  This
+crate is a first, deliberately narrow adapter chain: it takes a
+`PipelinePlan` + an `AdapterRegistry` (for looking up the concrete
+`dyn Cognition` implementer for each stage's
+`(model_id, model_revision)`) + a caller-supplied top-level
+`Value`, and executes stages in order.
+
+Supported stage shapes: **Value-in, Value-out** — i.e.
+`Operation::Generate` and `Operation::Transform`.  A stage's
+input is either the pipeline's top-level input
+(`StageBinding::PipelineInput`) or the immediately-prior stage's
+output (`StageBinding::StageOutput`).  Anything else returns
+`CapabilityError::Invariant` — an honest scope-close rather than
+silently swallowing multi-stage detection / classification / etc.
+The richer per-op executor (Detect → Classify with region
+cropping, Segment → Estimate with mask-restricted regions) is
+downstream and needs a design pass with a concrete caller.
+
+This crate is the last shipped piece of the 2026-09-26
+capability-API build-out.  Cross-stage streaming (Phase 5b —
+`OutputEvent` fusion between adjacent adapter streams) is
+explicit follow-on work not covered here.
+"""
+
+[lib]
+name = "cognition_capability_adapter_executor"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-registry = { path = "../cognition-capability-adapter-registry" }
+
+[dev-dependencies]
+serde_json = "1"

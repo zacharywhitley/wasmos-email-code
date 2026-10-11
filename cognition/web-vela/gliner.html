@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — GLiNER</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>GLiNER</h1>
+    <p class="lede">Text + candidate labels → detected entity spans via zero-shot NER.</p>
+
+    <cognition-gliner></cognition-gliner>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getGlinerService, provideModelBytes } from "@cognition/runtime/gliner.js";
+
+await provideModelBytes("gliner_medium-v2.1", { onnxBytes, tokenizerBytes });
+const svc = await getGlinerService();
+
+const spans = await svc.predictEntities(text, labels, threshold);
+// spans → [{ label, text, score, start, end }, …]</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

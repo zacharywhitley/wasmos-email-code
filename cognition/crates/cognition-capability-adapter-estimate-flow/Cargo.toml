@@ -1,0 +1,31 @@
+[package]
+name = "cognition-capability-adapter-estimate-flow"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Plan item 3b — real substrate estimate adapter for optical flow.
+
+Two-frame input: frame A comes in as `EstimateRequest.input:
+Value::Image`, frame B as
+`options.parameters["reference-frame"]` (a JSON object naming
+raw pixel bytes + dims), matching the plan's decision to avoid
+a new Value variant for multi-frame inputs.
+
+Output: EstimateValue::Field(Tensor) with shape [H, W, 2]
+carrying per-pixel (dx, dy) flow vectors in source-pixel
+coordinates.  Backend is pluggable via a FlowBackend trait;
+caller wires a RAFT-small ONNX runner or a fake for testing.
+"""
+
+[lib]
+name = "cognition_capability_adapter_estimate_flow"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+base64 = "0.22"
+serde_json = "1"

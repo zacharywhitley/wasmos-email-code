@@ -1,0 +1,20 @@
+[package]
+name = "cognition-litert-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete cognition_runtime::Engine adapter for LiteRT (TensorFlow Lite). Wraps litert-runtime-native's BenchSession into the sync Engine/LoadedModel trait pair. Second reference impl after cognition-ort-adapter."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+
+# LiteRT native crate. Builds as a working impl when
+# LITERT_LIB_DIR is set at build time; otherwise builds as
+# stubs whose `open` returns "litert-runtime-native built as
+# stub" — the adapter surfaces that as EngineError::RuntimeUnavailable
+# so callers know the native lib isn't linked.
+litert-runtime-native = { path = "../litert-runtime-native" }
+
+bytemuck = "1"
+thiserror = "1"

@@ -1,0 +1,54 @@
+package tegmentum:ai;
+
+/// Zero-shot named-entity recognition (NER) — semantic seam for the
+/// `knowledgator/gliner-multitask-v1.0` reference implementation.
+///
+/// Text plus a caller-supplied label vocabulary in, typed character
+/// spans out. Zero-shot: the caller decides at call time which entity
+/// types matter — no per-domain fine-tuning, no train-time label
+/// vocabulary.
+///
+/// # Wire shape footnote — Wall-1 (2026-08-14 → 2026-08-15)
+///
+/// The extensive debugging session that landed this file identified
+/// a wasm-cm/wasi-adapter interaction on this specific composition
+/// where a subset of memfull WIT shapes trap deep inside
+/// `wasi_snapshot_preview1::State::descriptors` when the guest first
+/// calls `std::fs::read`. The M11 embed panel proves
+/// `(text: string, task: variant, target-dim: option<u32>) ->
+///  result<list<f32>, embed-error>` as a known-good shape on the
+/// same runtime-guest, so this seam mirrors that shape verbatim and
+/// encodes the NER inputs as a JSON envelope over the `text`
+/// parameter and the outputs as an fp32-packed span array
+/// (`list<f32>`) — same fields as embed, different semantics behind
+/// the seam.
+///
+/// This is a workaround for a runtime-guest bug, not a design
+/// preference. When the runtime handles broader memfull shapes, the
+/// seam can be re-idealised without touching the caller-side JS.
+interface ner {
+    /// Diagnostic hint — never populated by the current
+    /// implementation. Payload-less variant shape verbatim to keep
+    /// the flat-wire footprint identical to embed's `embed-task`.
+    /// The Rust guest ignores it entirely.
+    variant ner-hint {
+        default,
+    }
+
+    /// Extract typed entity spans from a JSON request envelope.
+    ///
+    /// # Wire footnote
+    ///
+    /// Error type is a bare `string` (not a variant) because
+    /// wall-1 debugging proved the specific combo `(string param) +
+    /// result<*, variant-of-string-payloads>` traps in the wasm-cm
+    /// runtime's memfull dispatch on this composition, while
+    /// `result<*, string>` works. Error format is
+    /// `"<tag>: <message>"` where tag is one of "invalid-input" |
+    /// "inference-failed" | "unsupported".
+    predict-entities: func(
+        request-json: string,
+        hint: ner-hint,
+        max-spans: option<u32>,
+    ) -> result<list<f32>, string>;
+}

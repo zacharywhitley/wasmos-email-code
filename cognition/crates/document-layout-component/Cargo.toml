@@ -1,0 +1,21 @@
+[package]
+name = "document-layout-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# LayoutLMv3 document-layout understanding guest (third-batch T3).
+# Exports `tegmentum:ai/document-layout`.  Consumes a document image,
+# optionally pre-tokenized via the OCR seam, and emits per-element
+# structural classification.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

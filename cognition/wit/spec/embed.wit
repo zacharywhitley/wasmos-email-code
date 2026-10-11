@@ -1,0 +1,46 @@
+// cognition:embed@1.0.0 — §22 of docs/spec/cognition-tri.md.
+//
+// Capability TRI: teg:capability/cognition/embed-text
+//   (stable per §16 / §C amendment.)
+//
+// Text embedding — encode a string into a dense vector. §22:
+// an embedding SHOULD carry a model identifier because vectors
+// from different model spaces aren't inherently comparable.
+
+package cognition:embed@1.0.0;
+
+interface embed {
+    // A dense text embedding. Callers comparing embeddings MUST
+    // check `model` matches — cross-model comparison is invalid
+    // even when the dimension count coincides.
+    //
+    // The `model` field is the conceptual model's TRI as a string
+    // (canonical `teg:model/...` form; §16 keeps the alias
+    // registry stable). Parsing lives in the caller — a WIT-level
+    // resource-id type would need a separate cross-package
+    // dependency and isn't worth the coupling for a semantic
+    // interface this narrow.
+    record embedding {
+        values: list<f32>,
+        dimensions: u32,
+        model: string,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        // The caller asked for a batch larger than the model
+        // supports. Callers SHOULD split and retry.
+        batch-too-large(string),
+    }
+
+    embed: func(input: string) -> result<embedding, error>;
+
+    // Convenience batch form. Result shape is one embedding per
+    // input, same order. Implementations MAY parallelize.
+    embed-batch: func(inputs: list<string>) -> result<list<embedding>, error>;
+}
+
+world embed-world {
+    export embed;
+}

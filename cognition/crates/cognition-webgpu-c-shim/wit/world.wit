@@ -1,0 +1,287 @@
+// cognition-webgpu-c-shim's declared WIT world.
+//
+// This crate is a wasm32-wasip2 cdylib that provides the
+// ~150 `wgpu*` C entry points ggml-webgpu.cpp (and other
+// C/C++ code compiled through wasi-sdk) expects, mapping each
+// to WIT-imported webgpu verbs so JS on the browser side
+// implements them via `browser:webgpu@0.9.0`.
+//
+// The world imports two packages:
+//
+// 1. `browser:webgpu@0.9.0` — mainline WebGPU surface
+//    (Instance / Adapter / Device / Queue / Buffer /
+//    CommandEncoder / ComputePass / ShaderModule / etc.).
+//    Covers 65 of the shim's 89 entry points.
+//
+// 2. `browser:webgpu-ext@0.10.0` — six additive
+//    extension proposals staged at
+//    `wit/proposals/browser-webgpu-extensions/`:
+//      - error-scope (push/pop error scope)
+//      - compute-pass-debug-groups (push/pop debug group
+//        on compute pass encoders)
+//      - timestamp-queries (query-set + write-timestamp +
+//        resolve-query-set + compute-pass-timestamp-writes)
+//      - buffer-map-state (get-map-state)
+//      - compute-pipeline-reflection (get-bind-group-layout)
+//      - shader-module-compilation-info (get-compilation-info)
+//    Each proposal is additive; upstream `browser:webgpu`
+//    adopting them is a mechanical rename from free
+//    functions to `[method]<resource>.<verb>` methods.
+//    Covers 7 more shim entry points.
+//
+// Every function the shim's `extern "C"` block declares
+// under `#[cfg(target_arch = "wasm32")]` corresponds to
+// one of these imports. wit-bindgen (once the JSPI-aware
+// 0.44 pin lands) generates the actual wire; today's
+// externs stand in for that generation with wire-compatible
+// mangling.
+//
+// The world exports nothing — the crate is imports-only:
+// it's the wasm-side implementation of the C API that
+// downstream C/C++ code links against.
+
+package cognition:webgpu-shim@0.1.0;
+
+/// Ggml:webgpu backend registration surface exported by the
+/// composed wasi-sdk-linked module (shim staticlib + libggml.a
+/// + libggml-webgpu.a + libggml-cpu.a).  A downstream component
+/// calls `register` to trigger `ggml_backend_webgpu_reg()` at
+/// the C ABI, hooking the WebGPU backend into ggml's global
+/// backend registry inside this component's ggml instance.
+///
+/// Kept in this package (rather than a sibling `ggml:webgpu`
+/// package) so `wit_bindgen::generate!` in src/lib.rs only sees
+/// one package identifier when walking `wit/`.  Once wit-bindgen
+/// supports multi-package roots cleanly, this interface can move
+/// to its own `ggml:webgpu@0.1.0` package.
+interface backend {
+    /// Register the WebGPU backend with the ggml core inside
+    /// this component's ggml instance.  Idempotent — repeated
+    /// calls after the first are safe.  Returns `true` on
+    /// successful registration; `false` on unexpected failure.
+    register: func() -> bool;
+
+    /// Probe ggml's backend registry post-`register` and report
+    /// what the WebGPU registration produced.
+    ///
+    /// Sanity endpoint for the substrate: a passing `register`
+    /// call only proves `ggml_backend_webgpu_reg()` returned a
+    /// non-null pointer — it does NOT prove the backend is
+    /// findable by name in the registry (registration and
+    /// installation are separate steps in some versions of
+    /// ggml).  `probe-registry` closes that gap by calling
+    /// `ggml_backend_reg_count()` for the total and
+    /// `ggml_backend_reg_by_name("WebGPU")` + `ggml_backend_reg_dev_count`
+    /// for the WebGPU-specific device count.
+    ///
+    /// Returns a packed u64 `(reg-count << 32) | webgpu-dev-count`
+    /// so the WIT return has SIZE32 = 8 flat and consumers on
+    /// either side of the wire decode with a plain shift/mask.
+    /// Chose u64 over `record { reg-count: u32, webgpu-dev-count:
+    /// u32 }` to sidestep wit-bindgen 0.62's core-wasm sret
+    /// convention (record-return lowered as 1-i32-in-0-out, not
+    /// the flat multi-value return the WIT record shape expects).
+    ///
+    /// A non-zero low-half (`webgpu-dev-count`) means the WebGPU
+    /// backend is fully installed AND advertises one or more
+    /// physical device handles.
+    probe-registry: func() -> u64;
+
+    /// End-to-end substrate compute smoke.  Fetches the WebGPU
+    /// backend from ggml's registry, initializes a device from
+    /// it, allocates two N-element f32 tensors + an NxN matrix,
+    /// builds a graph `c = a + b; d = m @ c`, runs it via
+    /// `ggml_backend_graph_compute`, reads back + verifies.
+    ///
+    /// Return codes:
+    ///   0 = SUCCESS
+    ///   1 = registry lookup failed
+    ///   2 = device init failed
+    ///   3 = context alloc failed
+    ///   4 = tensor alloc failed
+    ///   5 = graph compute failed
+    ///   6 = readback verification failed
+    run-compute-smoke: func() -> u32;
+
+    /// Real LLM inference through the WebGPU substrate — smoke
+    /// entrypoint.  Verifies that libllama is linked into the
+    /// wasm and its backend-init succeeds.  Returns 0 on
+    /// success, 1+ on various failures.
+    ///
+    /// Later expansion: accept a model-name string, load a
+    /// GGUF from a WASI preopen, run a real generate loop.
+    /// Kept as a status-code return for now so the shim wire
+    /// stays simple; text is printed to stderr via wasi.
+    run-llm-smoke: func() -> u32;
+
+    /// End-to-end MUL_MAT smoke through the ggml-webgpu WebGPU
+    /// backend at LLM-realistic tensor shapes (128x128 f32).
+    /// Proves the shader lib emits real WGSL for shapes matmul
+    /// variants are tuned for.
+    ///
+    /// Return codes match run-compute-smoke:
+    ///   0 = SUCCESS (C = A * B^T diagonal ≈ 128 for A=B=all-ones)
+    ///   1 = registry lookup failed
+    ///   2 = device init failed
+    ///   3 = context alloc failed
+    ///   4 = tensor alloc failed
+    ///   5 = graph compute failed
+    ///   6 = readback verification failed
+    run-matmul-smoke: func() -> u32;
+
+    /// Real LLM generate entrypoint — takes a prompt string and
+    /// returns a generated string.  Runs the full 32-token decode
+    /// loop in one WIT crossing (see `run-llm-generate-start` +
+    /// `run-llm-generate-poll` for streaming).
+    run-llm-generate: func(prompt: string) -> string;
+
+    /// Start a streaming generate session.  Loads the model + KV
+    /// context, tokenizes the prompt, decodes the prompt tokens
+    /// through libllama, and prepares the greedy-decode loop for
+    /// subsequent `run-llm-generate-poll` calls.  Only one session
+    /// may be active at a time; a second `start` while another
+    /// session is live cancels the previous.  Returns `true` on
+    /// success, `false` on load / tokenize / prompt-decode failure
+    /// (message printed to stderr).
+    run-llm-generate-start: func(prompt: string, max-tokens: u32) -> bool;
+
+    /// Pull the next token from the active streaming session.
+    /// Returns `some(piece)` with the detokenized text for one
+    /// argmax-sampled token, or `none` when the session is
+    /// complete (max-tokens reached, EOG, or decode failure).
+    /// The session cleans up its model + context on `none`.
+    run-llm-generate-poll: func() -> option<string>;
+
+    /// Cancel the active streaming session (if any) and release
+    /// its model + context.  A subsequent `run-llm-generate-poll`
+    /// returns `none` immediately.  Idempotent — safe to call
+    /// when no session is active.
+    run-llm-generate-cancel: func();
+
+    /// VLM (image → text) smoke.  Returns libmtmd's default
+    /// media-marker string ("<__media__>" today).  Proves libmtmd
+    /// is linked into the composed wasm and callable — a nonempty
+    /// return means the wasi-sdk mtmd build reached the export
+    /// surface.
+    run-vlm-smoke: func() -> string;
+
+    /// Start a VLM streaming generate session.  Loads text +
+    /// mmproj GGUFs via mtmd, tokenizes the prompt + one image,
+    /// decodes prompt-text + image-embeddings into the KV cache,
+    /// and primes the shared streaming session for
+    /// `run-llm-generate-poll` / `run-llm-generate-cancel` to
+    /// drive the greedy-decode text output.
+    ///
+    /// The `image-rgb` list must be `image-w * image-h * 3` bytes
+    /// in RGBRGBRGB... order (mtmd's expected format).  The
+    /// prompt must contain the `<__media__>` marker where the
+    /// image should be spliced.
+    ///
+    /// Only one session may be active at a time; a fresh `start`
+    /// cancels a previous session.  Returns `true` on success,
+    /// `false` on load / tokenize / decode failure (message
+    /// printed to stderr).
+    run-vlm-generate-start: func(
+        prompt: string,
+        image-rgb: list<u8>,
+        image-w: u32,
+        image-h: u32,
+        max-tokens: u32,
+    ) -> bool;
+
+    /// Substrate-only GGUF header probe.  Opens `/models/qwen.gguf`
+    /// via a WASI preopen, parses GGUF magic + KV pairs + tensor
+    /// manifest via `gguf_init_from_file`, prints n_kv + n_tensors
+    /// to stderr.  Bypasses llama.cpp's model-loader (which
+    /// dispatches on arch-specific keys and can throw for edge
+    /// cases) — proves the WASI → GGUF-parser path end-to-end.
+    ///
+    /// Return codes:
+    ///   0   = GGUF parsed OK
+    ///   11+ = parse failed (rc = wrapper_rc + 10; see stderr)
+    run-gguf-open-smoke: func() -> u32;
+
+    /// Loads a real GGUF via a WASI preopen at `/models/qwen.gguf`
+    /// with `vocab_only=true` (parse metadata + vocab, skip
+    /// weight I/O) and prints core model metadata to stderr.
+    ///
+    /// Proves the substrate can consume a full GGUF file through
+    /// wasi:filesystem — the last gate before layering context
+    /// creation, sampling, and a real generate loop.
+    ///
+    /// Return codes:
+    ///   0  = load OK
+    ///   11+ = load failed (rc = wrapper_rc + 10; see stderr)
+    run-llm-load-smoke: func() -> u32;
+
+    /// Score a single (prompt, candidate) pair through the same
+    /// model + WebGPU stack the `run-llm-generate` family uses,
+    /// returning `ln P(candidate | prompt)`.  The scoring
+    /// primitive Cognition Decision Models' candidate-logits
+    /// strategy (docs/spec/cognition-decision.md §8) needs to
+    /// score each candidate id against the rendered prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns a non-finite `f64` (NaN or negative infinity) if
+    /// model load, tokenization, decode or logit read fails;
+    /// callers must check `is_finite`. An error message is
+    /// written to stderr describing the specific failure.
+    run-candidate-logprob: func(prompt: string, candidate: string) -> f64;
+}
+
+world shim {
+    // Mainline WebGPU — the surface every browser vendor
+    // has committed to.
+    import browser:webgpu/gpu@0.9.0;
+    import browser:webgpu/types@0.9.0;
+
+    // Nine extension proposals — mechanical additive-only
+    // once mainline `browser:webgpu` adopts them.
+    import browser:webgpu-ext/error-scope@0.10.0;
+    import browser:webgpu-ext/compute-pass-debug-groups@0.10.0;
+    import browser:webgpu-ext/timestamp-queries@0.10.0;
+    import browser:webgpu-ext/buffer-map-state@0.10.0;
+    import browser:webgpu-ext/compute-pipeline-reflection@0.10.0;
+    import browser:webgpu-ext/shader-module-compilation-info@0.10.0;
+    // Bridge extensions carrying the shim's pre-cabi_realloc
+    // ABI shapes as first-class WIT verbs so strict component
+    // encoding succeeds without waiting on wit-bindgen 0.44's
+    // realloc plumbing. Retire when the shim adopts generated
+    // bindings.
+    import browser:webgpu-ext/adapter-has-feature@0.10.0;
+    import browser:webgpu-ext/buffer-mapped-range@0.10.0;
+    import browser:webgpu-ext/adapter-info-decomposed@0.10.0;
+}
+
+/// The `ggml-webgpu-component` world names the full composed
+/// module — shim staticlib + linked `libggml*.a` from wasi-sdk +
+/// `ggml-webgpu.cpp` — and adds the exported `ggml:webgpu/backend`
+/// registration surface a downstream component uses to plug the
+/// WebGPU ggml backend into its own ggml core.  `spike-d1-full.sh`
+/// targets this world when embedding metadata via `wasm-tools
+/// component embed --world ggml-webgpu-component`.
+world ggml-webgpu-component {
+    // The same import surface `shim` declares — the composed
+    // module still resolves every `wgpu*` C call through
+    // `browser:webgpu/*` at exec time.
+    import browser:webgpu/gpu@0.9.0;
+    import browser:webgpu/types@0.9.0;
+    import browser:webgpu-ext/error-scope@0.10.0;
+    import browser:webgpu-ext/compute-pass-debug-groups@0.10.0;
+    import browser:webgpu-ext/timestamp-queries@0.10.0;
+    import browser:webgpu-ext/buffer-map-state@0.10.0;
+    import browser:webgpu-ext/compute-pipeline-reflection@0.10.0;
+    import browser:webgpu-ext/shader-module-compilation-info@0.10.0;
+    import browser:webgpu-ext/adapter-has-feature@0.10.0;
+    import browser:webgpu-ext/buffer-mapped-range@0.10.0;
+    import browser:webgpu-ext/adapter-info-decomposed@0.10.0;
+
+    // The WIT-shaped registration entry point.  Backed at the
+    // core-wasm level by a small trampoline the D1-full build
+    // emits under the canonical-ABI export name
+    // `cognition:webgpu-shim/backend@0.1.0#register`, which
+    // calls the raw C `ggml_backend_webgpu_reg()` inside the
+    // linked module.
+    export backend;
+}

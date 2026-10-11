@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Vela flow editor</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Vela flow editor</h1>
+    <p class="lede">Editable node canvas with add / clear / fit-view + localStorage persistence.</p>
+
+    <cognition-flow-editor></cognition-flow-editor>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { defineVelaFlow } from "@xyflow/vela";
+
+defineVelaFlow();
+const flow = document.createElement("vela-flow");
+flow.nodes = [{ id: "1", position: { x: 0, y: 0 }, data: { label: "input" } }];
+flow.edges = [];
+flow.addEventListener("connect", (e) =&amp;gt; { /* persist */ });</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

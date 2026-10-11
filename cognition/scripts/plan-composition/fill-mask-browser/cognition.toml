@@ -1,0 +1,21 @@
+# Plan-v1 composition source for the fill-mask browser lane.
+# New capability shipped under docs/second-batch-capabilities-plan-2026-10-04.md.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "fill-mask-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "fill-mask composed artifact + wasi-browser-* — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/fill-mask@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/fill_masker_composed.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

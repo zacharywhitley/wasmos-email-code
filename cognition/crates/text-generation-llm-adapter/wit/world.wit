@@ -1,0 +1,35 @@
+package tegmentum:text-generation-llm-adapter;
+
+/// Adapter component that bridges the capability-shaped
+/// `tegmentum:ai/text-generation` surface (what apps consume)
+/// and the engine-shaped
+/// `tegmentum:cognition-llm-engine/llm-engine@0.1.0` SPI (the
+/// LLM analogue of wasi:nn).
+///
+/// This world is intentionally minimal — a single export +
+/// a single import (well, two — the shared types interface
+/// rides along with the engine interface), both of which are
+/// the interesting slots for downstream `wasmos_compose::compose`
+/// composition:
+///
+/// - Compose with `mock-llm-runtime-component` to get a working
+///   text-generation component with the deterministic echo
+///   backend (useful for tests + downstream authorship).
+/// - Compose with a real satisfier (llama-cpp-llm-runtime-
+///   component, tvm-llm-runtime-component, ort-llm-runtime-
+///   component, openai-remote-llm-runtime-component when they
+///   land) to get real inference.
+///
+/// The composed binary is a self-contained text-generation
+/// component with a chosen backend baked in — the frontend
+/// (this adapter) and backend (satisfier) swap independently.
+/// See `text-generation-runner` for the compose harness that
+/// wires it up.
+
+world text-generation-llm-adapter {
+    import tegmentum:cognition-llm-engine/types@0.1.0;
+    import tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+
+    export tegmentum:ai/text-generation;
+    export tegmentum:ai-chat/text-generation-chat;
+}

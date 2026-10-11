@@ -1,0 +1,19 @@
+[package]
+name = "qa-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Extractive question answering semantic guest (second-batch N3).
+# Exports `tegmentum:ai/qa`.  Pair-encodes (question, context),
+# forwards, picks (start, end) argmax span.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

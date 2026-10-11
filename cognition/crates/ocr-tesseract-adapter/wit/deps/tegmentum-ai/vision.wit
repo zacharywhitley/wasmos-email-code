@@ -1,0 +1,178 @@
+package tegmentum:ai;
+
+/// Milestone 10 — minimal semantic vision interface.
+///
+/// The application-facing seam for vision-shaped operations: an encoded
+/// image in, structured detections out. Applications never see tensors,
+/// coordinate transforms, NMS thresholds, or the inference provider that
+/// runs behind this interface.
+///
+/// Design rationale lives in docs/milestone-10-plan.md. Short version of
+/// the load-bearing choices:
+///
+///   - Images arrive as encoded bytes plus a format hint (jpeg/png/webp).
+///     Decoding lives inside the semantic component; callers hand off the
+///     shape they naturally hold. Symmetric-opposite of speech.audio's
+///     "raw at the seam" choice: for TTS the model *produces* audio and
+///     the caller receives it, so raw is natural; for detect the caller
+///     *has* an image (fetched, decoded, captured) and the model consumes
+///     a normalised tensor, so encoded-bytes is natural. Both follow the
+///     same underlying principle applied to opposite ends of the
+///     pipeline.
+///
+///   - detection-options mirrors synthesis-options: every field
+///     optional, implementations document defaults (0.25 / 0.7 / 300 —
+///     the YOLOv8 CLI defaults for the reference implementation).
+///
+///   - Detection output is normalised xywh + human-readable label +
+///     f32 confidence. Normalised because callers already know the
+///     input dimensions and pixel multiplication is trivial; xywh
+///     because ONNX YOLO outputs xywh and it's what rendering code
+///     wants; label as string because the class-index vocabulary is
+///     model-family-specific and travels with the model bundle via
+///     `tegmentum:ai/inference.model.metadata`.
+///
+///   - vision-error is deliberately coarse (four variants). Callers get
+///     details in the payload string; new variants get added when a
+///     concrete caller needs to branch on one.
+///
+/// Provisional: `classify()` and `segment()` are named in
+/// docs/architecture.md §14 as future functions on this interface but
+/// deliberately deferred (M10 plan §8.4) — see architecture.md §14 and
+/// docs/milestone-10-plan.md §2 "Non-goals".
+interface vision {
+    /// Container encoding of an incoming image. Covers the >95% of
+    /// web-shipped images (`canvas.toBlob` produces one of these three);
+    /// add a variant when a caller needs TIFF/BMP/AVIF/HEIC — same
+    /// discipline as speech-error's "grow when needed" rule.
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+
+    /// Encoded image bytes plus the format hint used to decode them.
+    ///
+    /// Decoding lives inside the semantic component. Callers hand over
+    /// the bytes they naturally hold (a `fetch()` response, a file, a
+    /// `canvas.toBlob()` output) rather than pre-decoded pixels. See
+    /// docs/milestone-10-plan.md §4.2 for the alternatives considered.
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    /// Knobs a caller may set on an individual detection request. Every
+    /// field is optional; each implementation documents its own defaults
+    /// and any values it does not honor.
+    ///
+    /// Field names and default values chosen to match the YOLOv8 CLI
+    /// conventions so a caller familiar with `yolo predict conf=0.4
+    /// iou=0.5` reads directly. Fields that are model-selection concerns
+    /// (which YOLO variant, which task head) live in the WasmOS
+    /// composition layer, not here — see docs/architecture.md Part I §16.
+    record detection-options {
+        /// Discard detections whose per-class score is below this
+        /// threshold. Range [0.0, 1.0]. Reference implementation default:
+        /// 0.25.
+        confidence-threshold: option<f32>,
+
+        /// IoU cutoff used by per-class non-maximum suppression: two
+        /// overlapping detections whose IoU exceeds this value are
+        /// treated as duplicates and only the higher-confidence one is
+        /// kept. Range [0.0, 1.0]. Reference implementation default: 0.7.
+        iou-threshold: option<f32>,
+
+        /// Maximum number of detections returned per call, post-NMS.
+        /// Sorted by confidence descending before truncation. Reference
+        /// implementation default: 300.
+        max-detections: option<u32>,
+    }
+
+    /// A detection's bounding box, in normalised coordinates.
+    ///
+    /// All four fields are in the range [0.0, 1.0], expressed as
+    /// fractions of the input image's width (for `x` and `width`) and
+    /// height (for `y` and `height`). Origin is top-left. The box's
+    /// top-left corner is `(x, y)`; its bottom-right is
+    /// `(x + width, y + height)`.
+    ///
+    /// Normalised because callers already know the input dimensions —
+    /// multiplying is trivial and carrying pixel coordinates through the
+    /// pipeline would bloat the type with an extra
+    /// `{ image-width, image-height }` header. Same argument speech.audio
+    /// makes for interleaved samples.
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    /// A single detection: which class, how confident, where.
+    ///
+    /// `label` is verbatim from the model's own vocabulary — for the
+    /// COCO-trained YOLOv8n reference implementation these are
+    /// lowercase strings like "person", "car", "bus". Callers wanting
+    /// the class index instead of the label should ask for a variant;
+    /// today's callers all want the string.
+    ///
+    /// `confidence` is the model's per-class score in [0.0, 1.0].
+    /// Ordinal (higher means more confident), not calibrated (a 0.9 from
+    /// one model is not directly comparable to a 0.9 from another).
+    record detection {
+        label: string,
+        confidence: f32,
+        box: bounding-box,
+    }
+
+    /// Failure modes exposed to callers.
+    ///
+    /// Deliberately coarse. Each variant's string payload carries
+    /// implementation-specific detail (which decoder rejected the bytes,
+    /// which inference-provider failure surfaced, which format is
+    /// unsupported). Callers that want to branch on a specific condition
+    /// should ask for a new variant; the ones here cover the general
+    /// shape and can be extended without breaking existing consumers.
+    /// Same discipline as speech-error and inference-error.
+    variant vision-error {
+        /// The input image bytes were unusable — empty, malformed for
+        /// the declared format, or too small to run the model.
+        invalid-input(string),
+
+        /// The declared image-format is well-formed for this interface
+        /// but this implementation cannot decode it (e.g. an animated
+        /// WebP where the codec only handles single-frame WebP).
+        unsupported-format(string),
+
+        /// The inference provider (or an underlying compute backend)
+        /// failed while executing the operation. Not the caller's fault.
+        inference-failed(string),
+
+        /// The option or input is well-formed but this implementation
+        /// does not support it (a confidence threshold outside its
+        /// range, an oversized `max-detections`, ...).
+        unsupported(string),
+    }
+
+    /// Detect objects in the given image.
+    ///
+    /// Returns a list of detections sorted by confidence descending.
+    /// Empty list is a valid result (nothing above threshold). The list
+    /// is capped at `options.max-detections`.
+    ///
+    /// Determinism guarantee: with identical (image, options), a single
+    /// implementation running against a single inference-provider
+    /// backend produces identical detections. Output MAY differ within
+    /// a small numeric tolerance when a different inference-provider
+    /// backend executes the same call — CPU vs. GPU vs. TVM/AOT
+    /// legitimately produce slightly different floating-point activations
+    /// for the same input; the resulting box coordinates and confidences
+    /// drift within the fraction of a pixel / percent that non-determinism
+    /// permits. Same story as speech.synthesize per
+    /// docs/milestone-1-baseline.md.
+    detect: func(
+        image: image,
+        options: option<detection-options>
+    ) -> result<list<detection>, vision-error>;
+}

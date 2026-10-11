@@ -1,0 +1,47 @@
+package tegmentum:ai;
+
+/// Document layout understanding (third-batch T3).
+///
+/// Family target: LayoutLMv3-base.  Composes with the existing OCR
+/// lane: runs OCR to get `(word, bbox)` pairs, then classifies each
+/// token into a structural kind (title / paragraph / table / figure
+/// / list / signature / page-number).  Donut-style end-to-end JSON
+/// documents are a later batch.
+interface document-layout {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record layout-element {
+        /// (x0, y0, x1, y1) in source-image pixel coordinates.
+        bbox: list<f32>,
+        /// Element kind — "title", "paragraph", "table", "figure",
+        /// "list", "signature", "page-header", "page-footer", "other".
+        kind: string,
+        confidence: f32,
+        /// Text content when the pipeline bundled OCR; empty when
+        /// the model operates on vision-only features.
+        text: string,
+    }
+
+    record layout {
+        elements: list<layout-element>,
+        page-width: u32,
+        page-height: u32,
+    }
+
+    variant layout-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    analyze: func(input: image) -> result<layout, layout-error>;
+}

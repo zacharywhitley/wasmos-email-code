@@ -1,0 +1,160 @@
+# Cognition workspace cargo config.
+#
+# ── net.git-fetch-with-cli ────────────────────────────────────────────
+#
+# Force cargo to shell out to the system `git` binary for fetching git
+# deps (and their submodules) instead of using libgit2's built-in fetch.
+# libgit2 lacks ssh-agent support and its credential handshake fails
+# cleanly against tegmentum's private repos when a dep chain resolves a
+# submodule via `git@github.com:`. Contributors running `cargo check`
+# without a pre-warmed cargo git cache have hit this repeatedly in
+# 2026 — the failure mode is opaque ("no authentication methods
+# succeeded") and unrelated to whatever code they were editing.
+#
+# The concrete trigger this workspace fights is:
+#
+#   cognition/crates/wasi-nn-native-host  (or any transitive consumer)
+#       → wasmos-runtime  (path, ok)
+#           → secure-log-sqlite  (git rev)
+#               → sqlite-component-core  (git rev, sqlite-wasm)
+#                   → .gitmodules declares sqlite-wit via ssh
+#
+# secure-log v0.1.1 (commit d6c79cf) + sqlite-wasm 44e71fe already
+# migrated their own .gitmodules to https and their sqlite-component-core
+# pin to a git rev, so the ssh submodule fetch went away once every
+# downstream dep tree picked up those two commits. This config is the
+# belt-and-braces: it keeps cargo using the system `git` (which reads
+# ~/.ssh/config, ssh-agent, gh CLI credentials, etc.) for any future
+# transitive chain that reintroduces an ssh submodule url before we
+# spot it.
+#
+# Cost: `git` is slightly slower than libgit2 for large trees. In this
+# workspace's ~4 GiB registry cache the overhead is invisible.
+
+[net]
+git-fetch-with-cli = true
+
+# ── BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin ────────────────────
+#
+# Bindgen 0.71 / 0.72's host-build fast path asserts
+# `context.target_pointer_size() == size_of::<*mut ()>()`. On Apple
+# Silicon macOS with homebrew LLVM 22, libclang's default target
+# resolves to a 32-bit configuration under some install variants and
+# the assertion panics with:
+#
+#   assertion `left == right` failed:
+#     "arm64-apple-darwin" "aarch64-apple-darwin"
+#     left: 4, right: 8
+#
+# Passing `--target=arm64-apple-darwin` explicitly (the clang triple
+# vs Rust's `aarch64-apple-darwin`; see bindgen's own
+# `rust_to_clang_target` translation) forces libclang to know the
+# target's pointer size. Workspace crates we own (inflect-tvm-kernel
+# + cognition-openvino-adapter) bake this into their build.rs. Registry
+# crates that call bindgen — most notably `executorch-sys` — can't be
+# patched at source; this env var applies to every bindgen invocation
+# under this workspace, registry or not.
+#
+# The `_aarch64_apple_darwin` suffix is the target-specific variant
+# bindgen honours (see bindgen's build.rs). Same shape as the
+# generic `BINDGEN_EXTRA_CLANG_ARGS` but scoped so the value only
+# applies when the current target actually matches.
+
+[env]
+# `--target` fixes bindgen 0.71/0.72's pointer-size assertion on
+# Apple Silicon; `-isysroot <SDK>` supplies libc headers so clang
+# can find `<stdio.h>` when a downstream crate's bindgen sweeps a
+# C header chain (e.g. `llama-cpp-sys-2`'s ggml.h → stdio.h under
+# `cognition-ggml-adapter --features llama-cpp`).
+BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin = "--target=arm64-apple-darwin -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+
+# ── Pin the host cc/cxx to system clang for aarch64-apple-darwin ─────
+#
+# Contributors running this workspace typically have the wsvm WASI
+# clang (`.tegmentum/wsvm/33/bin/clang`) first on PATH so wasm
+# builds pick it up by default. The side effect is that `cc-rs`
+# (and any subprocess that resolves `cc`/`clang` off PATH) hands
+# native host builds a wasm-targeted clang. clang's
+# `-print-search-dirs` then returns WASI library paths, and the
+# resulting `-L` args get passed to the macOS linker, which fails
+# to find `libclang_rt.osx`. Set target-suffixed CC / CXX so cc-rs
+# uses Apple clang for host builds while leaving wasm builds
+# untouched (they honour CC_wasm32_wasip2 etc. or fall through to
+# PATH). No effect when the wsvm shim is absent.
+#
+# NOTE: some crates (`llama-cpp-sys-2`, `ort-sys` observed 2026-09-10)
+# resolve `clang` via PATH OR via `WASI_SDK_PATH`, rather than through
+# cc-rs's CC env, so the CC pin here is not a complete fix. Two
+# safeguards for a native build on a machine with wsvm installed:
+#
+#   * **Preferred (2026-09-14):** run `scripts/native-build.sh`
+#     — a wrapper that sources setup-env.sh, strips wsvm from
+#     PATH, wipes stale ort-sys/llama-cpp-sys-2/executorch-sys
+#     fingerprints, then invokes `cargo` on your behalf.
+#     Drop-in replacement:
+#         scripts/native-build.sh build --workspace
+#         scripts/native-build.sh test -p cognition-llm
+#     Verified 2026-09-14 to fix `library 'clang_rt.osx' not
+#     found` on a wsvm-installed host (built cognition-gliner-
+#     predict cleanly which was previously broken).
+#
+#   * Manual: `source scripts/setup-env.sh` unsets WASI_SDK_PATH
+#     / WASI_SDK_DIR / WASI_SDK_PREFIX and populates
+#     LITERT_LIB_DIR / EXECUTORCH_RS_EXECUTORCH_LIB_DIR / TVM_*.
+#
+#   * Ad-hoc with wsvm dropped:
+#         env -u WASI_SDK_PATH -u WASI_SDK_DIR \
+#             PATH="$HOME/.cargo/bin:/usr/bin:/opt/homebrew/bin" \
+#             cargo build -p cognition-llama-runtime-host --release
+#
+# Cache: fix must be applied AFTER wiping cached build outputs:
+#         find target/release/build -maxdepth 1 \
+#              \( -name 'ort-sys-*' -o -name 'llama-cpp-sys-2-*' \) \
+#              -exec rm -rf {} +
+# The build script's `cargo:rustc-link-search=<colon-list>` output is
+# cached per-crate fingerprint; a stale cache re-emits the wasi paths
+# regardless of the current env.  scripts/native-build.sh does this
+# wipe for you unless NATIVE_BUILD_NO_WIPE=1 is set.
+CC_aarch64_apple_darwin = "/usr/bin/cc"
+CXX_aarch64_apple_darwin = "/usr/bin/c++"
+
+# ── EXECUTORCH_RS_LINK ────────────────────────────────────────────────
+#
+# `executorch-sys`'s build.rs otherwise tries to link a C++
+# ExecuTorch prebuilt (`libexecutorch.a`) that isn't checked in.
+# `cargo check --workspace` on a fresh clone trips with:
+#
+#   error: could not find native static library `executorch`,
+#          perhaps an -L flag is missing?
+#
+# Setting `EXECUTORCH_RS_LINK=0` keeps the Rust surface compiling
+# and the unit tests passing (only the actual invoke path needs
+# the C++ lib; that surface is gated by the guest wasm side).
+# CI already exports this per the ci.yml env block; landing it in
+# the workspace config makes plain `cargo check` / `cargo build`
+# work identically without contributor onboarding steps.
+EXECUTORCH_RS_LINK = "0"
+
+# ── LIBONNXRUNTIME_NO_PKG_CONFIG ──────────────────────────────────────
+#
+# ort-sys prefers a system libonnxruntime.pc over its bundled
+# download; on macOS the brew onnxruntime 1.28.0 links against
+# libprotobuf-lite.35.*.dylib while brew protobuf is at 36 — the
+# ORT-linked native binaries then SIGABRT at load.  Setting this
+# env var forces ort-sys to use its bundled download.
+#
+# See [[ort_brew_protobuf_dylib_mismatch]] memory for the full
+# thread; CI already exports this and the workspace config aligns.
+LIBONNXRUNTIME_NO_PKG_CONFIG = "1"
+
+# ── target.wasm32-wasip2.runner ─────────────────────────────────
+#
+# Route `cargo test --target wasm32-wasip2` through wasmtime so
+# the resulting .wasm test binary actually executes. Needed for
+# cognition-continuity's cross-target PRNG conformance
+# (docs/spec/cognition-inference-continuity.md §15 Q1) — the
+# test that pins the substrate PRNG's reference vector must
+# pass under wasm to prove same-seed handoff is safe across
+# host boundaries.
+[target.wasm32-wasip2]
+runner = "wasmtime"

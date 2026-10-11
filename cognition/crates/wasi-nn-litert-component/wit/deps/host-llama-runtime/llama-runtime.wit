@@ -1,0 +1,157 @@
+package host:llama-runtime@0.1.0;
+
+/// The native llama.cpp / GGUF text-generation capability. Wasm
+/// providers that need to run a GGUF-format LLM import this
+/// interface; the host implements it against a linked llama.cpp
+/// build (via `cognition-ggml-adapter::LlamaCppBackend` on
+/// wasmtime hosts). Slice 5d of the semantic-model framework's
+/// text-generation lane — mirrors `host:onnx-runtime@0.1.0` in
+/// role, shape, and versioning discipline.
+///
+/// Positioning: this is a Layer-1 primitive (matches ADR-0004 in
+/// `~/git/wasmos/docs/adr/`). Callers do not use it directly for
+/// portability — they call the portable
+/// `tegmentum:ai/text-generation` interface, which is provided by
+/// a wasm component (`cognition-text-generation-component`) that
+/// owns model-bundle assembly, chat templating, tool-call dispatch,
+/// and error mapping. This interface is the C-edge primitive that
+/// provider imports.
+///
+/// Design decisions (mirrors host-onnx-runtime-plan.md §8):
+///   - Interface name is llama.cpp-specific (`host:llama-runtime`,
+///     not `host:llm-runtime`); other LLM engines (vLLM, TVM, ORT)
+///     get their own primitive.
+///   - Event / sampling / stop-reason types are re-declared here
+///     (not `use`'d from `tegmentum:ai/text-generation`) so this
+///     Layer-1 primitive package is self-contained; the wasm
+///     provider translates by value-level copy. Same discipline
+///     `host:onnx-runtime` uses for tensor-data.
+///   - `session::load` takes bytes only. No `load-from-path` variant
+///     in v0.1.0 — the wasm provider reads the .gguf from a
+///     wasi:filesystem preopen and hands the bytes across the
+///     boundary (matches how piper-tts-component reads model.onnx).
+///   - No global `runtime` resource. Each session is self-contained
+///     (one loaded model + one KV / sampler pair).
+///   - No streaming resource. `generate` returns a materialized
+///     `list<event>` — a follow-on (v0.2 or Layer-2) can add a
+///     pull-based `generation` resource for true streaming. Slice 5d
+///     ships batch-shape only to keep the guest arithmetic simple.
+///   - `embed` on the session: cognition-ggml-adapter exposes
+///     embedding-mode load already, so the session either supports
+///     text-generation OR embeddings — a caller uses two separate
+///     sessions to run both against the same weights.
+interface runtime {
+    /// Sampling knobs. Every field optional; the host chooses sane
+    /// defaults (temperature=1.0, top-p=1.0, no repetition penalty).
+    /// Shape byte-identical to
+    /// `tegmentum:ai/text-generation.sampling-options`; the wasm
+    /// provider copies value-by-value across the boundary.
+    record sampling-options {
+        max-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        seed: option<u64>,
+        stop-sequences: list<string>,
+    }
+
+    /// Why did decode end. Byte-identical to
+    /// `tegmentum:ai/text-generation.stop-reason`.
+    enum stop-reason {
+        stop-token,
+        max-tokens,
+        cancelled,
+        out-of-cache,
+    }
+
+    /// One event in the decode stream. Byte-identical to
+    /// `tegmentum:ai/text-generation.event`. Generation returns a
+    /// materialized `list<event>` — one `token(string)` per decoded
+    /// token followed by exactly one terminal event (`done` OR
+    /// `error`).
+    variant event {
+        token(string),
+        done(stop-reason),
+        error(string),
+    }
+
+    /// Failure modes from `session::load`, `session::generate`, and
+    /// `session::embed`. Five cases, close in shape to
+    /// `tegmentum:ai/text-generation`'s event.error path and
+    /// `host:onnx-runtime.runtime-error`; the wasm provider maps
+    /// between them.
+    variant runtime-error {
+        /// Model bytes could not be parsed as GGUF, or the host's
+        /// llama.cpp build rejected them.
+        invalid-model(string),
+        /// The prompt / sampling options were structurally wrong
+        /// (empty prompt, unsupported temperature range, etc.).
+        invalid-input(string),
+        /// The graph parsed and loaded but the runtime raised an
+        /// error during decode.
+        execution-failed(string),
+        /// The host doesn't support something asked for (e.g. a
+        /// sampling knob this interface declares but the host's
+        /// llama.cpp build wasn't compiled with).
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, unexpected
+        /// state). Message-only, no structured payload.
+        internal-error(string),
+    }
+
+    /// A loaded llama.cpp session. Owned by the host. The guest
+    /// holds a handle; dropping it releases the host-side llama
+    /// context + KV cache.
+    ///
+    /// Design note: one session = one loaded model + one KV / sampler
+    /// pair, matching `cognition-ggml-adapter`'s
+    /// `LlamaCppSessionHandle` shape. A wasm provider that needs
+    /// multiple prompts against the same weights holds multiple
+    /// `session` resources — the host is free to share the underlying
+    /// `LlamaCppModelHandle` between them (a follow-on optimization).
+    resource session {
+        /// Load a GGUF model from its raw bytes + return a session
+        /// ready for `generate`. Blocking; may take seconds for
+        /// large models.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape.
+        load: static func(model-bytes: list<u8>) -> result<session, runtime-error>;
+
+        /// Ship a prompt through the loaded model + return every
+        /// decoded event. Batch-shaped at v0.1.0 — v0.2 can add a
+        /// pull-based streaming variant.
+        generate: func(
+            prompt: string,
+            options: sampling-options,
+        ) -> result<list<event>, runtime-error>;
+
+        /// Embed `text` into a fixed-dimensional vector. The
+        /// dimension is fixed by the loaded model. Returns a
+        /// runtime-error when the model wasn't loaded with the
+        /// embedding-mode flag set.
+        embed: func(text: string) -> result<list<f32>, runtime-error>;
+
+        /// `ln P(candidate | prompt)` — the log-probability the
+        /// model assigns to `candidate` immediately following
+        /// `prompt`.  Multi-token candidates get the sum of per-
+        /// token conditional log-probs.  Additive on the v0.1.0
+        /// surface — introduced for the Cognition Decision
+        /// Models capability (docs/spec/cognition-decision.md §8
+        /// candidate-logits strategy), but any caller may use it
+        /// as a lightweight scoring primitive.
+        ///
+        /// The call is stateless: the KV cache used to score
+        /// this candidate does NOT persist onto the session,
+        /// so subsequent `generate` calls are unaffected.  A
+        /// caller sharing one prompt across many candidates
+        /// still pays one forward pass per candidate — a v0.2
+        /// batch shape can amortize prompt encoding across a
+        /// candidate list when a real caller measures the win.
+        candidate-logprob: func(
+            prompt: string,
+            candidate: string,
+        ) -> result<f64, runtime-error>;
+    }
+}

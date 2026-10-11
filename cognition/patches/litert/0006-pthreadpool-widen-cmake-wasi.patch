@@ -1,0 +1,39 @@
+# X-Apply-In: pthreadpool-source
+# Ports ~/git/executorch-wasm/patches/0007-pthreadpool-widen-emscripten-wasi.patch
+# to LiteRT's pthreadpool pin (02460584c609). Two hunks:
+#   (a) IF(EMSCRIPTEN) around the source-list selection at line 108 →
+#       widen to `IF(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")` so
+#       wasi-sdk-p2 (which lacks pthreads) picks `src/shim.c` (single-thread
+#       shim) instead of `src/portable-api.c + src/memory.c + src/pthreads.c`.
+#   (b) IF(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten") around
+#       FIND_PACKAGE(Threads REQUIRED) at line 151 → widen to also skip
+#       WASI so cmake doesn't drop a broken `-lpthread` into the link line.
+# The pthreads target the wasi-sdk-p2 lane targets is inherently single-
+# threaded until a wasi-sdk-toolchain-threads.cmake variant lands (Phase 3c);
+# the shim is the correct source list for that configuration. Trivially
+# upstreamable — mirrors the existing Emscripten single-threaded shim posture.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -105,7 +105,11 @@ ENDIF()
+ IF(PTHREADPOOL_ALLOW_DEPRECATED_API)
+   SET(PTHREADPOOL_SRCS src/legacy-api.c)
+ ENDIF()
+-IF(EMSCRIPTEN)
++IF(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # wasi-sdk-p2 has no pthreads; use the single-threaded shim (same code
++  # path Emscripten single-threaded builds use). Under a future
++  # wasi-sdk-p1-threads / p2-threads variant this could switch to
++  # portable-api + pthreads.c, but wasi-sdk-p2 is the default here.
+   LIST(APPEND PTHREADPOOL_SRCS src/shim.c)
+ ELSE()
+   LIST(APPEND PTHREADPOOL_SRCS src/portable-api.c src/memory.c src/pthreads.c)
+@@ -148,7 +152,7 @@ ENDIF()
+
+ TARGET_LINK_LIBRARIES(pthreadpool PUBLIC pthreadpool_interface)
+ TARGET_INCLUDE_DIRECTORIES(pthreadpool PRIVATE src)
+-IF(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
++IF(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten" AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+   SET(CMAKE_THREAD_PREFER_PTHREAD TRUE)
+   IF(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+     FIND_PACKAGE(Threads REQUIRED)

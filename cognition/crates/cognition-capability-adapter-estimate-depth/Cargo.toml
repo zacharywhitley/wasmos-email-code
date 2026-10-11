@@ -1,0 +1,34 @@
+[package]
+name = "cognition-capability-adapter-estimate-depth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Plan item 3a — real substrate estimate adapter for
+Value::Image → dense depth field (EstimateValue::Field(Tensor)).
+
+Ships the adapter shell with a pluggable `DepthBackend` trait so
+callers plug their own backend (Depth-Anything-Small ONNX,
+DPT-family, cloud depth-estimation service, or a test-only
+fake).  The composed-wasm depth runner
+(`depth-component-wasmos-linked`) is downstream substrate work
+tracked in the plan; when it lands, a
+`ComposedDepthBackend` implementation drops in behind the
+`composed-wasm` feature the same way `-embed-composed` /
+`-detect-composed` gate their runner.
+
+Retires the "counts as estimate" contract limitation: depth is
+one of the three core Estimate shapes (spec §8) and this crate
+gets it out of the placeholder bucket.
+"""
+
+[lib]
+name = "cognition_capability_adapter_estimate_depth"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

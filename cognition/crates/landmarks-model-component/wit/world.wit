@@ -1,0 +1,62 @@
+package tegmentum:landmarks-model-component;
+
+/// §18 hand-landmark model wasm component, pipeline-shaped.
+///
+/// Pipeline-composable sibling of
+/// `wasi-nn-landmarks-model-smoke`.  Where the smoke component
+/// exports its own self-contained `tester` interface with
+/// file-path inputs, this component exports the shared
+/// `tegmentum:cognition-vision/landmarks@1.0.0` interface —
+/// an in-memory `image` record in (typically the RoI-cropped
+/// 224×224 image produced by `resize-normalize`), a
+/// `landmark-list` out (21 keypoints in normalized `[0, 1]`
+/// RoI-space coordinates) — so
+/// `build_hand_landmark_typed_plan()`'s
+/// `resize-normalize → landmarks-model → landmarks-decode`
+/// chain wires through with no shim.
+///
+/// The inference wire-through (pure-Rust preprocessing +
+/// wasi:nn graph::load / init-execution-context / compute +
+/// 63-float tensor decode) mirrors the smoke component's
+/// proven path.  Model bytes are loaded from a
+/// `wasi:filesystem` preopen; the compose-time satisfier
+/// picks the runtime lane (LiteRT / ORT / ExecuTorch / TVM)
+/// via the wasi:nn import.
+///
+/// # Model path
+///
+/// The component reads the model from a fixed preopen path:
+/// `landmarks-model.tflite` inside the preopened model
+/// directory.  The compose harness preopens
+/// `cognition-models/hand-landmark/` (or the caller's
+/// override) at that name.
+///
+/// # Imports
+///
+/// - `wasi:nn/*@0.2.0-rc-2024-10-28` — inference.
+/// - `wasi:filesystem/*@0.2.12` — model file preopen.
+/// - `wasi:cli/environment@0.2.12` — optional runtime encoding
+///   override via env var.
+///
+/// Preprocessing (bilinear resize + `[0, 1]` normalize) runs
+/// pure-Rust inside the component; the caller supplies
+/// already-decoded RGB8 pixels via the `image` record, so
+/// there is no encoded-image decode step to delegate to
+/// `wasmos:image`.
+///
+/// # Exports
+///
+/// - `tegmentum:cognition-vision/landmarks@1.0.0` — the
+///   standard §17 landmarks task interface.
+
+world landmarks-model-component {
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:cli/environment@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    export tegmentum:cognition-vision/landmarks@1.0.0;
+}

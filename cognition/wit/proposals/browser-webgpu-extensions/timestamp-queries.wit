@@ -1,0 +1,144 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 3 of 6 — Timestamp queries on compute passes.
+///
+/// Adds the `timestamp-query` feature (WebGPU spec §
+/// "Query Sets"): a `resource query-set` handle, a
+/// `create-query-set` device factory, a `resolve-query-set`
+/// command-encoder verb (to spill timestamps into a
+/// `buffer-usage::query-resolve` buffer for readback), a
+/// `compute-pass-timestamp-writes` descriptor slot, and a
+/// `write-timestamp` recording verb on the encoder. The
+/// mainline `webgpu.wit` v0.7 changelog explicitly flags
+/// timestamp queries as deferred; this proposal is the
+/// concrete additive landing.
+///
+/// Shim entry points unblocked:
+///   * `wgpuComputePassEncoderWriteTimestamp` —
+///     cognition-webgpu-c-shim/src/lib.rs line 1751
+///   * (unblocks eventual `wgpuDeviceCreateQuerySet` /
+///     `wgpuQuerySetRelease` / `wgpuCommandEncoderResolveQuerySet`
+///     — those C entry points are declared in Dawn's headers
+///     and will land in the shim once this WIT is available)
+///
+/// Rationale: ggml-webgpu's kernel profiler drops a pair of
+/// timestamps around every dispatch to separate kernel-body
+/// time from submission overhead, then batches all pairs into
+/// one `resolve-query-set` per pass so the readback is a
+/// single map-async round-trip. Without on-GPU timestamps
+/// every profile has to fall back to `queue.on-submitted-work-
+/// done` which measures end-to-end pass time only — an order
+/// of magnitude too coarse for tuning. The additions are
+/// wholly additive: `begin-compute-pass` keeps its argless
+/// form (proposal introduces a sibling factory
+/// `begin-compute-pass-with-timestamps`), and the two new
+/// verbs plus one new resource sit alongside the mainline
+/// shapes. Upstream adoption folds the sibling factory into a
+/// widened `compute-pass-descriptor` on the existing
+/// `begin-compute-pass` (a breaking change deferred to a
+/// version-bump on the mainline package — the proposal
+/// package's factory becomes the migration path).
+///
+/// Wire: query-set / timestamp-query pipes through JS
+/// `GPUDevice.createQuerySet({type:'timestamp', count})`,
+/// `GPUCommandEncoder.resolveQuerySet(...)`, and
+/// `GPUComputePassEncoder.writeTimestamp(...)`. Feature must
+/// be enabled at device request via `feature-name::timestamp-
+/// query` — that arm was landed in `browser:webgpu@0.9.0`.
+interface timestamp-queries {
+    use browser:webgpu/gpu@0.9.0.{device, command-encoder, compute-pass-encoder, buffer};
+
+    /// `GPUQueryType`. Only `timestamp` is modelled here — the
+    /// spec's `occlusion` arm belongs on render passes and is
+    /// out of scope for the compute-focused shim consumer.
+    /// Additive to a future occlusion-queries proposal.
+    enum query-type {
+        timestamp,
+    }
+
+    /// Mirror of `GPUQuerySetDescriptor`.
+    record query-set-descriptor {
+        %type: query-type,
+        /// Number of individual query slots this set can hold.
+        /// The spec's maximum is 4096; validation-error otherwise.
+        count: u32,
+    }
+
+    /// `GPUQuerySet`. Handle to a fixed-size pool of query
+    /// slots on the GPU. `count` is set at creation and cannot
+    /// grow. `destroy` releases the pool eagerly; dropping the
+    /// resource has the same effect.
+    resource query-set {
+        %type: func() -> query-type;
+        count: func() -> u32;
+        destroy: func();
+        /// v0.9-style: `querySet.label = ...`.
+        set-label: func(label: string);
+    }
+
+    /// `GPUComputePassTimestampWrites` — where in the pass to
+    /// record start/end timestamps. Both indices reference
+    /// slots in `query-set` and must be < `query-set.count()`.
+    /// Either index may be `none` to skip that end of the pass;
+    /// at least one must be `some` for the descriptor to be
+    /// meaningful (validation-error otherwise).
+    record compute-pass-timestamp-writes {
+        query-set: borrow<query-set>,
+        beginning-of-pass-write-index: option<u32>,
+        end-of-pass-write-index: option<u32>,
+    }
+
+    /// `GPUComputePassDescriptor` — argless in v0.7, gains a
+    /// `timestamp-writes` slot here. Kept as its own record so
+    /// future `label` etc. slot in additively.
+    record compute-pass-descriptor {
+        timestamp-writes: option<compute-pass-timestamp-writes>,
+    }
+
+    /// Factory: `device.createQuerySet(desc)`. Fails with
+    /// `out-of-memory` if the host cannot allocate the pool,
+    /// `validation` for out-of-range `count` or a `type` arm
+    /// the device lacks the feature for (`timestamp` requires
+    /// the `timestamp-query` feature at request-device time).
+    create-query-set: func(
+        dev: borrow<device>,
+        desc: query-set-descriptor,
+    ) -> result<query-set, gpu-error>;
+
+    /// `commandEncoder.beginComputePass({timestampWrites})`.
+    /// Sibling factory to the mainline argless
+    /// `begin-compute-pass`; produces the same
+    /// `compute-pass-encoder` resource type.
+    begin-compute-pass-with-timestamps: func(
+        enc: borrow<command-encoder>,
+        desc: compute-pass-descriptor,
+    ) -> compute-pass-encoder;
+
+    /// `computePassEncoder.writeTimestamp(querySet, queryIndex)`.
+    /// Records a timestamp at the current point in the pass.
+    /// `query-index` must be < `query-set.count()`. Fails with
+    /// `validation` if the pass was begun without the matching
+    /// feature enabled.
+    write-timestamp: func(
+        pass: borrow<compute-pass-encoder>,
+        query-set: borrow<query-set>,
+        query-index: u32,
+    );
+
+    /// `commandEncoder.resolveQuerySet(querySet, firstQuery,
+    /// queryCount, destination, destinationOffset)`. Copies
+    /// `query-count` u64 nanosecond timestamps starting at
+    /// `first-query` into `destination` at
+    /// `destination-offset`. `destination` must have
+    /// `buffer-usage::query-resolve`.
+    resolve-query-set: func(
+        enc: borrow<command-encoder>,
+        query-set: borrow<query-set>,
+        first-query: u32,
+        query-count: u32,
+        destination: borrow<buffer>,
+        destination-offset: u64,
+    );
+
+    use browser:webgpu/gpu@0.9.0.{gpu-error};
+}

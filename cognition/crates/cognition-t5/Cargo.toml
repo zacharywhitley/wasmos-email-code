@@ -1,0 +1,36 @@
+[package]
+name = "cognition-t5"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "T5-family encoder-decoder text-generation runtime. Slice 1: trait mirror + MockBackend for testing. Slice 2: real ONNX encoder+decoder generation loop behind host:onnx-runtime — target runtime for the T5Template's CMP output. Slice 2 is feature-gated behind `ort-rt` so the default check stays lean."
+
+[lib]
+name = "cognition_t5"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = "1"
+
+# Slice 2 — real ORT session backend. Pinned to the SAME version
+# every other ORT consumer in the workspace uses (cognition-ort-adapter,
+# cognition-ort-llm-adapter, cognition-piper) so the whole cargo tree
+# loads ONE onnxruntime dylib. Off by default so a plain `cargo check
+# -p cognition-t5` doesn't drag the dylib in — same posture as
+# cognition-ort-llm-adapter's `ort-rt`.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+], optional = true }
+
+[features]
+default = []
+# Enable the real OrtT5Backend that bridges to the `ort` crate.
+# Loads the ONNX Runtime dylib at build.
+ort-rt = ["dep:ort"]
+
+[dev-dependencies]

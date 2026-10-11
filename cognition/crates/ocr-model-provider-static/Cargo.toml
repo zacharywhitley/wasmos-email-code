@@ -1,0 +1,46 @@
+[package]
+name = "ocr-model-provider-static"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets
+# `cargo test` build a normal test harness against the same code —
+# same shape as `crates/phonemizer-provider-piper/Cargo.toml`.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Pure Rust provider — no C linkage, no serde, no I/O. The
+# traineddata blob is embedded at build time by `build.rs`
+# (`env!("OUT_DIR")/embedded_eng.rs`) — a `pub static ENG: &[u8] =
+# include_bytes!("./eng.traineddata");` when the sibling
+# `~/git/tesseract-wasm/test/fixtures/tessdata/eng.traineddata` was
+# staged at build time, or `pub static ENG: &[u8] = &[];` when it
+# wasn't (in which case `load("eng")` returns `read-failed` at
+# runtime rather than failing the build).
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration — same self-contained shape as
+# `crates/wasi-nn-ort-component/`.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "ocr-model-provider-static"
+requires = [
+    "wasm:mvp"
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2"
+]
+provides = [
+    "tegmentum:ocr-model-provider/ocr-model-provider"
+]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

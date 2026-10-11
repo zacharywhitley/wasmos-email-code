@@ -1,0 +1,40 @@
+package tegmentum:vit-component-ort;
+
+/// Slice 4 — the real-ORT variant of vit-component. Sibling
+/// to `cognition-vit-component`; same
+/// `tegmentum:ai/image-classification` export, but the guest
+/// dispatches through `host:onnx-runtime/runtime@0.1.0`
+/// instead of the in-guest MockViTBackend.
+///
+/// Composed artifact's boundary after cargo-component build:
+///   imports:
+///     wasi:filesystem/*  — reads .onnx from a preopen
+///     wasi:cli/*         — for stdio + argv (LTO-strippable
+///                          if unused)
+///     host:onnx-runtime/runtime@0.1.0
+///                        — session.load, session.run
+///                          (satisfied natively by a wasmtime
+///                          host wiring an ORT satisfier)
+///   exports:
+///     tegmentum:ai/image-classification
+///
+/// # Model discovery
+///
+/// The guest reads `MODEL_PATH` from wasi environment
+/// (default: `/models/vit/model.onnx`) on the first
+/// invocation, loads bytes via wasi-p2 filesystem, hands them
+/// to `session::load`, and caches the returned session for
+/// subsequent calls. Matches the pattern
+/// cognition-text-generation-component-llama uses for GGUF.
+///
+/// # Why a sibling world instead of a feature-gated variant
+///
+/// `cargo component` reads the target world from
+/// `[package.metadata.component.target]` at build time —
+/// static config, not feature-gated. A sibling crate lets
+/// slice 3 (mock) and slice 4 (ORT) coexist on disk without
+/// a build-time toggle.
+world vit-component-ort {
+    import host:onnx-runtime/runtime@0.1.0;
+    export tegmentum:ai/image-classification;
+}

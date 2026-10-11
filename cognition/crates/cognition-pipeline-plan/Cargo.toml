@@ -1,0 +1,27 @@
+[package]
+name = "cognition-pipeline-plan"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§55 ExecutionPlan derivation.  Consumes a validated TypedPlan + PipelineIdentity, produces a runtime-ready plan: topologically-sorted stages, per-node resolved channels + resource bindings, and a schedule the scheduler consumes.  Cycle detection surfaces as PlanError::CycleDetected."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-canonical = { path = "../cognition-pipeline-canonical" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types", features = ["serde"] }
+
+[features]
+default = []
+serde = [
+    "dep:serde",
+    "cognition-pipeline-types/serde",
+]

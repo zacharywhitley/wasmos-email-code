@@ -1,0 +1,70 @@
+[package]
+name = "wasi-nn-executorch-tiered-mobilenet-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── Tiered ExecuTorch wasi:nn smoke consumer (Phase 5.1 correctness gate) ─
+#
+# Structural sibling of `crates/wasi-nn-executorch-mobilenet-smoke/`.
+# Differs from that sibling in one load-bearing way: it stages the
+# `.pte` file into a Tiered VM (tvm-wasm, NOT Apache TVM) region on
+# the host via `host:graph-loader/loader.load-into-tvm-composed(path)`
+# BEFORE any wasm-side code touches the bytes, then hands a 24-byte
+# TIER header to `wasi:nn/graph::load` — the wasi-nn-executorch-
+# component satisfier detects the header and dispatches through
+# `host:executorch-runtime/runtime.session::load-by-handle(s)` on the
+# host side. The wasm side never materialises the model bytes.
+#
+# ── Why this crate exists (Phase 5.1) ──────────────────────────────
+#
+# `docs/tvm-tiered-vm-integration-plan.md` §Phase 5 asks for a MobileNetV2
+# correctness gate to prove the tiered load path is byte-transparent
+# through single-region composition — the small-model regression that
+# gates the >4 GiB Llama-Q4 story (Phase 5.2, blocked on Phase 0
+# fixture generation). Argmax=904 on every iter through the tiered
+# wire matches the non-tiered `wasi-nn-executorch-mobilenet-smoke`
+# baseline; any divergence signals byte corruption in the tiered
+# encode/decode pipeline.
+#
+# ── Dual-world export shape ─────────────────────────────────────────
+#
+# Same shape as the non-tiered sibling:
+#
+# * `tegmentum:wasi-nn-executorch-tiered-mobilenet-smoke/tester` —
+#   custom ABI kept for line-parity with the sibling. Not exercised
+#   by v0.1 harnesses (the bench harness reaches through wasi:cli/run
+#   only).
+# * `wasi:cli/run@0.2.3` — standard `wasi:cli/command` entry point.
+#   Loaded under the native `executorch-native-host` binary extended
+#   at Phase 5.1 to satisfy `host:graph-loader/loader` + wire the
+#   same `SharedTvmHost` behind `host:executorch-runtime` (both
+#   primitives must share the tvm-wasm host or the handle decodes to
+#   a dead region on the other side).
+#
+# ── Prerequisites for a real run ────────────────────────────────────
+#
+# Same as the non-tiered sibling — the tiered variant reuses the
+# identical ExecuTorch install:
+#
+# 1. ExecuTorch C++ 1.4.0 built with `EXECUTORCH_BUILD_XNNPACK=ON`
+#    (see `docs/host-executorch-runtime-plan.md` §5.3).
+# 2. `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` env var set at host-binary
+#    build time.
+# 3. `.pte` fixture on disk. The v0.1 fixture is `mobilenet_v2.pte`
+#    (~14 MB) so the single-region v0.1 header path is exercised.
+# 4. Compose recipe wired: `scripts/compose-wasi-nn-executorch-tiered.sh`.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

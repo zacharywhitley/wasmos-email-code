@@ -1,0 +1,139 @@
+// tegmentum:cognition-model@0.1.0 — §7 of docs/spec/cognition-llm-runtime.md.
+//
+// The engine-independent LLM MODEL surface. `cognition-model`
+// (the base non-LLM crate) ships the general model resource;
+// this WIT adds the LLM-specific verbs (`chat / complete /
+// embed / rerank`) §7 requires.
+//
+// Rust surface: `cognition_llm::model_verbs::{ModelVerbs,
+// ChatOutcome, CompleteOutcome, EmbedOutcome, RerankOutcome,
+// EmbedOptions, RerankOptions, VerbError}` at
+// `crates/cognition-llm/src/model_verbs.rs`. Every field on
+// every record here mirrors the shipped Rust surface — a thin
+// wit-bindgen wrapper bridges the two shapes.
+//
+// AD-1 (§60): no engine vocabulary leaks upward. `chat / complete
+// / embed / rerank` are application concepts; every backend
+// implements them behind this WIT.
+
+package tegmentum:cognition-model@0.1.0;
+
+interface types {
+    // Chat outcome — completed assistant turn.
+    record chat-outcome {
+        text: string,
+        finish-reason: string,
+        usage: option<usage-record>,
+    }
+
+    // Completion outcome — raw completion against a raw prompt.
+    record complete-outcome {
+        text: string,
+        finish-reason: string,
+        usage: option<usage-record>,
+    }
+
+    // Embedding outcome — one vector per input, in caller order.
+    record embed-outcome {
+        vectors: list<list<f32>>,
+        dim: u32,
+        kind: option<string>,
+    }
+
+    // Rerank outcome — one score per document, in caller order.
+    record rerank-outcome {
+        scores: list<f32>,
+        ranking: option<list<u32>>,
+    }
+
+    // Usage record for a completed generation.
+    record usage-record {
+        input-tokens: u32,
+        output-tokens: u32,
+        wall-ms: option<f64>,
+    }
+
+    // Embedding options — every field optional.
+    record embed-options {
+        kind: option<string>,
+        normalize: option<bool>,
+        dim: option<u32>,
+    }
+
+    // Rerank options — every field optional.
+    record rerank-options {
+        top-k: option<u32>,
+        return-ranking: option<bool>,
+    }
+
+    // Verb-level error categories.
+    variant verb-error {
+        unsupported(string),
+        rejected(string),
+        failed(string),
+    }
+}
+
+// The four §7 verbs. Every backend implements this interface.
+//
+// `message` and `generation-options` are mirrored locally so
+// this file validates standalone; the canonical shapes live at
+// `tegmentum:cognition-language/types.message` and
+// `tegmentum:cognition-generation/types.generation-options`
+// respectively. A downstream wit-bindgen consumer that has all
+// packages in its dep tree can replace these mirrors with the
+// cross-package `use`; they carry the same field layout.
+interface model-verbs {
+    use types.{chat-outcome, complete-outcome, embed-outcome, rerank-outcome, embed-options, rerank-options, verb-error};
+
+    // Local mirror — see comment above.
+    enum role {
+        system,
+        developer,
+        user,
+        assistant,
+        tool,
+    }
+
+    // Local mirror — text-only content variant. The full
+    // multimodal shape lives in `tegmentum:cognition-language`.
+    record message {
+        role: role,
+        text: string,
+    }
+
+    // Local mirror — see comment above.
+    record generation-options {
+        max-output-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        min-p: option<f32>,
+        seed: option<u64>,
+        stop: list<string>,
+        repetition-penalty: option<f32>,
+    }
+
+    // Model identifier — typically the RuntimeRequirement string
+    // the engine registered under.
+    model-id: func() -> string;
+
+    // Chat generation. Streaming callers should use the lower
+    // `llm-engine` surface directly.
+    chat: func(messages: list<message>, options: generation-options) -> result<chat-outcome, verb-error>;
+
+    // Text completion (no chat template applied).
+    complete: func(prompt: string, options: generation-options) -> result<complete-outcome, verb-error>;
+
+    // Dense embedding vectors — one per input. Backends that
+    // don't support embeddings return `verb-error::unsupported`.
+    embed: func(inputs: list<string>, options: embed-options) -> result<embed-outcome, verb-error>;
+
+    // Document scoring against a query. Backends without a
+    // rerank head return `verb-error::unsupported`.
+    rerank: func(query: string, documents: list<string>, options: rerank-options) -> result<rerank-outcome, verb-error>;
+}
+
+world model-world {
+    export model-verbs;
+}

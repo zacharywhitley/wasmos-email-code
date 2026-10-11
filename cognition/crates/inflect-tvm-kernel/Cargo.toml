@@ -1,0 +1,52 @@
+[package]
+name = "inflect-tvm-kernel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Plain native rlib. No wit-bindgen, no cdylib — this crate is the
+# TVM-wrapping kernel (session cache + tensor conversion) shared by:
+#   - `crates/inference-provider-tvm/` native rlib tests
+#   - the wasmos-host-primitives-w48 TVM handler
+# (`crates/inflect-component-wasmos-host/` with `--features
+# provider-tvm` was a consumer historically; retired in the Q3
+# dep-discipline revisit, and a `-wasmos-linked` TVM path is a
+# documented follow-up.)
+#
+# Native-only, no wasm gate: this crate calls TVM's native runtime
+# library (libtvm_runtime.dylib on macOS). A wasm build fails at link
+# time, which is intentional — the same shape as `inflect-ort-kernel`.
+#
+# Parallels `crates/inflect-ort-kernel/` verbatim in API surface;
+# swapping the two under a future linked-side TVM embedder is a
+# Cargo feature flip.
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+libloading = "0.8"
+# Fallback subprocess bridge still marshals tensors via base64-in-JSON.
+# The native FFI path (default) doesn't touch this — it's only reached
+# when INFLECT_TVM_FORCE_SUBPROCESS=1, kept as a diagnostic escape hatch
+# while the native path bakes in. See src/tvm.rs::invoke.
+base64 = { version = "0.22", default-features = false, features = ["std"] }
+# TVM's real loader is `ffi.Module.load_from_file.so` — inherently
+# filesystem-shaped. The new `session::HostSession::load(bytes)` API
+# (used by the host:tvm-runtime linker impl) writes bytes to a temp
+# file to feed the loader. Same runtime dep the ORT provider avoids
+# because ORT's loader takes bytes directly.
+tempfile = "3"
+
+[[bin]]
+name = "cognition-tvm-dlopen-probe"
+path = "src/bin/tvm_dlopen_probe.rs"
+
+[build-dependencies]
+# Generates Rust bindings from `tvm/ffi/c_api.h`. Header path is
+# resolved at build time — see build.rs.
+bindgen = "0.71"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,67 @@
+[package]
+name = "tvm-runtime-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code. Same
+# rationale as `crates/phonemizer-provider-piper/Cargo.toml`.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# M14.8 variant: emit the `tvm-runtime-component-webgpu` world instead
+# of the base `tvm-runtime-component` world.  Adds `browser:webgpu/gpu`
+# as an IMPORT alongside the existing `host:tvm-runtime` EXPORT.
+# Selected at build time by the `build-vits-variant-webgpu.sh` recipe
+# via `cargo build --features webgpu`; unchanged for the CPU-only
+# artifact.
+webgpu = []
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt for the exported world's Rust bindings. No other Rust
+# deps — the runtime side is entirely FFI into the vendored C library.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# ── Build-dependencies ──────────────────────────────────────────────
+# Build script shells out to `cmake` directly (via
+# `std::process::Command`) rather than using the `cmake` crate, because
+# that crate re-injects `-DCMAKE_C_COMPILER=/usr/bin/clang` on each
+# `.build()` call, silently overriding the wasi-sdk toolchain file's
+# clang selection on any reconfigure. See build.rs for the details.
+[build-dependencies]
+# Adapter artefacts land in cargo cache via this build-dep.
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# definition; `host:tvm-runtime` and the other layer-1 imports are
+# path-resolved to the shared `wit/deps/` tree so the interface stays
+# byte-identical to what `inference-provider-tvm` imports.
+#
+# Unlike `phonemizer-provider-piper` and `inference-provider-tvm` which
+# point their `target.path` at the repo-root shared WIT tree, this
+# crate uses a local `wit/` because it needs a new world
+# (`tvm-runtime-component`) that EXPORTS `host:tvm-runtime` — the
+# opposite direction from every existing world in `wit/world.wit`. Per
+# `docs/milestone-13-plan.md` M13.5 preparatory scaffolding: the world
+# lives locally to keep the shared `wit/world.wit` untouched until the
+# real integration lands.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "tvm-runtime-component"
+requires = [
+    "wasm:mvp",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "host:tvm-runtime",
+]
+priority = 80
+

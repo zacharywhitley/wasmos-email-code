@@ -1,0 +1,23 @@
+[package]
+name = "cognition-whisper-cpp"
+version = "0.1.0"
+edition = "2021"
+description = "SpeechRecognizer implementation backed by whisper.cpp via the whisper-rs bindings. One of potentially many Whisper runtimes; the `-cpp` suffix leaves room for cognition-whisper-ort (ONNX-exported Whisper via ort), cognition-whisper-mlx (Apple Silicon MLX), etc. as peer crates without name collision. Metal on macOS, CUDA/Vulkan on Linux (via whisper-rs features)."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-audio = { path = "../cognition-audio" }
+cognition-llm = { path = "../cognition-llm" }
+
+# whisper.cpp bindings. Feature-gated in this crate because
+# the C++ compile is heavy (~2-3 min first-cut). Enable
+# with --features whisper-cpp to trigger it.
+whisper-rs = { version = "0.14", optional = true, default-features = false }
+thiserror = "1"
+
+[features]
+default = []
+whisper-cpp = ["dep:whisper-rs"]
+# Metal (macOS) — accelerated when both this feature and
+# whisper-cpp are on.
+metal = ["whisper-cpp", "whisper-rs/metal"]

@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "track-bytetrack-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/vision"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/track-session"
+  ],
+  "priority": 100,
+  "note": "ByteTrack composed track-session guest.  Imports the vision.detect seam (any detect guest satisfies it via wasmos-compose) and exports the resource-based track-session interface."
+}

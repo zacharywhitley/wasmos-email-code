@@ -1,0 +1,88 @@
+[package]
+name = "inference-provider-executorch-tiered"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── DORMANT until cognition Phase 3 ─────────────────────────────────
+#
+# Fourth sibling to cognition's `inference-provider-ort`,
+# `inference-provider-tvm`, and `inference-provider-executorch`. This
+# crate is the tiered-VM variant of the ExecuTorch provider — it
+# exports the same `tegmentum:ai/inference` seam, but its load path
+# hands the wasm host a packed `u64` handle into a tvm-wasm (Tiered
+# Virtual Memory) region instead of concatenating `.pte` bytes in wasm
+# linear memory. That is how cognition intends to escape the wasm32
+# 4 GiB linear-memory ceiling that today's `Vec<u8>::collect` in
+# `wasi-nn-executorch-component/src/lib.rs:392` walks straight into on
+# any >4 GiB model.
+#
+# See `docs/tvm-tiered-vm-integration-plan.md` for the design frame,
+# `~/git/tvm-wasm/` for the memory substrate, and
+# `~/git/girder/crates/girder-runtime/src/` for the pattern-copy source
+# (girder's `tvm` / `raw-tvm` / `imported-tvm` actor flavors, shipped as
+# girder T1).
+#
+# ── Naming discipline ──────────────────────────────────────────────
+#
+# "TVM" is TWO things in the cognition namespace. This crate is the
+# tvm-wasm (Tiered Virtual Memory) variant — NOT the Apache TVM
+# variant. The `-tiered` suffix on the crate name is the disambiguator;
+# see the plan doc's "Naming — read this first" section for the full
+# discipline.
+#
+# ── v0.1 (Phase 1-2) scope ─────────────────────────────────────────
+#
+# This crate is SCAFFOLDING. The load-by-handle path returns
+# `ExecutionFailed("PHASE 3+ REQUIRED …")` unconditionally; a Phase 3
+# follow-up wires it against `tvm-wasmtime::SharedTvmHost` on the host
+# side and against `tvm-guest-rt` (or the raw imports) on the guest
+# side. Every code path in `src/lib.rs` errors loudly rather than
+# silently mispretending to work — same discipline the sibling stubs
+# use, escalated because the failure mode here (silent 4 GiB OOM on a
+# non-tiered load path) is much worse than a shape-only bug.
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets
+# `cargo test` build a normal test harness against the same code, and
+# matches the sibling `inference-provider-executorch` /
+# `inference-provider-ort` / `inference-provider-tvm` shape.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Only wit-bindgen-rt in Phase 1-2 — the dormant load path emits an
+# error without touching TVM regions, so no `tvm-guest-rt` /
+# `tvm-guest-mm-rt` dependency yet. Phase 3 adds one of those depending
+# on which access-path shape (raw imports vs component-model WIT vs
+# imported-memory) the smoke lands on.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit),
+# same source of truth as every other inference-provider-* crate. The
+# world declaration `inference-provider-executorch-tiered` lives in
+# `wit/world.wit`.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "inference-provider-executorch-tiered"
+requires = [
+    "wasm:mvp",
+    "host:executorch-runtime",
+    "cap:memory-tiered",
+    "wasi:filesystem?",
+    "host:artifact-service?",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:executorch-runtime",
+]
+provides = [
+    "tegmentum:ai/inference",
+]
+priority = 91
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

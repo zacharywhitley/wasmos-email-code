@@ -1,0 +1,162 @@
+package tegmentum:wasi-nn-vits-smoke;
+
+/// The `wasi-nn-vits-smoke` world — a minimal wasi:nn consumer for
+/// M16.9 end-to-end validation of the wasi-nn-tvm satisfier.
+///
+/// Introduced by [`docs/milestone-16-plan.md`](../../../../docs/milestone-16-plan.md)
+/// §9 as the FIRST wasi:nn CONSUMER wac-plugged onto cognition's
+/// wasi-nn-tvm PROVIDER stack. Closes the M16 loop: M16.3-M16.6
+/// authored the satisfier (exports wasi:nn/*); M16.7 composed it with
+/// the M15 browser:webgpu-flavored tvm-runtime-component; this crate
+/// is the missing bookend — a wasi:nn *caller* whose imports the
+/// satisfier's exports resolve.
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/{tensor, graph, inference, errors}@0.2.0-rc-2024-10-28` —
+///     the four standard wasi:nn interfaces the satisfier
+///     (`crates/wasi-nn-tvm-component/`) exports. wac plug crosses
+///     them.
+///
+///   * IMPORTS the full `wasi:cli/imports@0.2.12` surface (io/streams,
+///     stdio, environment, filesystem, clocks, sockets, random) — the
+///     standard set a `wasi:cli/command` component requires. The M18.9
+///     regression is what motivates this: cognition-side compose in
+///     the `--variant=native` path skips the wasmos `wasi_stack.wasm`
+///     shim, letting the composed artifact import standard `wasi:*`
+///     directly so `wasmtime-wasi` (via the standalone
+///     `browser-webgpu-host` binary) can satisfy them.
+///
+///   * EXPORTS `tester` — a custom harness-facing interface with one
+///     `run(model-dir)` method. The Node harness at
+///     `web/test/adopt-wasi-nn-tvm-webgpu.test.mjs` invokes this
+///     export to drive the wasi:nn compute path end-to-end through
+///     the wasmos-browser JS driver.
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — a standard `wasi:cli/command`
+///     entry point. Reads the model-dir from the `WASI_NN_SMOKE_MODEL_DIR`
+///     env var (or, absent that, from CLI arg #1), calls the same
+///     compute path `tester.run` uses, and prints `SAMPLES=<n>` and
+///     `MD5=<hex>` to stdout. Land in M18.9-A: same wasm binary
+///     works under BOTH cognition's wasmos-browser Node harness (via
+///     the tester export) AND browser-wit's standalone
+///     `browser-webgpu-host` wasmtime binary (via `wasi:cli/run`).
+///
+/// # Scope note
+///
+/// M16.9 lands the minimal smoke: the consumer loads the VITS decoder
+/// tar via `wasi:nn/graph.load(...)`, initializes an execution context,
+/// runs one `compute()` call with synthetic z_p / y_mask fixture inputs
+/// (values chosen so the compute path exercises but doesn't require
+/// bit-exact match against a captured baseline). Full-pipeline
+/// reproduction with encoder + z_p RNG + decoder — the shape that
+/// would hit the M14 baseline MD5 (`c6a70e9e...` / `371b01e8...`) — is
+/// deliberately deferred: it requires duplicating ~1500 lines of
+/// text-normalize / audio-rng / edge-fade code out of
+/// `crates/inflect-component/` into a new crate, which exceeds the
+/// M16.9 time budget. The wasi:nn seam being alive at all is the
+/// gate; baseline byte-parity is an M16.9.1 follow-up.
+
+/// One-shot smoke harness interface. `run()` returns a summary the
+/// harness can assert on.
+interface tester {
+    record smoke-result {
+        /// Waveform sample count (from decoder output tensor dims).
+        /// Non-zero iff compute succeeded.
+        sample-count: u32,
+        /// Hex-encoded MD5 of the waveform bytes. 32 chars.
+        md5: string,
+        /// First 8 f32 samples as a diagnostic tag — makes divergence
+        /// visible in test output without a full-array diff.
+        first-samples: list<f32>,
+        /// Diagnostic message the harness surfaces on failure.
+        /// Empty on success.
+        note: string,
+        /// Raw waveform bytes (little-endian f32 packed row-major).
+        /// Populated for M18.9.2 cross-backend tolerance-band
+        /// verification — the Node harness writes these to disk for
+        /// off-line diff against the standalone-host output. 1 MB for
+        /// the fixed 262144-sample smoke shape; tolerable for a
+        /// smoke-only path.
+        waveform-bytes: list<u8>,
+    }
+
+    /// One-shot: load the decoder tar via wasi:nn, run compute with
+    /// synthetic inputs, return a summary the harness can assert on.
+    /// The `model-dir` parameter is preopen-relative — carried through
+    /// to the JSON envelope's `tar-path` field.
+    run: func(model-dir: string) -> result<smoke-result, string>;
+
+    /// Split-timing sibling of `smoke-result` used by `run-split` — the
+    /// same correctness fields as `smoke-result` PLUS a session-load /
+    /// steady-inference split captured inside the guest. Landed
+    /// alongside the cross-provider shootout §8.5 follow-up 3
+    /// ("in-process warm mode on the wasi:nn TVM smoke driver") — the
+    /// existing single `inference_ms` bench field wraps
+    /// `graph::load + init-execution-context + compute` into one span,
+    /// which folds cognition's session-load into the steady-state
+    /// inference number and blurs the comparison against native TVM
+    /// baselines that amortize `tvm.runtime.load_module` across many
+    /// `vm["main"]` calls.
+    record split-smoke-result {
+        /// Waveform sample count (from the LAST compute's output).
+        /// Non-zero iff at least one compute succeeded.
+        sample-count: u32,
+        /// Hex-encoded MD5 of the LAST compute's waveform bytes.
+        md5: string,
+        /// First 8 f32 samples from the LAST compute — diagnostic tag.
+        first-samples: list<f32>,
+        /// Diagnostic message the harness surfaces on failure or
+        /// unexpected output paths. Empty on the happy path.
+        note: string,
+        /// Raw waveform bytes from the LAST compute (little-endian f32
+        /// packed row-major), for the cosine / max-abs / SNR gate the
+        /// driver runs against the shipped reference waveform.
+        waveform-bytes: list<u8>,
+        /// Wall time in milliseconds for
+        /// `graph::load + init-execution-context` — the cost native
+        /// TVM baselines quote as `tvm.runtime.load_module` and
+        /// amortize across many `vm["main"]` calls.
+        session-load-ms: f32,
+        /// One entry per `compute()` call — the "steady-state
+        /// inference" native TVM baselines quote as the per-inference
+        /// cost with a live Relax VM. The driver typically discards
+        /// the first entry (WGSL first-run compile / kernel warm-up)
+        /// and takes the median of the rest.
+        inference-ms-list: list<f32>,
+    }
+
+    /// Split-timing variant of `run`. Calls
+    /// `graph::load + init-execution-context` once (measured), then
+    /// loops `iters` calls to `compute` on the same execution context
+    /// (each measured individually). Correctness fields on the
+    /// returned record reflect the LAST compute (all iterations use
+    /// identical inputs — the sine z_p + all-ones y_mask fixture is
+    /// deterministic — so any correctness divergence at the tail is
+    /// itself a signal worth surfacing).
+    run-split: func(model-dir: string, iters: u32) -> result<split-smoke-result, string>;
+}
+
+world wasi-nn-vits-smoke {
+    // wasi:nn imports — crossed by the satisfier at wac-plug time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // wasi:cli/imports@0.2.12 — the standard imports surface for a
+    // wasi:cli/command component (io, stdio, environment, filesystem,
+    // clocks, sockets, random). `include` pulls in the whole set from
+    // the vendored wasi-cli@0.2.12 package, matching what
+    // `wasmtime-wasi` 47 satisfies.
+    include wasi:cli/imports@0.2.12;
+
+    // Custom harness-facing export (wasmos-browser Node path).
+    export tester;
+
+    // Standard command-shaped entry point (wasmtime standalone-host
+    // path). The M18.9-A cognition-native compose variant produces an
+    // artifact whose outer world is a `wasi:cli/command` — this
+    // export is the load-bearing seam.
+    export wasi:cli/run@0.2.12;
+}

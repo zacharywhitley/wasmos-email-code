@@ -1,0 +1,401 @@
+package tegmentum:ai;
+
+/// Generic inference-provider seam. Callers request named models and
+/// invoke named graphs on them with named tensors. The interface
+/// intentionally says nothing about ONNX, TVM, wasi:nn, or any
+/// specific runtime.
+///
+/// Design rationale lives in docs/milestone-5-plan.md §3. Short version
+/// of the load-bearing choices:
+///
+///   - **Value-based tensors.** `variant tensor-data { float32(list<f32>),
+///     ... }` is a typed variant, not a byte buffer, so neither side has
+///     to reinterpret bytes as a typed slice. Same size on the wire as
+///     an equivalent byte buffer + element-type enum, but type-safe at
+///     the WIT layer. Resource-based tensors for zero-copy passthrough
+///     are future work — see plan §3.1 — and can be added as a second
+///     tensor path without breaking value-based callers.
+///
+///   - **Bundled graphs per model.** One `model` resource covers
+///     multiple named graphs (`invoke(model, graph_name, inputs)`).
+///     Matches the "model package" shape a real deployment ships
+///     (a directory of `.onnx` files + a manifest) and how Inflect's
+///     encoder + decoder are actually used — two halves of one
+///     operation, not independently useful.
+///
+///   - **Named inputs and outputs.** `list<named-tensor>` on both
+///     sides, not positional. Matches ONNX's own convention and
+///     `onnxruntime-web`'s JavaScript surface, and doesn't leak the
+///     model's input ordering into every call site. Callers query
+///     `model.input-names(graph)` to discover which inputs a graph
+///     accepts and conditionally include optional ones (the Inflect
+///     `noise_scale_w` pattern).
+///
+///   - **Coarse errors + string payloads.** Same discipline as
+///     tegmentum:ai/speech.speech-error: grow only when a concrete
+///     caller needs to branch on a specific case.
+///
+///   - **Schema-typed slots.** `model.schema(graph)` returns a
+///     [`graph-schema`] with per-slot dtype + shape + role, so callers
+///     can validate inputs / route outputs without reading the model
+///     card. `input-names` remains for the discoverability-only case
+///     (Inflect's optional `noise_scale_w`) and is a strict subset of
+///     the schema. Providers that don't publish a schema return
+///     `none`; callers fall back to `input-names`. Sourced from a
+///     shared model manifest — see docs/model-manifest-schema.md.
+///
+/// Session caching is a provider-side concern. Dropping the guest-side
+/// `model` resource does NOT force the provider to unload; the provider
+/// is free to keep the session warm for the next `load(name)` with the
+/// same name. Explicit lifecycle (unload, resource-limit-based
+/// eviction) lands with the WasmOS artifact service in Milestone 7.
+interface inference {
+    /// A loaded model bundle. Owns one or more named graphs plus any
+    /// application-level metadata (config, tokenizer bytes, provenance)
+    /// the caller might want. The provider decides what backs it; the
+    /// caller only holds and passes borrows.
+    resource model {
+        /// Names of the graphs this model exposes. Order is not
+        /// guaranteed. For Inflect this is `["encoder", "decoder"]`.
+        graphs: func() -> list<string>;
+
+        /// Names of the inputs the named graph accepts. Used by callers
+        /// to conditionally include optional inputs — a graph that
+        /// declares `noise_scale_w` gets it, a graph that doesn't
+        /// omits it.
+        input-names: func(graph: string) -> list<string>;
+
+        /// Full input + output schema of the named graph — dtype,
+        /// shape (with named / symbolic dims), and semantic role per
+        /// slot. Returns `none` for providers that don't publish a
+        /// schema; callers should fall back to `input-names`.
+        ///
+        /// Sourced from the model bundle's manifest (see
+        /// docs/model-manifest-schema.md); Layer-1 runtimes already
+        /// know most of this natively (ONNX declares input/output
+        /// shapes; TVM does not, hence the sidecar). The provider
+        /// merges the two sources into one authoritative view.
+        schema: func(graph: string) -> option<graph-schema>;
+
+        /// Full model manifest — the whole-bundle typed description.
+        /// Sourced from `manifest.json` at load time; the WIT
+        /// [`model-manifest`] record is the authoritative shape and
+        /// JSON is one on-disk encoding (see
+        /// docs/model-manifest-schema.md). Callers that want typed
+        /// access to task, provenance, provider-parameters, or
+        /// task-specific domain config use this instead of parsing
+        /// `metadata("manifest.json")` themselves.
+        ///
+        /// Returns `none` for bundles that ship no manifest — callers
+        /// fall back to `graphs()`, `input-names(graph)`, and
+        /// `metadata(key)` in that case.
+        manifest: func() -> option<model-manifest>;
+
+        /// Bytes of a named metadata blob. Convention: `"config.json"`
+        /// for the model's application config; `"manifest.json"` for
+        /// the model manifest (docs/model-manifest-schema.md); other
+        /// keys reserved for future use (tokenizer, labels,
+        /// provenance, ...). Returns `none` when the provider has no
+        /// such blob.
+        metadata: func(key: string) -> option<list<u8>>;
+    }
+
+    /// Element type of a tensor payload — the discriminator shape of
+    /// [`tensor-data`] without the actual bytes. Used in schemas
+    /// returned from [`model.schema`].
+    enum element-type {
+        %float32,
+        float16,
+        int32,
+        int64,
+        uint8,
+        int8,
+        uint64,
+    }
+
+    /// One axis of a tensor's shape.
+    ///
+    ///   - `fixed(N)` — compile-time constant (e.g. Inflect's
+    ///     `inter_channels=128` on the encoder's `z` output).
+    ///   - `batch` — the outer batch axis that dynamic-batching
+    ///     providers may bind at call time. Named specifically so
+    ///     callers don't have to string-match "batch"/"N"/"B".
+    ///   - `symbolic(name)` — any other input-dependent axis (e.g.
+    ///     `"T"` for a phoneme sequence length, `"T_frame"` for the
+    ///     latent frame count). Repeated names within one schema
+    ///     denote the same axis size across slots.
+    variant dim {
+        fixed(u32),
+        batch,
+        symbolic(string),
+    }
+
+    /// A named input or output slot in a graph's signature. Callers
+    /// use this to hand-pack tensors without a round-trip to the model
+    /// card.
+    ///
+    /// Recognized `role` values (free-form; providers document their
+    /// own conventions):
+    ///   - `"phoneme-ids"`, `"token-ids"`, `"sequence-length"`
+    ///   - `"audio-mono"`, `"audio-stereo"`, `"mel-spectrogram"`
+    ///   - `"image-rgb-nhwc"`, `"image-rgba-nhwc"`
+    ///   - `"hyperparameter"` — a scalar knob (Inflect's
+    ///     `noise_scale`, `length_scale`, `noise_scale_w`)
+    ///   - `"embedding"`, `"logits"`, `"latent-representation"`,
+    ///     `"attention-mask"`, `"frame-mask"`
+    record tensor-spec {
+        /// Slot name matching the underlying graph.
+        name: string,
+        /// Element type.
+        dtype: element-type,
+        /// Shape schema. Empty list = scalar.
+        shape: list<dim>,
+        /// Semantic role, if the provider assigns one.
+        role: option<string>,
+        /// Human-readable description. Providers may leave this empty.
+        doc: option<string>,
+        /// True for inputs the caller may omit; the provider
+        /// substitutes its own default. See the model manifest for the
+        /// substituted value. Always `false` for outputs.
+        optional: bool,
+    }
+
+    /// The full input + output signature of one graph in a model.
+    record graph-schema {
+        inputs: list<tensor-spec>,
+        outputs: list<tensor-spec>,
+    }
+
+    // -- Model manifest ------------------------------------------------
+    // The full model-bundle description exposed via
+    // `model.manifest()`. Bundles ship this on disk as `manifest.json`
+    // today, but this WIT record IS the authoritative shape — JSON is
+    // one encoding; the component-model canonical ABI or CBOR are
+    // equally valid. See docs/model-manifest-schema.md.
+
+    /// Task family the model targets. Selects which arm of
+    /// [`domain-config`] applies and which layer-3 seam
+    /// (`tegmentum:ai/speech`, `.../embed`, `.../vision`) is the
+    /// natural caller.
+    enum task {
+        text-to-speech,
+        text-embedding,
+        image-classification,
+        object-detection,
+        generic-inference,
+    }
+
+    /// Upstream identity + licensing. Every field optional so
+    /// locally-authored bundles can omit what they don't have.
+    record provenance {
+        source: option<string>,
+        license: option<string>,
+        authors: list<string>,
+        citation: option<string>,
+    }
+
+    /// A file the bundle carries.
+    record asset {
+        /// Path relative to the bundle root.
+        path: string,
+        /// Semantic role — `"model-weights"`, `"config"`,
+        /// `"tokenizer"`, `"labels"`, `"graph-io-sidecar"`,
+        /// `"compile-info"`, etc.
+        role: string,
+        /// Which layer-1 runtime this asset backs — `"onnx"`, `"tvm"`,
+        /// or `none` for kinds not tied to a runtime (config,
+        /// labels, tokenizer).
+        runtime: option<string>,
+        /// Which graph this asset backs — matches an entry in
+        /// [`model-manifest.graphs`]. `none` for non-graph assets.
+        graph: option<string>,
+        /// SHA-256 of the file contents, hex-lowercase.
+        sha256: option<string>,
+        /// Byte size on disk.
+        size: option<u64>,
+    }
+
+    /// A provider-level knob — applied by the composition provider at
+    /// boundaries between graphs, NOT a slot on any single graph. See
+    /// docs/model-manifest-schema.md §1 for the graph-level vs
+    /// provider-level distinction. Inflect's `variation` and `seed`
+    /// are the canonical examples (both apply to the `z_p = m +
+    /// noise * exp(logs) * variation` step between encoder and
+    /// decoder).
+    record provider-parameter {
+        name: string,
+        dtype: element-type,
+        role: option<string>,
+        doc: option<string>,
+        /// Default value. Reuses `tensor-data` so scalars just have
+        /// a single-element payload list (`float32([0.667])`).
+        default: option<tensor-data>,
+    }
+
+    /// Phonemizer config for TTS bundles.
+    record phonemizer-config {
+        /// Locale tag — `"en-us"`, `"de-de"`, ...
+        language: string,
+        /// `"espeak-ng"` today; `"piper"`, `"g2p"`, ... reserved.
+        backend: string,
+    }
+
+    /// Tokenizer config for text bundles.
+    record tokenizer-config {
+        /// `"huggingface"` | `"sentencepiece"` | ...
+        kind: string,
+        /// Relative path within the bundle.
+        asset: string,
+    }
+
+    /// Text-to-speech domain block.
+    record tts-domain {
+        sample-rate: u32,
+        channels: u32,
+        hop-length: option<u32>,
+        inter-channels: option<u32>,
+        phonemizer: option<phonemizer-config>,
+        voices: option<list<string>>,
+        provider-parameters: list<provider-parameter>,
+    }
+
+    /// Text-embedding domain block.
+    record embedding-domain {
+        dimensions: u32,
+        /// Matryoshka-truncatable dims (empty for non-Matryoshka
+        /// models). Always includes `dimensions` as the first entry
+        /// when populated.
+        matryoshka-dimensions: list<u32>,
+        /// `"cosine"` | `"dot"` | `"l2"`
+        similarity: string,
+        max-sequence-length: u32,
+        /// `"mean"` | `"cls"` | ...
+        pooling: string,
+        /// `"l2"` | `"none"`
+        normalize: string,
+        /// Task-prefix table. E5 uses `[("query", "query: "),
+        /// ("passage", "passage: ")]`; nomic uses
+        /// `[("search_query", "search_query: "), ...]`.
+        prefix: list<tuple<string, string>>,
+        tokenizer: option<tokenizer-config>,
+    }
+
+    /// Image-classification domain block.
+    record classification-domain {
+        input-width: u32,
+        input-height: u32,
+        /// `"rgb"` | `"rgba"` | `"grayscale"`
+        colorspace: string,
+        labels-asset: option<string>,
+        class-count: option<u32>,
+    }
+
+    /// Object-detection domain block.
+    record detection-domain {
+        input-width: u32,
+        input-height: u32,
+        colorspace: string,
+        labels-asset: option<string>,
+        /// `"yolov5"` | `"yolov8"` | ...
+        postprocess: string,
+    }
+
+    /// Task-specific configuration. The arm that applies matches
+    /// the corresponding `model-manifest.task` value. The `generic`
+    /// arm carries no data — bundles with task=generic-inference
+    /// expose only the graphs schema and no domain-level knobs.
+    variant domain-config {
+        tts(tts-domain),
+        embedding(embedding-domain),
+        classification(classification-domain),
+        detection(detection-domain),
+        generic,
+    }
+
+    /// The full model manifest — authoritative shape for a bundle's
+    /// self-description. Returned by `model.manifest()`; JSON is one
+    /// on-disk encoding. See docs/model-manifest-schema.md.
+    record model-manifest {
+        /// Bundle identity — unique within a registry namespace.
+        name: string,
+        /// Bundle version (e.g. `"2"` for Inflect Nano v2).
+        version: string,
+        /// Task family. Selects the `domain` variant arm.
+        task: task,
+        /// Layer-1 runtimes this bundle can drive — `["onnx"]`,
+        /// `["tvm"]`, or `["onnx", "tvm"]` for multi-runtime bundles.
+        runtimes: list<string>,
+        provenance: option<provenance>,
+        assets: list<asset>,
+        /// Per-graph schema. Assoc-list since WIT has no map.
+        graphs: list<tuple<string, graph-schema>>,
+        domain: domain-config,
+    }
+
+    /// Element-type + payload for a tensor's data. The discriminator
+    /// costs one byte on the wire; the alternative is a byte buffer
+    /// plus an element-type enum, which is the same size and forces
+    /// both sides to do bytes-to-typed reinterpretation.
+    ///
+    /// `uint64` is included primarily for provider-parameter defaults
+    /// (Inflect's `seed` is naturally `u64`) — the layer-1
+    /// `host:onnx-runtime` / `host:tvm-runtime` tensor-data variants
+    /// don't declare it, so passing a `uint64` payload to `invoke`
+    /// surfaces `unsupported` at the provider boundary.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+        uint64(list<u64>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is little-endian
+    /// (batch-major) matching ONNX and NumPy convention. A scalar
+    /// tensor has `shape: []` and a single-element `data` list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `invoke`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// Failure modes from `load` and `invoke`. Callers get details in
+    /// the payload string.
+    variant inference-error {
+        /// Provider couldn't find the named model.
+        model-not-found(string),
+        /// The named graph doesn't exist on this model.
+        unknown-graph(string),
+        /// One of the inputs was wrong (name unknown to the graph,
+        /// shape mismatch, dtype mismatch, missing required input,
+        /// ...).
+        invalid-input(string),
+        /// The provider ran the graph but the runtime raised an error.
+        execution-failed(string),
+        /// The provider doesn't support something the caller asked for
+        /// (an element-type it doesn't handle, a specific optimization
+        /// hint, ...).
+        unsupported(string),
+    }
+
+    /// Load a model by name. The provider resolves the name to
+    /// whatever bytes it needs — a filesystem path, a WasmOS artifact
+    /// URL, an in-process fixture, ...
+    load: func(name: string) -> result<model, inference-error>;
+
+    /// Run the named graph on the model with the given inputs, and
+    /// return the outputs. Inputs and outputs are named tensors;
+    /// order in either list is not significant.
+    invoke: func(
+        model: borrow<model>,
+        graph: string,
+        inputs: list<named-tensor>,
+    ) -> result<list<named-tensor>, inference-error>;
+}

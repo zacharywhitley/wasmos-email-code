@@ -1,0 +1,29 @@
+[package]
+name = "wasi-nn-ort-mobilenet-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code (same
+# discipline as sibling `wasi-nn-vits-smoke`).
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Migrated off `cargo component` in favor of the wit-bindgen macro
+# + external `wasm-tools component new`. Recipe:
+# `[[cargo-component-migration-recipe]]`.
+#
+# `wit/deps` symlinks to the workspace-shared `../../wit/deps` tree —
+# wit-parser walks it recursively; no per-crate target.dependencies
+# map needed.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

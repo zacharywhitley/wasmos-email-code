@@ -1,0 +1,19 @@
+[package]
+name = "driver-actor"
+version = "0.1.0"
+edition = "2021"
+description = "Piper-on-Girder Phase 2 — Driver guest wasm actor. Client-facing orchestration surface: accepts synthesize/abort requests, splits text into sentences, tracks the pipeline state; a native piper-actor-driver runner turns 'send this to the driver actor' into fan-out across the phonemize/id-build/warm-session/stitcher graph."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

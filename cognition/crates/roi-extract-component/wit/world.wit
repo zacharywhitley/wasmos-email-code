@@ -1,0 +1,12 @@
+package tegmentum:roi-extract-component;
+
+/// §18 RoI-extraction wasm component.  Wraps the pure-Rust
+/// crop logic from `cognition-hand-landmark-runtime::roi_extract`
+/// in a wit-bindgen shell.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world roi-extract-component {
+    export tegmentum:cognition-vision/roi-extract@1.0.0;
+}

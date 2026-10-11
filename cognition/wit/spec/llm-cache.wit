@@ -1,0 +1,90 @@
+// tegmentum:cognition-cache@0.1.0 — §35/§36/§37 of docs/spec/cognition-llm-runtime.md.
+//
+// KV cache + prefix cache + persistence surface, engine-agnostic.
+//
+// Rust surface: `cognition_llm::{KvKey, PrefixCache trait,
+// InMemoryPrefixCache, FsPrefixCache}` +
+// `cognition_llm::session_cache::{try_warm_from_cache,
+// persist_to_cache, try_warm_longest_prefix, SessionWithCache}` +
+// browser mirror at `web/src/runtime/opfs-prefix-cache.js`
+// (`keyContentHashHex` matches this WIT's `content-hash`
+// definition byte-for-byte).
+
+package tegmentum:cognition-cache@0.1.0;
+
+interface types {
+    // §37 six-axis identity for a prefix. `content-hash` MUST
+    // be the same 32-byte digest the Rust side computes — the
+    // JS mirror at `opfs-prefix-cache.js`'s `keyContentHashHex`
+    // is the ground-truth cross-reference.
+    record kv-key {
+        // Model TRI the prefix belongs to.
+        model: string,
+        // Tokenizer version bundle. Different tokenizers →
+        // different keys even if the model + template match.
+        tokenizer-version: string,
+        // Chat template kind used to render the prefix (blessed
+        // name or "inline:<sha256>" for Jinja imports).
+        chat-template: string,
+        // Sampler seed. Deterministic decoding reuses; random
+        // decoding always misses.
+        sampler-seed: option<u64>,
+        // Context-length ceiling the prefix was captured under.
+        context-length: u32,
+        // Sha256 hex of the canonical prefix bytes — the axis
+        // that makes the key content-addressed.
+        content-hash: string,
+    }
+
+    // Partial-hit payload — the entry plus how many tokens
+    // were reused. Wrapped as a record because a WIT variant
+    // case carries at most one payload.
+    record prefix-partial-hit {
+        entry: prefix-entry,
+        matched-tokens: u32,
+    }
+
+    // Result of a prefix-cache lookup.
+    variant prefix-hit {
+        // Exact hit — every token in the requested prefix is
+        // in the cache.
+        exact(prefix-entry),
+        // Partial hit — the returned entry covers a strict
+        // prefix of the request. The caller re-prefills the
+        // remainder using `matched-tokens`.
+        partial(prefix-partial-hit),
+        // No hit — cache empty for this key.
+        miss,
+    }
+
+    // One prefix-cache entry — the KV bytes + covered token
+    // count.
+    record prefix-entry {
+        key: kv-key,
+        kv-bytes: list<u8>,
+        token-count: u32,
+    }
+}
+
+// Trait-shaped resource-less interface — a concrete
+// implementation registers a resource and calls get/put on it.
+// Kept resource-less here so the wit stays lightweight; the
+// Rust `PrefixCache` trait is the source of truth.
+interface prefix-cache {
+    use types.{kv-key, prefix-hit, prefix-entry};
+
+    // Consult the cache. Returns `miss` when nothing is stored.
+    get: func(key: kv-key) -> prefix-hit;
+
+    // Store a prefix. Overwrites any prior entry under the
+    // same key.
+    put: func(entry: prefix-entry);
+
+    // Drop the cache entry under `key`. No-op when missing.
+    invalidate: func(key: kv-key);
+}
+
+world cache-world {
+    export types;
+    export prefix-cache;
+}

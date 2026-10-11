@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Object detection</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Object detection</h1>
+    <p class="lede">YOLO / RT-DETR family object detection (substrate present; runtime wrapper pending).</p>
+
+    <cognition-detect></cognition-detect>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>// Once web/src/runtime/detect.js is authored:
+import { getDetectService, provideModelBytes } from "@cognition/runtime/detect.js";
+
+await provideModelBytes(modelName, { onnxBytes });
+const svc = await getDetectService();
+
+const boxes = await svc.detect(imageRgb, imageWidth, imageHeight);
+// boxes → [{ label, score, x, y, w, h }, …]</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

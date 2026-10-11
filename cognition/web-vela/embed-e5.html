@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Embed E5</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Embed E5</h1>
+    <p class="lede">Text → f32 vector via intfloat/e5-small-v2 under ONNX Runtime WebGPU.</p>
+
+    <cognition-embed-e5></cognition-embed-e5>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getEmbedE5Service, provideModelBytes } from "@cognition/runtime/embed-e5.js";
+
+await provideModelBytes("e5-small-v2", { onnxBytes, tokenizerBytes });
+const { embed } = await getEmbedE5Service();
+
+const { vector } = await embed(text, "query");
+// vector → Float32Array(384)</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

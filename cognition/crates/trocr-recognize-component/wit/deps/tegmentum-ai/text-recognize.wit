@@ -1,0 +1,40 @@
+package tegmentum:ai;
+
+/// Text-recognizer sub-plug interface — semantically identical to
+/// `tegmentum:ai/vision.detect` but nominally distinct so an
+/// OCR pipeline component can import BOTH a text-detector
+/// (via `tegmentum:ai/vision`) AND a text-recognizer (via this
+/// interface) without WIT-side ambiguity.
+///
+/// Under the unified detection model (2026-09-24, "OCR is object
+/// detection where the label is the recognized text"), text
+/// recognition on a pre-cropped region IS a case of detection —
+/// the recognizer returns one Detection whose bbox covers the
+/// whole crop and whose label is the recognized text.  This
+/// interface exists ONLY to give that role a distinct name at
+/// composition time; the semantics match `vision.detect` exactly.
+///
+/// Naming rationale: wit-bindgen 0.44 doesn't yet parse the
+/// `import name: pkg/iface` aliased-instance syntax that would
+/// let a single interface be imported under two roles.  The
+/// workaround is this second nominal interface.  Once wit-bindgen
+/// upgrades, callers can migrate to a single-interface shape and
+/// this file becomes an alias / deprecation stub.
+///
+/// Both text-recognizer guests in the workspace
+/// (`trocr-recognize-component`, `ocr-tesseract-adapter`) export
+/// this interface alongside their canonical `tegmentum:ai/vision`
+/// export — same code path, two names.
+interface text-recognize {
+    use vision.{image, image-format, detection, bounding-box, detection-options, vision-error};
+
+    /// Recognize the text in a pre-cropped image region.  Returns
+    /// a `Vec<Detection>` where each entry carries the recognized
+    /// text as its label.  A trocr-shape guest returns exactly one
+    /// whole-crop Detection; a tesseract-shape guest may return
+    /// per-word Detections in reading order across the crop.
+    recognize: func(
+        img: image,
+        options: option<detection-options>,
+    ) -> result<list<detection>, vision-error>;
+}

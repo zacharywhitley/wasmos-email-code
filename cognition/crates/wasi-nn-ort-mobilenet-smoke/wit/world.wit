@@ -1,0 +1,175 @@
+package tegmentum:wasi-nn-ort-mobilenet-smoke;
+
+/// The `wasi-nn-ort-mobilenet-smoke` world — a minimal wasi:nn
+/// consumer for M17.8-M17.9 end-to-end validation of the
+/// wasi-nn-ort-component satisfier.
+///
+/// Introduced by [`docs/milestone-17-plan.md`](../../../../docs/milestone-17-plan.md)
+/// §8-9 as the FIRST wasi:nn CONSUMER wac-plugged onto cognition's
+/// wasi-nn-ort PROVIDER stack. Closes the M17 loop: M17.4-M17.6
+/// authored the satisfier (exports wasi:nn/*); M17.7 composed it with
+/// the ORT-wasm producer that exports host:onnx-runtime/runtime@0.1.0;
+/// this crate is the missing bookend — a wasi:nn *caller* whose
+/// imports the satisfier's exports resolve.
+///
+/// Sibling in shape to `crates/wasi-nn-vits-smoke/` (M16.9), the TVM
+/// counterpart. Differences:
+///
+///   * Model bytes come from a WASI preopen (opened via `std::fs`),
+///     not from a JSON envelope pointing at a satisfier-side preopen.
+///     ORT is spec-native for wasi:nn's `onnx` encoding arm — the
+///     consumer hands raw bytes; the satisfier passes them straight to
+///     `host:onnx-runtime.session::load`.
+///
+///   * Input bytes come from another WASI preopen path (also opened
+///     via `std::fs`). No synthetic sine curve — the smoke is a
+///     one-shot argmax check against a known-good deterministic-ramp
+///     fixture (see `~/git/onnxruntime-wasm/tests/fixtures/gen_mobilenetv2.py`).
+///
+///   * Single-input, single-output (MobileNetV2's "data" ->
+///     "mobilenetv20_output_flatten0_reshape0" logits). No named-tensor
+///     dispatch to worry about.
+///
+///   * Argmax verification instead of MD5 — deterministic across CPU
+///     and WebGPU EPs modulo ULP-level float noise on the top-1 logit
+///     (verified upstream to be 470 for the ramp fixture).
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/{tensor, graph, inference, errors}@0.2.0-rc-2024-10-28` —
+///     the four standard wasi:nn interfaces the wasi-nn-ort satisfier
+///     (`crates/wasi-nn-ort-component/`) exports. wac plug crosses
+///     them.
+///
+///   * IMPORTS the full `wasi:cli/imports@0.2.12` surface (io/streams,
+///     stdio, environment, filesystem, clocks, sockets, random) — the
+///     standard set a `wasi:cli/command` component requires. Matches
+///     what `wasmtime-wasi` 47 satisfies via `p2::add_to_linker_sync`
+///     (the linker resolves @0.2.12 imports against its native @0.2.12
+///     surface via WIT's `@since` semver gates).
+///
+///   * EXPORTS `tester` — a custom harness-facing interface with one
+///     `run(model-path, input-path)` method. The Node harness at
+///     `web/test/bench-adopt-wasi-nn-ort-webgpu.mjs` invokes this
+///     export to drive the wasi:nn compute path end-to-end through
+///     the wasmos-browser JS driver (Path A M17.11 follow-up:
+///     `bench-adopt-wasi-nn-ort-webgpu.mjs` — the adopt-mode ORT
+///     Node+JSPI bench that lets PC-* attribution land on the ORT
+///     lane where per-crossing overhead has the most leverage).
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — a standard `wasi:cli/command`
+///     entry point. Reads the model path from argv[1] (or
+///     `WASI_NN_ORT_SMOKE_MODEL_PATH` env var), the input path from
+///     argv[2] (or `WASI_NN_ORT_SMOKE_INPUT_PATH`), runs one wasi:nn
+///     compute() call, and prints `SAMPLES=<n>`, `ARGMAX=<idx>`, and
+///     `ARGMAX_VALUE=<f>` to stdout for the M17.10 gate to grep.
+///
+/// # Scope note
+///
+/// M17.8 lands the minimum viable proof: single graph, single input,
+/// single output, argmax check. Full-fixture verification (top-10
+/// logit match against `mobilenetv2_reference.json`) is a possible
+/// M17.10 follow-up; the seam being alive at all is what M17.8 is
+/// chartered to prove.
+
+/// One-shot smoke harness interface. `run()` returns a summary the
+/// harness can assert on. Path-argument-driven: the Node harness
+/// mounts the fixture directory under a preopen and hands the smoke
+/// two preopen-relative paths (model + input) — the smoke reads them
+/// via `std::fs::read`, then drives the load + init + compute path
+/// identically to the `wasi:cli/run` entry point.
+interface tester {
+    record smoke-result {
+        /// Output logit count (should be 1000 for MobileNetV2's
+        /// ImageNet head). Non-zero iff compute succeeded.
+        sample-count: u32,
+        /// Argmax over the logit vector. Reference fixture value is
+        /// 470; ULP noise at the top-1 is tolerated across EPs.
+        argmax: u32,
+        /// Top-1 logit value, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message the harness surfaces on failure or
+        /// unexpected output-length paths. Empty on the happy path.
+        note: string,
+    }
+
+    /// One-shot: read model + input bytes off preopens, load the ONNX
+    /// graph via wasi:nn, run compute, return a summary the harness
+    /// can assert on. Both paths are preopen-relative — carried
+    /// through to `std::fs::read` verbatim.
+    run: func(model-path: string, input-path: string) -> result<smoke-result, string>;
+
+    /// Split-timing sibling of `smoke-result` used by `run-split` — the
+    /// same correctness fields as `smoke-result` PLUS a session-load /
+    /// steady-inference split captured inside the guest. Landed
+    /// alongside the cross-provider shootout §7.4 follow-up 1
+    /// ("in-process warm mode on the wasi:nn smoke driver") — the
+    /// existing single `inference_ms` bench field wraps
+    /// `graph::load + init-execution-context + compute` into one span,
+    /// which inflates cognition's number vs industry baselines that
+    /// amortize session-load across many inferences.
+    record split-smoke-result {
+        /// Output logit count. Non-zero iff at least one compute
+        /// succeeded (same semantics as `smoke-result.sample-count`).
+        sample-count: u32,
+        /// Argmax over the LAST compute's logit vector — the driver's
+        /// correctness gate compares this against the pinned fixture
+        /// value 470.
+        argmax: u32,
+        /// Top-1 logit value from the LAST compute, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message the harness surfaces on failure or
+        /// unexpected output-length paths. Empty on the happy path.
+        note: string,
+        /// Wall time in milliseconds for
+        /// `graph::load + init-execution-context` — the cost the
+        /// industry baselines quote as `session_create` / session-load
+        /// and amortize across many inferences.
+        session-load-ms: f32,
+        /// One entry per `compute()` call — the "steady-state
+        /// inference" the industry baselines quote as the
+        /// per-inference cost with a live session. The driver
+        /// typically discards the first entry (WGSL first-run compile
+        /// still lives there) and takes the median of the rest.
+        inference-ms-list: list<f32>,
+    }
+
+    /// Split-timing variant of `run`. Reads model + input bytes off
+    /// preopens once, calls `graph::load + init-execution-context` once
+    /// (measured), then loops `iters` calls to `compute` on the same
+    /// execution context (each measured individually). Correctness
+    /// fields on the returned record reflect the LAST compute (all
+    /// iterations use identical inputs — the fixture is
+    /// deterministic — so any correctness divergence at the tail is
+    /// itself a signal worth surfacing).
+    run-split: func(model-path: string, input-path: string, iters: u32) -> result<split-smoke-result, string>;
+}
+
+world wasi-nn-ort-mobilenet-smoke {
+    // wasi:nn imports — crossed by the satisfier at wac-plug time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // wasi:cli/imports@0.2.12 — the standard imports surface for a
+    // wasi:cli/command component (io, stdio, environment, filesystem,
+    // clocks, sockets, random). `include` pulls in the whole set from
+    // the vendored wasi-cli@0.2.12 package, matching what
+    // `wasmtime-wasi` 47 satisfies via its @0.2.12 linker.
+    include wasi:cli/imports@0.2.12;
+
+    // Custom harness-facing export (wasmos-browser Node path).
+    // Landed alongside `wasi:cli/run@0.2.12` so the same wasm binary
+    // works under BOTH cognition's wasmos-browser Node harness (via
+    // the tester export — the M17.11 adopt-mode bench path) AND
+    // browser-wit's standalone `browser-webgpu-host` wasmtime binary
+    // (via `wasi:cli/run` — the M17.10 native path).
+    export tester;
+
+    // Standard command-shaped entry point (wasmtime standalone-host
+    // path). browser-webgpu-host's `run_component` instantiates the
+    // composed artifact as a `wasi:cli/command` and calls
+    // `wasi:cli/run.run()`, so this export is the load-bearing seam.
+    export wasi:cli/run@0.2.12;
+}

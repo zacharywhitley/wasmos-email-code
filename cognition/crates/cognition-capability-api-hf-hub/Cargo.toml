@@ -1,0 +1,51 @@
+[package]
+name = "cognition-capability-api-hf-hub"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Live Hugging Face Hub metadata fetcher for
+`cognition-capability-api`.
+
+`cognition_capability_api::catalog::huggingface::HuggingFaceAdapter::descriptor_from`
+is a pure translator from a caller-supplied `HuggingFaceModel`
+DTO to a Cognition `ModelDescriptor`.  This crate ships the
+missing companion: given an HF slug (and optional revision +
+token), fetch the metadata + file tree from the HF Hub API,
+assemble the DTO, and hand it back to the caller.
+
+The `cognition-capability-api` crate stays dependency-light
+(no HTTP client, no networking).  Callers that want live
+metadata pull this sibling crate.
+
+Format + precision detection follow the file naming conventions
+established by `cognitionc import-hf` (`Xenova/*` ONNX naming,
+GGUF quantization suffixes) — the parser is deliberate about
+common cases and falls through to `Other`/`None` for exotic
+paths rather than guessing.
+"""
+
+[lib]
+name = "cognition_capability_api_hf_hub"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+# Sync HTTP client — pinned to the 2.x line the workspace lockfile
+# already carries.  `tls` pulls native TLS; `json` gives the
+# serde_json integration.  No async runtime dep — one thread does
+# the fetch, the caller decides where.
+ureq = { version = "2", features = ["json", "tls"], optional = true }
+
+[features]
+default = ["live-fetch"]
+# Ships the live HTTP client + [`HfHubClient`].  Turn off to
+# build just the DTO parser + tests against caller-supplied
+# response bytes.
+live-fetch = ["dep:ureq"]

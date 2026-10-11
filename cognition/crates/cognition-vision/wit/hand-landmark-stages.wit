@@ -1,0 +1,104 @@
+// §18 hand-landmark pipeline utility stages.
+//
+// Task interfaces for the non-ML stages in the reference
+// palm-detect → landmark pipeline that
+// `cognition::track_hands()` composes.  Every stage is a
+// deterministic pure-CPU transform — no wasi:nn calls.  The
+// ML stages (palm-detect, landmarks-model) export the
+// existing `detect` / `landmarks` interfaces.
+//
+// Downstream `cognition-hand-landmark-demo` binds each edge
+// to the appropriate interface below; wac-graph composition
+// resolves candidates against the exported world.
+
+package tegmentum:cognition-vision@1.0.0;
+
+/// Non-max suppression over overlapping detection boxes.
+///
+/// Consumes a raw detection-list emitted by an object detector
+/// (typically with many overlapping candidates) and emits a
+/// pruned list where no two remaining boxes have IoU above
+/// `iou-threshold`.  Score-ordered descending; the caller
+/// truncates to a max-count if desired.
+interface nms {
+    use types.{detection-list};
+
+    /// Suppress overlaps.  `iou-threshold` in `[0.0, 1.0]` —
+    /// higher values keep more boxes.  Typical value: 0.5.
+    run: func(input: detection-list, iou-threshold: f32) -> detection-list;
+}
+
+/// RoI extraction: crop a region-of-interest out of a source
+/// image using a detection-list of guide boxes.  Emits one
+/// cropped image per detection (concatenated into a single
+/// image edge downstream when the pipeline batches).
+interface roi-extract {
+    use types.{image, detection-list};
+
+    /// Extract the RoI crops.  `padding-ratio` expands each
+    /// bounding box outward by that fraction on every side —
+    /// hand-landmark uses ~0.25 to give the model context.
+    run: func(source: image, boxes: detection-list, padding-ratio: f32) -> image;
+}
+
+/// Resize + normalize an image to the model's expected input
+/// tensor shape.  For hand-landmark the target is typically
+/// 224×224 in `[0.0, 1.0]` float — but the interface stays
+/// carrier-neutral: consumers stamp the tensor shape via
+/// TypeTag semantics on the outgoing edge.
+interface resize-normalize {
+    use types.{image};
+
+    /// Resize + normalize.  `target-width` / `target-height`
+    /// pin the output shape; `mean` / `std` per channel are
+    /// applied as `(pixel/255 - mean) / std`.
+    run: func(
+        input: image,
+        target-width: u32,
+        target-height: u32,
+        mean: list<f32>,
+        std: list<f32>,
+    ) -> image;
+}
+
+/// Decode a raw model-output landmark tensor into a
+/// [`landmark-list`] with proper coordinate scaling.  Hand-
+/// landmark model outputs are typically already
+/// `landmark-list`-shaped but may need z-axis scaling / visibility
+/// remapping; this stage normalizes them.
+interface landmarks-decode {
+    use types.{landmark-list};
+
+    /// Decode / normalize the raw model output.  `z-scale`
+    /// applies to every keypoint's z coordinate — MediaPipe
+    /// hand emits z in image-relative units that a caller
+    /// typically re-scales.
+    run: func(input: landmark-list, z-scale: f32) -> landmark-list;
+}
+
+/// Project normalized-space landmarks (typically in
+/// `[0.0, 1.0]` on the RoI crop) back into the source-image
+/// coordinate frame.  The bounding box that produced the RoI
+/// crop is the reverse-projection anchor.
+interface coord-map {
+    use types.{landmark-list, bounding-box};
+
+    /// Project landmarks from RoI-normalized coordinates to
+    /// source-image pixel coordinates using the anchor box.
+    run: func(input: landmark-list, anchor: bounding-box) -> landmark-list;
+}
+
+/// Temporal smoothing / re-identification across frames.  A
+/// stateful stage: consecutive `.run()` calls carry a smoothed
+/// running state that reduces jitter and re-associates
+/// consecutive-frame landmarks.
+interface tracker {
+    use types.{landmark-list};
+
+    /// Update the tracker with the current frame's landmarks
+    /// and return a smoothed / re-identified result.
+    /// `smoothing-factor` in `[0.0, 1.0]` — 0.0 = no smoothing
+    /// (passthrough), 1.0 = infinite lag (last frame wins).
+    /// Typical value: 0.5.
+    run: func(input: landmark-list, smoothing-factor: f32) -> landmark-list;
+}

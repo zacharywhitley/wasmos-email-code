@@ -1,0 +1,21 @@
+[package]
+name = "cognition-component-registry"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Component discovery registry (§14 of the Component Pipeline Framework).  Holds one ComponentDescriptor per known component — WIT world + operations + metadata + capabilities + implementation locator — and answers the five queries the pipeline resolver + VelaFlow palette filter need: consumers-of, producers-of, converters, implementations-of, executable-in.  Sibling to cognition-adapter-registry; the two together give the resolver everything it needs to fill an unresolved edge."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types", features = ["serde"] }
+
+[features]
+default = []
+serde = ["dep:serde", "cognition-pipeline-types/serde"]

@@ -1,0 +1,56 @@
+package tegmentum:vit-component-wasi-nn;
+
+/// Guest-inference variant of the ViT image-classification
+/// stack. Same `tegmentum:ai/image-classification` export as
+/// `cognition-vit-component-ort`, but the classify call
+/// dispatches through the standard `wasi:nn` interface
+/// instead of the cognition-specific `host:onnx-runtime`
+/// import.
+///
+/// # Why wasi:nn
+///
+/// wasi:nn is the WASI-standard neural-network interface —
+/// the same one every ML runtime targets for wasm-compatible
+/// inference. Building against it makes THIS guest portable
+/// across every wasi-nn provider in the tree:
+///
+///   * cognition-wasi-nn-native-host — hosts wasmtime-wasi-nn's
+///     ORT / OpenVINO / PyTorch backends. Runs the ONNX graph
+///     natively.
+///   * wasi-nn-ort-component + wac plug — a component-level
+///     provider that satisfies wasi:nn on top of
+///     host:onnx-runtime. Same native ORT dylib as
+///     cognition-vit-component-ort, but reached via composed
+///     wasm layers.
+///   * wasi-nn-litert-component-static — LiteRT compiled to
+///     wasm. Zero host ORT — inference runs INSIDE the wasm
+///     sandbox. True guest-side inference.
+///   * wasi-nn-tvm-* — Apache TVM's wasm-compiled graphs.
+///     Also fully guest-side.
+///
+/// One guest wasm, many backends. Contrast with the
+/// cognition-vit-component-ort variant which is pinned to
+/// host:onnx-runtime.
+///
+/// # Model discovery
+///
+/// The guest reads `MODEL_PATH` from wasi environment
+/// (default: `/models/vit/model.onnx`) on the first
+/// classify(), reads the bytes via wasi:filesystem, hands
+/// them to `wasi:nn/graph::load(bytes, onnx, cpu)`, caches
+/// the graph across calls. Same discovery pattern
+/// cognition-vit-component-ort uses.
+///
+/// # Composition
+///
+/// At compose time, wasmos' `sys:compose@1.0.0` plan-v1
+/// (or `wac plug`) plugs the wasi:nn provider into this
+/// guest's import slot. Which provider = which backend runs
+/// the inference.
+world vit-component-wasi-nn {
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    export tegmentum:ai/image-classification;
+}

@@ -1,0 +1,54 @@
+[package]
+name = "openai-remote-llm-runtime-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Third runtime satisfier for the LLM-engine WIT slot — the
+first REAL-inference one.  Exports
+`tegmentum:cognition-llm-engine/llm-engine@0.1.0` and
+delegates every generate() call to a remote OpenAI-compatible
+chat-completions endpoint via `wasi:http/outgoing-handler`.
+
+Config comes from environment variables (read via
+`wasi:cli/environment` at load() time):
+
+- `OPENAI_API_BASE` — default `https://api.openai.com`.
+- `OPENAI_API_KEY`  — sent as `Authorization: Bearer <key>`
+  when set; omitted otherwise (some proxies + local vLLM
+  runs don't require auth).
+- `OPENAI_MODEL`    — default `gpt-3.5-turbo`; overrides the
+  `ModelRef.tri` when the caller passes a placeholder.
+
+Composed with `text-generation-llm-adapter` this becomes a
+self-contained wasm binary that ANY wasi:http-capable host
+can drive.  Cognition's own openai-server hosts it via
+`wasmos_runtime` + wasmtime-wasi-http (a follow-on wires the
+outgoing-handler linker addition on the host side).
+
+The proven-shape sibling on the Rust side is
+`cognition-remote-adapter::OpenAiTransport` (see
+`crates/cognition-remote-adapter/src/openai.rs`).  This
+component ports a slice of that logic into a wasm-component
+form, following the wasi-nn-palm-detect-smoke pattern (real
+transport code inside a wasi:http import + wit-bindgen
+export).
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Serde for JSON body encode / decode.  Component-model
+# targets compile serde/serde_json fine; ~100 KB overhead on
+# the built binary is acceptable for a network-transport
+# component.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,21 @@
+[package]
+name = "face-detect-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# RetinaFace / SCRFD face detection semantic guest (new-capabilities M3).
+# Exports `tegmentum:ai/face-detect`.
+# Anchor-based ONNX detector with 5-landmark regression; NMS runs
+# in-component (same pattern as yolov8n in detect-component).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

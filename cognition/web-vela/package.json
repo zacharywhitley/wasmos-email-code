@@ -1,0 +1,37 @@
+{
+  "name": "@cognition-examples/web-vela",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vela-flavored port of the cognition/web demo. Each panel is a wasm-component owning its UI state; ML orchestration reuses the existing web/src/adopt/* + web/src/runtime/* helpers.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "gen:stubs": "node scripts/gen-stub-pages.mjs",
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/browser-file-system": "file:../../wasmos/packages/browser-file-system",
+    "@tegmentum/cognition": "file:../packages/cognition",
+    "@tegmentum/onnxruntime-wasm-js": "file:../../onnxruntime-wasm/js",
+    "@tegmentum/wasmos-browser": "file:../../wasmos/wit-js-bindgen/examples/wasmos-browser",
+    "@tegmentum/wasmos-host-js": "file:../../wasmos/wasmos-host-js",
+    "@tegmentum/wasmos-huggingface-source": "file:../../wasmos/packages/wasmos-huggingface-source",
+    "@tegmentum/wasmos-image": "file:../../wasmos/packages/wasmos-image",
+    "@tegmentum/wasmos-deployment-boot": "file:../../wasmos/packages/wasmos-deployment-boot",
+    "@wasmos/browser-primitives": "file:../../wasmos/packages/browser-primitives",
+    "@wasmos/codec": "file:../../wasmos/vela-wasm/packages/codec",
+    "@wasmos/dom-patcher": "file:../../wasmos/vela-wasm/packages/dom-patcher",
+    "@wasmos/protocol": "file:../../wasmos/vela-wasm/packages/protocol",
+    "@wasmos/runtime-guest-bridge": "file:../../wasmos/packages/runtime-guest-bridge",
+    "@wasmos/sdk": "file:../../wasmos/vela-wasm/packages/sdk",
+    "@wasmos/wasi-plugins": "file:../../wasmos/packages/wasi-plugins",
+    "@xyflow/vela": "file:../../velaflow",
+    "@xyflow/system": "^0.0.81",
+    "dagre": "^0.8.5"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

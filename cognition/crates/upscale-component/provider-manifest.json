@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "upscale-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/upscale"
+  ],
+  "priority": 100,
+  "note": "Image super-resolution (SwinIR / Real-ESRGAN / Swin2SR). Tiled convolutional upscaling with overlap feathering."
+}

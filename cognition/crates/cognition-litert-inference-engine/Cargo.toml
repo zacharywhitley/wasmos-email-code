@@ -1,0 +1,15 @@
+[package]
+name = "cognition-litert-inference-engine"
+version = "0.1.0"
+edition = "2021"
+description = "LiteRT (TFLite) adapter for the boring inference-engine SPI (wit/spec/inference-engine.wit). Sibling of cognition-ort-inference-engine. Wraps litert-runtime-native::BenchSession to expose load / inspect / capabilities / run over the shared trait surface."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# litert-runtime-native supplies BenchSession (open / open_from_path /
+# input_shape / input_numel / run) against the TFLite C API. When
+# LITERT_LIB_DIR is unset at build time it compiles as a stub whose
+# `open` returns Err — matches this adapter's `load` returning
+# `EngineError::InvalidModel(...)`.
+litert-runtime-native = { path = "../litert-runtime-native" }
+thiserror = "1"

@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "audio-classify-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/audio-classify"],
+  "priority": 100,
+  "note": "YAMNet / AST audio-event classifier. 16 kHz PCM in, 521 AudioSet class scores out."
+}

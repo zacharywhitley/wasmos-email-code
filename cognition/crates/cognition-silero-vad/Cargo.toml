@@ -1,0 +1,26 @@
+[package]
+name = "cognition-silero-vad"
+version = "0.1.0"
+edition = "2021"
+description = "VadDetectorFactory implementation backed by Silero VAD (ONNX). Recommended by OpenAI Realtime docs; ~1.5MB model; runs via the existing ort infrastructure."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-audio = { path = "../cognition-audio" }
+
+# Same ort major version cognition-ort-adapter uses so a workspace
+# build resolves one ort dylib. download-binaries + copy-dylibs
+# pull the ONNX Runtime alongside the built artifact.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+ndarray = "0.16"
+thiserror = "1"
+
+[dev-dependencies]
+# Integration tests need a real Silero model to run; #[ignore]d by
+# default. Point COGNITION_SILERO_VAD_ONNX at a silero_vad.onnx to
+# exercise.

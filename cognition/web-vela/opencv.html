@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — OpenCV</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>OpenCV</h1>
+    <p class="lede">Image in → op → image out (grayscale / canny / resize).</p>
+
+    <cognition-opencv></cognition-opencv>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { decode, toGrayscale, canny, resize, encodePng }
+  from "@cognition/runtime/opencv.js";
+
+const img = await decode(inputBytes, "rgba8");
+const out = await toGrayscale(img);
+const pngBytes = await encodePng(out);</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

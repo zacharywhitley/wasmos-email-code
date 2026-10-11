@@ -1,0 +1,66 @@
+package tegmentum:tvm-runtime-component;
+
+/// The `tvm-runtime-component` world. Exports the
+/// `host:tvm-runtime/runtime@0.1.0` layer-1 primitive from a wasm
+/// component, so `wac plug` can satisfy the import that
+/// `inference-provider-tvm.wasm` declares with a fully-wasm runtime
+/// instead of the native host-side satisfaction.
+///
+/// Introduced by `docs/milestone-13-plan.md` §3.3. Sibling in
+/// purpose (not shape) to `world inference-provider-tvm` — that
+/// world IMPORTS `host:tvm-runtime`; this one EXPORTS it. The two
+/// components together form the composed `inflect.composed.tvm-wasm.wasm`
+/// artifact §3.6 describes.
+///
+/// The world lives in this crate's local `wit/` rather than the
+/// shared `wit/world.wit` so the M13.5 scaffold can land without
+/// touching the shared WIT tree. If M13 completes and the
+/// wasm-runtime path becomes a first-class variant, this world
+/// migrates into `wit/world.wit` alongside the sibling worlds so
+/// the shared vocabulary stays the single source of truth.
+///
+/// The M13.5 scaffold ships this world with `unimplemented!()`
+/// bodies on every method. Runtime traps are expected until the
+/// vendored `tvm-rt-wasm` port under `vendor/tvm-rt-wasm/` is
+/// linked in and the Rust FFI shims land.
+world tvm-runtime-component {
+    export host:tvm-runtime/runtime@0.1.0;
+}
+
+/// M14 sub-task 14.8 — CPU/WebGPU variant.
+///
+/// Same export shape as `tvm-runtime-component` but additionally
+/// imports `browser:webgpu/gpu@0.9.0` — the WebGPU accelerator library
+/// (`tvm-rt-accelerator-webgpu` in the vendored fork) that's whole-
+/// archive-linked into the wasm binary makes wit-bindgen-c-shaped
+/// imports of the WebGPU compute surface via
+/// `__attribute__((__import_module__))` extern declarations. Migrated
+/// from `host:webgpu@0.1.0` in M15.5 alongside the fork's M15.3 rebridge.
+///
+/// Shared by two build-script-selectable device layouts, both of
+/// which sed-swap `Cargo.toml`'s target world in from the CPU-only
+/// default:
+///
+///   * **hybrid** — `scripts/build-vits-variant-webgpu.sh` sets
+///     `TVM_ENABLE_WEBGPU=1`; encoder session runs on CPU, decoder
+///     session runs on WebGPU. Encoder tar comes from the CPU-wasm
+///     M13.7 fixture; decoder tar comes from the M14.7 WebGPU
+///     fixture. M14.6b's WGSL v1 subset survey rejected an all-GPU
+///     encoder path at the time.
+///
+///   * **full** — `scripts/build-vits-variant-webgpu-full.sh` sets
+///     `TVM_ENABLE_WEBGPU=1` + `TVM_ENABLE_WEBGPU_FULL=1`; both
+///     sessions run on WebGPU. Encoder tar comes from the M14.6f-
+///     patched WebGPU fixture (`test/compile_encoder_webgpu.py`);
+///     the runtime side depends on fork commit `1623a29`'s shadow-
+///     buffer cumsum dispatch fix.
+///
+/// The runtime satisfies both prefixes it accepts (`enc_` on first
+/// `session::load`, `dec_` on second). Device-per-prefix dispatch
+/// lives in `src/lib.rs` gated on `cfg(webgpu_hybrid)` (hybrid) and
+/// `cfg(webgpu_full)` (full), which `build.rs` sets from the two env
+/// vars above.
+world tvm-runtime-component-webgpu {
+    export host:tvm-runtime/runtime@0.1.0;
+    import browser:webgpu/gpu@0.9.0;
+}

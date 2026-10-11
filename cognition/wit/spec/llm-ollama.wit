@@ -1,0 +1,17 @@
+// tegmentum:cognition-ollama@0.1.0 — Ollama-compat facade
+// package. §28 of docs/spec/cognition-llm-runtime.md +
+// facade surface at `crates/cognition-openai-server`
+// (serves both OpenAI + Ollama routes off the same axum app).
+
+package tegmentum:cognition-ollama@0.1.0;
+
+interface identity {
+    // The URL prefix under which the Ollama-compat routes are
+    // mounted (e.g. `/api`). Callers assemble
+    // `<base>/<prefix>/generate`, `<base>/<prefix>/chat`, etc.
+    route-prefix: func() -> string;
+}
+
+world ollama-world {
+    export identity;
+}

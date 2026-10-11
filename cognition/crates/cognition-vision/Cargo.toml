@@ -1,0 +1,28 @@
+[package]
+name = "cognition-vision"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Vision-domain types for the Cognition Component Pipeline Framework (§17 task interface layer + §18 hand-landmark pipeline example): image, pixel-format, bounding-box, detection, landmark, classification.  Deliberately engine-neutral — no ONNX / TFLite / MediaPipe surface leaks in.  Consumed by pipeline builders + wac-graph resolvers and by the §71 phase-5/6 reference pipelines."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+cognition-pipeline-types = { path = "../cognition-pipeline-types", optional = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+# Opt-in derive of Serialize+Deserialize on every public type.
+# Off by default so downstream crates that don't need serde don't
+# pay the compile cost.
+serde = ["dep:serde", "cognition-pipeline-types?/serde"]
+# Opt-in helper methods that build cognition_pipeline_types::TypeTag
+# values pinned to each vision type.  Lets pipeline builders and
+# wac-graph resolvers ask "what TypeTag does an Image go on" without
+# hand-authoring the package/interface/name strings.
+pipeline-types = ["dep:cognition-pipeline-types"]

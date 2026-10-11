@@ -1,0 +1,45 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 2 of 6 — Compute-pass debug groups.
+///
+/// v0.9 added `push-debug-group` / `pop-debug-group` to
+/// `resource render-pass-encoder`, `resource command-encoder`, and
+/// `resource render-bundle-encoder` but omitted `resource
+/// compute-pass-encoder` — an oversight (the parallel debug-scope
+/// pair on compute passes exists in the WebGPU spec § "Debug
+/// markers" and every browser implementation carries it).
+///
+/// Shim entry points unblocked:
+///   * `wgpuComputePassEncoderPushDebugGroup` — cognition-webgpu-
+///     c-shim/src/lib.rs line 1722
+///   * `wgpuComputePassEncoderPopDebugGroup`  — cognition-webgpu-
+///     c-shim/src/lib.rs line 1738
+///
+/// Rationale: capture tools (Chrome DevTools GPU capture, Safari
+/// Web Inspector Graphics tab, PIX-on-Windows via Chromium
+/// tracing) present nested-scope timelines keyed by these
+/// markers. Ggml-webgpu emits `push-debug-group("matmul.f16")`
+/// et al. around every dispatch so bug reports on unexpectedly
+/// slow kernels arrive with human-readable trace regions rather
+/// than a flat sequence of `dispatch-workgroups` calls. The
+/// omission from the v0.9 compute-pass block is asymmetric with
+/// the three sibling encoder resources — landing this proposal
+/// restores the symmetry with a two-verb, zero-type-change
+/// addition. Upstream adoption folds these free functions into
+/// two new methods on `resource compute-pass-encoder`.
+interface compute-pass-debug-groups {
+    use browser:webgpu/gpu@0.9.0.{compute-pass-encoder};
+
+    /// `computePassEncoder.pushDebugGroup(label)`. Opens a named
+    /// scope for capture tools; every subsequent `dispatch-
+    /// workgroups` / `set-pipeline` / `set-bind-group` call is
+    /// grouped under it until a matching `pop-debug-group`. Scopes
+    /// nest — the LIFO invariant is enforced by the host and
+    /// mismatched pop raises `gpu-error::validation` on the
+    /// enclosing device scope.
+    push-debug-group: func(pass: borrow<compute-pass-encoder>, label: string);
+
+    /// `computePassEncoder.popDebugGroup()`. Closes the top scope
+    /// opened by `push-debug-group` on this encoder.
+    pop-debug-group: func(pass: borrow<compute-pass-encoder>);
+}

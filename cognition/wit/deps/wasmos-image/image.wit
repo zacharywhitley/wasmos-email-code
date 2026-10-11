@@ -1,0 +1,309 @@
+package wasmos:image@0.1.0;
+
+/// Image decode / resize / normalize / tensor-extract primitives —
+/// the preprocessing pipeline needed by wasi:nn image classifiers,
+/// object detectors, and any wasm component that turns pixels into
+/// a tensor a neural network can consume.
+///
+/// Intentionally *not* a general-purpose image processing library.
+/// Grows only when a real caller hits a gap, matching the growth
+/// discipline of `browser:canvas` / `browser:webgpu` /
+/// `browser:fetch`.
+///
+/// # Motivating driver
+///
+/// Cognition's `wasi-nn-*-mobilenet-smoke` crates hand-feed
+/// pre-normalized f32 `.bin` bytes as input tensors — real callers
+/// have JPEG / PNG images and need decode + resize + normalize +
+/// NHWC/NCHW-conversion before inference. This package provides
+/// that pipeline as a WIT contract so:
+///
+///   - the wasm side gets language-agnostic image ops without
+///     linking in a native codec library
+///   - the JS/host side can back it with libvips (via `sharp` in
+///     Node, `libvips.js` in browsers) OR with browser native
+///     `createImageBitmap` + canvas 2D
+///
+/// # What v0.1.0 covers
+///
+///   * Decode from bytes: `decode(bytes, format) -> image`
+///   * Metadata: `image.width` / `image.height` / `image.channels` /
+///     `image.dtype`
+///   * Resize: `image.resize(width, height, filter) -> image`
+///   * Format convert: `image.convert(target-layout) -> image`
+///   * Extract raw pixels: `image.raw-bytes() -> list<u8>`
+///   * Extract as tensor: `image.to-tensor(spec) -> tensor-payload`
+///     with normalization (mean / std / dtype / NHWC-vs-NCHW /
+///     RGB-vs-BGR).
+///
+/// # What v0.1.0 does NOT cover (growth surface)
+///
+///   * Encode to bytes (`image.encode-png` / `-jpeg`) — the
+///     inference-preprocessing path never encodes back. Add when
+///     a caller does.
+///   * Drawing operations (rectangles, text, masking, composition)
+///     — that's the canvas surface (`browser:canvas`); an image
+///     component can render onto a canvas via
+///     canvas.put-image-data.
+///   * ICC profile transformation, gamma correction — deferred
+///     until a real color-accuracy caller shows up.
+///   * Animation / multi-frame decode (GIF/APNG) — the smoke
+///     surface is single-frame classification.
+///   * Metadata inspection (EXIF, XMP) — orthogonal capability.
+///
+/// # Backend expectations
+///
+///   * Node backend: `sharp` (libvips native binary) — the standard
+///     Node image library. Fast, mature, license-clean.
+///   * Browser backend: `libvips.js` (wasm libvips build) for
+///     format parity with Node; or `createImageBitmap` +
+///     `OffscreenCanvas` for browsers where a wasm libvips is too
+///     heavy.
+///
+/// The WIT contract is backend-agnostic; the wasm guest sees the
+/// same shape regardless of runtime.
+interface types {
+    /// Recognized image container formats. Decode routes to the
+    /// appropriate codec; v0.1 covers what libvips ships out of
+    /// the box.
+    ///
+    /// `auto` opts into content sniffing — the backend inspects
+    /// the magic bytes and picks the codec. Explicit format
+    /// arms bypass sniffing (faster, less permissive).
+    enum image-format {
+        auto,
+        png,
+        jpeg,
+        webp,
+        bmp,
+        tiff,
+    }
+
+    /// Pixel layout of the decoded image. Names match libvips /
+    /// sharp / PIL conventions:
+    ///
+    ///   * `rgb`  — 3 channels, red/green/blue, no alpha.
+    ///   * `rgba` — 4 channels, red/green/blue/alpha.
+    ///   * `bgr`  — 3 channels, blue/green/red (OpenCV convention).
+    ///   * `bgra` — 4 channels, blue/green/red/alpha.
+    ///   * `gray` — 1 channel, luminance.
+    ///
+    /// Decode always produces one of these; conversion between
+    /// them is `image.convert(target)`.
+    enum pixel-layout {
+        rgb,
+        rgba,
+        bgr,
+        bgra,
+        gray,
+    }
+
+    /// Per-channel storage type of the decoded image. Almost every
+    /// browser-decoded image is 8-bit unsigned; f32 arises only
+    /// from `.exr` / `.tiff` HDR sources (deferred to future
+    /// versions).
+    enum pixel-dtype {
+        uint8,
+        uint16,
+        float32,
+    }
+
+    /// Resize interpolation. Names match libvips / OpenCV
+    /// terminology:
+    ///
+    ///   * `nearest` — point sampling. Fast, blocky.
+    ///   * `linear`  — bilinear interpolation. General-purpose.
+    ///   * `cubic`   — bicubic. Sharper edges, slower.
+    ///   * `lanczos` — Lanczos-3 sinc. Highest quality; slowest.
+    enum filter {
+        nearest,
+        linear,
+        cubic,
+        lanczos,
+    }
+
+    /// How pixels are laid out in a tensor payload. Neural
+    /// networks generally want one of these:
+    ///
+    ///   * `nhwc` — batch × height × width × channels (TF /
+    ///     TFLite convention). Pixels of one channel are
+    ///     interleaved across the channel dimension.
+    ///   * `nchw` — batch × channels × height × width (PyTorch /
+    ///     ONNX convention). All values of one channel are
+    ///     contiguous.
+    ///
+    /// Batch is always 1 in v0.1 (single-image extraction);
+    /// batched extraction is a v0.2 growth item.
+    enum tensor-layout {
+        nhwc,
+        nchw,
+    }
+
+    /// Per-channel normalization parameters. The tensor value at
+    /// pixel `(y, x, c)` is:
+    ///
+    ///     (raw_u8 / 255.0 - mean[c]) / std[c]
+    ///
+    /// so `mean = [0, 0, 0]`, `std = [1, 1, 1]` gives the
+    /// "just divide by 255" normalization; ImageNet uses
+    /// `mean = [0.485, 0.456, 0.406]`, `std = [0.229, 0.224, 0.225]`
+    /// (RGB order); no-normalization is `mean = [0, 0, 0]`,
+    /// `std = [1/255, 1/255, 1/255]` combined with a `apply-uint8-scale`
+    /// escape hatch — actually simplest to just pre-multiply mean
+    /// and std by 255 for the ImageNet case and set `apply-uint8-scale`
+    /// to false.
+    ///
+    /// Length of `mean` and `std` MUST equal the channel count of
+    /// the source image after layout conversion. Guarded at
+    /// call time; mismatch surfaces `image-error::invalid-spec`.
+    record normalization {
+        mean: list<f32>,
+        std: list<f32>,
+        /// When `true`, divide each raw pixel by 255.0 BEFORE the
+        /// (x - mean) / std transform (matches ImageNet
+        /// convention). When `false`, use raw uint8 values
+        /// directly — appropriate for models trained on unscaled
+        /// pixels or when `mean` / `std` already fold in the
+        /// scaling factor.
+        apply-uint8-scale: bool,
+    }
+
+    /// Full tensor-extraction spec. Passed to
+    /// `image.to-tensor(spec)` to produce the neural-network-
+    /// consumable payload.
+    ///
+    /// The output shape is [1, C, H, W] (nchw) or [1, H, W, C]
+    /// (nhwc), where H and W come from `resize` (or the source
+    /// image if `resize` is absent). C is the channel count of
+    /// `target-layout`.
+    ///
+    /// The output dtype is `output-dtype`; conversion from the
+    /// image's native dtype happens after normalization.
+    record tensor-spec {
+        target-layout: pixel-layout,
+        tensor-layout: tensor-layout,
+        /// Resize before tensor extraction. `None` means "use the
+        /// source image dimensions verbatim". Every practical
+        /// image-classification pipeline resizes to a fixed input
+        /// resolution (e.g. 224×224 for MobileNet).
+        resize: option<tuple<u32, u32, filter>>,
+        normalization: normalization,
+        output-dtype: pixel-dtype,
+    }
+
+    /// Tensor payload — same shape as
+    /// `tegmentum:ai/inference.tensor-data`,
+    /// `host:executorch-runtime.tensor-data`,
+    /// `host:onnx-runtime.tensor-data`, and
+    /// `host:tvm-runtime.tensor-data`. Deliberately not `use`'d
+    /// across packages so this Layer-1 primitive doesn't depend
+    /// on any Layer-2 capability types — same rule the sibling
+    /// primitives follow.
+    variant tensor-payload {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// v0.1 error surface. Non-exhaustive on purpose; growth
+    /// additive under semver.
+    variant image-error {
+        /// The bytes couldn't be recognized as any supported
+        /// container format (or the caller asked for a specific
+        /// format that didn't match the actual bytes).
+        decode-failed(string),
+        /// The bytes decoded but produced an invalid image (zero
+        /// dimensions, unsupported color model, etc.).
+        invalid-image(string),
+        /// The caller's `tensor-spec` had a structural problem
+        /// (mean/std length ≠ channel count, resize target zero,
+        /// output-dtype incompatible with source, etc.).
+        invalid-spec(string),
+        /// Requested a format / layout / dtype the backend
+        /// doesn't implement. The string names the unsupported
+        /// combination.
+        unsupported(string),
+        /// Backend-side failure — libvips returned an error,
+        /// the browser's decodeImage rejected, etc. The string is
+        /// the raw diagnostic and is intentionally unstructured.
+        backend-error(string),
+    }
+}
+
+interface image {
+    use types.{
+        image-format,
+        pixel-layout,
+        pixel-dtype,
+        tensor-spec,
+        tensor-payload,
+        image-error,
+        filter,
+    };
+
+    /// Decode a byte buffer into an image resource. `format`
+    /// defaults to `auto` (content sniffing); pass an explicit
+    /// format arm to skip sniffing.
+    decode: func(
+        bytes: list<u8>,
+        format: image-format,
+    ) -> result<image, image-error>;
+
+    /// The image resource. Cheap to construct (backend typically
+    /// holds a handle into a libvips VImage or an OffscreenCanvas);
+    /// dropping releases the underlying buffer.
+    resource image {
+        /// Pixel width.
+        width: func() -> u32;
+        /// Pixel height.
+        height: func() -> u32;
+        /// Number of channels (1 for gray, 3 for rgb/bgr, 4 for
+        /// rgba/bgra).
+        channels: func() -> u32;
+        /// Current pixel layout.
+        layout: func() -> pixel-layout;
+        /// Per-channel storage type.
+        dtype: func() -> pixel-dtype;
+
+        /// Return a new image resized to `w`×`h` using the given
+        /// filter. Aspect ratio is NOT preserved — pass matching
+        /// dimensions if you need it. `resize-fit` (letterbox /
+        /// crop preserving AR) is v0.2+ growth.
+        resize: func(
+            w: u32,
+            h: u32,
+            f: filter,
+        ) -> result<image, image-error>;
+
+        /// Return a new image with pixels in `target` layout.
+        /// Channel-count conversion (rgb → rgba adds an opaque
+        /// alpha; rgba → rgb drops alpha; gray → rgb replicates)
+        /// happens implicitly.
+        convert: func(target: pixel-layout) -> result<image, image-error>;
+
+        /// Extract the raw pixel buffer in the image's current
+        /// layout / dtype. Returned bytes are `width * height *
+        /// channels * dtype-bytes` long, row-major. No copy
+        /// discipline here — the return is always a fresh
+        /// `list<u8>`.
+        raw-bytes: func() -> result<list<u8>, image-error>;
+
+        /// Extract as a tensor payload. Applies `spec.resize` (if
+        /// any) → `spec.target-layout` conversion →
+        /// `spec.normalization` → `spec.tensor-layout` ordering →
+        /// `spec.output-dtype` conversion, all in one backend
+        /// pass. Returns the payload variant matching
+        /// `spec.output-dtype`.
+        ///
+        /// Neural-network consumers pass this straight into
+        /// `wasi:nn.set-input` or `host:onnx-runtime.session.run`.
+        to-tensor: func(spec: tensor-spec) -> result<tensor-payload, image-error>;
+    }
+}
+
+world wasmos-image {
+    import image;
+}

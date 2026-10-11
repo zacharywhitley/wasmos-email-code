@@ -1,0 +1,43 @@
+[package]
+name = "cognition-remote-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 5 remote LLM adapter — LlmEngine SPI dispatching to a Transport trait (OpenAI-compat / vLLM / native Cognition endpoints land as Transport impls). See docs/spec/cognition-llm-runtime.md §25-§26."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+
+# HTTP transport — opt-in behind `openai`. Blocking client so
+# the sync Transport trait doesn't need a runtime; rustls-tls
+# for a pure-Rust TLS stack.
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# base64 for bytes → data-URI encoding when a media resolver
+# hands the OpenAI transport raw image bytes to inline.
+base64 = { version = "0.22", optional = true }
+
+# §Phase 7 — Cognition-native WebSocket transport. Blocking
+# `tungstenite` matches the sync Transport trait; rustls-tls
+# keeps the TLS backend pure-Rust so the whole crate has one
+# TLS story across HTTP + WebSocket.
+tungstenite = { version = "0.24", optional = true, default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+url = { version = "2", optional = true }
+
+[features]
+default = []
+
+# OpenAI-compatible HTTP transport (OpenAI itself + vLLM +
+# LM Studio + Ollama openai-compat + LocalAI + Together +
+# Fireworks + any other server exposing /v1/chat/completions).
+# Pulls reqwest in blocking mode.
+openai = ["dep:reqwest", "dep:base64"]
+
+# §Phase 7 Cognition-native WebSocket transport. Opt-in so
+# non-remote deployments don't pull tungstenite.
+websocket = ["dep:tungstenite", "dep:url", "dep:base64"]
+
+[dev-dependencies]
+httpmock = "0.7"

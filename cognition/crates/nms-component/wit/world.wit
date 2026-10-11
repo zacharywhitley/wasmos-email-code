@@ -1,0 +1,15 @@
+package tegmentum:nms-component;
+
+/// §18 non-max-suppression wasm component.  Wraps the
+/// pure-Rust IoU-NMS logic from
+/// `cognition-hand-landmark-runtime::nms` in a wit-bindgen
+/// shell so `build_hand_landmark_typed_plan()`'s
+/// `palm-detect → nms → roi-extract` chain composes it
+/// directly.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world nms-component {
+    export tegmentum:cognition-vision/nms@1.0.0;
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "rerank-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/rerank"
+  ],
+  "priority": 100,
+  "note": "Cross-encoder reranker (bge-reranker / ms-marco MiniLM). Takes query + doc list, tokenizes each pair, and returns [CLS]-logit relevance scores sorted descending."
+}

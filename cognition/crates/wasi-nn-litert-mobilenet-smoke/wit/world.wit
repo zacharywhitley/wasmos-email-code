@@ -1,0 +1,77 @@
+package tegmentum:wasi-nn-litert-mobilenet-smoke;
+
+/// The `wasi-nn-litert-mobilenet-smoke` world — the LiteRT sibling
+/// of `wasi-nn-executorch-mobilenet-smoke` / `wasi-nn-ort-mobilenet-smoke`.
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/*@0.2.0-rc-2024-10-28` — the four standard
+///     wasi:nn interfaces the wasi-nn-litert-component satisfier
+///     (`crates/wasi-nn-litert-component/`) exports. wac plug
+///     crosses them at compose time.
+///
+///   * IMPORTS the full `wasi:cli/imports@0.2.12` surface — same
+///     shape as the ORT / ExecuTorch siblings.
+///
+///   * EXPORTS `tester` — custom harness-facing interface with one
+///     `run(model-path, input-path)` method. Node+JSPI adopt-mode
+///     bench harness invokes via `boot.driver.callExport`.
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — standard `wasi:cli/command`
+///     entry point. The `litert-native-host` wasmtime binary
+///     (analog of `executorch-native-host`, but linking
+///     `litert-runtime-native`) instantiates the composed artifact
+///     as a `wasi:cli/command` and calls `wasi:cli/run.run()`.
+
+/// One-shot smoke harness interface. Same shape as the sibling's
+/// `tester`; path-argument-driven so the harness owns fixture
+/// mounting.
+interface tester {
+    record smoke-result {
+        /// Output logit count. For MobileNetV2 (LiteRT) = 1001
+        /// (1000 ImageNet + 1 background — matches the standard
+        /// TFLite MobileNetV2 1.0/224 float layout confirmed in
+        /// litert-wasm's docs/PHASE_2_5B_FINDINGS.md).
+        sample-count: u32,
+        /// Argmax over the output vector.
+        argmax: u32,
+        /// Top-1 value, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    run: func(model-path: string, input-path: string) -> result<smoke-result, string>;
+}
+
+world wasi-nn-litert-mobilenet-smoke {
+    // wasi:nn imports — crossed by the wasi-nn-litert-component
+    // satisfier at wac-plug time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // wasi:cli imports for the wasi:cli/command shape (io/stdio/env/
+    // filesystem/clocks/sockets/random).
+    include wasi:cli/imports@0.2.12;
+
+    // host:artifact-service@0.2.1 (wasmos ADR-0028) — Layer-1 primitive
+    // for name-based artifact resolution. Import is unconditional so
+    // the generated bindings module exists whether the `wasmos-artifact-service`
+    // cargo feature is on or off; the feature only gates whether the
+    // Rust code CALLS lookup(). Native lane satisfied by
+    // wasmos_artifact_service_host::add_to_linker (already wired on
+    // litert-native-host). Adopt lane satisfied by the JS impl at
+    // web/src/adopt/artifact-service-impl.js (Step 8b will wire the
+    // router variant).
+    import host:artifact-service/service@0.2.1;
+
+    // Custom harness-facing export (adopt/Node+JSPI callExport path).
+    export tester;
+
+    // Standard command-shaped entry point. `litert-native-host`
+    // (native wasmtime binary linking `litert-runtime-native`)
+    // uses this.
+    export wasi:cli/run@0.2.12;
+}

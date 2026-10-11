@@ -1,0 +1,38 @@
+[package]
+name = "cognition-llama-runtime-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime satisfier for host:llama-runtime@0.1.0 — slice 5d of the semantic-model framework's text-generation lane. Wraps cognition-ggml-adapter::LlamaCppBackend and registers `runtime.session` on a wasmtime::component::Linker. Mirrors cognition-openvino-adapter-host's shape."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_llama_runtime_host"
+path = "src/lib.rs"
+
+[dependencies]
+# Same wasmtime 48.0.1 pin the rest of the workspace uses so the
+# generated Linker types line up with other host satisfiers.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+
+# The Rust adapter — provides LlamaCppBackend behind the shared
+# Backend trait. `llama-cpp` feature is required; this satisfier
+# IS a real llama.cpp runtime.
+cognition-ggml-adapter = { path = "../cognition-ggml-adapter", features = ["llama-cpp"] }
+cognition-llm = { path = "../cognition-llm" }
+
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+# The end-to-end integration test needs wasi:filesystem +
+# wasi:cli imports satisfied on the guest side so the built
+# text-generation-component-llama.wasm can read its model from
+# a preopened dir + spew its own tracing to stderr. Same
+# 48.0.1 pin the rest of the workspace uses.
+wasmtime-wasi = "48.0.1"

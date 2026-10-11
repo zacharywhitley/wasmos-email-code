@@ -1,0 +1,5 @@
+wit-js-bindgen: 4232ce425a42ed430ba4161b168bb038ac1ee7d5
+generated-at: 2026-08-17T00:38:59Z
+input-sha256: d4fe072973b45ee23af13d447fccbacb57a502b7d435ac95e81d0d0bfeb6c84f
+output-sha256: c98e57ebee7b95eec346535638174412ab604d2651a007616d2964cd62ccaa50
+async-imports: browser:webgpu/gpu@0.8.0

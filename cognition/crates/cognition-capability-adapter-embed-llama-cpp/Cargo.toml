@@ -1,0 +1,63 @@
+[package]
+name = "cognition-capability-adapter-embed-llama-cpp"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Second in-tree implementer of `cognition_capability_api::Cognition`
+for the `embed` operation.  Same shape as
+`cognition-capability-adapter-embed-composed` — pluggable
+`EmbedBackend` trait + adapter shell — with a llama.cpp backend
+(via `cognition-ggml-adapter::LlamaCppBackend`) instead of the
+composed-wasm ORT pipeline.  Loads a GGUF model file once at
+construction and reuses the handle across `Cognition::embed`
+calls.
+
+Why a separate crate rather than an option on the composed one:
+the two backends have completely different substrate requirements
+(composed pulls wasmtime + ORT; llama.cpp pulls the C++ llama-cpp
+build with its own build-env story).  Keeping them separate lets a
+consumer pull whichever engine they need without inheriting the
+other's dep chain, matches the naming pattern established for the
+existing runner + host satisfier crates (per-engine sibling
+crates), and lets each adapter surface its own engine-specific
+knobs (llama.cpp pooling, task-prefix convention, matryoshka
+truncation) without cluttering the composed-wasm adapter.
+
+A shared "adapter core" crate is a reasonable follow-on once a
+third embed backend arrives — for now the duplicated shell (~70
+LOC of input-modality guard + space-compatibility check + param
+parsing + result stamping) is cheaper than premature extraction.
+"""
+
+[lib]
+name = "cognition_capability_adapter_embed_llama_cpp"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+# Optional native llama.cpp backend.  Off by default so the crate
+# builds against `--no-default-features` on machines without the
+# llama.cpp toolchain, and so unit tests exercise the type-
+# marshalling path without a native runtime.
+cognition-ggml-adapter = { path = "../cognition-ggml-adapter", features = ["llama-cpp"], optional = true }
+# `EmbedOptions`, `Embedding`, `PoolingKind`, `EngineError` — the
+# semantic types the ggml adapter's Backend trait consumes /
+# emits.  Same dep pattern the composed adapter uses via the
+# runner sibling crate.
+cognition-llm = { path = "../cognition-llm", optional = true }
+
+bytes = { version = "1", features = ["serde"] }
+serde_json = "1"
+thiserror = "1"
+
+[features]
+default = ["llama-cpp"]
+# Ships [`LlamaCppEmbedBackend`] — pulls `cognition-ggml-adapter`'s
+# `llama-cpp` feature which builds the native llama.cpp C++
+# library.  Turn off to build just the adapter shell + tests
+# against a custom [`EmbedBackend`].
+llama-cpp = ["dep:cognition-ggml-adapter", "dep:cognition-llm"]

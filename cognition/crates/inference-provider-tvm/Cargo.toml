@@ -1,0 +1,68 @@
+[package]
+name = "inference-provider-tvm"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` is retained for
+# consistency with the rest of the workspace (matches
+# `crates/inference-provider-ort/`). Under `cfg(target_family = "wasm")`
+# a wit-bindgen component; under native the crate is an empty marker
+# (no kernel — the TVM-wrapping kernel lives in the standalone
+# `inflect-tvm-kernel` crate, paralleling `inflect-ort-kernel`).
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# When on, the provider loads model + metadata bytes via
+# `host:artifact-service.lookup("<model-name>/<filename>").read()`
+# (wasmos ADR-0028) instead of `std::fs::read("<preopen>/<model-name>/<filename>")`.
+# The graph `.so` presence probes in load() (path_exists on encoder.so /
+# decoder.so) stay unchanged — those never read bytes; the wasm kernels
+# are baked into the composed artifact at link time, and the probes only
+# select between the two-graph and single-graph bundle shapes.
+#
+# Off (default): byte-transparent to the M7 WASI-preopen path. LTO drops
+# the unreferenced bindings module so the composed .wasm's WIT surface
+# also toggles: host:artifact-service/service@0.2.0 present with the
+# feature, absent without.
+wasmos-artifact-service = []
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Only wit-bindgen-rt. All native TVM logic lives in `inflect-tvm-kernel`,
+# which the wasmos embedder depends on directly when built with the
+# `provider-tvm` feature. Same shape as `inference-provider-ort`.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# graph-io.json parse. Small binary-size hit at wasm build time; JSON
+# only touches the load() path (once per model) so no runtime concern.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit),
+# same source of truth as `crates/inference-provider-ort/`. World is
+# the same `inference-provider` world — Milestone 9 answers "does the
+# abstraction hold?" by pointing a second component at the same seam.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "inference-provider-tvm"
+requires = [
+    "wasm:mvp",
+    "host:tvm-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:tvm-runtime",
+]
+provides = [
+    "tegmentum:ai/inference",
+]
+priority = 90
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,15 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "tvm-runtime-component",
+  "requires": [
+    "wasm:mvp"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "host:tvm-runtime"
+  ],
+  "priority": 80
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Embed</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Embed</h1>
+    <p class="lede">Text → f32 vector via nomic-embed-text-v1.5 under ONNX Runtime WebGPU.</p>
+
+    <cognition-embed></cognition-embed>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getEmbedService, provideModelBytes } from "@cognition/runtime/embed.js";
+
+await provideModelBytes("nomic-embed-text-v1.5", { onnxBytes, tokenizerBytes });
+const { embed } = await getEmbedService();
+
+const { vector } = await embed(text, "document", 256);
+// vector → Float32Array(256)  — matryoshka-truncated</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

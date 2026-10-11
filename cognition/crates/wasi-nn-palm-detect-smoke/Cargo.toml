@@ -1,0 +1,28 @@
+[package]
+name = "wasi-nn-palm-detect-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 palm-detection wasm component — sibling to
+`wasi-nn-image-classify-smoke`.  Takes an image path + model
+path, preprocesses via wasmos:image (decode → resize to
+192×192 → normalize to [-1,1]), runs wasi:nn on the resulting
+tensor, decodes the model's SSD-style raw output into a
+cognition-vision `detection-list`.  The runtime lane (LiteRT
+/ ORT / ExecuTorch / TVM) is chosen at compose time by the
+wasi:nn satisfier component wac-plugged into this crate.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

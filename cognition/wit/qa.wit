@@ -1,0 +1,32 @@
+package tegmentum:ai;
+
+/// Extractive question answering (second-batch N3).
+///
+/// Family target: distilbert-base-cased-distilled-squad (and the
+/// bigger bert-large-cased-whole-word-masking-finetuned-squad).
+/// Pair-encodes `(question, context)`, emits per-token start/end
+/// logits, argmax gives the (start, end) span; the component
+/// decodes the span from the original context via offset tracking.
+interface qa {
+    record answer {
+        /// The decoded answer span, taken from the original context
+        /// (not the tokenizer's output).
+        text: string,
+        /// `start_logit[start] + end_logit[end]` — higher is more
+        /// confident.  Unnormalized; useful for ranking across
+        /// multiple contexts.
+        score: f32,
+        /// Byte offset into `context` where the answer begins.
+        start: u32,
+        /// Byte offset into `context` just past the answer.
+        %end: u32,
+    }
+
+    variant qa-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    ask: func(question: string, context: string) -> result<answer, qa-error>;
+}

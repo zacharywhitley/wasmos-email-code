@@ -1,0 +1,15 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "whistle-component",
+  "requires": [
+    "wasm:mvp",
+    "host:cactus-engine/runtime@0.1.0"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": [
+    "tegmentum:ai/whistle",
+    "tegmentum:ai/transcribe"
+  ],
+  "priority": 100,
+  "note": "Whistle ASR via Cactus Compute's Cactus engine. Loads whistle.cact from the host filesystem via host:cactus-engine, exposes both the rich Whistle surface and the plain transcribe seam for drop-in use alongside Whisper."
+}

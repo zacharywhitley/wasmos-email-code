@@ -1,0 +1,53 @@
+[package]
+name = "wasi-nn-openvino-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets
+# `cargo test` build a normal test harness against the same code —
+# same shape as the sibling `wasi-nn-tvm-component`.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Pure Rust adapter — no serde/JSON envelope like M16 needed, because
+# wasi:nn's `onnx` encoding arm is spec-native for this satisfier:
+# the caller hands raw ONNX bytes, we pass them straight to the
+# ORT-wasm session::load. Only wit-bindgen-rt for the exported
+# world's Rust bindings.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration (`wasi-nn-openvino-component`) — same shape as
+# `wasi-nn-tvm-component`. Cross-package deps (`wasi:nn`,
+# `host:openvino-runtime`) are path-resolved to the shared `wit/deps/`
+# tree at the repo root so the interfaces stay byte-identical to
+# what the rest of the workspace links against.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "wasi-nn-openvino-component"
+requires = [
+    "wasm:mvp",
+    "host:openvino-runtime",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:openvino-runtime",
+]
+provides = [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors",
+]
+priority = 90

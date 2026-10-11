@@ -1,0 +1,15 @@
+[package]
+name = "cognition-vit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "ViT-family image-classification runtime. Slice 1 (this): backend trait mirror + MockBackend for testing. Slice 2: real ONNX ViT/DeiT/Swin classifier behind host:onnx-runtime — target runtime for the ViTTemplate's CMP output."
+
+[lib]
+name = "cognition_vit"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = "1"

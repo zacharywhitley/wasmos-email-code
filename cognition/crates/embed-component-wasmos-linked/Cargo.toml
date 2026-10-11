@@ -1,0 +1,68 @@
+[package]
+name = "embed-component-wasmos-linked"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ADR-0029 abstraction-side embedder for `embed.composed.wasm`,
+# post-cognition-port. The sibling `embed-component-wasmos-host`
+# (raw-wasmtime regression control) was retired in the Q3
+# dep-discipline revisit; this crate now stands alone on the
+# abstraction path. See detect-component-wasmos-linked's Cargo.toml
+# comment header for the shared design rationale — this crate follows
+# the same pattern with workload-specific plumbing: embedder-composed
+# world, text + task input, unit-norm vector out.
+
+[[bin]]
+name = "embed-component-wasmos-linked"
+path = "src/main.rs"
+
+[lib]
+name = "embed_component_wasmos_linked"
+path = "src/lib.rs"
+
+[dependencies]
+# ADR-0029 §6 runtime abstraction (see detect-linked's Cargo.toml for
+# the fuller comment — same pinning discipline, same feature-gated
+# adapter, same wasmtime-independence contract).
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+
+# Shared `host:onnx-runtime/runtime@0.1.0` abstraction-path satisfier
+# (Step 3a of the ADR-0029 cognition port arc).
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+
+# `host:artifact-service/service@0.2.1` abstraction-path satisfier
+# (Step 2 of the arc), rooted at the caller-supplied model_dir.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# Tokio: the abstraction runs its instantiate + call_export path on
+# an async runtime; the CLI and tests build a multi-threaded runtime.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# CLI + errors + JSON output.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# `libc::_exit(0)` shim for the Dawn+ORT static-destruction-order
+# fiasco on `--execution-provider web-gpu` shutdown.  Same shape
+# ocr / whisper / gliner runners use.  See
+# `docs/spec/host-onnx-runtime-execution-providers.md` §3.2 +
+# memory `ort_dawn_shutdown_mutex_upstream_tracking`.
+libc = "0.2"
+
+[features]
+# Slice B.2 macOS WebGPU (2026-09-26): cascade to the ABSTRACTED
+# `wasmos-host-primitives` (not w48) which gained EP-selection
+# support the same day (see the sibling crate's onnx.rs
+# `session_load` + `install_on`).  Same shape ocr / whisper
+# runners use with the -w48 crate.
+webgpu-macos = ["wasmos-host-primitives/webgpu-macos"]
+webgpu = ["wasmos-host-primitives/webgpu"]
+
+[dev-dependencies]
+tempfile = "3"

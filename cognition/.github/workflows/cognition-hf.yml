@@ -1,0 +1,124 @@
+# Continuous integration for the `cognition-huggingface` crate (the
+# D-arc's HF importer + CLI).
+#
+# Focus: `cargo test -p cognition-huggingface` (lib + integration
+# tests) and `cargo build --bin cognition-hf`.  The D-arc's end-to-end
+# pack pipeline (fetch weights → auto-build + auto-componentize plugs
+# → wac plug compose → emit `.cognition` bundle) is deliberately NOT
+# exercised here — that path pulls hundreds of MB of ONNX weights from
+# HuggingFace, needs `wasm-tools` + the wasi-preview1 component
+# adapter on PATH, and every guest crate's transitive deps to be
+# buildable at wasip1.  All of that runs cleanly on a workstation via
+# `./scripts/native-build.sh test -p cognition-huggingface`; making it
+# also run in CI is a separate slice.  What we WANT this workflow to
+# catch is the tighter loop: lib logic (routing table + card parser +
+# manifest serde), CLI shape (subcommand dispatch, help output,
+# pre-flight warnings), and bin build (dependencies resolve, no
+# regressions from cognition-huggingface's `cognition-xet` /
+# `cognition-manifest` path deps into xet-wasm).
+#
+# See `.github/workflows/ci.yml` for the whole-workspace CI; this
+# workflow is a per-crate slice that runs in ~2-3 minutes.
+#
+# Trigger: push to main + PRs.  Concurrency-groupped so older runs
+# on the same ref get cancelled.
+
+name: cognition-hf
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/cognition-huggingface/**"
+      - "scripts/compose-hf.sh"
+      - "scripts/lib/componentize.sh"
+      - "scripts/lib/plan-compose.sh"
+      - ".github/workflows/cognition-hf.yml"
+  pull_request:
+    paths:
+      - "crates/cognition-huggingface/**"
+      - "scripts/compose-hf.sh"
+      - "scripts/lib/componentize.sh"
+      - "scripts/lib/plan-compose.sh"
+      - ".github/workflows/cognition-hf.yml"
+
+concurrency:
+  group: cognition-hf-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Match ci.yml's env shape — ort-sys / executorch-sys build.rs
+  # otherwise trip on system libraries that aren't present.  Harmless
+  # on stock ubuntu-latest; kept explicit so local `nektos/act` runs
+  # match the GitHub-hosted invocation.
+  LIBONNXRUNTIME_NO_PKG_CONFIG: "1"
+  EXECUTORCH_RS_LINK: "0"
+
+jobs:
+  # ── Visibility gate ─────────────────────────────────────────────────
+  #
+  # Same pattern as `.github/workflows/ci.yml`: `github.event.repository
+  # .private != true` is `true` on public + local (nektos/act's
+  # payload leaves the field unset).  Downstream jobs `needs:
+  # visibility-gate` short-circuit when the gate skips.  Keeps this
+  # workflow dormant while the repo is private, activates it the
+  # moment it flips to public.
+  visibility-gate:
+    name: gate — public repo or local act
+    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.private != true }}
+    steps:
+      - run: |
+          echo "cognition-hf gate open"
+          echo "  event.repository.private = ${{ github.event.repository.private }}"
+
+  # ── Lib + integration tests + bin build ─────────────────────────────
+  test:
+    needs: visibility-gate
+    name: cargo test + cargo build --bin cognition-hf
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable + wasm32-wasip1)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # wasm32-wasip1 is what the D-arc's auto-build path emits
+          # for plug wasms (see `scripts/compose-hf.sh` + [[cognition-
+          # hf-importer-darc-live]]).  Not exercised in this workflow,
+          # but keeps the toolchain shape aligned with ci.yml so a
+          # future slice that DOES exercise plug builds doesn't need
+          # its own toolchain step.
+          targets: wasm32-wasip1
+
+      - name: Cache cargo + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cognition-hf
+          cache-on-failure: true
+
+      - name: cargo test -p cognition-huggingface
+        run: cargo test -p cognition-huggingface --lib --tests
+
+      - name: cargo build --bin cognition-hf
+        run: cargo build -p cognition-huggingface --bin cognition-hf
+
+      # Sanity-check subcommand dispatch works.  --help exits 0 and
+      # prints every subcommand name; a regression in the CLI's arg
+      # plumbing (e.g. a subcommand removed) shows up here.
+      - name: cognition-hf --help smoke
+        run: |
+          bin="./target/debug/cognition-hf"
+          test -x "$bin" || { echo "bin not built at $bin" >&2; exit 1; }
+          out=$("$bin" --help)
+          for sub in plan fetch pack list; do
+            echo "$out" | grep -q "^    cognition-hf $sub" || {
+              echo "help output missing '$sub' subcommand" >&2
+              echo "$out"
+              exit 1
+            }
+          done
+          echo "help smoke: OK"

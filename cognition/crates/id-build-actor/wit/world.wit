@@ -1,0 +1,30 @@
+package tegmentum:id-build-actor@0.1.0;
+
+/// Piper-on-Girder Phase 2 — the Id-build actor world.
+/// See `docs/spec/piper-on-girder.md` §9 + the payload types
+/// at `wit-packages/tegmentum-piper-actor/wit/piper-
+/// pipeline.wit` (`interface id-build-messages`).
+///
+/// # Wire
+///
+/// Turn-actor. Dispatch on `msg.message_type`:
+///
+///   * `"build"` — hand-framed `sentence-id: u32, phonemes-
+///     utf8-len: u32, phonemes-bytes`; reply is `sentence-id:
+///     u32, ids-count: u32, ids: i64[n], lengths-count: u32,
+///     lengths: i64[n], scales-count: u32, scales: f32[n]`.
+///   * `"release"` — empty payload both ways.
+///
+/// # State
+///
+/// Turn-actor, init carries the voice name so a real
+/// static-table lookup can select the right BPE-esque
+/// phoneme→id map. Phase 2 skeleton casts each byte of the
+/// phoneme string to its id (identity-plus-cast stub), emits
+/// the standard `[noise=0.667, length=1.0, noise-w=0.8]`
+/// Piper default scales, and derives input-lengths from the
+/// ids count.
+world id-build-actor {
+    import girder:actor/host@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

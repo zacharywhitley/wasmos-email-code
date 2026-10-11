@@ -1,0 +1,18 @@
+[package]
+name = "cognition-pipeline-lockfile"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§36 reproducibility lockfile.  Captures the resolver's decisions — pipeline digest, per-component pins (id + version + digest), resolved adapter chains — so a rebuild against the same lockfile reproduces byte-identical outputs.  Serializes via cognition-pipeline-canonical for stable digest across builds."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types", features = ["serde"] }
+cognition-component-registry = { path = "../cognition-component-registry", features = ["serde"] }
+cognition-pipeline-canonical = { path = "../cognition-pipeline-canonical" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]

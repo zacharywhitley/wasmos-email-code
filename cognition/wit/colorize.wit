@@ -1,0 +1,44 @@
+package tegmentum:ai;
+
+/// Image colorization (third-batch T1).
+///
+/// Family target: DDColor paper tiny / DeOldify.  All consume a
+/// grayscale image at 256×256 (or the model's native size) and emit
+/// a predicted AB chroma map in Lab space, which the component
+/// recomposes with the input's L channel and converts back to RGB.
+interface colorize {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record colorize-options {
+        /// Blend factor between the original brightness pass-through
+        /// (0.0) and the fully-colorized output (1.0).  Default 1.0.
+        saturation: option<f32>,
+    }
+
+    /// Row-major RGB8 bytes at the source resolution.
+    record colorized-image {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    variant colorize-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    colorize: func(
+        input: image,
+        options: option<colorize-options>
+    ) -> result<colorized-image, colorize-error>;
+}

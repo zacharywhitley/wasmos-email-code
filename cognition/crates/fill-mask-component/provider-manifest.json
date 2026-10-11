@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "fill-mask-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/fill-mask"],
+  "priority": 100,
+  "note": "BERT / RoBERTa / DistilBERT MLM fill-mask. Top-K completions at the first mask token."
+}

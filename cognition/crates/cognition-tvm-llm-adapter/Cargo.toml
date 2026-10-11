@@ -1,0 +1,32 @@
+[package]
+name = "cognition-tvm-llm-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 5 TVM LLM adapter scaffold — LlmEngine SPI for Apache TVM LLM artifacts (docs/spec/cognition-llm-runtime.md §23). Sibling to cognition-ggml-adapter + cognition-ort-llm-adapter + cognition-remote-adapter. NoopBackend for shape tests; opt-in TvmRtBackend behind `--features tvm-rt` bridges HostSession::load — full autoregressive decode loop deferred."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+
+# Real TVM runtime bridge — only pulled when the tvm-rt feature
+# is enabled. Same runtime the image-inference `cognition-tvm-
+# adapter` consumes (via HostSession); reusing avoids a second
+# TVM dylib load path.
+inflect-tvm-kernel = { path = "../inflect-tvm-kernel", optional = true }
+
+[features]
+default = []
+# Opt in to the TvmRtBackend that bridges to inflect_tvm_kernel::
+# HostSession. Load path lands; decode loop (autoregressive
+# sampling + KV management) is the multi-day ML slice deferred
+# per docs/spec/llm-real-bridges-phase-5-6.md.
+tvm-rt = ["dep:inflect-tvm-kernel"]
+
+[dev-dependencies]
+
+# For the `chat` example under --features tvm-rt: wires a real
+# HuggingFace tokenizer via `cognition-stringcheese-tokenizer`
+# so `TvmRtBackend::generate` can run text-in → text-out.  Only
+# pulled when the example is built (dev-dependency).  The
+# `hf-loader` feature enables `BpeTokenizerAdapter::from_hf_json_file`.
+cognition-stringcheese-tokenizer = { path = "../cognition-stringcheese-tokenizer", features = ["hf-loader"] }

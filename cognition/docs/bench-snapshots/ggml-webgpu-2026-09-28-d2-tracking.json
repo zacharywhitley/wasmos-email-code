@@ -1,0 +1,36 @@
+{
+  "runs": 0,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 tracking snapshot — shim WIT-side compatibility with today's `submit: list<borrow<command-buffer>>` bump verified; component-encode still passes at 8.2 MB; full D2 end-to-end instantiation still gated on browser-webgpu-host adding the 5 browser:webgpu-ext@0.10.0 extension impls.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "size_bytes": 8584738,
+    "world": "ggml-webgpu-component (cognition-webgpu-c-shim)"
+  },
+  "results": {
+    "shim_build": "ok (wasm32-wasip2 release: 19.11s)",
+    "component_encode": "ok (wasm-tools component new succeeded)",
+    "structural_smoke": "PASS (component-smoke.sh reports all 7 required WIT imports + cognition:webgpu-shim/backend@0.1.0 exported + backend.register visible)",
+    "component_imports": [
+      "browser:webgpu/types@0.9.0",
+      "browser:webgpu/gpu@0.9.0",
+      "browser:webgpu-ext/timestamp-queries@0.10.0",
+      "browser:webgpu-ext/compute-pipeline-reflection@0.10.0",
+      "browser:webgpu-ext/adapter-has-feature@0.10.0",
+      "browser:webgpu-ext/buffer-mapped-range@0.10.0",
+      "browser:webgpu-ext/adapter-info-decomposed@0.10.0",
+      "wasi:io/*@0.2.4",
+      "wasi:clocks/*@0.2.4",
+      "wasi:cli/*@0.2.4"
+    ]
+  },
+  "notes": [
+    "Follow-on to today's cross-repo submit-borrow WIT bump (browser-wit@f101e9a + executorch-wasm@032bc03 + cognition@e28d7274) — the shim's wit-bindgen 0.62 tracking of the new `list<borrow<command-buffer>>` semantic landed at cognition@37a6298c.  Two touch points in the shim's src/lib.rs: device_submit (rebuilt as ManuallyDrop'd owners + Vec<&CommandBuffer> borrows) and begin_compute_pass_with_timestamps (added missing `&` on desc).",
+    "The 8.2 MB ggml-webgpu.component.wasm at /tmp/wgpu_smoke_full/wasm/ still passes component-smoke's 6-check suite after the WIT bump, confirming the WIT tracking didn't regress component-encode.",
+    "Full D2 (Node+JSPI or wasmtime instantiation + register() call returning true) is gated on browser-webgpu-host adding Rust impls for the 5 browser:webgpu-ext@0.10.0 packages the shim imports: timestamp-queries (144 LOC WIT), compute-pipeline-reflection (49), adapter-has-feature (52), buffer-mapped-range (96), adapter-info-decomposed (121).  Cognition's JS-side WebGpuHost at web/src/runtime/webgpu-host-impl.js already implements these — the browser-webgpu-host Rust satisfier just needs the same shape in wgpu terms.  462 total LOC of WIT to bridge; ~4-6 hours of impl work per historical precedent.",
+    "web/test/ggml-webgpu-load-smoke.mjs is still a scaffold — the note-block explaining the D2 dependency (`shim's async trampolines get JSPI-aware regen`) is now outdated per docs/component-encode-gap.md — wit-bindgen 0.62's sync-form-canon.lower is already JSPI-compatible.  The actual gate is the browser-webgpu-host extension impls, not JSPI code generation.",
+    "The 'JSPI' framing in the original §3.4 register title is retained for continuity, but the actual work is 'Rust satisfier for 5 webgpu extensions' — a documentation-level refinement worth surfacing when the browser-webgpu-host work lands."
+  ]
+}

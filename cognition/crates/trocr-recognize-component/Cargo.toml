@@ -1,0 +1,53 @@
+[package]
+name = "trocr-recognize-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "TrOCR / Donut / Nougat VED-transformer recognize as a wasi-p2 component. Exports tegmentum:ai/ocr + tegmentum:ai/read; imports tegmentum:ai/inference + tegmentum:ai/cancel + tegmentum:tokenizer/tokenizer. Composes with inference-provider-ort + a stringcheese BPE tokenizer via `wac plug`. Skeleton scaffolding — the full ViT-encoder + autoregressive-decoder loop is a follow-on slice; today the guest returns `unsupported-format` with a message pointing at the missing implementation."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Same wit-bindgen pin as every other guest crate in the
+# workspace.  `generate_all` in the macro invocation pulls the
+# WIT dep tree in from wit/deps/ automatically.
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# Wasip1-target no_std toolchain requires wit-bindgen-rt on
+# the guest wasm side.  Same pin as whisper-transcribe-component.
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+
+# preprocessor_config.json parsing for TrOCR bundles (image
+# size, mean, std).  Same pin as whisper-transcribe-component
+# so the workspace has one story for guest-side JSON parsing.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# JPEG / PNG / WebP decode for the recognize seam.  Same pin +
+# feature set as detect-component so the workspace has one
+# story for image bytes → RGB HWC.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Shared iterative greedy-decoder loop.  Was seeded as a copy
+# of whisper's decoder.rs when the crate first landed;
+# extracted 2026-09-24 alongside whisper so future VED guests
+# (Donut / Nougat) plug into the same shape.  Consumed as
+# `decoder` via the alias below.
+cognition-greedy-decoder = { path = "../cognition-greedy-decoder" }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "trocr-recognize-component"
+requires = [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:ai/cancel",
+    "tegmentum:tokenizer/tokenizer",
+]
+provides = [
+    "tegmentum:ai/ocr",
+    "tegmentum:ai/read",
+]
+priority = 100
+note = "Skeleton crate — the VED encoder/decoder loop is a follow-on slice. Composes cleanly today; runtime invocation returns `unsupported-format` with a diagnostic message. Semantic guest for TrOCR / Donut / Nougat family cards; cognition-hf routes to this crate when the HF repo name matches trocr/donut/nougat."

@@ -1,0 +1,12 @@
+// tegmentum:cognition-ort@0.1.0 — ONNX Runtime engine-family identity.
+// See llm-engine-family.wit for the rationale.
+
+package tegmentum:cognition-ort@0.1.0;
+
+interface identity {
+    runtime-requirement: func() -> string;
+}
+
+world ort-world {
+    export identity;
+}

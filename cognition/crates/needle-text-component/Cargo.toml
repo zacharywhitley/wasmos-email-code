@@ -1,0 +1,32 @@
+[package]
+name = "needle-text-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Text-generation bridge: Cactus Compute's shipped
+# `cactus:needle/engine@3.0.0` WIT → cognition's
+# `tegmentum:ai/text-generation` seam.
+#
+# Follow-up to docs/whistle-integration-plan-2026-10-09.md after the
+# HF-side investigation revealed that Cactus's prebuilt wasm-component
+# (`Cactus-Compute/needle3/wasm-component/needle.component.wasm`,
+# 4.25 MB, Apache-2.0) only exposes TEXT verbs today (`complete`,
+# `embed`, `load`, `init`, `reset`).  Whistle audio-transcribe is
+# C-API-only in Cactus's current build and blocked on upstream
+# extending their WIT.
+#
+# This crate lights up the Needle TEXT path through what Cactus
+# actually ships.  Whistle integration (crates/whistle-component)
+# remains scaffolded against our aspirational host:needle-runtime
+# interface so it slots in cleanly when audio verbs land upstream.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

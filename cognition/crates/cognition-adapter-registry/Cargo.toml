@@ -1,0 +1,16 @@
+[package]
+name = "cognition-adapter-registry"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Adapter registry + bounded shortest-path search over the compatibility graph.  Implements §13 of the Component Pipeline Framework: keyed on (from, to) TypeTag pairs, BFS-based search of layer-by-layer bounded depth, returns every shortest AdapterPath (unranked; callers apply the cost function).  Consumed by the pipeline resolver to escalate a Compatibility::Incompatible result to Adaptable when a bridging chain exists."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+
+[dev-dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types", features = ["serde"] }

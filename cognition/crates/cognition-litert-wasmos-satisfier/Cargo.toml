@@ -1,0 +1,23 @@
+[package]
+name = "cognition-litert-wasmos-satisfier"
+version = "0.1.0"
+edition = "2021"
+description = "Wasmos-native satisfier for host:litert-runtime/runtime@0.1.0 — wasi-nn warmup pool Phase 2 slice 1. Sibling to cognition-ort-wasmos-satisfier; wraps LiteRT via litert-runtime-native's BenchSession API. See docs/spec/wasi-nn-warmup-pool.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cognition_litert_wasmos_satisfier"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+anyhow = "1"
+
+# LiteRT bench-shape wrapper — clean Rust API around the TFLite C FFI.
+# `LITERT_LIB_DIR` env var required at BUILD time to link the actual
+# libtensorflowlite_c dylib; without it the crate compiles as a stub
+# that returns "not linked" errors at every call, letting the workspace
+# build without the native lib present.
+litert-runtime-native = { path = "../litert-runtime-native" }

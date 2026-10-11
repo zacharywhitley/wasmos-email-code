@@ -1,0 +1,31 @@
+[package]
+name = "tracker-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 tracker wasm component.  Exports the shared
+`tegmentum:cognition-vision/tracker@1.0.0` task interface so
+`build_hand_landmark_typed_plan()` composes it directly into
+the reference pipeline's `coord-map → tracker` chain
+(roadmap B.3).
+
+Wraps the stateless passthrough form of the tracker (matching
+the WIT interface signature — a stateful variant is used
+directly through `cognition-hand-landmark-runtime::tracker::run_stateful`
+by drivers that hold the previous-frame state).  Real cross-
+frame smoothing needs a stateful export shape; this component
+matches the current stateless WIT signature and defers
+state-carrying to a later interface revision.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

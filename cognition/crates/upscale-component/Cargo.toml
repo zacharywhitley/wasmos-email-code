@@ -1,0 +1,25 @@
+[package]
+name = "upscale-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Super-resolution semantic guest (new-capabilities S2).  Exports
+# `tegmentum:ai/upscale` (see wit/upscale.wit + `world upscaler`),
+# imports the generic `tegmentum:ai/inference` seam.
+#
+# Family target: SwinIR / Real-ESRGAN / Swin2SR.  Model-fixed scale
+# factor (2× / 4×); the component auto-detects via output-shape /
+# input-shape ratio.  Tiled inference with 8-px overlap feathering
+# keeps the WebGPU working-set bounded.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

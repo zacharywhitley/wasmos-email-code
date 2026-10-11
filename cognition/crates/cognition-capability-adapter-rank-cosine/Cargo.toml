@@ -1,0 +1,32 @@
+[package]
+name = "cognition-capability-adapter-rank-cosine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Seventh in-tree Cognition trait implementer — covers the `rank`
+operation by cosine similarity over a caller-supplied
+embedder.
+
+Rank is pure math: embed the query, embed each candidate, sort
+by descending dot product (assuming L2-normalized vectors from
+the embedder's declared EmbeddingSpace — the adapter re-normalizes
+defensively if the space says otherwise).  No external runner
+needed; the substrate is another Cognition adapter that
+implements `embed`.
+
+Combined with the shipped embed adapters (embed-composed +
+embed-llama-cpp), a caller can rank text/text candidates end to
+end using the capability API alone.
+"""
+
+[lib]
+name = "cognition_capability_adapter_rank_cosine"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

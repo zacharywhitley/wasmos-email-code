@@ -1,0 +1,65 @@
+[package]
+name = "ocr-tesseract-adapter"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets
+# `cargo test` build a normal test harness against the same code —
+# same shape as `crates/detect-component/Cargo.toml`.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Pure Rust adapter — no image decoding, no tensor math, no serde.
+# The heavy lifting happens across the `tesseract:ocr/run` import
+# (Tesseract + Leptonica, C++, wasm32-wasip2, in the sibling
+# `~/git/tesseract-wasm/` repo). All this crate does is:
+#
+#   1. Resolve the caller's language (default `"eng"`) → call
+#      `tegmentum:ocr-model-provider.load(name)` for traineddata bytes.
+#   2. Build a `tesseract:ocr/run.run-options` from the caller's
+#      `recognize-options`.
+#   3. Call `tesseract:ocr/run.run(...)` with the bytes + image.
+#   4. Fan the returned `run-result` out into the semantic
+#      `recognized-text` record.
+#   5. Map `tesseract:ocr/run.error` variants onto
+#      `tegmentum:ai/ocr.ocr-error` variants.
+#
+# `wit-bindgen-rt` is the only runtime dep; version pinned to 0.44 to
+# match the rest of the workspace (patched via the top-level
+# `[patch.crates-io]` block for the JSPI callback re-entry fix).
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# Header-only dimensions extract for the vision.detect surface
+# (fills in the whole-image bounding-box).  Same pin +
+# feature set trocr-recognize-component and detect-component use.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration (`ocr-tesseract`) — same self-contained shape as
+# `crates/wasi-nn-ort-component/`. Cross-package deps are symlinked
+# from the shared `wit-packages/` tree so they stay byte-identical
+# to what any future consumer vendors.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "ocr-tesseract-adapter"
+requires = [
+    "wasm:mvp",
+    "tesseract:ocr/run",
+    "tegmentum:ocr-model-provider/ocr-model-provider",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "tegmentum:ai/ocr",
+    "tegmentum:ai/read",
+]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

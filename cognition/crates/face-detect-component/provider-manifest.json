@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "face-detect-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/face-detect"],
+  "priority": 100,
+  "note": "RetinaFace / SCRFD face detection. Anchor-based ONNX decoder with 5-landmark regression and in-component NMS."
+}

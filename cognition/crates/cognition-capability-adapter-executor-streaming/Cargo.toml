@@ -1,0 +1,47 @@
+[package]
+name = "cognition-capability-adapter-executor-streaming"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Phase 5b cross-stage streaming executor.
+
+The shipped `PipelineExecutor` / `TypedPipelineExecutor` run
+stages to completion, producing a single terminal Value /
+StageOutput.  This crate provides `StreamingPipelineExecutor`
+which returns a
+`cognition_capability_api::stream::Stream` yielding one
+`OutputEvent::Partial` per completed stage (JSON-serialized
+stage output + label + index) followed by an
+`OutputEvent::Final` snapshot of the last stage's output.
+
+# What this covers
+
+* Cross-stage streaming — a caller polls `stream.next()` and
+  observes the pipeline advancing stage-by-stage, without
+  needing to wait for the whole plan to finish before seeing
+  intermediate outputs.
+* Same operation coverage as the typed executor
+  (`Detect → Classify` with region cropping,
+  Value-in/out chains, single-stage terminal outputs).
+
+# What this does NOT cover
+
+* Intra-stage streaming (LLM token-by-token during a single
+  Generate stage).  The Cognition trait's `generate()` is
+  one-shot; token streaming would need a trait extension —
+  Phase 5c.  Once that lands, this executor swaps its per-stage
+  buffered emission for a passthrough of the stage's stream.
+"""
+
+[lib]
+name = "cognition_capability_adapter_executor_streaming"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-registry = { path = "../cognition-capability-adapter-registry" }
+cognition-capability-adapter-executor-typed = { path = "../cognition-capability-adapter-executor-typed" }
+serde_json = "1"

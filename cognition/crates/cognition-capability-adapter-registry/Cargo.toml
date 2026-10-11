@@ -1,0 +1,35 @@
+[package]
+name = "cognition-capability-adapter-registry"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Registry-to-implementer mapping companion for
+`cognition-capability-api`.
+
+The shipped `cognition_capability_api::registry::Registry` holds
+`ModelDescriptor`s and resolves capability queries into
+`CapabilityMatch<'_>` (descriptor + matching capability).  It has
+no `dyn Cognition` mapping, so a resolver caller still has to
+know which adapter to construct for a given (id, revision).
+
+This crate ships that mapping: [`AdapterRegistry`] pairs a
+`Registry` with a `HashMap<RegistryKey, Arc<dyn Cognition +
+Send + Sync>>`.  Register a descriptor together with the adapter
+that satisfies it; query by capability + input modality; get
+back adapters ready to call.
+
+Additive over the shipped registry — no changes to
+`cognition-capability-api`.  A caller who only wants the
+descriptor side can keep using the underlying `Registry`
+directly.
+"""
+
+[lib]
+name = "cognition_capability_adapter_registry"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }

@@ -1,0 +1,165 @@
+// tegmentum:cognition-llm-stream@1.0.0 — streaming LLM capabilities.
+//
+// Capability TRIs:
+//   teg:capability/cognition/llm-chat-stream
+//   teg:capability/cognition/llm-complete-stream
+//   teg:capability/cognition/llm-embed-stream
+//   (§16 / §C amendment: stable string aliases, independent of
+//    this WIT contract version.)
+//
+// Streaming counterparts to the batch LLM interfaces exposed by
+// `wit/spec/llm-engine.wit`.  Where the batch interface returns
+// a full `chat-response` per call, this WIT emits a stream of
+// `chat-delta-sample` / `completion-delta-sample` /
+// `embed-partial-sample` records.
+//
+// Sibling companion of `wit/spec/transcribe-stream.wit`: same
+// sample-metadata + per-payload sample record pattern.  Reads
+// most cleanly alongside the blessed LLM StageSpecs at
+// `cognition_pipeline::blessed::{llm_chat, llm_complete, llm_embed}`
+// — those are the RequestResponse counterparts; this WIT is
+// what a Streaming-mode LLM pipeline consumes.
+//
+// # Design decisions
+//
+// - Chat + complete streams both carry text deltas — same shape.
+//   The wire distinguishes them by capability TRI, not by shape.
+// - Embed streams carry incremental vectors — a chunked-encoding
+//   embedder can emit per-token partial embeddings; a batch
+//   embedder emits one sample with `is-final: true`.  The
+//   streaming shape doesn't force per-token granularity; it
+//   accommodates it.
+// - Tool call deltas ride the chat stream via a `tool-call-delta`
+//   payload alongside text deltas — matches OpenAI's streaming
+//   function-call convention already modeled on the batch WIT.
+
+package tegmentum:cognition-llm-stream@1.0.0;
+
+interface llm-stream {
+    // Duplicated by convention (see the header of `pre.wit`);
+    // shape MUST match cognition:streaming@1.0.0/types/sample-
+    // metadata byte-for-byte.
+    record sample-metadata {
+        sequence: u64,
+        timestamp: option<u64>,
+    }
+
+    // ── Chat + completion streams ────────────────────────────
+
+    /// Text delta on a chat or completion stream.  Consumers
+    /// accumulate `text` fragments in order; `is-final` marks
+    /// the terminating fragment.  `finish-reason` is populated
+    /// only on the final delta (aligns with OpenAI SSE shape).
+    record text-delta {
+        text: string,
+        is-final: bool,
+        finish-reason: option<finish-reason>,
+    }
+
+    enum finish-reason {
+        %stop,
+        length,
+        tool-call,
+        content-filter,
+        cancelled,
+        error,
+    }
+
+    /// Stream payload: a text-delta stamped with sample metadata.
+    /// Used by both chat and completion streaming.  The WIT-
+    /// visible stream type on the export side is
+    /// `stream<text-delta-sample>`.
+    record text-delta-sample {
+        meta: sample-metadata,
+        payload: text-delta,
+    }
+
+    /// Tool-call fragment on a chat stream.  Provider-stable `id`
+    /// keys the ongoing call; `arguments-delta` accumulates raw
+    /// argument bytes for that call.  `name` is populated on the
+    /// first fragment of a call, `None` on continuations.  Matches
+    /// the batch WIT's `tool-call-delta` shape verbatim.
+    record tool-call-delta {
+        id: string,
+        index: u32,
+        name: option<string>,
+        arguments-delta: list<u8>,
+        arguments-media-type: option<string>,
+        is-last: bool,
+    }
+
+    /// Stream payload: a tool-call-delta stamped with sample
+    /// metadata.  Interleaves with text-delta-sample on the same
+    /// chat stream; consumers demultiplex by variant.
+    record tool-call-delta-sample {
+        meta: sample-metadata,
+        payload: tool-call-delta,
+    }
+
+    /// Union of the two chat-stream payloads — a chat streaming
+    /// endpoint's output type is `stream<chat-stream-event>`.
+    /// Consumers switch on variant to route text vs tool-call.
+    variant chat-stream-event {
+        text(text-delta-sample),
+        tool-call(tool-call-delta-sample),
+    }
+
+    // ── Embedding stream ──────────────────────────────────────
+
+    /// Incremental piece of an embedding.  A chunked-encoding
+    /// embedder (e.g. long-context BGE-M3 with sliding window)
+    /// emits per-chunk partial vectors that consumers pool into
+    /// the final embedding; a non-chunked embedder emits exactly
+    /// one sample with `is-final: true` + the complete vector.
+    record embed-partial {
+        /// Dense-vector fragment.  Same length across every
+        /// sample in a stream; the runtime pools by pooling-kind.
+        vector: list<f32>,
+        /// Index of the source chunk this vector covers.
+        /// Consumers can drop out-of-order chunks via sequence
+        /// mismatch.
+        chunk-index: u32,
+        /// True on the final chunk of a request.
+        is-final: bool,
+    }
+
+    /// Stream payload: an embed-partial stamped with sample
+    /// metadata.  The WIT-visible output type of an embedding
+    /// stream is `stream<embed-partial-sample>`.
+    record embed-partial-sample {
+        meta: sample-metadata,
+        payload: embed-partial,
+    }
+
+    // ── Capability-specific errors ───────────────────────────
+
+    variant llm-stream-error {
+        model-unloaded,
+        context-length-exceeded(context-length-detail),
+        engine-failed(string),
+    }
+
+    record context-length-detail {
+        /// Tokens the request required (prompt + max-new).
+        required: u32,
+        /// Tokens the model supports.
+        max-context: u32,
+    }
+}
+
+// Three capability worlds, one per verb.  Each exports the
+// interface with the appropriate stream endpoint shape.  A
+// concrete implementation IMPORTS the streaming primitive types
+// + EXPORTS one (or several) of these worlds.
+
+world llm-chat-stream-capability {
+    export llm-stream;
+}
+
+world llm-complete-stream-capability {
+    export llm-stream;
+}
+
+world llm-embed-stream-capability {
+    export llm-stream;
+}

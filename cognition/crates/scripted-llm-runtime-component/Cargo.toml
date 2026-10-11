@@ -1,0 +1,37 @@
+[package]
+name = "scripted-llm-runtime-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Second runtime satisfier for the LLM-engine WIT slot.
+Exports `tegmentum:cognition-llm-engine/llm-engine@0.1.0`
+with a deterministic scripted-response backend — every
+generate() call emits the space-tokenized words of a fixed
+response, regardless of the prompt.
+
+The response text comes from the `SCRIPTED_LLM_RESPONSE`
+environment variable if set (read via `wasi:cli/environment`
+at load() time); otherwise falls back to a compiled-in
+default (\"The answer is 42.\").
+
+Purpose: proves the LLM-engine slot's substitutability.
+`mock-llm-runtime-component` echoes user turns; this one
+speaks its own fixed response.  Composing the same adapter
+against DIFFERENT satisfiers yields different /v1/chat/
+completions behavior — no code changes above the SPI.
+
+Sibling to `cognition_llm::ScriptedTransport` on the Rust
+side (see cognition-remote-adapter/src/scripted.rs).
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

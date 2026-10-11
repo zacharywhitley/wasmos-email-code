@@ -1,0 +1,49 @@
+[package]
+name = "vela2-decoder-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Vela 2.0 DECODER-variant guest.  Exports the same
+# `tegmentum:ai/vela2-decide` surface as `vela2-component` but
+# routes through the LLM-engine SPI
+# (tegmentum:cognition-llm-engine/llm-engine@0.1.0) instead of
+# host:onnx-runtime — this is the 0.8B / 4B / 9B Qwen3.5-based
+# decoder sibling of the 0.3B ModernBERT encoder.
+#
+# Phase: SCAFFOLD.  Every verb returns
+# `vela2-error::inference-failed` with a message naming the
+# planned prompt-template + response-parser.  Full wiring is
+# docs/vela2-adjacent-work-plan-2026-10-09.md Item D's
+# follow-up arc.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+[dev-dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+] }
+wasmtime-wasi = "48.0.1"
+serde_json = "1"
+# Host-side satisfier for `host:llama-runtime` — real
+# generation via llama.cpp through `cognition-ggml-adapter`.
+# The composed artifact
+# `dist/vela2-decoder-llama-cpp.composed.wasm` plugs the
+# decoder-component with `llama-cpp-llm-runtime-component`
+# which routes llm-engine::generate through host:llama-runtime.
+cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host" }

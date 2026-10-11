@@ -1,0 +1,260 @@
+[package]
+name = "wasi-nn-native-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── Wasmtime host binary satisfying host:executorch-runtime@0.1.0 ────
+#
+# Loads the composed wasi-nn-executorch-mobilenet-smoke artifact
+# produced by `scripts/compose-wasi-nn-executorch-cpu.sh`, wires
+#
+#   * wasi:cli / wasi:filesystem / wasi:io  via wasmtime-wasi 47 (sync)
+#   * host:executorch-runtime@0.1.0         via executorch-runtime-native
+#
+# then instantiates the artifact as a wasi:cli/command and invokes its
+# `wasi:cli/run.run()` export. The smoke wasm reads the `.pte` fixture +
+# input bytes off a WASI preopen, drives wasi:nn::graph::load +
+# init-execution-context + compute, and prints
+# `INFERENCE_MS=/SAMPLES=/ARGMAX=/ARGMAX_VALUE=/NOTE=` to stdout — this
+# binary greps those and emits the standard `RUN:` line the adopt bench
+# aggregator consumes.
+#
+# ── Positioning ─────────────────────────────────────────────────────
+#
+# Third sibling to browser-wit's `browser-webgpu-host` (the wasi:nn ORT
+# adopt lane's wasmtime host) and to cognition's future
+# `wasi-nn-tvm-native-host`. Directly closes the v0.2 follow-up flagged
+# in commit `5170bef feat(executorch): v0.2 bench + smoke`.
+#
+# ── Build story ─────────────────────────────────────────────────────
+#
+# Requires the ExecuTorch C++ 1.4.0 static libs on disk pointed at by
+# `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` per executorch-sys 0.12.0. The
+# `build.rs` below adds the XNNPACK + CoreML backend force-load link
+# lines that executorch-sys itself does NOT emit; without them the
+# BackendRegistry stays empty and `.pte` load fails with `NotFound:
+# Backend XnnpackBackend is not registered.` See
+# `crates/executorch-bench-native/build.rs` for the sibling copy of
+# this discipline and `docs/host-executorch-runtime-plan.md` §3.2 for
+# the delegate registration mechanics.
+
+[lib]
+name = "wasi_nn_native_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasi-nn-native-host"
+path = "src/main.rs"
+
+# cognition-populate — native binary counterpart to
+# scripts/populate-cognition-cache.py. Uses cognition-store +
+# cognition-manifest directly so there's no CBOR schema drift risk:
+# whatever this binary writes, get_manifest reads without needing a
+# Python cbor2 round-trip. Same DEFAULT_CONFIG hardcoded inventory
+# for the shipped-with-cognition models.
+[[bin]]
+name = "cognition-populate"
+path = "src/bin/cognition_populate.rs"
+
+# ── Native target: real deps ─────────────────────────────────────────
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Wasmtime pinned to 48.0.1 — same major/minor as
+# `executorch-runtime-native` so their `wasmtime::component::Linker<T>`
+# types line up; a mismatch would give two distinct linker types and
+# `add_executorch_runtime_to_linker` wouldn't be callable on ours.
+#
+# `cranelift` for JIT compilation of the composed component;
+# `component-model` + `component-model-bytes` for the artifact shape;
+# `gc` + `gc-drc` + `gc-null` mirror the pin in the wasmos-linked
+# consumer crates so this host stays interop-safe with the composed
+# artifact if it later grows GC types.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    # `cache` wires the built-in wasmtime code-cache so
+    # `Component::from_file` transparently becomes a fast deserialize
+    # on a cache hit — see the `EXECUTORCH_NATIVE_HOST_CACHE_DIR` env
+    # var handling in `src/native.rs`. Off by default; opt-in only.
+    "cache",
+    # `anyhow` enables the `impl From<wasmtime::Error> for
+    # anyhow::Error` bridge so `.map_err(anyhow::Error::from)` on the
+    # numerous `Result<_, wasmtime::Error>` returns lands cleanly.
+    # Same pin the wasmos-linked crates get transitively via
+    # wasmos-runtime; we opt in explicitly because this host binary
+    # depends on wasmtime directly without going through wasmos.
+    "anyhow",
+] }
+
+# wasmtime-wasi sync-flavoured — the wasi:cli/command bindings.
+# `executorch-runtime-native` uses non-async wasmtime, so this host
+# stays sync end-to-end. The composed artifact's wasi:io streams that
+# `std::fs::read` in the smoke consumer walks resolve against the sync
+# WASI implementation via `wasmtime_wasi::p2::add_to_linker_sync`.
+wasmtime-wasi = "48.0.1"
+# wasi:http satisfier — cognition-model-component (from xet-wasm) now
+# imports wasi:http/types + wasi:http/outgoing-handler (grown on
+# xet-wasm side to support HTTP-fetching origins from inside the
+# guest). Registered on the linker so composed CAS artifacts
+# instantiate; non-CAS artifacts never touch it.
+wasmtime-wasi-http = "48.0.1"
+
+# Third sibling to cognition's ORT + TVM `wasmos-host-primitives`
+# — implements host:executorch-runtime@0.1.0 by wrapping the
+# executorch crate (0.12.0 → ExecuTorch C++ 1.4.0). We add its
+# `add_executorch_runtime_to_linker` fn onto the same wasmtime Linker
+# that wasmtime-wasi populates, and the composed artifact's single
+# non-wasi import resolves.
+#
+# Phase 5.1: also re-exports `add_graph_loader_to_linker` for the
+# tiered lane's `host:graph-loader/loader@0.1.0` primitive. Both
+# primitives MUST be wired against the same `SharedTvmHost` — the
+# canonical two-fn wiring shape is in this crate's
+# `graph_loader::native` module docstring.
+# Optional so `cargo build --no-default-features` can produce a
+# host binary that skips executorch entirely — useful on
+# workstations without an executorch install (the sys crate's
+# extern "C" fn stubs otherwise fail to link even with
+# EXECUTORCH_RS_LINK=0). Default keeps the dep on for the full
+# 21-row bench matrix.
+executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+
+# Tiered VM (tvm-wasm, NOT Apache TVM) — supplies `SharedTvmHost`, the
+# host-side memory substrate the tiered load path reads/writes bytes
+# through. Held on `HostState` so `host:executorch-runtime.session::
+# load-by-handle(s)` and `host:graph-loader/loader.load-into-tvm[-composed]`
+# share the same region-key namespace. See
+# `docs/tvm-tiered-vm-integration-plan.md` for the design frame.
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+# `host:artifact-service@0.2.1` satisfier — ADR-0029 abstraction path.
+# The crate's wasmtime bindgen surface was retired in wasmos v0.3.0
+# (see `wasmos/CHANGELOG.md`); the only satisfier shape shipped now is
+# the abstraction handler `abstraction::HostArtifactServiceHost` +
+# `FsRootBackend`. This host installs that handler onto its own
+# wasmtime linker via `wasmos-runtime-wasmtime-v48`'s escape-hatch
+# bridge — see `install_artifact_service_abstraction` in `src/native.rs`
+# for the wiring shape.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# ADR-0029 abstraction-side runtime types — the SyncHostCall trait the
+# artifact-service handler implements and that the v48 escape-hatch
+# bridge (below) consumes.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+
+# ADR-0029 v48 wasmtime adapter — used ONLY for its
+# `sync_bridge_resource::install_host_call` escape hatch (bridges an
+# abstraction `SyncHostCall` handler onto a consumer-owned wasmtime
+# `Linker<S>`). This host stays on its own raw wasmtime Engine +
+# Linker + Store + Component + CommandPre pipeline; the bridge is the
+# minimally-invasive path to satisfy `host:artifact-service` now that
+# the crate's `add_to_linker` fn is gone.
+# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
+# not the wasmtime-tied adapter directly.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+# `wasmos:image@0.1.0` satisfier — pure-Rust decode/resize/normalize/
+# tensor-extract. Registered on the linker unconditionally so any
+# composed artifact that imports wasmos:image (the
+# `wasi-nn-image-classify-executorch` lane produced by
+# `scripts/compose-wasi-nn-image-classify-executorch.sh`) instantiates
+# without a Node/sharp process in-loop. Non-image lanes never touch it.
+wasmos-image-host = { path = "../../../wasmos/crates/wasmos-image-host" }
+
+# `host:onnx-runtime@0.1.0` satisfier — same wasmtime pin as the
+# executorch primitive (both on 48). Registered unconditionally so
+# composed artifacts from
+# `scripts/compose-wasi-nn-image-classify-ort-native.sh` (which import
+# host:onnx-runtime) instantiate natively. Non-ORT lanes never touch it.
+# Follow-on: rename this binary to `wasi-nn-native-host` once it serves
+# both executorch and ORT — the wasi-nn-native-host name is now a
+# misnomer.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+# `host:litert-runtime@0.1.0` satisfier. Same wasmtime pin (48).
+# Registered unconditionally so composed LiteRT artifacts instantiate
+# natively. LiteRT's native path pulls in libtensorflowlite_c.a
+# (via LITERT_WASI_BUILD_DIR); non-LiteRT lanes never touch the
+# primitive.
+litert-runtime-native = { path = "../litert-runtime-native" }
+
+# `host:openvino-runtime@0.1.0` satisfier (Phase 2N slice 2 of the
+# OpenVINO integration, see docs/spec/cognition-openvino.md §65.2).
+# Registered unconditionally so composed OpenVINO artifacts
+# (openvino_runtime_component.wasm et al.) instantiate natively.
+# Pulls in libopenvino_c via pkg-config only when built —
+# `--features real-runtime` on the adapter dep controls that.
+# Non-OpenVINO lanes never touch the primitive.
+cognition-openvino-adapter-host = { path = "../cognition-openvino-adapter-host" }
+
+# xet-wasm content-addressed model store — native Rust API used to
+# resolve ModelRef -> local artifact path against the CAS + manifest
+# index. Same crate that backs the tegmentum:cognition-model-store
+# WIT the guest side of `cognition-model-component` exports; this
+# host binary is the native peer.
+#
+# Path deps rather than crates.io because xet-wasm is still
+# greenfield (Phases 1-3 shipped, not published). Sibling repo at
+# ~/git/xet-wasm/ — see docs/xet-wasm-integration.md (planned) for
+# the seam design.
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-store = { path = "../../../xet-wasm/crates/cognition-store" }
+cognition-resolver = { path = "../../../xet-wasm/crates/cognition-resolver" }
+cognition-certification = { path = "../../../xet-wasm/crates/cognition-certification" }
+cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet" }
+cognition-xet-cas = { path = "../../../xet-wasm/crates/cognition-xet-cas" }
+futures = "0.3"
+
+# tokio — cognition-store's API is async; block_on'd around a
+# current-thread runtime scoped to the LocalStore boot probe. The
+# rest of this binary stays sync.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "fs", "io-util"] }
+hex = "0.4"
+sha2 = "0.10"
+
+# CLI + errors.
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+
+# ── Wasm target: empty crate ─────────────────────────────────────────
+# This binary is native-only; on wasm it degenerates to an empty
+# rlib-equivalent so a workspace-wide
+# `cargo build --target wasm32-wasip1 --workspace` from the wasi-nn
+# component justfile still succeeds. Same discipline as
+# `executorch-bench-native` / `executorch-runtime-native`.
+[features]
+# Default carries the executorch dep so the shipped host still
+# satisfies host:executorch-runtime@0.1.0 for the executorch
+# smoke path (matches pre-2026-09-08 behavior). Turn off with
+# `--no-default-features` when you want a lighter host without
+# executorch install (unblocks TVM-only bench runs on
+# workstations that don't have the executorch libraries).
+default = ["executorch"]
+executorch = ["dep:executorch-runtime-native"]
+# Route wasmos-image-host through its libvips backend instead of the
+# default pure-Rust image-crate backend. Requires libvips 8.x on the
+# host at link time (macOS: `brew install vips`).
+#
+# Motivating driver: byte-parity with the sharp/JS-side wasmos:image
+# adopt lane — sharp uses libvips underneath; matching backends
+# gives bit-identical resize output across native + adopt lanes for
+# cross-lane numeric validation.
+libvips = ["wasmos-image-host/libvips"]
+# Roadmap §3 Phase E — enable real WebGPU dispatch through
+# the litert-webgpu-delegate.  Pulls the wgpu crate + friends;
+# enables the WebGPU delegate arm in litert-runtime-native so
+# LiteRT's `Delegate::Webgpu` returns a live delegate rather
+# than Unsupported.  Off by default because the transitive
+# wgpu dep graph is substantial and most consumers don't need
+# WebGPU on the native side.
+webgpu-dispatch = ["litert-runtime-native/webgpu-dispatch"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]

@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "depth-estimate-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/depth"
+  ],
+  "priority": 100,
+  "note": "Depth-Anything V2 / DPT-family monocular-depth guest.  Bundles the image crate (jpeg/png/webp) for in-crate decode; the tegmentum:ai/inference seam runs the ONNX graph via a composed inference-provider variant."
+}

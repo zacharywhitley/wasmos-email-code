@@ -1,0 +1,57 @@
+[package]
+name = "litert-webgpu-delegate"
+version = "0.1.0"
+edition = "2021"
+description = "Path B — LiteRT WebGPU delegate. C++ source + Rust FFI ready to drop into LiteRT's tflite/delegates/gpu/webgpu/ subtree once upstream engagement lands. Uses litert-wgsl-codegen (Path E) to compile each subgraph op's DSL to WGSL; wraps the resulting compute pipelines in a TfLiteDelegate. See docs/wasi-nn-litert-webgpu-scoping.md."
+license = "MIT OR Apache-2.0"
+
+[features]
+# Roadmap §3 Phase B.2 — activate the real wgpu crate for the
+# WebGPU device / pipeline / buffer / dispatch bridge.  When
+# off (Phase B.1), the FFI stubs in src/wgpu_bridge.rs return
+# null / no-op, and downstream consumers get a delegate that
+# refuses to dispatch (LiteRT falls back to CPU kernels).
+# When on, the FFI bodies drive real WebGPU through wgpu-rs.
+# Deliberately off-by-default because the wgpu dep pulls a
+# large transitive graph — most consumers of this crate today
+# only care about the WGSL codegen half.
+dispatch-runtime = ["dep:wgpu", "dep:pollster"]
+
+# Roadmap perf sequence C probe — reach through wgpu's HAL
+# escape hatch to the raw metal::Device on macOS.  With this
+# feature on and the platform is macOS, `mps::probe_raw_device`
+# extracts the underlying MTLDevice from the shared wgpu
+# quartet (post-E.j) and returns a summary the caller can log.
+# No MPS routing is wired yet — this is intentional probe
+# scope, gated so the transitive Metal-only surface doesn't
+# leak into non-macOS builds.
+mps-probe = ["dispatch-runtime", "dep:metal"]
+
+[dependencies]
+# The Path E codegen produces the WGSL each delegate op executes.
+litert-wgsl-codegen = { path = "../litert-wgsl-codegen" }
+# Error taxonomy for delegate lifecycle failures.
+thiserror = "1"
+# Optional — Phase B.2 dispatch bridge dependencies.  `wgpu`
+# is Rust's native/wasm-agnostic WebGPU implementation;
+# `pollster` blocks on wgpu's async surface so the C ABI stays
+# synchronous.
+# wgsl for shader parsing; per-target backend features supplied
+# via [target.*.dependencies] below (metal on macOS, vulkan on
+# Linux, dx12 on Windows).  Without a backend feature wgpu's
+# request_adapter returns None on every platform.
+# wgpu with the 'metal' backend feature — needed for
+# request_adapter to succeed on macOS.  Linux consumers should
+# manually add 'vulkan' + Windows 'dx12' via override until
+# per-target features can share the optional dep declaration.
+wgpu = { version = "22", optional = true, default-features = false, features = ["wgsl", "metal"] }
+pollster = { version = "0.4", optional = true }
+
+# Optional — perf sequence C probe (macOS only via
+# `mps-probe` feature).  Same `metal` version wgpu-hal 22
+# pins, so downstream builds don't fetch two copies.
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { version = "0.29", optional = true }
+
+[build-dependencies]
+cc = "1"

@@ -1,0 +1,66 @@
+// Audio-domain type surface for the Cognition Component Pipeline
+// Framework §17 task interfaces.
+//
+// Every record + enum here has a 1:1 mirror in src/lib.rs.  The
+// tegmentum:cognition-audio@0.1.0 package is intentionally
+// distinct from cognition-vision so wac-graph composition sees
+// clean per-modality identities.
+
+package tegmentum:cognition-audio@0.1.0;
+
+interface types {
+    /// PCM sample format.
+    enum sample-format {
+        s16,
+        f32,
+    }
+
+    /// A decoded audio frame — raw PCM samples.
+    record audio {
+        sample-rate: u32,
+        channels: u16,
+        format: sample-format,
+        data: list<u8>,
+    }
+
+    /// One word in a transcript with timing + confidence.
+    record word {
+        text: string,
+        start-ms: u32,
+        end-ms: u32,
+        confidence: f32,
+    }
+
+    /// Transcription output from an ASR model.
+    record transcript {
+        text: string,
+        words: list<word>,
+        language: string,
+    }
+
+    /// One audio classification hit.
+    record audio-classification {
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    /// Top-k audio classification result.
+    record audio-classification-list {
+        classifications: list<audio-classification>,
+    }
+}
+
+interface transcribe {
+    use types.{audio, transcript};
+
+    /// Transcribe one audio frame.
+    transcribe: func(input: audio) -> transcript;
+}
+
+interface classify {
+    use types.{audio, audio-classification-list};
+
+    /// Classify audio into a top-k list (e.g. yamnet).
+    classify: func(input: audio, %k: u32) -> audio-classification-list;
+}

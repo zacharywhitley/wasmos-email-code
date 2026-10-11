@@ -1,0 +1,34 @@
+package tegmentum:piper-tts-component;
+
+/// The Piper TTS wasi-p2 component's local world (used by
+/// wit-bindgen at build time; the composition-facing world
+/// `piper-tts` lives in ../../wit/world.wit).
+///
+/// Imports:
+///   - tegmentum:ai/phonemize — text → IPA phoneme string.
+///     Plugged at compose time against
+///     static-table-phonemizer-component (demo/smoke),
+///     espeak-phonemizer-component (MIT/Apache; future),
+///     or piper-phonemize-provider (GPL; future). Piper
+///     itself stays MIT.
+///   - tegmentum:ai/inference — the generic inference-
+///     provider seam. Piper's VITS ONNX runs behind this
+///     like every other ONNX-shaped workload in cognition
+///     (inflect, detect, embed, gliner).
+///
+/// Exports:
+///   - tegmentum:ai/speech — the M3 speech seam;
+///     synthesize(text, options) → audio.
+///
+/// Under wac plug composition, the phonemizer and
+/// inference-provider imports get satisfied and only
+/// wasi:* + host:*runtime remain at the composed
+/// artifact's boundary.
+world piper-tts-component {
+    import tegmentum:ai/phonemize;
+    import tegmentum:ai/inference;
+    /// Cooperative cancel for realtime barge-in — polled between
+    /// sentence chunks in Guest::synthesize. See wit/cancel.wit.
+    import tegmentum:ai/cancel;
+    export tegmentum:ai/speech;
+}

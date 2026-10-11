@@ -1,0 +1,29 @@
+package tegmentum:mock-vad-component;
+
+/// The `mock-vad-component`'s world — trivial always-quiet
+/// voice-activity detector that exists purely to validate
+/// the resource-based `tegmentum:ai/voice-activity` seam design
+/// end-to-end (WIT → wit-bindgen → cdylib → wasm component)
+/// before real backends (Silero, WebRTC-VAD) are wired up.
+///
+/// The seam has non-trivial shape:
+///   - A stateful `detector` resource (unusual — most cognition
+///     seams are pure functions), constructor + `open` static
+///     alternate returning a Result.
+///   - Per-instance `frame-shape` reflected from the caller's
+///     opened config.
+///   - `analyze` takes a `list<f32>` frame and returns a
+///     `vad-decision` variant.
+///   - Explicit `reset` for long-lived sessions.
+///
+/// If wit-bindgen mishandles any of that, this scaffold surfaces
+/// the problem before we sink a week into a real Silero or
+/// WebRTC-VAD backend.
+///
+/// STATUS: Phase 3 Step 1 (scaffold). The detector body always
+/// returns `quiet` — no real VAD math. Step 2 replaces this with
+/// the WebRTC-VAD C source cross-compiled via wasi-sdk (or a
+/// Layer-1 primitive if that path is easier).
+world mock-vad-component {
+    export tegmentum:ai/voice-activity;
+}

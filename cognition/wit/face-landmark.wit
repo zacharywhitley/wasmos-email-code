@@ -1,0 +1,51 @@
+package tegmentum:ai;
+
+/// Face landmarks — MediaPipe FaceMesh (new-capabilities M1).
+///
+/// Image + detected faces in, 468 facial landmarks + iris landmarks
+/// per face out.  Family target: MediaPipe's
+/// `face_landmark.tflite` + `iris_landmark.tflite`.  Each face in
+/// the input gets its own cropped+rotated RoI (eyes horizontal); the
+/// landmark model runs per RoI and returns normalized (x, y, z)
+/// triples the guest unprojects back to source coords.
+interface face-landmark {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record landmark {
+        x: f32,
+        y: f32,
+        z: f32,
+    }
+
+    record face {
+        /// Flat (x0, y0, x1, y1) in source-image pixel coordinates.
+        bbox: list<f32>,
+        /// 468 face-mesh landmarks + up to 10 iris landmarks.
+        landmarks: list<landmark>,
+        score: f32,
+    }
+
+    record landmark-options {
+        max-faces: option<u32>,
+    }
+
+    variant face-landmark-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    detect-faces: func(
+        image: image,
+        options: option<landmark-options>
+    ) -> result<list<face>, face-landmark-error>;
+}

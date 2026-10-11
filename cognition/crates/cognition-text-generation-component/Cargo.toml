@@ -1,0 +1,29 @@
+[package]
+name = "cognition-text-generation-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "WIT-facing wrap of cognition-llm's text-generation surface. Slice 5b of Semantic Model Framework §5. Ships the WIT contract + a mock Rust impl of the equivalent trait; slice 5c wires a real llama.cpp Backend behind the trait via cargo-component."
+
+# Slice 5c: ships both rlib (for cargo test on any host) +
+# cdylib (for cargo-component build → wasi-p2 component wasm).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+thiserror = "1"
+
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses (see workspace root's [patch.crates-io]
+# for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "5c"
+description = "WIT + mirrored Rust trait + MockBackend + wasi-p2 component build via scripts/build-text-generation-component.sh (dist/text-generation.mock.wasm ~72 KB). Slice 5d swaps MockBackend for cognition-llm's real LlamaCppBackend behind host:llama-runtime."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

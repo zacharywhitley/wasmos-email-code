@@ -1,0 +1,69 @@
+[package]
+name = "cognition-capability-adapter-embed-dinov2"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+First image-modality implementer of
+`cognition_capability_api::Cognition::embed` — projects a
+`Value::Image` (or a pre-decoded `Value::Tensor` of pixel values)
+into a DINOv2 CLS-token feature vector.
+
+Sibling of `cognition-capability-adapter-embed-composed` (text
+lane).  Same pluggable-backend + adapter-shell pattern; the input
+side accepts image bytes and the shipped ONNX bundles are Meta's
+`facebook/dinov2-{small,base,large}` (Xenova ONNX exports).  The
+trait's `embed` op is already modality-generic — `EmbedRequest.input`
+is a `Value` enum with `Image`, `Tensor`, ... arms — so this crate
+does not touch the capability-api WIT / trait; it just exercises
+a modality the current in-tree adapters had not covered.
+
+Ships:
+  * `ImageEmbedBackend` trait — pluggable substrate that takes
+    a raw pixel buffer + declared preprocessing knobs and returns
+    a `Vec<f32>` embedding.
+  * `Dinov2EmbedAdapter` — implements `Cognition::embed` against
+    a caller-supplied `ImageEmbedBackend`.
+  * Unit tests that exercise the adapter shell end to end via
+    a deterministic in-process stub backend.
+
+The real-inference lane (native ONNX Runtime → DINOv2 ONNX bundle)
+is scoped as a follow-up: a `Dinov2OrtBackend` implementer of
+`ImageEmbedBackend` gated on the `ort-native` feature, driven from
+`DINOV2_BUNDLE_DIR` in the smoke-test environment.
+"""
+
+[lib]
+name = "cognition_capability_adapter_embed_dinov2"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+
+# Buffer::from_vec uses bytes::Bytes under the hood.
+bytes = { version = "1", features = ["serde"] }
+serde_json = "1"
+thiserror = "1"
+
+# Real ORT native backend — same version pin every other ORT
+# consumer in the workspace uses so all crates load the SAME ORT
+# dylib (see cognition-ort-adapter, cognition-ort-llm-adapter,
+# cognition-ort-inference-engine, wasmos-host-primitives-w48).
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+], optional = true }
+
+[features]
+default = []
+# Opt in to `Dinov2OrtBackend` — the native ONNX Runtime backend
+# that loads a DINOv2 ONNX bundle (`Xenova/dinov2-{small,base,large}`)
+# and produces a real CLS-token embedding. Off by default so the
+# plain adapter check (`cargo check -p ...`) stays lean; matches
+# the `ort-rt` feature convention on `cognition-ort-llm-adapter`.
+ort-native = ["dep:ort"]

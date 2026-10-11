@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "track-sam2-video-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/segment"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/track-session"
+  ],
+  "priority": 100,
+  "note": "SAM-2 video-mode track-session guest.  Pairs the SAM-2 segmenter with ByteTrack for mask-driven cross-frame association."
+}

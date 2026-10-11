@@ -1,0 +1,296 @@
+package host:litert-runtime@0.1.0;
+
+/// The native LiteRT runtime capability. Wasm providers that need to
+/// execute LiteRT `.tflite` / `.litertmodel` programs import this
+/// interface; the host implements it against a linked LiteRT C++
+/// runtime (via a Rust FFI shim on wasmtime-based hosts — analog of
+/// cognition's `inflect-ort-kernel` / `inflect-tvm-kernel` for the
+/// ORT / TVM primitives, and `executorch-runtime-native` for the
+/// ExecuTorch primitive). Shaped after LiteRT's own
+/// `CompiledModel::Run` C++ API (a loaded model has one or more
+/// signatures; the unnamed default signature is conventional), not
+/// after any portable abstraction — see the four-interface-family
+/// rationale below.
+///
+/// Positioning: this is the ADR-0004 Layer-1 primitive, fourth sibling
+/// to `host:onnx-runtime@0.1.0`, `host:tvm-runtime@0.1.0`, and
+/// `host:executorch-runtime@0.1.0`. Callers do not use it directly for
+/// portability — they call either:
+///
+///   * The standard `wasi:nn@0.2.0-rc-2024-10-28` interface, satisfied
+///     by the `wasi-nn-litert-component` wasm component (mirror of
+///     cognition's `wasi-nn-ort-component` / `wasi-nn-tvm-component`
+///     and the peer `wasi-nn-executorch-component`), or
+///   * cognition's portable `tegmentum:ai/inference` interface,
+///     satisfied by the `inference-provider-litert` crate (mirror of
+///     `inference-provider-ort` / `-tvm` / `-executorch`).
+///
+/// Both satisfiers import THIS primitive; each does its own
+/// name↔position mapping, error-arm translation, and session cache.
+/// This interface is the C++-edge primitive those providers import.
+///
+/// Design decisions — kept in structural lock-step with the sibling
+/// ORT / TVM / ExecuTorch primitives so a caller that ports off one is
+/// not surprised by another:
+///
+///   - Interface name is LiteRT-specific (`host:litert-runtime`, not
+///     `host:tensor-runtime`); the ADR-0004 Layer-1 rule is
+///     one-primitive-per-runtime, uniform across hosts of the SAME
+///     runtime. Mirrors `host:onnx-runtime`, `host:tvm-runtime`, and
+///     `host:executorch-runtime` on this point.
+///
+///   - `tensor-data` variant is BYTE-IDENTICAL to the ORT, TVM, and
+///     ExecuTorch Layer-1 primitives (same six arms, same order).
+///     Deliberately re-declared, not `use`'d across packages, so this
+///     Layer-1 primitive package is self-contained; the wasm provider
+///     translates by copy. Same discipline as the sibling primitives.
+///
+///   - `session::load` takes bytes only. No `load-from-path` variant
+///     in v0.1.0 (path-based flavor deferred as an optimization).
+///     Matches the ORT / TVM / ExecuTorch sibling decisions.
+///
+///   - `runtime-error` is the SAME 5-arm variant as the siblings
+///     (invalid-model / invalid-input / execution-failed / unsupported
+///     / internal-error). Adding a case here means adding it to the
+///     ORT, TVM, and ExecuTorch primitives at the same time — the four
+///     variants are a joint contract.
+///
+///   - `session::run` is NAMED (`list<named-tensor>` in,
+///     `list<named-tensor>` out), matching ORT and ExecuTorch. LiteRT's
+///     C API is positional at the tensor-index level but a compiled
+///     model declares input/output tensor names via its `SignatureDef`;
+///     the host translates. Same shape as ORT / ExecuTorch; diverges
+///     from TVM's positional API because LiteRT does carry named
+///     metadata inside the `.tflite` bundle (SignatureDef).
+///
+///   - No global `runtime` resource. Each session is self-contained.
+///     Matches ORT / TVM / ExecuTorch.
+///
+///   - LiteRT-specific delta: `delegate` selector on `load`. This is
+///     the ONE arm the ORT and TVM sibling primitives don't have —
+///     LiteRT (like ExecuTorch) is defined by pluggable delegation
+///     (XNNPACK, GPU, NNAPI, ML Drift for WebGPU, ...), and the
+///     caller frequently wants to nudge the host toward a specific
+///     backend rather than letting the interpreter's default decide.
+///     The parameter is optional — `none` means "let LiteRT pick the
+///     default (interpreter-only CPU) execution."
+///
+///     Same shape as the ExecuTorch `delegate` selector, DIFFERENT
+///     arms: LiteRT's delegate universe is Google-Edge-flavored
+///     (XNNPACK / GPU / ML Drift / NNAPI) rather than PyTorch-flavored
+///     (XNNPACK / CoreML / Vulkan / Metal / MPS). See the `delegate`
+///     enum docstring for per-arm rationale and the initial-arm
+///     selection notes in `docs/PHASE_1_FINDINGS.md`.
+///
+/// Threading and blocking: `session::load` and `session::run` are both
+/// synchronous and may block for hundreds of milliseconds. Callers
+/// that need cancellation or async progress use the ambient `wasi:*`
+/// scheduling — this interface intentionally exposes no such surface,
+/// in line with the ORT / TVM / ExecuTorch sibling decisions.
+interface runtime {
+    /// Element-type + payload for one tensor. Byte-identical layout to
+    /// `host:onnx-runtime.tensor-data`, `host:tvm-runtime.tensor-data`,
+    /// `host:executorch-runtime.tensor-data`, and
+    /// `tegmentum:ai/inference.tensor-data`; the wasm provider (which
+    /// bridges the layers) translates by a value-level copy.
+    /// Deliberately not `use`'d across packages so this Layer-1
+    /// primitive doesn't depend on any Layer-2 capability types — same
+    /// rule the sibling primitives follow.
+    ///
+    /// The six arms are LiteRT's most common tensor scalar-types
+    /// (mapping onto `kTfLiteFloat32`, `kTfLiteFloat16`, `kTfLiteInt32`,
+    /// `kTfLiteInt64`, `kTfLiteUInt8`, `kTfLiteInt8`). Missing:
+    /// `bfloat16`, complex types, quantized asymmetric types with
+    /// per-axis quantization params, and `bool`. Callers needing those
+    /// receive `runtime-error::unsupported`. Growth here is coordinated
+    /// across ORT / TVM / ExecuTorch / LiteRT — never one-off.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is batch-major
+    /// little-endian, matching PyTorch, ONNX, LiteRT, and NumPy
+    /// conventions. A scalar tensor has `shape: []` and a
+    /// single-element `data` list.
+    ///
+    /// Same shape as the ORT and ExecuTorch siblings. TVM uses a plain
+    /// `tensor` (not named-tensor) because TVM's Relax VM is positional
+    /// — LiteRT keeps names on both sides because `.tflite` programs
+    /// carry them (SignatureDef inputs/outputs).
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `run`. Names come from the compiled
+    /// model's `SignatureDef` — for the conventional unnamed signature
+    /// these are the tensor names declared at export time (the
+    /// TensorFlow `SavedModel` input/output signatures, or the
+    /// ai-edge-torch `torch.export` output names).
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// LiteRT backend/delegate selector. Optional on `session::load` —
+    /// `none` means "use LiteRT's default execution (built-in CPU
+    /// interpreter, no delegate applied)." Present values are a HINT:
+    /// the host may fall back to the CPU interpreter if the requested
+    /// delegate is not linked, if delegate initialization fails, or if
+    /// none of the model's operators are compatible with the requested
+    /// delegate.
+    ///
+    /// Delegate coverage decisions — INITIAL v0.1 arms only. See
+    /// `docs/PHASE_1_FINDINGS.md` §"Delegate arm selection" for the
+    /// rationale and the follow-up arms deferred to v0.2+
+    /// (`nnapi`, `hexagon`, `edgetpu`, `coreml`, `armnn`).
+    ///
+    ///   - `xnnpack`    — CPU-side quantized/fp kernels (arm64 + x86).
+    ///                    LiteRT's default CPU delegate; typically
+    ///                    2-10x faster than the built-in interpreter
+    ///                    on modern hardware.
+    ///   - `gpu-auto`   — "any available GPU delegate — you pick."
+    ///                    Wasi:nn's `execution-target::gpu` maps here.
+    ///                    Native embedders MAY pick `ml-drift` when
+    ///                    the WebGPU embedder is available, or LiteRT's
+    ///                    GLES/Metal/Vulkan-backed GPU delegate on
+    ///                    native platforms.
+    ///   - `ml-drift`   — Google's newer WebGPU-first compute-shader
+    ///                    delegate (formerly `MLDrift`, now the
+    ///                    `ml_drift_delegate` in LiteRT). This is the
+    ///                    arm a WebGPU-capable native embedder wires
+    ///                    against `browser:webgpu` — the wasm side
+    ///                    never sees `browser:webgpu` directly; the
+    ///                    native embedder does. The v0.2 decision on
+    ///                    componentizing `ml_drift_delegate` vs mapping
+    ///                    LiteRT tensors into cognition's
+    ///                    `browser:webgpu@0.8.0` is deferred; see
+    ///                    `docs/PHASE_1_FINDINGS.md` §"WebGPU pathway".
+    ///   - `cpu`        — force LiteRT's built-in interpreter (no
+    ///                    delegate). Useful for baseline benchmarks and
+    ///                    for models with delegate-hostile ops. The
+    ///                    host raises `execution-failed` only if the
+    ///                    interpreter itself refuses the model, not on
+    ///                    delegate-mismatch (delegates are always
+    ///                    optional under LiteRT semantics).
+    ///
+    /// Explicitly deferred: `nnapi` (Android), `hexagon` (Qualcomm),
+    /// `edgetpu` (Google Coral), `coreml`, `armnn` — none are widely
+    /// enough deployed in the cognition consumer set to earn a v0.1
+    /// arm. Add on evidence of a real caller.
+    enum delegate {
+        xnnpack,
+        gpu-auto,
+        ml-drift,
+        cpu,
+    }
+
+    /// Failure modes from `session::load` and `session::run`. Five
+    /// arms — SAME as `host:onnx-runtime.runtime-error`,
+    /// `host:tvm-runtime.runtime-error`, and
+    /// `host:executorch-runtime.runtime-error`. Growing this variant
+    /// means growing the sibling variants at the same time; the four
+    /// are a joint contract.
+    variant runtime-error {
+        /// Model bytes could not be parsed as a LiteRT `.tflite` /
+        /// `.litertmodel` flatbuffer program, or the host's LiteRT
+        /// runtime rejected them. Includes schema-version-mismatch and
+        /// signature-mismatch failures.
+        invalid-model(string),
+        /// An input tensor was structurally wrong — unknown name for
+        /// the invoked signature, shape mismatch against the
+        /// signature's declared input tensor, dtype mismatch, missing
+        /// required input, or a delegate-side placement failure
+        /// (e.g. the input dtype is not supported by the chosen
+        /// delegate and the delegate refused to fall back).
+        invalid-input(string),
+        /// The program parsed and ran but the runtime raised an error
+        /// during execution — a delegated subgraph failed, a kernel
+        /// implementation returned an error status code, a bounds
+        /// check tripped inside a builtin operator.
+        execution-failed(string),
+        /// The host doesn't support something asked for — an element
+        /// type this interface declares but the host's LiteRT build
+        /// wasn't compiled with, a `delegate` arm the host has no
+        /// backing library for, or a signature whose declared types
+        /// use LiteRT tensor types outside the six `tensor-data` arms.
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, delegate init
+        /// failure that predates any input processing, unexpected
+        /// state). Message-only, no structured payload — callers
+        /// should treat it as "the host is unhappy, retry unlikely to
+        /// help." Kept as a distinct variant from `execution-failed`
+        /// so callers can log/route the two differently.
+        internal-error(string),
+    }
+
+    /// A loaded LiteRT program. Owned by the host. The guest holds a
+    /// handle; dropping it releases the host-side interpreter +
+    /// delegate resources.
+    ///
+    /// Design note: one session = one `.tflite` / `.litertmodel`
+    /// program, which may declare multiple `SignatureDef`s (the
+    /// TensorFlow-SavedModel-style multi-signature exports; single-
+    /// signature models are the common case and use LiteRT's default
+    /// unnamed signature). The v0.1 surface exposes only signature-
+    /// name discovery + a `run` that takes an explicit signature name
+    /// — the caller is authoritative for which signature to invoke.
+    /// Multi-graph "model bundles" that compose several `.tflite`
+    /// files (mirror of cognition's Inflect encoder + decoder pattern)
+    /// hold multiple `session` resources at the wasm provider layer,
+    /// same shape as the ORT / TVM / ExecuTorch siblings.
+    resource session {
+        /// Load a LiteRT `.tflite` / `.litertmodel` program from its
+        /// raw bytes. Blocking; may take hundreds of milliseconds for
+        /// large programs, especially with delegate compilation.
+        /// Returns a session ready for `run`.
+        ///
+        /// `delegate` is a HINT — `none` means "no delegate; use the
+        /// built-in interpreter." Present values may fall back silently
+        /// to the CPU interpreter if the requested backend is not
+        /// linked or fails to initialize; the host is authoritative on
+        /// the fallback policy. See `delegate` docstring.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape. Mirrors the ORT / TVM /
+        /// ExecuTorch `session::load` decisions.
+        load: static func(
+            program-bytes: list<u8>,
+            delegate: option<delegate>,
+        ) -> result<session, runtime-error>;
+
+        /// Names of the signatures the loaded program declares. For a
+        /// typical single-signature model this returns `[""]` (the
+        /// unnamed default signature). Multi-signature exports return
+        /// each declared name (e.g. `["encode", "decode"]` for a
+        /// two-signature seq2seq model).
+        signature-names: func() -> list<string>;
+
+        /// Names of the inputs the named signature declares. Order
+        /// matches the signature's declared input order. Returns
+        /// `runtime-error::invalid-input` if the signature name is
+        /// unknown to the loaded program.
+        input-names: func(signature: string) -> result<list<string>, runtime-error>;
+
+        /// Names of the outputs the named signature declares. Returns
+        /// `runtime-error::invalid-input` if the signature name is
+        /// unknown to the loaded program.
+        output-names: func(signature: string) -> result<list<string>, runtime-error>;
+
+        /// Run the named signature with the given named inputs. Order
+        /// in either list is not significant; outputs are returned in
+        /// the signature's declared output order. Pass the empty
+        /// string as `signature` to invoke the unnamed default
+        /// signature (the common case). Blocking.
+        run: func(
+            signature: string,
+            inputs: list<named-tensor>,
+        ) -> result<list<named-tensor>, runtime-error>;
+    }
+}

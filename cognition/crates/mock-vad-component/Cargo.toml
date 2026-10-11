@@ -1,0 +1,24 @@
+[package]
+name = "mock-vad-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Mock voice-activity-detector component — trivial always-quiet backend that exists to validate the resource-based tegmentum:ai/voice-activity WIT design end-to-end before Silero and WebRTC-VAD backends are wired up. Not for production use."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "mock-vad-component"
+requires = ["wasm:mvp"]
+enhanced-by = ["component-model", "wasi:preview2"]
+provides = ["tegmentum:ai/voice-activity"]
+priority = 10
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

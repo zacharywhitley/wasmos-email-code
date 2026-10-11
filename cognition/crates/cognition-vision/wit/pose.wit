@@ -1,0 +1,22 @@
+// §17 task-interface — cognition:vision/pose.
+//
+// A pose estimator takes an image and returns a per-instance
+// landmark set.  Same shape as landmarks/estimate but the pose
+// interface pins the semantic role — pose-family models emit
+// a fixed 17/25/33-keypoint topology depending on the family.
+// Ordering is model-defined; a coord-map / retargeting stage
+// downstream projects to the target coordinate system.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface pose {
+    use types.{image, landmark-list};
+
+    /// Estimate the pose of the primary subject in the input
+    /// image.  The returned landmark-list carries the model's
+    /// canonical keypoint topology.  Multi-person pipelines
+    /// stage-split into detect → per-instance pose rather than
+    /// returning multiple lists here — the interface stays
+    /// single-instance for clarity.
+    estimate: func(input: image) -> landmark-list;
+}

@@ -1,0 +1,96 @@
+From 27edd0f3905dcf2c9bd190642a015e85fa9e1a18 Mon Sep 17 00:00:00 2001
+From: Zachary Whitley <zachary.whitley@tegmentum.ai>
+Date: Tue, 25 Aug 2026 06:09:27 -0400
+Subject: [PATCH] webgpu: cmake WASI branch with wasi-dawn-shim
+
+---
+ backends/webgpu/CMakeLists.txt | 61 +++++++++++++++++++++++++++++-----
+ 1 file changed, 53 insertions(+), 8 deletions(-)
+
+diff --git a/backends/webgpu/CMakeLists.txt b/backends/webgpu/CMakeLists.txt
+index 536348c..2775035 100644
+--- a/backends/webgpu/CMakeLists.txt
++++ b/backends/webgpu/CMakeLists.txt
+@@ -64,14 +64,44 @@ target_include_directories(
+ 
+ target_link_libraries(webgpu_backend PRIVATE vulkan_schema executorch_core)
+ 
+-# WASM gets its WebGPU implementation from emdawnwebgpu at executable link time.
+-# Native builds link Dawn (Tint) and the platform GPU libraries.
+-if(EMSCRIPTEN)
++if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # wasi-sdk-p2 path: link executorch-wasm's wasi-dawn-shim in place of
++  # Dawn. The shim exposes <webgpu/webgpu.h> as a Dawn-shaped C ABI on
++  # top of the browser:webgpu@0.8.0 WIT canonical-ABI imports; every
++  # wgpu*() call site in runtime/ compiles unchanged and resolves at
++  # wasm-component-encode/composition time. The upstream emscripten
++  # branch (--use-port=emdawnwebgpu) plays the same structural role
++  # for the emsdk lane; this is the wasi-sdk parallel.
++  #
++  # Consumers must pass -DWASI_DAWN_SHIM_DIR=<path> at configure time.
++  # No POSIX/pthread/dl link deps -- a wasi-p2 module has no dynamic
++  # loader and (this lane) no pthreads.
++  if(NOT DEFINED WASI_DAWN_SHIM_DIR)
++    message(FATAL_ERROR
++      "EXECUTORCH_BUILD_WEBGPU=ON under CMAKE_SYSTEM_NAME=WASI requires "
++      "-DWASI_DAWN_SHIM_DIR=<absolute path to executorch-wasm/crates/wasi-dawn-shim>. "
++      "The shim provides <webgpu/webgpu.h> + libwasi_dawn_shim.a on top of "
++      "browser:webgpu@0.8.0 WIT imports.")
++  endif()
++  if(NOT TARGET wasi_dawn_shim)
++    add_subdirectory("${WASI_DAWN_SHIM_DIR}"
++                     "${CMAKE_BINARY_DIR}/wasi_dawn_shim")
++  endif()
++  # PRIVATE (not PUBLIC): install(EXPORT ExecuTorchTargets ...) below does
++  # not include the shim target, and PUBLIC linkage would tie the export
++  # set to it. Downstream consumers (smoke runner) link libwasi_dawn_shim.a
++  # explicitly. The shim's include dir still propagates onto webgpu_backend's
++  # compile line via target_link_libraries usage requirements.
++  target_link_libraries(webgpu_backend PRIVATE wasi_dawn_shim)
++elseif(EMSCRIPTEN)
++  # WASM gets its WebGPU implementation from emdawnwebgpu at executable link
++  # time.
+   target_compile_options(webgpu_backend PUBLIC "--use-port=emdawnwebgpu")
+   # --use-port is also required at link time: the link step pulls in the port's
+   # headers, JS glue, and libraries for consumers that link webgpu_backend.
+   target_link_options(webgpu_backend PUBLIC "--use-port=emdawnwebgpu")
+ else()
++  # Native builds link Dawn (Tint) and the platform GPU libraries.
+   find_package(Threads REQUIRED)
+   find_package(Dawn REQUIRED)
+   set(WEBGPU_GPU_LIB dawn::webgpu_dawn)
+@@ -105,11 +135,26 @@ executorch_target_link_options_shared_lib(webgpu_backend)
+ 
+ set_property(TARGET webgpu_backend PROPERTY CXX_STANDARD 17)
+ 
+-install(
+-  TARGETS webgpu_backend
+-  EXPORT ExecuTorchTargets
+-  DESTINATION ${CMAKE_INSTALL_LIBDIR}
+-)
++if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # Under wasi-sdk, install(EXPORT ExecuTorchTargets ...) requires every
++  # transitive dep of every exported target to also be in the same export
++  # set. webgpu_backend links wasi_dawn_shim; the shim already installs
++  # itself without an EXPORT clause, so re-install into ExecuTorchTargets
++  # here to satisfy the check. The wasi-sdk build consumes .a files from
++  # the build tree directly (no cmake --install step), so this is purely a
++  # configure-time formality.
++  install(
++    TARGETS webgpu_backend wasi_dawn_shim
++    EXPORT ExecuTorchTargets
++    DESTINATION ${CMAKE_INSTALL_LIBDIR}
++  )
++else()
++  install(
++    TARGETS webgpu_backend
++    EXPORT ExecuTorchTargets
++    DESTINATION ${CMAKE_INSTALL_LIBDIR}
++  )
++endif()
+ 
+ # Native test targets. Helper mirrors backends/vulkan's vulkan_op_test: every
+ # test executable links the same backend + runtime libs.
+-- 
+2.55.0
+

@@ -1,0 +1,61 @@
+package tegmentum:terminal-null-shim;
+
+/// The `terminal-null-shim` world — a WASI-CLI terminal-* shim that
+/// exports the five `wasi:cli/terminal-*@0.2.12` interfaces with null
+/// implementations (`get-terminal-{stdin,stdout,stderr}` return
+/// `option::none`), suitable for `wac plug` onto composed artifacts
+/// whose transitive imports include terminal-*.
+///
+/// Introduced by `docs/thirty-second-gap-investigation.md` §10.7.1
+/// as the follow-up unblock for the wasi-nn-ORT adopt-mode Node+JSPI
+/// bench. The upstream ORT-wasm producer component
+/// (`~/git/onnxruntime-wasm/build-wasi-sdk/link/onnxruntime-wasi.component.wasm`)
+/// was built against `wasi:cli@0.2.6`; after wac-plug composition
+/// with cognition's @0.2.12-shaped satisfier + wasi_stack.wasm shim,
+/// the terminal-*@0.2.6 imports remain unresolved because
+/// `wasi_stack.wasm` doesn't export terminal-* at any version. This
+/// shim covers them.
+///
+/// `wac plug` matches interfaces by NAME (`wasi:cli/terminal-*`) with
+/// semver-compat on the VERSION segment: an exported @0.2.12 interface
+/// satisfies an imported @0.2.6 requirement provided the shapes match
+/// (they do — terminal-* is unchanged between @0.2.0 and @0.2.6). The
+/// same bridge is proven to work for stdin/stdout/stderr/environment/
+/// exit/io/clocks/filesystem in `wasi_stack.wasm`'s @0.2.12 exports
+/// satisfying @0.2.6 imports on the ORT provider stack — this shim
+/// just extends the coverage set to terminal-*.
+///
+/// # Why "null" is correct
+///
+/// The three getter functions return `option::none`, matching what
+/// `wasi_p2_cli` (the wasi-rs shim stack) would report on any
+/// runtime that doesn't attach an actual TTY to the wasm instance
+/// — the Node+JSPI harness never does. It also matches the JS-side
+/// null-router registration `web/src/adopt/speech.js::buildImportSpec()`
+/// installs for the terminal-*@0.2.12 interfaces on the TVM adopt lane
+/// (lines 1193-1197); this shim moves the same behavior earlier in
+/// the pipeline (into the composed .wasm) so the Node harness's
+/// `wasmcm_instantiate_with_imports_v2` doesn't see terminal-*@0.2.6
+/// unresolved.
+///
+/// # Shape
+///
+/// The world EXPORTS the five terminal-* interfaces at @0.2.12. It
+/// imports nothing — the getters have no dependencies. `wac plug` in
+/// the compose script pipes this shim's exports onto the previous
+/// stage's terminal-*@0.2.6 imports, closing them out.
+
+world terminal-null-shim {
+    // The two resource-only interfaces terminal-{stdin,stdout,stderr}
+    // depend on via `use terminal-{input,output}.{terminal-{input,output}};`.
+    // Even if we never construct instances (the option::none paths
+    // dodge that), wac needs the resource types resolvable at the
+    // interface boundary, so we export both.
+    export wasi:cli/terminal-input@0.2.12;
+    export wasi:cli/terminal-output@0.2.12;
+
+    // The three load-bearing exports. Each getter returns option::none.
+    export wasi:cli/terminal-stdin@0.2.12;
+    export wasi:cli/terminal-stdout@0.2.12;
+    export wasi:cli/terminal-stderr@0.2.12;
+}

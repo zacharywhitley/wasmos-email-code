@@ -1,0 +1,147 @@
+package tegmentum:ai;
+
+/// Milestone 11 (revised) — semantic embedding interface for the
+/// nomic-embed-text-v1.5 reference implementation.
+///
+/// The application-facing seam for text-embedding operations: a UTF-8
+/// string in, a fixed-dimensional f32 vector out. Applications never
+/// see tokenizers, attention masks, pooling strategies, or the
+/// inference provider that runs behind this interface.
+///
+/// The revised shape (post-open-question resolution — see
+/// docs/milestone-11-completion.md revision notes) adds two knobs the
+/// original scalar `embed(text)` deliberately deferred:
+///
+///   - **`embed-task`** — the nomic family of models is trained with
+///     retrieval-task prefixes (`search_document: `, `search_query: `,
+///     `classification: `, `clustering: `). The trained-in-model
+///     asymmetry is only exploitable if callers can name which side of
+///     a retrieval pair they are producing. The variant is deliberately
+///     the four nomic-trained tasks; extending it to a fifth task is a
+///     backwards-compatible WIT change if a caller arrives.
+///   - **`target-dim`** — nomic-embed-text-v1.5 is a matryoshka
+///     representation, trained so the first `n ∈ {64, 128, 256, 512,
+///     768}` dimensions retain quality when truncated. `target-dim:
+///     none` returns the full 768; `target-dim: some(n)` truncates
+///     (then re-normalises). Callers picking a lower dim trade a
+///     little cosine-recall for lower storage / faster ANN search.
+///
+/// Everything else from the original M11 design stays: L2-normalised
+/// output, deterministic across calls to the same backend, coarse
+/// `embed-error` variant with string payloads.
+///
+/// Design rationale lives in docs/milestone-11-plan.md §3 and its
+/// revision in docs/milestone-11-completion.md. Short version of the
+/// remaining load-bearing choices:
+///
+///   - **Output is L2-normalised.** Callers compare via dot product
+///     (equivalent to cosine similarity for unit vectors). Baking the
+///     normalisation into the seam removes a foot-gun and matches how
+///     `sentence-transformers` ships nomic-family models.
+///
+///   - **embed-error is deliberately coarse (three variants).**
+///     Callers get details in the payload string; new variants get
+///     added when a concrete caller needs to branch on one. Same
+///     discipline as `speech-error`, `vision-error`, and
+///     `inference-error`.
+///
+/// Provisional: batching (`embed-batch`) and asymmetric-pair
+/// convenience helpers are future additions when a caller arrives.
+interface embed {
+    /// Nomic-embed-text-v1.5 was fine-tuned on four downstream tasks;
+    /// each task gets its own text prefix stitched in front of the
+    /// user's text before tokenization. The trained-in asymmetry is
+    /// only exploitable if callers name the task — the whole point of
+    /// the extra WIT knob.
+    ///
+    /// The prefixes the component prepends (never seen by the caller):
+    /// document maps to "search_document: "; query maps to
+    /// "search_query: "; classification maps to "classification: ";
+    /// clustering maps to "clustering: ".
+    ///
+    /// Adding a fifth task is a backwards-compatible WIT change when a
+    /// caller arrives. The four here match the tasks nomic explicitly
+    /// trained — a caller passing `document` for both sides of a
+    /// retrieval pair will get worse quality than pairing `document`
+    /// for the corpus and `query` for the search string.
+    variant embed-task {
+        /// Prefixes "search_document: ". For content to be indexed
+        /// into a retrieval store.
+        document,
+        /// Prefixes "search_query: ". For user-facing retrieval
+        /// queries against a document-embedded corpus.
+        query,
+        /// Prefixes "classification: ". For downstream classification
+        /// tasks (train a linear head on top of these embeddings).
+        classification,
+        /// Prefixes "clustering: ". For clustering / topic-modelling
+        /// tasks where the embedding is fed to k-means or HDBSCAN.
+        clustering,
+    }
+
+    /// Failure modes exposed to callers.
+    ///
+    /// Deliberately coarse. Each variant's string payload carries
+    /// implementation-specific detail (which tokenizer rejected the
+    /// bytes, which inference-provider failure surfaced). Callers that
+    /// want to branch on a specific condition should ask for a new
+    /// variant; the ones here cover the general shape and can be
+    /// extended without breaking existing consumers.
+    variant embed-error {
+        /// The input text was unusable — empty, or contained a
+        /// codepoint the tokenizer cannot handle, or `target-dim` was
+        /// not one of the matryoshka-trained dimensions {64, 128, 256,
+        /// 512, 768}. Tokenizer-specific invalid input is reported
+        /// here rather than as `inference-failed` because the failure
+        /// is on the caller's side of the seam.
+        invalid-input(string),
+
+        /// The inference provider (or an underlying compute backend)
+        /// failed while executing the operation. Not the caller's
+        /// fault.
+        inference-failed(string),
+
+        /// The input is well-formed but this implementation does not
+        /// support it (text length beyond the model's positional
+        /// range, a language outside the model's coverage, ...).
+        unsupported(string),
+    }
+
+    /// Embed a single text into a fixed-dimensional f32 vector.
+    ///
+    /// Pipeline (implementation-side, never exposed to the caller):
+    ///
+    ///   1. Prepend the `task` prefix to `text`.
+    ///   2. Tokenize (WordPiece for nomic).
+    ///   3. Run the encoder over the M5 inference seam.
+    ///   4. Mean-pool with attention mask (nomic uses mean-pool per
+    ///      its `1_Pooling/config.json`).
+    ///   5. L2-normalise.
+    ///   6. If `target-dim` is `some(n)`, truncate to the first `n`
+    ///      dimensions and L2-normalise again (matryoshka recipe).
+    ///
+    /// The returned vector is L2-normalised — callers compare via dot
+    /// product (equivalent to cosine similarity for unit vectors).
+    ///
+    /// `target-dim`:
+    ///   - `none` — return the full model dimension (768 for nomic).
+    ///   - `some(n)` — truncate to `n` dimensions. Must be one of
+    ///     `{64, 128, 256, 512, 768}` for nomic-embed-text-v1.5;
+    ///     other values return `invalid-input`. The trained matryoshka
+    ///     dimensions are the only ones with a quality guarantee.
+    ///
+    /// Determinism guarantee: with identical (text, task, target-dim),
+    /// a single implementation running against a single
+    /// inference-provider backend produces identical vectors bit-for-
+    /// bit. Output MAY differ within a small numeric tolerance when a
+    /// different inference-provider backend executes the same call —
+    /// CPU vs. GPU vs. TVM/AOT legitimately produce slightly different
+    /// floating-point activations for the same input. Same story as
+    /// `speech.synthesize` and `vision.detect` per
+    /// docs/milestone-1-baseline.md.
+    embed: func(
+        text: string,
+        task: embed-task,
+        target-dim: option<u32>,
+    ) -> result<list<f32>, embed-error>;
+}

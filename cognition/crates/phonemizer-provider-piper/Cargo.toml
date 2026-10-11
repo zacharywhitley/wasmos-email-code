@@ -1,0 +1,30 @@
+[package]
+name = "phonemizer-provider-piper"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib alongside cdylib lets `cargo test` build a normal test harness
+# against the same code; cdylib alone doesn't participate in cargo test.
+# Same rationale as crates/inflect-component/Cargo.toml.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+# Adapter artefacts land in cargo cache via this build-dep.
+wasi-preview1-component-adapter-provider = "46.0.1"
+# cc-rs compiles vendor/stubs.c into a small helper archive that fills in
+# libc symbols wasi-libc doesn't provide but espeak-ng's .a references
+# (currently just `tmpnam`, pulled in by soundicon.c which is dead code
+# on the phonemize path). See build.rs and vendor/stubs.c.
+cc = "1"
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit)
+# rather than under crates/phonemizer-provider-piper/wit/ so the
+# tegmentum:inflect/phonemizer contract stays the single source of truth
+# shared with the inflect component. See docs/milestone-7-plan.md §4.3.
+

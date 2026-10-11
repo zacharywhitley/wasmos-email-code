@@ -1,0 +1,125 @@
+// cognition:post@1.0.0 — postprocessor capability components (§F amendment).
+//
+// Each postprocessor is its own interface within the `cognition:post`
+// package. The pipeline runtime chains stages by matching each
+// stage's output to the next stage's input.
+//
+// Ships two postprocessors per §59 Phase 5's starting-set list:
+//   - token-decode: model tensor output → transcript (for
+//     transcribe pipelines)
+//   - yolo-nms: raw grid detections → normalized-space `detection`s
+//     (for detect pipelines; §H amendment: un-maps the letterbox
+//     resize applied upstream so returned coordinates are in
+//     ORIGINAL-image normalized space)
+//
+// A future `label-map` (Tensor → Classifications) postprocessor
+// lands with the classify pipeline in Phase 6.
+
+package cognition:post@1.0.0;
+
+interface types {
+    record tensor-shape {
+        dimensions: list<u64>,
+    }
+
+    record tensor {
+        element-type: tensor-element-type,
+        shape: tensor-shape,
+        data: list<u8>,
+    }
+
+    enum tensor-element-type {
+        %f32,
+        %i32,
+        %i64,
+        %u8,
+    }
+
+    record duration {
+        nanoseconds: u64,
+    }
+
+    record transcript-segment {
+        text: string,
+        %start: duration,
+        end: duration,
+        confidence: option<f32>,
+    }
+
+    record transcript {
+        text: string,
+        language: option<string>,
+        segments: list<transcript-segment>,
+    }
+
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    record detection {
+        region: bounding-box,
+        label: string,
+        score: f32,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        // §H amendment: detector can't un-map its coord space
+        // (typically because letterbox metadata is missing).
+        cannot-unmap-coordinates(string),
+    }
+}
+
+// ── Transcribe pipeline tail ──────────────────────────────────
+
+// Turn raw model output tokens (int64 tensor) into a semantic
+// transcript. Whisper's decoder produces a token sequence; this
+// stage runs the tokenizer + timestamp reconstruction.
+interface token-decode {
+    use types.{tensor, transcript, error};
+
+    record token-decode-config {
+        // Path or TRI of the tokenizer vocabulary. Free-form
+        // string; the stage looks it up via cognition-resolver.
+        tokenizer: string,
+        // Whisper-family "language" special-token seed. Absent →
+        // the model detected the language itself.
+        language: option<string>,
+        // Emit `transcript-segment` entries with timestamps.
+        emit-segments: bool,
+    }
+
+    decode: func(tokens: tensor, cfg: token-decode-config)
+          -> result<transcript, error>;
+}
+
+// ── Detect pipeline tail ──────────────────────────────────────
+
+// Non-max-suppression + label mapping + coordinate un-mapping.
+// §H amendment: this stage is where letterbox coordinates from a
+// preceding `cognition:pre/image-resize letterbox` stage get
+// converted back to original-image normalized space. The
+// `original-size` field supplies the dimensions needed for that.
+interface yolo-nms {
+    use types.{tensor, detection, error};
+
+    record nms-config {
+        iou-threshold: f32,
+        score-threshold: f32,
+        max-detections: option<u32>,
+        // Label vocabulary — a text-file path or TRI. Resolved
+        // via cognition-resolver.
+        labels: string,
+        // §H — ORIGINAL image size (width, height). The
+        // postprocessor un-maps letterbox padding using this.
+        original-width: u32,
+        original-height: u32,
+    }
+
+    apply: func(raw: tensor, cfg: nms-config)
+         -> result<list<detection>, error>;
+}

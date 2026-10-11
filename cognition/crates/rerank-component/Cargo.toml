@@ -1,0 +1,26 @@
+[package]
+name = "rerank-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Cross-encoder reranker semantic guest (new-capabilities S4).  Exports
+# `tegmentum:ai/rerank` (see wit/rerank.wit + `world reranker`),
+# imports the generic `tegmentum:ai/inference` seam + the
+# `tegmentum:tokenizer/tokenizer-source` runtime-bytes tokenizer
+# provider.
+#
+# Family target: BAAI/bge-reranker-base / bge-reranker-v2-m3 /
+# Xenova/ms-marco-MiniLM-L-6-v2.  All cross-encoders tokenize
+# `(query [SEP] doc)` and emit a single [CLS] logit scalar; the
+# component batches along the candidate dimension and sorts by score.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

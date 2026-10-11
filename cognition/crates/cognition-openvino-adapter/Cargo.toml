@@ -1,0 +1,36 @@
+[package]
+name = "cognition-openvino-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete cognition_runtime::Engine adapter for OpenVINO. Default build is a stub that returns RuntimeUnavailable; `--features real-runtime` links against libopenvino_c and delegates to the upstream C API. See docs/spec/cognition-openvino.md."
+license = "MIT OR Apache-2.0"
+links = "openvino_c"
+
+[dependencies]
+# xet-wasm crates via path — matches the pattern the sibling
+# adapters (cognition-ort-adapter, cognition-tvm-adapter,
+# cognition-litert-adapter, cognition-executorch-adapter) use.
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+# sha2: §22 CompileCacheKey hashing.  Small crate, no C deps.
+sha2 = "0.10"
+
+[features]
+default = []
+
+# Compile against a real OpenVINO C runtime installed on the host
+# (e.g. `brew install openvino` on macOS).  Without this feature
+# `OpenVinoEngine::load` returns `EngineError::runtime_unavailable`
+# and the crate carries no OpenVINO dependency — useful for
+# workspaces that want the type surface without pulling in the
+# runtime.  See docs/spec/OPENVINO-UPSTREAM-SPIKE.md §2 for install
+# notes; version pinned upstream is OpenVINO 2026.3.1.
+real-runtime = ["dep:bindgen", "dep:pkg-config"]
+
+[build-dependencies]
+# bindgen generates Rust FFI declarations from openvino/c/openvino.h;
+# pkg-config discovers the include + link paths from the installed
+# OpenVINO package (`brew install openvino` installs a .pc file).
+# Both are optional so a plain build has no build-script deps.
+bindgen = { version = "0.71", optional = true }
+pkg-config = { version = "0.3", optional = true }

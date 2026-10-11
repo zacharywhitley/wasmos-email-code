@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "qa-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/qa"],
+  "priority": 100,
+  "note": "DistilBERT-SQuAD extractive QA. (question, context) pair encoding → start/end logits → decode span via offsets."
+}

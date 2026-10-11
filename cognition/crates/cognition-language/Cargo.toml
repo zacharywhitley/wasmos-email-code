@@ -1,0 +1,43 @@
+[package]
+name = "cognition-language"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 4 language semantics — chat templates + prompt IR above the engine SPI (docs/spec/cognition-llm-runtime.md §16-§17, AD-8)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+serde = { version = "1", features = ["derive"] }
+# serde_json used by both `structured-output` (§18) and the new
+# `template_source` module (§17 HF chat_template import).  Now
+# required unconditionally since the §17 resolver ships in
+# every build.
+serde_json = "1"
+thiserror = "1"
+# §17 Phase 4.5 — Jinja-compatible template renderer for HF-
+# imported `chat_template` fields.  minijinja is a pure-Rust
+# Jinja2 subset (no C deps, wasm-compatible), sized for exactly
+# this "render a HF chat template" use case.  Feature-gated so
+# callers not using HF-imported templates don't pay the dep.
+minijinja = { version = "2", default-features = false, features = ["builtins"], optional = true }
+
+[features]
+default = []
+
+# §17/§18 structured-output translator: converts a subset of JSON
+# Schema (draft 2020-12) into GBNF grammar text that cognition-ggml-
+# adapter's grammar sampler consumes.  Feature-gated so callers can
+# opt into the extra module surface without changing dep tree.
+structured-output = []
+
+# §17 Phase 4.5 — in-crate Jinja renderer for HF `chat_template`
+# imports.  When enabled, callers get [`JinjaTemplate`] +
+# `render_hf_chat_template` without needing to plug their own
+# Jinja engine.  Disabled by default so the crate keeps a
+# lightweight dep tree; the `apply_jinja` closure path on
+# `select_and_render_chat_template` covers callers that already
+# have a Jinja engine.
+jinja = ["minijinja"]
+
+[dev-dependencies]
+serde_json = "1"

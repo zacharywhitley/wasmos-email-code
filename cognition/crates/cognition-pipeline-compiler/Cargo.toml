@@ -1,0 +1,23 @@
+[package]
+name = "cognition-pipeline-compiler"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§31 Pipeline Compiler.  Chains every framework phase into one call: validate → plan → canonicalize + digest → lockfile emit.  Consumes every foundation crate in the pipeline stack.  First orchestrator that a CLI verb / library consumer plugs into for `compile-and-run` workflows."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
+cognition-pipeline-validate = { path = "../cognition-pipeline-validate" }
+cognition-pipeline-plan = { path = "../cognition-pipeline-plan" }
+cognition-pipeline-canonical = { path = "../cognition-pipeline-canonical" }
+cognition-pipeline-lockfile = { path = "../cognition-pipeline-lockfile" }
+cognition-adapter-registry = { path = "../cognition-adapter-registry" }
+cognition-component-registry = { path = "../cognition-component-registry" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+ciborium = "0.2"

@@ -1,0 +1,178 @@
+package tegmentum:ai;
+
+/// Semantic estimate interface — capability-API §8.
+///
+/// Application-facing seam for numerical inference: continuous
+/// or structured predictions over a single input, optionally a
+/// pair of inputs.  Applications never see the ONNX runner, the
+/// preproc pipeline, the depth-scale calibration, or which
+/// backbone (MiDaS / DPT / Depth-Anything / RAFT / a bespoke
+/// regression head) runs behind the interface.
+///
+/// Three sub-interfaces reflect the three predominant estimate
+/// shapes from spec §8:
+///
+/// * `depth` — single image in, dense per-pixel depth out.
+/// * `flow` — two images in (frame A, frame B), dense per-pixel
+///   flow vectors out.
+/// * `scalar-regression` — any input, single scalar out with
+///   optional quantile bounds.
+///
+/// Each sub-interface has its own error variant + option record.
+/// The composed guest wasm imports whichever sub-interfaces its
+/// backing model implements; downstream composers wire per-
+/// interface without touching neighboring ones.
+///
+/// Referenced by `cognition-capability-adapter-estimate-depth`,
+/// `-estimate-flow`, `-estimate-regression`.
+
+/// Depth estimation — Value::Image → dense depth field.
+interface depth {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    /// Depth scale hint.  Adapters use this to declare how
+    /// downstream consumers should interpret the depth field
+    /// values.
+    enum depth-scale {
+        /// Metric meters (uncommon; most public models don't
+        /// output this).
+        meters,
+        /// Normalized to `[0, 1]` (Depth-Anything V2 default).
+        normalized,
+        /// Raw model output.  Consumer must apply model-specific
+        /// scaling.
+        raw,
+    }
+
+    record estimate-options {
+        scale: option<depth-scale>,
+    }
+
+    /// Dense depth field.  `data` is `width * height * 4` bytes
+    /// = row-major f32 LE.
+    record depth-field {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+        scale: depth-scale,
+    }
+
+    variant depth-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    estimate: func(
+        image: image,
+        options: option<estimate-options>
+    ) -> result<depth-field, depth-error>;
+}
+
+/// Optical flow — two images in, dense (dx, dy) field out.
+interface flow {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record estimate-options {
+        /// Number of iterative refinement steps for RAFT-family
+        /// models.  Default: 12.
+        iterations: option<u32>,
+    }
+
+    /// Dense flow field.  `data` is `width * height * 8` bytes
+    /// = row-major (dx, dy) f32 LE interleaved.
+    record flow-field {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    variant flow-error {
+        invalid-input(string),
+        unsupported-format(string),
+        dimension-mismatch(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    /// Estimate optical flow from frame A to frame B.  The two
+    /// frames MUST have matching dimensions; mismatched dims
+    /// yield `dimension-mismatch`.
+    estimate: func(
+        frame-a: image,
+        frame-b: image,
+        options: option<estimate-options>
+    ) -> result<flow-field, flow-error>;
+}
+
+/// Generic scalar regression — any input, single number out.
+interface scalar-regression {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+
+    /// Encoded input.  Regression heads consume varied
+    /// modalities; the variant covers the two shipped by
+    /// callers today.
+    variant input {
+        %image(image-input),
+        text(string),
+    }
+
+    record image-input {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record estimate-options {
+        /// Optional clamp bounds applied to the emitted scalar.
+        /// Useful when the model produces occasional out-of-
+        /// range predictions.
+        clamp-min: option<f32>,
+        clamp-max: option<f32>,
+    }
+
+    /// Optional quantile bounds carried on the return.
+    record quantile-interval {
+        low: f32,
+        high: f32,
+        /// Confidence level for the interval (e.g. 0.90 for
+        /// P10/P90).
+        level: f32,
+    }
+
+    record scalar-estimate {
+        value: f64,
+        interval: option<quantile-interval>,
+    }
+
+    variant regression-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    estimate: func(
+        input: input,
+        options: option<estimate-options>
+    ) -> result<scalar-estimate, regression-error>;
+}

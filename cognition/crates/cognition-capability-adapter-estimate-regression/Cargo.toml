@@ -1,0 +1,29 @@
+[package]
+name = "cognition-capability-adapter-estimate-regression"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Plan item 3c — generic scalar-regression estimate adapter.
+
+Bare wrapper: caller supplies any input (Value::Image or
+Value::Text most commonly) + a regression backend that produces
+a scalar and optional quantile bounds.  Returns
+EstimateValue::Scalar with an optional Confidence::Interval
+when the backend emitted quantiles.
+
+Use cases: age / quality / risk / dose / severity / anything
+where the model's head is regression-shaped and the target is a
+single continuous value.
+"""
+
+[lib]
+name = "cognition_capability_adapter_estimate_regression"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

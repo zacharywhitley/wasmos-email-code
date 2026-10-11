@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VelaFlow · xyFlow feasibility spike (§69)</title>
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <header class="hud">
+      <strong>VelaFlow spike</strong>
+      <span class="hud-hint">
+        drag nodes · pan/zoom the canvas · connect handles ·
+        <em>self-loops rejected</em>
+      </span>
+      <ol class="criteria" aria-label="§69 acceptance criteria">
+        <li id="c1">1. render Vela nodes</li>
+        <li id="c2">2. pan/zoom</li>
+        <li id="c3">3. drag nodes</li>
+        <li id="c4">4. connect handles</li>
+        <li id="c5">5. custom validation</li>
+        <li id="c6">6. custom edges</li>
+        <li id="c7">7. no React</li>
+        <li id="c8">8. no Svelte</li>
+      </ol>
+    </header>
+    <main id="velaflow-root" class="velaflow"></main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

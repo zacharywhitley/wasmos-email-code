@@ -1,0 +1,19 @@
+[package]
+name = "cognition-audio-types"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Audio-domain type surface for the Cognition Component Pipeline Framework §17 task interfaces (audio/transcribe, audio/classify).  Sibling to cognition-vision — engine-neutral record shapes + WIT interface files + a `pipeline-types` feature exposing type_tag() helpers for pipeline builders."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+cognition-pipeline-types = { path = "../cognition-pipeline-types", optional = true }
+
+[features]
+default = []
+serde = ["dep:serde", "cognition-pipeline-types?/serde"]
+pipeline-types = ["dep:cognition-pipeline-types"]

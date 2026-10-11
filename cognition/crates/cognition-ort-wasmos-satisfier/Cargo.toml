@@ -1,0 +1,28 @@
+[package]
+name = "cognition-ort-wasmos-satisfier"
+version = "0.1.0"
+edition = "2021"
+description = "Wasmos-native satisfier for host:onnx-runtime/runtime@0.1.0 — Piper-on-Girder Phase 1 slice per docs/spec/piper-on-girder.md. Exposes ort_host_imports() -> HostImports for injection into Girder's Runtime via add_host_imports."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cognition_ort_wasmos_satisfier"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+anyhow = "1"
+
+# Same pin as wasmos-host-primitives-w48 so composed-path numerics stay
+# comparable between the composed-lane host and the Girder pilot.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

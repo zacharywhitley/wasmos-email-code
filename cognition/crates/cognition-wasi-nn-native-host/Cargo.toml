@@ -1,0 +1,62 @@
+[package]
+name = "cognition-wasi-nn-native-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime satisfier for wasi:nn@0.2.0-rc-2024-10-28 — thin wrapper around wasmtime-wasi-nn that pre-selects the OpenVINO + ONNX Runtime + PyTorch backends for cognition hosts.  Additive to the existing per-engine primitives (host:openvino-runtime, host:onnx-runtime, ...) — a wasm guest that speaks standard wasi:nn now gets dispatched to any of these engines natively."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_wasi_nn_native_host"
+path = "src/lib.rs"
+
+[features]
+default = ["openvino", "onnx"]
+
+# wasmtime-wasi-nn's OpenVINO backend.  Requires OpenVINO installed
+# on the host — same brew install already needed by
+# cognition-openvino-adapter (2026.3.1 via `brew install openvino`).
+# Reachable from wasm guests via `wasi:nn/graph::load(bytes,
+# graph-encoding::openvino, target)`.
+openvino = ["wasmtime-wasi-nn/openvino"]
+
+# wasmtime-wasi-nn's ONNX Runtime backend, download-binaries flavor.
+# Matches the cognition-ort-adapter feature set — same ORT dylib
+# downloaded to target/ per host.  Reachable via
+# `wasi:nn/graph::load(bytes, graph-encoding::onnx, target)`.
+onnx = ["wasmtime-wasi-nn/onnx-download"]
+
+# wasmtime-wasi-nn's PyTorch backend via the `tch` crate.  Requires
+# libtorch 2.4.0 SPECIFICALLY — tch/torch-sys 0.17.0 (bundled by
+# wasmtime-wasi-nn 48.0.1) hardcodes that version and later libtorch
+# releases have drifted their C++ headers incompatibly.  Reachable
+# via `wasi:nn/graph::load(bytes, graph-encoding::pytorch, target)`
+# once you point LIBTORCH at a 2.4.0 install.  Disabled by default:
+# brew's current `pytorch` formula ships 2.13.0, which does NOT
+# compile against torch-sys 0.17.0.
+pytorch = ["wasmtime-wasi-nn/pytorch"]
+
+[dependencies]
+# Wasmtime pinned to 48.0.1, matching the workspace-wide pin every
+# other native satisfier crate uses.  Mismatched majors would give
+# two distinct Linker<T> types that don't interoperate.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+
+# wasmtime-wasi-nn tracks wasmtime's own version; 48.0.1 matches
+# the pin above.  default-features = false so we don't pull the
+# winml backend (Windows-only) onto macOS / Linux builds.
+wasmtime-wasi-nn = { version = "48.0.1", default-features = false }
+
+anyhow = "1"
+
+[dev-dependencies]
+# For the integration smoke — a real wasi:cli component needs the
+# wasi:* imports satisfied alongside wasi:nn.  Matches the 48.0.1
+# wasmtime pin.
+wasmtime-wasi = "48.0.1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }

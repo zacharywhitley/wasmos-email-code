@@ -1,0 +1,19 @@
+[package]
+name = "id-build-actor"
+version = "0.1.0"
+edition = "2021"
+description = "Piper-on-Girder Phase 2 — Id-build guest wasm actor. Phoneme string → (input-ids, input-lengths, scales) tensors for the VITS vocoder. Turn-actor; state = the static-table phoneme→id lookup + default scales."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

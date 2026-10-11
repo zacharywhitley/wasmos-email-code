@@ -1,0 +1,161 @@
+package host:openvino-runtime@0.1.0;
+
+/// The native OpenVINO Runtime capability. Wasm providers that need
+/// to execute OpenVINO-shaped inference import this interface; the
+/// host implements it against a linked OpenVINO Runtime library
+/// (via `libopenvino_c` on wasmtime-based hosts). Shaped after
+/// OpenVINO's own C API — `ov_core` → `ov_compiled_model` →
+/// `ov_infer_request` → named tensors — not after any portable
+/// abstraction.
+///
+/// Positioning: this is the Cognition Phase 2N Layer-1 primitive
+/// (parallel to `host:onnx-runtime@0.1.0` for ORT,
+/// `host:tvm-runtime` for TVM, `host:litert-runtime` for LiteRT,
+/// `host:executorch-runtime` for ExecuTorch — one per engine).
+///
+/// Callers do not use it directly for portability — they call the
+/// portable `tegmentum:ai/inference` interface, which is provided
+/// by a wasm component (`inference-provider-openvino`, planned)
+/// that owns model-bundle assembly, session cache, and error
+/// mapping. This interface is the C-edge primitive that the wasm
+/// provider imports.
+///
+/// Design decisions (mirroring the ORT primitive's decision log):
+///   - Interface name is OpenVINO-specific (`host:openvino-runtime`,
+///     not `host:tensor-runtime`); each engine gets its own
+///     primitive because Layer-1 exposes engine-shape.
+///   - Tensor types are re-declared here (not `use`'d from
+///     `tegmentum:ai/inference`) so this Layer-1 primitive package
+///     is self-contained; the wasm provider translates by copy.
+///   - `session::load` takes bytes only.  ONNX bytes are
+///     self-contained; OpenVINO IR (model.xml + model.bin two-file
+///     form) is deferred to v0.2.0 as a paired-artifact `load-ir`.
+///   - Device is a first-class parameter on `session::load` — not
+///     hidden behind a property bag.  Cognition's planner picks
+///     the device string; OpenVINO-specific meta-devices ("AUTO",
+///     "HETERO:GPU,CPU") pass through as opaque strings.
+///   - No global `runtime` resource.  Each session encapsulates an
+///     `ov_core` + `ov_compiled_model` + persistent
+///     `ov_infer_request`.
+///
+/// Cross-reference: docs/spec/cognition-openvino.md §7 + §8 for
+/// the engine adapter's design; docs/spec/OPENVINO-UPSTREAM-SPIKE.md
+/// §5 for the browser-wasm feasibility verdict that split Phase 2
+/// into 2N (native, this WIT) + 2B (deferred research).
+interface runtime {
+    /// Element-type + payload for one tensor.  Byte-identical layout
+    /// to `tegmentum:ai/inference.tensor-data`; the wasm provider
+    /// (which bridges the two interfaces) translates by a value-level
+    /// copy.  Deliberately not `use`'d across packages so this
+    /// Layer-1 primitive doesn't depend on any Layer-2 capability
+    /// types.
+    ///
+    /// The variant set matches what `cognition-openvino-adapter`
+    /// currently maps in both directions (see
+    /// `crates/cognition-openvino-adapter/src/real.rs`
+    /// `cognition_to_ov_element_type`).  OpenVINO's sub-byte types
+    /// (I4, U1..U6, NF4, F8*, F4*, STRING) are not in
+    /// `cognition_runtime::ElementType` today and are omitted from
+    /// this interface — a v0.2 addition when they land upstream.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload.  Shape is batch-major
+    /// row-major, matching ONNX / NumPy / OpenVINO convention.  A
+    /// scalar tensor has `shape: []` and a single-element data list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `run`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// Failure modes from `session::load` and `session::run`.  Five
+    /// cases, byte-identical shape to
+    /// `host:onnx-runtime.runtime-error` — the wasm provider maps
+    /// between them by-name.
+    variant runtime-error {
+        /// Model bytes could not be parsed as an ONNX / IR graph, or
+        /// OpenVINO's frontend rejected them (e.g. an op not in the
+        /// linked frontend build), or `ov_core_compile_model` failed
+        /// for the requested device.
+        invalid-model(string),
+        /// An input tensor was structurally wrong — unknown name,
+        /// shape mismatch, dtype mismatch, missing required input.
+        /// Maps roughly to OpenVINO's PARAMETER_MISMATCH and
+        /// INVALID_C_PARAM statuses.
+        invalid-input(string),
+        /// The graph parsed and compiled but the runtime raised an
+        /// error during `ov_infer_request_infer`.
+        execution-failed(string),
+        /// The host doesn't support something asked for — e.g. an
+        /// element type this interface declares but the host's
+        /// OpenVINO build wasn't compiled with, or a device string
+        /// (NPU on a non-Core-Ultra machine) the host cannot honour.
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, unexpected
+        /// state).  Message-only, no structured payload — callers
+        /// should treat it as "the host is unhappy, retry unlikely
+        /// to help."  Distinct from `execution-failed` so callers
+        /// can log / route the two differently.
+        internal-error(string),
+    }
+
+    /// A loaded OpenVINO compiled model.  Owned by the host.  The
+    /// guest holds a handle; dropping it releases the host-side
+    /// `ov_core` + `ov_compiled_model` + any pooled infer requests.
+    ///
+    /// Design note: one session = one compiled model on one device,
+    /// matching OpenVINO's C API.  A wasm provider that composes
+    /// multiple graphs into a "model bundle" (e.g. encoder +
+    /// decoder) holds multiple `session` resources — one per
+    /// artifact.
+    resource session {
+        /// Load a model from its raw bytes and compile it for
+        /// `device`.  Blocking; compilation can take seconds for
+        /// large models, longer on NPU (compile artifact caching
+        /// is a host-side concern per spec §21).
+        ///
+        /// `model-bytes` — ONNX bytes for v0.1.0.  OpenVINO IR
+        /// (model.xml + model.bin) is a v0.2.0 addition as
+        /// `load-ir(xml-bytes, bin-bytes, device)`.
+        ///
+        /// `device` — the OpenVINO device string.  Common values:
+        /// `"CPU"`, `"GPU"`, `"GPU.0"`, `"NPU"`, `"AUTO"`,
+        /// `"HETERO:GPU,CPU"`.  Cognition's planner picks the
+        /// string; this interface passes it through unmodified.
+        ///
+        /// Deliberately not `constructor(bytes, device)` because
+        /// constructors cannot return `result<...>` in WIT; a static
+        /// function preserves the failure shape.
+        load: static func(
+            model-bytes: list<u8>,
+            device: string,
+        ) -> result<session, runtime-error>;
+
+        /// Names of the inputs the compiled model declares.  Order
+        /// matches OpenVINO's declared input order (which for ONNX
+        /// artifacts matches the ONNX graph's declared order).
+        input-names: func() -> list<string>;
+
+        /// Names of the outputs the compiled model declares.
+        output-names: func() -> list<string>;
+
+        /// Run inference on the given named inputs.  Order in either
+        /// list is not significant; outputs are returned in the
+        /// compiled model's declared output order.
+        run: func(
+            inputs: list<named-tensor>,
+        ) -> result<list<named-tensor>, runtime-error>;
+    }
+}

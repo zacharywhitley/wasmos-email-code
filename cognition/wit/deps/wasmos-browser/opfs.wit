@@ -1,0 +1,94 @@
+// wasmos:browser-opfs — file system over OPFS (Origin-Private File System).
+//
+// Backs the entire wasi:filesystem/{types,preopens} surface.
+// wasi-browser-fs is the Rust component that maps between wasi
+// filesystem's descriptor abstraction (preopens + relative paths)
+// and this flat preopen-index + path shape.
+//
+// Scope decision: preopens-by-index, flat paths within.  OPFS's
+// native API is directory-handle-oriented; flattening to absolute
+// paths would force the primitive to re-walk the tree on every call.
+// See design-decisions.md § 1.
+
+
+interface opfs {
+    /// Error shape surfaced by every fallible op.  The Rust-side
+    /// wasi-browser-fs component maps these to the richer
+    /// wasi:filesystem.error-code variant.
+    variant error-code {
+        /// Path does not resolve.
+        not-found,
+        /// Permission denied — browser-level OPFS deny, or caller
+        /// asked for write access without having it.
+        permission-denied,
+        /// Caller passed a malformed argument (invalid preopen
+        /// index, bad path, oversize read).
+        invalid-arg,
+        /// Underlying OPFS raised an unknown error.  Payload is a
+        /// human-readable detail for logs.
+        io-error(string),
+        /// The handle was previously closed or never existed.
+        bad-handle,
+    }
+
+    /// File metadata.  Mirrors wasi:filesystem.descriptor-stat but
+    /// trimmed to the fields OPFS actually populates.
+    record stat-record {
+        kind: node-kind,
+        size: u64,
+        /// Last-modified time, nanoseconds since Unix epoch.  Zero
+        /// when OPFS does not report a modification time.
+        mtime-ns: u64,
+    }
+
+    enum node-kind {
+        regular-file,
+        directory,
+    }
+
+    /// Opaque handle to an opened file.  Lifetime is explicit:
+    /// `open` → `read`/`write`/`stat` → `close`.  Dropping the
+    /// resource implicitly closes.
+    resource file-handle;
+
+    /// Return the preopen directories the caller configured on
+    /// this primitives host.  Each string is a path label (e.g.
+    /// "/models", "/inputs") that `wasi:filesystem/preopens.
+    /// get-directories` surfaces unchanged.  Index into this
+    /// list is the `preopen-index` other ops take.
+    list-preopens: func() -> list<string>;
+
+    /// Open a file under preopen `preopen-index` at relative
+    /// path `path`.  `write` requests write access; false opens
+    /// read-only.  OPFS creates parent directories on write when
+    /// they do not exist.
+    open: func(
+        preopen-index: u32,
+        path: string,
+        write: bool,
+    ) -> result<file-handle, error-code>;
+
+    /// Read up to `max` bytes starting at `offset`.  Returns the
+    /// bytes actually read (may be shorter than `max`); an empty
+    /// list signals EOF.
+    read: func(
+        handle: borrow<file-handle>,
+        offset: u64,
+        max: u64,
+    ) -> result<list<u8>, error-code>;
+
+    /// Write `bytes` starting at `offset`.  Returns the number of
+    /// bytes written (always equal to `bytes.len()` on success —
+    /// partial writes are reported as an io-error so callers do
+    /// not have to loop).
+    write: func(
+        handle: borrow<file-handle>,
+        offset: u64,
+        bytes: list<u8>,
+    ) -> result<u64, error-code>;
+
+    /// Stat the open file.  Does not require write access.
+    stat: func(
+        handle: borrow<file-handle>,
+    ) -> result<stat-record, error-code>;
+}

@@ -1,0 +1,32 @@
+[package]
+name = "whistle-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Whistle (Cactus Compute) ASR semantic guest.  Exports two
+# interfaces:
+#   - `tegmentum:ai/whistle` — rich surface with word timestamps,
+#     detected language, speech embedding, decode-rate telemetry.
+#   - `tegmentum:ai/transcribe` — plain audio-in text-out, drop-in
+#     for the existing Whisper lane.
+#
+# Imports `host:needle-runtime/runtime` directly (ADR-0004 Layer-1
+# primitive); the native-side satisfier wraps `libneedle.a` from
+# Cactus's prebuilt WASI artifacts.
+#
+# Shape mirrors `decision-composed-llama`, which imports
+# `host:llama-runtime` directly (not the generic inference seam),
+# because Needle's `.cact` engine is a complete pipeline.
+#
+# See docs/whistle-integration-plan-2026-10-09.md.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

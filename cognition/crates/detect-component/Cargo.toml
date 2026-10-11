@@ -1,0 +1,36 @@
+[package]
+name = "detect-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib alongside cdylib so `cargo test` builds a normal test harness
+# against the same code. Mirrors crates/inflect-component/Cargo.toml.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# JPEG/PNG/WebP decoding bundled directly into the semantic component.
+# The `image` Rust crate compiles cleanly to wasm32-wasip1 (unlike
+# `ort`), so Milestone 10.6 replaced the temporary
+# `tegmentum:vision/image-codec` import with an in-crate call — same
+# arc as Inflect M4 → M4.6, but without the wasi-sdk C-crate build.
+# Feature set matches wit/vision.wit's `image-format` enum discriminants
+# (jpeg + png + webp); TIFF/BMP/AVIF/HEIC would need a new variant on
+# the WIT side first (M3 discipline). `default-features = false` drops
+# rayon (single-threaded wasm32-wasip1) and other format decoders we
+# don't want in the artifact.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# cargo-component metadata. WIT at the repo root (../../wit) is the
+# single source of truth for the semantic API; same pattern
+# crates/inflect-component/Cargo.toml uses.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,35 @@
+[package]
+name = "cognition-capability-adapter-track-sam2-video"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Plan item 2c — SAM-2 video-mode-shaped Cognition::track adapter.
+
+Wraps a segmenter (via cognition-capability-adapter-segment-
+composed's SegmentBackend trait, natively suited to SAM-2's
+image encoder + mask decoder split) and produces a stateful
+TrackSession that emits DetectedObject entries — one per
+segment, with Region::Box2D around each mask's bounding box +
+a stable ID carried across frames via IoU-based association.
+
+Complements the shipped ByteTrack adapter: ByteTrack builds a
+tracker on top of a detector, this crate builds one on top of a
+segmenter.  Real SAM-2 video-mode has temporal consistency baked
+in — this adapter degrades gracefully when the segmenter is
+image-only by falling back to per-frame IoU matching between
+adjacent frames.
+"""
+
+[lib]
+name = "cognition_capability_adapter_track_sam2_video"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+cognition-capability-adapter-segment-composed = { path = "../cognition-capability-adapter-segment-composed" }
+cognition-tracking-runtime = { path = "../cognition-tracking-runtime" }
+serde_json = "1"

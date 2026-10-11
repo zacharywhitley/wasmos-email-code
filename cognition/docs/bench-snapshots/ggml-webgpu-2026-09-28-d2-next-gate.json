@@ -1,0 +1,41 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 next-gate exploration — traced through ggml's registry auto-init chain to identify the exact divide-by-zero site in create_webgpu_device.  Real adapter/device limits now populated; trap narrowed to Dawn-extension AdapterInfo subgroup-size fields.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm"
+  },
+  "results": {
+    "output": "backend.register returned true\nbackend.probe-registry: reg_count=2 webgpu_dev_count=0",
+    "exit_code": 0,
+    "backend_registered": true,
+    "registered_backends": [
+      {"name": "WebGPU", "dev_count_reported": 0},
+      {"name": "CPU", "dev_count_reported": 1}
+    ]
+  },
+  "notes": [
+    "Session traced the full ggml registry auto-init chain: ggml_backend_reg_by_name → get_reg() lazy static ctor → ggml_backend_registry() → register_backend(ggml_backend_webgpu_reg()) → for i in 0..dev_count { register_device(reg_dev_get(reg, i)) } → ggml_backend_webgpu_reg_get_device → create_webgpu_device.",
+    "First-call ggml_backend_webgpu_reg() runs the full adapter probe: request_adapter returns Metal, adapter.HasFeature(ShaderF16 + ImplicitDeviceSynchronization) both true, sets ctx->device_count = 1.  On subsequent calls the ctx is cached and returns early with device_count reset to 0.",
+    "If the auto-init runs with device_count=1 (i.e. the first ggml_backend_reg_* call happens BEFORE any manual register call), the register_backend loop iterates and triggers create_webgpu_device — which traps with `integer divide by zero`.",
+    "Adapter/device limits (previously wgpu::Limits::default() stub in browser-webgpu-host) are now real: max_compute_workgroups_per_dim=65535, max_compute_workgroup_size_x=1024, max_buffer_size=16GiB, max_workgroup_storage_size=32KiB, max_invocations_per_workgroup=1024.  These are NOT the divide-by-zero source.",
+    "The divide-by-zero traces to ggml-webgpu.cpp line 4077-4078: `min_subgroup_size = info.subgroupMinSize; max_subgroup_size = info.subgroupMaxSize`.  These are Dawn-extension fields on the AdapterInfo record.  The shim's canonical AdapterInfo wire (webgpu.h WGPUAdapterInfo struct) does not carry them; the shim's C++ webgpu_cpp.h wrapper defaults them to 0 (documented as 'left zero on our shim path').  ggml-webgpu then uses these as divisors in downstream kernel init, tripping the trap.",
+    "register() intentionally routes around the trap: calls ggml_backend_webgpu_reg() on the already-primed ctx (which resets device_count to 0 at the top and hits the cached-instance early return) BEFORE any static ctor triggers.  This keeps the register_backend loop from iterating and triggering reg_dev_get -> create_webgpu_device.",
+    "Session commits (cognition-side origin/main):",
+    "  * 3c921741 — probe-registry export + dl-family stubs",
+    "  * 4a53915f — bench snapshot for initial probe results",
+    "  * 1bfe2e87 — document ggml-registry auto-init trap chain",
+    "  * 4695ea71 — refine register trap-avoidance comment (next gate identified)",
+    "Session commits (browser-wit, local only, remote archived):",
+    "  * 573efcb — refined dev_count=0 warn message",
+    "  * 9d6fb02 — real adapter/device limits + feature enumeration",
+    "Next gate: extend shim's AdapterInfo wire + host's adapter.get-info impl to carry subgroup sizes.  Concrete edits:",
+    "  1. Add `subgroup-min-size: u32` + `subgroup-max-size: u32` fields to browser:webgpu-ext/adapter-info-decomposed's WIT (or a new adapter-info-subgroups extension).",
+    "  2. Update the shim's C++ webgpu_cpp.h AdapterInfo struct to include the fields (already declared, default 0).  Populate them via the extended WIT verb.",
+    "  3. Update browser-webgpu-host to source real subgroup sizes from wgpu — wgpu-rs 26 doesn't expose these directly; may need a fallback like a hard-coded platform default (32/32 for Metal is typical).",
+    "  ~2-4 hours to close."
+  ]
+}

@@ -1,0 +1,28 @@
+[package]
+name = "segment-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Semantic-side guest wasm for image segmentation.  Exports
+# `tegmentum:ai/segment`, imports `tegmentum:ai/inference`.
+#
+# Family target: SegFormer / DeepLabV3+ / Mask2Former semantic-
+# segmentation head with `[N, C, H, W]` logits output — the
+# prevailing shape across HF's `image-segmentation` pipeline
+# cards.  SAM / SAM-2 (prompt-driven, two-graph) lands in the
+# separate `segment-sam2-component` crate; see plan.rs's SAM-2
+# routing sub-branch.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,39 @@
+[package]
+name = "landmarks-model-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 hand-landmark model wasm component.  Exports the shared
+`tegmentum:cognition-vision/landmarks@1.0.0` task interface
+so `build_hand_landmark_typed_plan()` composes it directly
+into the reference pipeline's
+`resize-normalize → landmarks-model → landmarks-decode`
+chain (roadmap B.3).
+
+Sibling to `palm-detect-component`: both are pipeline-shaped
+wasm components that speak cognition-vision types on their
+ports.  This one runs 21-point MediaPipe hand-landmark
+inference against an RoI-cropped 224×224 image and emits a
+`landmark-list` in normalized RoI-space coordinates
+(downstream `coord-map` reprojects onto the source frame).
+
+The sibling `wasi-nn-landmarks-model-smoke` crate ships the
+same inference / decode logic wrapped in a self-contained
+smoke world with duplicated types + file-path input; this
+crate ports that proven logic onto the pipeline-shared
+interface with an in-memory `image` record input, so the
+composed graph can wire straight into `landmarks-decode`
+downstream.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

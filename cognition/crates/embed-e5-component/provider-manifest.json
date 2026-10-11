@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "embed-e5-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/embed"
+  ],
+  "priority": 100,
+  "note": "M12: second implementation of the M11 tegmentum:ai/embed seam, backed by intfloat/e5-small-v2 (384-dim, MIT, mean-pool). Same requires/provides shape as embed-component (nomic); the impl differs in task-prefix vocabulary (passage:/query:) and rejects Classification/Clustering + non-384 target-dim at the boundary — see docs/milestone-12-plan.md."
+}

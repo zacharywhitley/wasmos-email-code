@@ -1,0 +1,57 @@
+[package]
+name = "cognition-capability-integration"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+End-to-end integration tests + demo scenarios wiring every
+Cognition capability-API adapter together through the shipped
+AdapterRegistry + PipelineExecutor / TypedPipelineExecutor /
+StreamingPipelineExecutor.
+
+Uses deterministic test-only Cognition impls (no external
+runners) so tests reproduce anywhere.  Serves as:
+* Executable documentation for the composition patterns.
+* A regression harness — if the trait's shape shifts, the
+  integration tests fail before downstream adapters ship broken
+  behavior.
+* A worked example set for callers building capability-API
+  pipelines (RAG-style retrieve+generate+extract, vision
+  detect+classify+estimate, audio transcribe+extract).
+"""
+
+[lib]
+name = "cognition_capability_integration"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-registry = { path = "../cognition-capability-adapter-registry" }
+cognition-capability-adapter-executor = { path = "../cognition-capability-adapter-executor" }
+cognition-capability-adapter-executor-typed = { path = "../cognition-capability-adapter-executor-typed" }
+cognition-capability-adapter-rank-cosine = { path = "../cognition-capability-adapter-rank-cosine" }
+cognition-capability-adapter-retrieve-inmem = { path = "../cognition-capability-adapter-retrieve-inmem" }
+cognition-capability-adapter-extract-generate = { path = "../cognition-capability-adapter-extract-generate" }
+cognition-capability-adapter-segment-from-detect = { path = "../cognition-capability-adapter-segment-from-detect" }
+cognition-capability-adapter-track-per-frame = { path = "../cognition-capability-adapter-track-per-frame" }
+cognition-capability-adapter-estimate-count = { path = "../cognition-capability-adapter-estimate-count" }
+# Real substrate adapters (from the 2026-09-27 substrate-
+# replacement plan) — the integration scenario
+# `scenario_real_substrate_powers_segment_track_estimate`
+# wires these into the AdapterRegistry as the migration proof
+# that consumers can swap `SegmentFromDetectAdapter` /
+# `PerFrameTrackAdapter` / `EstimateCountAdapter` for real
+# substrate without touching the trait-consuming code path.
+cognition-capability-adapter-segment-composed = { path = "../cognition-capability-adapter-segment-composed" }
+cognition-capability-adapter-track-bytetrack = { path = "../cognition-capability-adapter-track-bytetrack" }
+cognition-capability-adapter-estimate-depth = { path = "../cognition-capability-adapter-estimate-depth" }
+# 2026-09-28 additions — new detect / embed adapters shipped
+# with StubBackends; integration scenarios below wire each into
+# an AdapterRegistry as the discovery contract for downstream
+# consumers.
+cognition-capability-adapter-detect-panoptic = { path = "../cognition-capability-adapter-detect-panoptic", default-features = false }
+cognition-capability-adapter-embed-dinov2 = { path = "../cognition-capability-adapter-embed-dinov2" }
+cognition-capability-adapter-detect-open-vocab = { path = "../cognition-capability-adapter-detect-open-vocab", default-features = false }
+serde_json = "1"

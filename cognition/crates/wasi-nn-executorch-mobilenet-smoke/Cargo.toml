@@ -1,0 +1,63 @@
+[package]
+name = "wasi-nn-executorch-mobilenet-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── ExecuTorch wasi:nn smoke consumer (CPU / xnnpack lane) ──────────
+#
+# Structural sibling of `crates/wasi-nn-ort-mobilenet-smoke/`. Loads a
+# `.pte` program off a WASI preopen, drives `wasi:nn::graph::load`
+# (encoding=Pytorch, target=Cpu) + `init_execution_context` + compute,
+# then verifies output shape + argmax.
+#
+# ── Dual-world export shape ─────────────────────────────────────────
+#
+# * `tegmentum:wasi-nn-executorch-mobilenet-smoke/tester` — custom
+#   ABI the Node+JSPI adopt-mode bench harness calls into via
+#   `boot.driver.callExport`. Same shape as
+#   `wasi-nn-ort-mobilenet-smoke::tester` / `wasi-nn-vits-smoke::tester`.
+# * `wasi:cli/run@0.2.3` — the standard `wasi:cli/command` entry
+#   point. Loaded under the native `executorch-native-host` binary
+#   (analog of `browser-webgpu-host`, but linking
+#   `executorch-runtime-native::add_executorch_runtime_to_linker` so
+#   the composed artifact's `host:executorch-runtime` import
+#   resolves).
+#
+# ── Prerequisites for a real run ────────────────────────────────────
+#
+# 1. ExecuTorch C++ 1.4.0 built with `EXECUTORCH_BUILD_XNNPACK=ON`
+#    (see `docs/host-executorch-runtime-plan.md` §5.3).
+# 2. `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` env var set at host-binary
+#    build time.
+# 3. `.pte` fixture on disk. Two options:
+#    - `identity.pte` (~few KB) — smallest surface, verifies the seam
+#      is alive. `torch.export.export(lambda x: x)` for a 1x4 fp32
+#      tensor. Export script at
+#      `~/git/executorch/scripts/export_identity.py`.
+#    - `mobilenet_v2.pte` (~14 MB) — direct comparability to the ORT
+#      lane. Export script at
+#      `~/git/executorch/scripts/export_mobilenet_v2.py`.
+# 4. Compose recipe wired: `scripts/compose-wasi-nn-executorch-cpu.sh`.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# See wasi-nn-litert-mobilenet-smoke::[features] for the full
+# rationale. When on, the smoke loads model + input bytes via
+# `host:artifact-service.lookup(name).read()` (wasmos ADR-0028) instead
+# of `std::fs::read(<path>)`. Off (default): byte-transparent to v0.1
+# fs::read for A/B verification.
+wasmos-artifact-service = []
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

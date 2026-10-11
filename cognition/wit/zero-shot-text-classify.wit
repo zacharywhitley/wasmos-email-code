@@ -1,0 +1,41 @@
+package tegmentum:ai;
+
+/// Zero-shot text classification (second-batch N1).
+///
+/// Treats classification as natural-language inference: for each
+/// candidate label, run the model on (premise=text,
+/// hypothesis="This text is about <label>.") and read the entailment
+/// logit.  No pre-trained class vocabulary — labels come in at
+/// inference time.
+///
+/// Family target: facebook/bart-large-mnli,
+/// MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7.  All
+/// three-way NLI-trained encoders plug the same way.
+interface zero-shot-text-classify {
+    record scored-label {
+        label: string,
+        score: f32,
+    }
+
+    record classify-options {
+        /// When true, scores are independent per-label (sigmoid per
+        /// logit); when false (default), scores are a softmax
+        /// distribution over the label set.
+        multi-label: option<bool>,
+        /// Prompt template for the hypothesis.  Default:
+        /// "This text is about {}."
+        hypothesis-template: option<string>,
+    }
+
+    variant classify-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    classify: func(
+        text: string,
+        labels: list<string>,
+        options: option<classify-options>
+    ) -> result<list<scored-label>, classify-error>;
+}

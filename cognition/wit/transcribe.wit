@@ -1,0 +1,146 @@
+package tegmentum:ai;
+
+/// Semantic speech-recognition interface — audio in, text out.
+///
+/// The application-facing seam for STT-shaped operations. Applications
+/// never see mel spectrograms, tokenizers, decoder loops, or the
+/// inference provider that runs behind this interface. The seam
+/// deliberately mirrors `tegmentum:ai/speech` (synthesize), so an
+/// application can hold `speech + transcribe` side by side without
+/// vocabulary friction.
+///
+/// Design lineage: same discipline as the other `tegmentum:ai/*`
+/// semantic seams (speech, embed, ner, vision, ocr). Load-bearing
+/// choices:
+///
+///   - **Audio is uncompressed f32 PCM.** Reuses `speech.audio`
+///     verbatim so the same record threads through synthesize +
+///     transcribe without an intermediate encode/decode. Container
+///     formats (wav / opus / mp3 / g711) are the caller's job — codec
+///     work sits behind `encode-audio` if a component wants it.
+///
+///   - **transcribe-options are all optional.** Providers document
+///     their defaults. Fields chosen to match the OpenAI
+///     `/v1/audio/transcriptions` surface — the same knobs
+///     `cognition-audio::TranscriptionOptions` already carries in the
+///     Rust prototype:
+///       * `model` — provider hint (whisper.cpp picks a .ggml file by
+///         name; whisper-ort picks an ONNX bundle; a remote provider
+///         forwards it to the upstream `model` parameter).
+///       * `language` — BCP-47 hint. Providers ignore it when the
+///         underlying model auto-detects language.
+///       * `prompt` — decoder-prime string for domain vocabulary
+///         (matches Whisper's `initial_prompt`).
+///       * `translate` — when true, use a translation-to-English
+///         head instead of transcription (Whisper's translate task).
+///       * `temperature` — sampling temperature for backends that
+///         support it. Greedy backends ignore.
+///
+///   - **transcribe-error is deliberately coarse.** Same three-variant
+///     pattern as `speech-error` and `embed-error`.
+///
+///   - **Streaming and cancel are deferred to v0.2.** The initial
+///     interface is one-shot (buffered input, single response). A
+///     resource-shaped streaming variant (`recognizer` resource with
+///     `feed-frame` / `finalize` / `cancel`) lands when a caller
+///     needs it — the Rust `SpeechRecognizer::transcribe_cancellable`
+///     seam already covers host-side cancellation for the buffered
+///     case (mid-request cancel via reqwest abort). Streaming across
+///     a WIT boundary needs the wasi-io-streams story to stabilize
+///     first.
+interface transcribe {
+    use speech.{audio};
+
+    /// Knobs a caller may set on an individual transcription request.
+    /// Every field is optional; providers document their own defaults
+    /// and any values they do not honor.
+    record transcribe-options {
+        /// Provider-specific model hint. For whisper.cpp: a filename
+        /// stem selecting a bundled `.ggml` file (`"tiny"`,
+        /// `"base"`, `"small"`, ...). For whisper-ort: a bundle
+        /// name. For a remote provider (`RemoteSpeechRecognizer`):
+        /// forwarded verbatim as the OpenAI `model` request field.
+        /// Providers with only one model ignore this.
+        model: option<string>,
+
+        /// BCP-47 language hint (`"en"`, `"en-US"`, `"de"`, ...).
+        /// Providers with a language-detecting model MAY ignore this
+        /// and MAY report the detected language back via a future
+        /// extension to `transcription`.
+        language: option<string>,
+
+        /// Decoder-priming string. Whisper uses this to bias the
+        /// decoder toward domain vocabulary (product names, acronyms,
+        /// character names). Providers that don't accept a prompt
+        /// ignore.
+        prompt: option<string>,
+
+        /// When `true`, translate to English instead of transcribing
+        /// in the source language. Applies to Whisper-family models;
+        /// providers without a translation head return `unsupported`.
+        translate: bool,
+
+        /// Sampling temperature (0.0 = greedy). Providers with a
+        /// non-sampling decoder (greedy-only ONNX exports, some
+        /// self-hosted whisper-servers) ignore.
+        temperature: option<f32>,
+    }
+
+    /// Failure modes exposed to callers.
+    ///
+    /// Deliberately coarse. Each variant's string payload carries
+    /// implementation-specific detail. Callers that want to branch on
+    /// a specific condition ask for a new variant; the three here
+    /// cover the general shape and can be extended without breaking
+    /// existing consumers. Same discipline as `speech-error` and
+    /// `embed-error`.
+    variant transcribe-error {
+        /// The input audio or options were unusable — zero samples,
+        /// unreadable sample-rate, an option that can't be honored
+        /// by any backend (e.g. `translate: true` on a
+        /// transcribe-only provider). Distinct from `unsupported`
+        /// because the failure is on the caller's side of the seam.
+        invalid-input(string),
+
+        /// The inference provider (or an underlying compute backend)
+        /// failed while executing the operation. Not the caller's
+        /// fault.
+        inference-failed(string),
+
+        /// The input is well-formed but this implementation does not
+        /// support it (audio length beyond the model's context, a
+        /// language outside the model's coverage, a temperature
+        /// setting the sampler can't accept, ...).
+        unsupported(string),
+    }
+
+    /// Transcription result. Additional fields (per-segment
+    /// timestamps, detected language, word-level timings, confidence
+    /// scores) join here as backwards-compatible additions when a
+    /// caller needs them.
+    record transcription {
+        /// The recognized text. Whitespace-normalized per the
+        /// provider's convention — Whisper strips leading/trailing
+        /// spaces and returns a single line for short utterances.
+        text: string,
+    }
+
+    /// Turn audio into text.
+    ///
+    /// The input audio is one-shot: the whole utterance is fed at
+    /// once. For live streaming, a caller feeds fixed-length windows
+    /// of audio and paginates the transcript on the client side; a
+    /// streaming resource variant lands in a future revision.
+    ///
+    /// Determinism guarantee: with identical (input, options), a
+    /// single implementation running against a single
+    /// inference-provider backend produces identical text with
+    /// `temperature: none` or `temperature: some(0.0)`. Non-greedy
+    /// sampling is stochastic by design and does not guarantee
+    /// reproducibility even with the same seed across providers.
+    /// Same story as `speech.synthesize`.
+    transcribe: func(
+        input: audio,
+        options: option<transcribe-options>,
+    ) -> result<transcription, transcribe-error>;
+}

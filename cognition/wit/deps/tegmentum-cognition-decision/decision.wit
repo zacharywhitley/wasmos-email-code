@@ -1,0 +1,167 @@
+// tegmentum:cognition-decision@0.1.0 — §32 of
+// docs/spec/cognition-decision.md.
+//
+// Typed probabilistic decision inference:
+//   state × question × candidate-space → distribution
+//
+// The canonical primitive is `evaluate`; `choose`,
+// `score`, `judge`, `decide` are surface projections a
+// caller may invoke without recomputing.  Every backend
+// that implements this world satisfies the invariants in
+// §11 of the design memo: probabilities in [0, 1], mass
+// sums to 1 ± SUM_EPSILON, winners in the declared
+// candidate set.
+//
+// Terminology in this WIT is generic (choice / score /
+// judge).  The Jev compatibility layer maps `judge ↔ noul`
+// at the outer boundary; this file stays neutral.
+
+package tegmentum:cognition-decision@0.1.0;
+
+interface decision {
+    // Evidence a decision reasons over.  The four variants
+    // mirror crate::candidate::State so bindings on either
+    // side of the boundary round-trip cleanly.
+    variant state {
+        text(string),
+        texts(list<string>),
+        %json(string),
+        bytes(list<u8>),
+    }
+
+    // One alternative in the caller-declared solution space.
+    // `id` is echoed back to identify winners.  `description`
+    // is used by the backend's prompt template.
+    record candidate {
+        id: string,
+        description: option<string>,
+    }
+
+    // Instructions + candidate set.  Backends reject empty
+    // candidate lists with error::invalid-candidates.
+    record question {
+        instructions: string,
+        candidates: list<candidate>,
+    }
+
+    // Ordered rung on a score scale.  Rung index in the list
+    // is the score value.
+    record score-level {
+        id: string,
+        description: string,
+    }
+
+    // Discrete distribution over the caller's candidate set.
+    // Invariants: p in [0, 1]; sum(p) ≈ 1 ± SUM_EPSILON;
+    // every id present in the caller's candidate list.
+    record distribution-entry {
+        id: string,
+        probability: f64,
+    }
+
+    // §10 calibration variants.
+    variant calibration {
+        none,
+        temperature(f64),
+        platt(tuple<f64, f64>),
+        isotonic,
+        model-native,
+    }
+
+    enum calibration-method {
+        none,
+        temperature,
+        platt,
+        isotonic,
+        model-native,
+    }
+
+    enum confidence-method {
+        top-probability,
+        margin,
+        entropy,
+        model-native,
+    }
+
+    record capabilities {
+        id: string,
+        name: string,
+        max-candidates: u32,
+        supports-judge-native: bool,
+        calibration: calibration,
+        calibration-method: calibration-method,
+        confidence-method: option<confidence-method>,
+    }
+
+    record choice-result {
+        winner: string,
+        distribution: list<distribution-entry>,
+        confidence: option<f64>,
+    }
+
+    record score-result {
+        expected-value: f64,
+        distribution: list<distribution-entry>,
+        confidence: option<f64>,
+    }
+
+    record judge-result {
+        p-true: f64,
+        distribution: list<distribution-entry>,
+        confidence: option<f64>,
+    }
+
+    // Shared error taxonomy (§21).
+    variant error {
+        invalid-question(string),
+        invalid-candidates(string),
+        too-many-candidates(tuple<u32, u32>),
+        invalid-scale(string),
+        invalid-distribution(string),
+        calibration-failed(string),
+        backend(string),
+        timeout,
+        cancelled,
+    }
+
+    describe: func() -> capabilities;
+    evaluate: func(s: state, q: question) -> result<list<distribution-entry>, error>;
+    choose: func(s: state, q: question) -> result<choice-result, error>;
+    score: func(
+        s: state,
+        instructions: string,
+        rungs: list<score-level>,
+    ) -> result<score-result, error>;
+    judge: func(s: state, proposition: string) -> result<judge-result, error>;
+
+    variant decision-op {
+        choose(question),
+        score(tuple<string, list<score-level>>),
+        judge(string),
+        evaluate(question),
+    }
+
+    record decision-spec {
+        key: string,
+        op: decision-op,
+    }
+
+    variant decision-outcome {
+        choose(choice-result),
+        score(score-result),
+        judge(judge-result),
+        evaluate(list<distribution-entry>),
+    }
+
+    record decision-entry {
+        key: string,
+        outcome: decision-outcome,
+    }
+
+    decide: func(s: state, specs: list<decision-spec>)
+        -> result<list<decision-entry>, error>;
+}
+
+world decision-world {
+    export decision;
+}

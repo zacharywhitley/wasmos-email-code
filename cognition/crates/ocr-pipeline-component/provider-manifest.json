@@ -1,0 +1,19 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "ocr-pipeline-component",
+  "requires": [
+    "wasm:mvp",
+    "text-detect: tegmentum:ai/vision",
+    "text-recognize: tegmentum:ai/vision",
+    "tegmentum:ai/cancel"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/vision"
+  ],
+  "priority": 100,
+  "note": "OCR pipeline glue.  Imports two named instances of tegmentum:ai/vision (text-detect + text-recognize) — both roles matched by NAME at wac plug time (--plug text-detect=... --plug text-recognize=...).  Exports a single vision.detect that returns Vec<Detection> where each entry carries both a source-region bbox AND the recognized text.  Callers plug this into any tegmentum:ai/vision consumer; internally it decodes → detects → per-region-crop → per-region-recognize → merge."
+}

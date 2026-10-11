@@ -1,0 +1,38 @@
+[package]
+name = "cognition-cross-engine-tests"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-engine correctness harness for Cognition — same artifact + inputs run through multiple Engine adapters (ORT, OpenVINO, TVM, ExecuTorch, LiteRT) with parity assertions. Spec §53."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# Marker crate — the interesting bits live in tests/.  A trivial
+# src/lib.rs keeps cargo happy without pulling anyone into a
+# transitive dep on ORT or OpenVINO through this crate.
+path = "src/lib.rs"
+
+[features]
+default = []
+# Turn on the ORT vs OpenVINO test pair.  Requires OpenVINO
+# installed on the host (see docs/spec/OPENVINO-UPSTREAM-SPIKE.md
+# §2).  ORT is always available in this workspace via the
+# `ort` crate's `download-binaries` feature, so no feature
+# guard on that side.
+ort-vs-openvino = ["dep:cognition-openvino-adapter"]
+
+[dependencies]
+# Optional adapter deps live under [dependencies] because Cargo
+# rejects optional [dev-dependencies].  Nothing in this crate's
+# lib.rs actually imports them — they're pulled in only when a
+# feature turns them on so a test file can `use` them.
+cognition-openvino-adapter = { path = "../cognition-openvino-adapter", features = ["real-runtime"], optional = true }
+
+[dev-dependencies]
+# Always-available deps.  ORT is always in via download-binaries;
+# no host install required.  OpenVINO gates through the feature
+# above so consumers without OpenVINO installed can still
+# `cargo test -p cognition-cross-engine-tests`.
+cognition-ort-adapter = { path = "../cognition-ort-adapter" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }

@@ -1,0 +1,279 @@
+{
+  "nodes": [
+    {
+      "id": "io",
+      "type": "component",
+      "data": {
+        "label": "io",
+        "package": "wasi-rs:io",
+        "cmp": {
+          "capabilities": ["wasi:io/streams@0.2.6", "wasi:io/poll@0.2.6"],
+          "artifact_digest": "sha256:2f4c9a63ef7183b1c8de5720418a99f2c74ea11c39f0cbe842bd8531c9e77ad3",
+          "metadata": { "wasi-rs": "0.2.6", "adopt-lane": "browser" }
+        }
+      }
+    },
+    {
+      "id": "cli",
+      "type": "component",
+      "data": {
+        "label": "cli",
+        "package": "wasi-rs:cli",
+        "cmp": {
+          "capabilities": [
+            "wasi:cli/environment@0.2.6",
+            "wasi:cli/exit@0.2.6",
+            "wasi:cli/stdin@0.2.6",
+            "wasi:cli/stdout@0.2.6",
+            "wasi:cli/stderr@0.2.6"
+          ],
+          "artifact_digest": "sha256:a1b8c2d9e11f5a7b3d0e29c6f4b8a5c1e79d0f2a4b6c8d0e1f3a5b7c9d0e1f2a",
+          "metadata": { "wasi-rs": "0.2.6" }
+        }
+      }
+    },
+    {
+      "id": "clocks",
+      "type": "component",
+      "data": {
+        "label": "clocks",
+        "package": "wasi-rs:clocks",
+        "cmp": {
+          "capabilities": ["wasi:clocks/monotonic-clock@0.2.6", "wasi:clocks/wall-clock@0.2.6"],
+          "artifact_digest": "sha256:c9e77ad3a1b8c2d9e11f5a7b3d0e29c6f4b8a5c1e79d0f2a4b6c8d0e1f3a5b7c"
+        }
+      }
+    },
+    {
+      "id": "random",
+      "type": "component",
+      "data": {
+        "label": "random",
+        "package": "wasi-rs:random",
+        "cmp": {
+          "capabilities": ["wasi:random/random@0.2.6", "wasi:random/insecure@0.2.6"],
+          "artifact_digest": "sha256:e79d0f2a4b6c8d0e1f3a5b7c9d0e1f2ae11f5a7b3d0e29c6f4b8a5c1c9e77ad3"
+        }
+      }
+    },
+    {
+      "id": "filesystem",
+      "type": "component",
+      "data": {
+        "label": "filesystem",
+        "package": "wasi-rs:filesystem",
+        "cmp": {
+          "capabilities": ["wasi:filesystem/types@0.2.6", "wasi:filesystem/preopens@0.2.6"],
+          "artifact_digest": "sha256:b7c9d0e1f2ae11f5a7b3d0e29c6f4b8a5c1c9e77ad3a1b8c2d9e11f5a7b3d0e2",
+          "metadata": { "wasi-rs": "0.2.6", "notes": "stat-at fix applied" }
+        }
+      }
+    },
+    {
+      "id": "export:io#8",
+      "type": "export",
+      "data": {
+        "label": "export io"
+      }
+    },
+    {
+      "id": "export:io#9",
+      "type": "export",
+      "data": {
+        "label": "export io"
+      }
+    },
+    {
+      "id": "export:io#10",
+      "type": "export",
+      "data": {
+        "label": "export io"
+      }
+    },
+    {
+      "id": "export:cli#11",
+      "type": "export",
+      "data": {
+        "label": "export cli"
+      }
+    },
+    {
+      "id": "export:cli#12",
+      "type": "export",
+      "data": {
+        "label": "export cli"
+      }
+    },
+    {
+      "id": "export:cli#13",
+      "type": "export",
+      "data": {
+        "label": "export cli"
+      }
+    },
+    {
+      "id": "export:cli#14",
+      "type": "export",
+      "data": {
+        "label": "export cli"
+      }
+    },
+    {
+      "id": "export:cli#15",
+      "type": "export",
+      "data": {
+        "label": "export cli"
+      }
+    },
+    {
+      "id": "export:clocks#16",
+      "type": "export",
+      "data": {
+        "label": "export clocks"
+      }
+    },
+    {
+      "id": "export:clocks#17",
+      "type": "export",
+      "data": {
+        "label": "export clocks"
+      }
+    },
+    {
+      "id": "export:random#18",
+      "type": "export",
+      "data": {
+        "label": "export random"
+      }
+    },
+    {
+      "id": "export:filesystem#19",
+      "type": "export",
+      "data": {
+        "label": "export filesystem"
+      }
+    },
+    {
+      "id": "export:filesystem#20",
+      "type": "export",
+      "data": {
+        "label": "export filesystem"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "io",
+      "target": "cli",
+      "cmp": {
+        "resolver_choice": "wasi-rs:io@0.2.6",
+        "candidates": ["wasi-rs:io@0.2.6", "wasi-rs:io@0.2.3"]
+      }
+    },
+    {
+      "id": "e2",
+      "source": "io",
+      "target": "cli"
+    },
+    {
+      "id": "e3",
+      "source": "io",
+      "target": "clocks"
+    },
+    {
+      "id": "e4",
+      "source": "io",
+      "target": "filesystem",
+      "cmp": {
+        "resolver_choice": "wasi-rs:io@0.2.6",
+        "candidates": ["wasi-rs:io@0.2.6"]
+      }
+    },
+    {
+      "id": "e5",
+      "source": "io",
+      "target": "filesystem"
+    },
+    {
+      "id": "e6",
+      "source": "io",
+      "target": "filesystem"
+    },
+    {
+      "id": "e7",
+      "source": "clocks",
+      "target": "filesystem",
+      "cmp": {
+        "resolver_choice": "wasi-rs:clocks@0.2.6",
+        "candidates": ["wasi-rs:clocks@0.2.6", "wasi-rs:clocks@0.2.3"]
+      }
+    },
+    {
+      "id": "e8",
+      "source": "io",
+      "target": "export:io#8"
+    },
+    {
+      "id": "e9",
+      "source": "io",
+      "target": "export:io#9"
+    },
+    {
+      "id": "e10",
+      "source": "io",
+      "target": "export:io#10"
+    },
+    {
+      "id": "e11",
+      "source": "cli",
+      "target": "export:cli#11"
+    },
+    {
+      "id": "e12",
+      "source": "cli",
+      "target": "export:cli#12"
+    },
+    {
+      "id": "e13",
+      "source": "cli",
+      "target": "export:cli#13"
+    },
+    {
+      "id": "e14",
+      "source": "cli",
+      "target": "export:cli#14"
+    },
+    {
+      "id": "e15",
+      "source": "cli",
+      "target": "export:cli#15"
+    },
+    {
+      "id": "e16",
+      "source": "clocks",
+      "target": "export:clocks#16"
+    },
+    {
+      "id": "e17",
+      "source": "clocks",
+      "target": "export:clocks#17"
+    },
+    {
+      "id": "e18",
+      "source": "random",
+      "target": "export:random#18"
+    },
+    {
+      "id": "e19",
+      "source": "filesystem",
+      "target": "export:filesystem#19"
+    },
+    {
+      "id": "e20",
+      "source": "filesystem",
+      "target": "export:filesystem#20"
+    }
+  ],
+  "schema": "cognitionc-graph/xyflow/1.0"
+}

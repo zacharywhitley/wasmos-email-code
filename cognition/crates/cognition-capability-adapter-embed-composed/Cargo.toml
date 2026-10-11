@@ -1,0 +1,59 @@
+[package]
+name = "cognition-capability-adapter-embed-composed"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+First in-tree implementer of `cognition_capability_api::Cognition`
+for the `embed` operation.  Bridges the shipped capability-API type
+surface (spec `docs/spec/cognition-capability-api.md`) to the
+composed-wasm embedder pipeline
+(`embed-component-wasmos-linked::run_embed`) that dispatches through
+ORT under wasmos-runtime-select.
+
+Establishes the pattern the remaining Cognition adapters (embed ×
+llama.cpp, detect × ORT, segment × ORT, classify × wasi-nn, ...)
+will follow: the adapter is a thin type-marshaller — it takes an
+[`EmbedRequest`], validates the input modality, checks embedding-
+space compatibility (spec §9), pulls per-op knobs (task, target
+dimension) from `InvocationOptions.parameters`, dispatches to the
+concrete engine substrate, and stamps the returned vector with the
+adapter's declared [`EmbeddingSpace`] before handing it back.
+
+The concrete embedder substrate is behind an [`EmbedBackend`] trait
+so unit tests can exercise the type-marshalling path without
+producing a composed wasm + model bundle on disk.
+"""
+
+[lib]
+name = "cognition_capability_adapter_embed_composed"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+# The concrete composed-wasm + ORT backend.  Optional so downstream
+# consumers who only want the trait shape (or who plug their own
+# `EmbedBackend`) don't pay the ORT + wasmtime dep-chain cost.
+embed-component-wasmos-linked = { path = "../embed-component-wasmos-linked", optional = true }
+
+# `Buffer::from_vec` uses `bytes::Bytes` under the hood; explicit
+# for adapter-side vector packing.
+bytes = { version = "1", features = ["serde"] }
+serde_json = "1"
+thiserror = "1"
+
+[features]
+default = ["composed-wasm"]
+# Ships [`ComposedWasmBackend`] — pulls the ORT + wasmtime dep
+# chain via `embed-component-wasmos-linked`.  Turn off to build
+# just the [`Cognition`] adapter shell + tests against a custom
+# [`EmbedBackend`].
+composed-wasm = ["dep:embed-component-wasmos-linked"]
+# Passthrough — a caller wiring the composed adapter on macOS
+# WebGPU needs the same feature threaded through the underlying
+# runner crate.  See `embed-component-wasmos-linked`'s features.
+webgpu-macos = ["composed-wasm", "embed-component-wasmos-linked/webgpu-macos"]
+webgpu = ["composed-wasm", "embed-component-wasmos-linked/webgpu"]

@@ -1,0 +1,20 @@
+// §17 task-interface — cognition:vision/landmarks.
+//
+// A landmark model takes an image (typically already RoI-
+// cropped and resize/normalized) and returns a per-instance
+// landmark set.  Hand-landmark models emit 21 keypoints; face-
+// mesh emits 468; iris emits 5.  The topology is model-defined;
+// the interface stays type-neutral.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface landmarks {
+    use types.{image, landmark-list};
+
+    /// Detect landmarks on the input image.  The returned
+    /// landmark-list carries the model's canonical topology.
+    /// Coordinates are typically normalized `[0.0, 1.0]` on the
+    /// RoI-cropped image; a downstream coord-map projects to
+    /// the original-image / world-coordinate frame.
+    detect: func(input: image) -> landmark-list;
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "wasi-nn-executorch-component",
+  "requires": [
+    "wasm:mvp",
+    "host:executorch-runtime"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:executorch-runtime",
+    "gpu:webgpu?"
+  ],
+  "provides": [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors"
+  ],
+  "priority": 90
+}

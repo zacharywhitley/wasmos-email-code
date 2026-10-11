@@ -1,0 +1,37 @@
+package tegmentum:ffmpeg-encoder-adapter;
+
+/// The `ffmpeg-encoder-adapter` component's world.
+///
+/// Semantic-adapter shape sibling to `crates/ocr-tesseract-adapter/`:
+/// exports the application-facing seam (`tegmentum:ai/encode-audio`)
+/// and imports the provider seam that does the real work
+/// (`ffmpeg:component/ffmpeg` from `~/git/ffmpeg-wasm/`).
+///
+/// Unlike detect / embed / inflect which own their pipeline
+/// internally, this crate is a THIN adapter — the mux/encode work
+/// lives inside the plugged `ffmpeg-component.wasm`. The adapter's
+/// real job:
+///
+///   1. Reduce the semantic `encode(pcm, format, bitrate)` call to
+///      an ffmpeg `transcode-job`:
+///        - Input: an in-memory PCM stream (s16le/f32le, sample-rate
+///          + channels from the `audio` record).
+///        - Output: the requested container/codec (mp3, opus, aac,
+///          flac, wav, pcm, ogg).
+///        - No filtergraph, no stream-mapping — one input, one
+///          output, straight passthrough encode.
+///   2. Call `ffmpeg:component/ffmpeg.run-job(job)`.
+///   3. Read the output bytes back, pack them + the appropriate
+///      MIME (`audio/mpeg`, `audio/wav`, `audio/opus`, ...) into
+///      the `encoded` record.
+///   4. Map `transcode-error` variants onto the coarser
+///      `encode-audio.encode-error` vocabulary.
+///
+/// Composition-time recipe (`scripts/compose-encode-audio.sh`,
+/// planned) plugs `ffmpeg_component.wasm` + this adapter into one
+/// artifact that speaks `tegmentum:ai/encode-audio` and imports only
+/// the transitive `wasi:*`.
+world ffmpeg-encoder-adapter {
+    import ffmpeg:component/ffmpeg@0.1.0;
+    export tegmentum:ai/encode-audio;
+}

@@ -1,0 +1,59 @@
+package tegmentum:palm-detect-component;
+
+/// §18 palm-detection wasm component, pipeline-shaped.
+///
+/// This is the pipeline-composable sibling of
+/// `wasi-nn-palm-detect-smoke`.  Where the smoke component
+/// exports its own self-contained `tester` interface with
+/// file-path inputs, this component exports the shared
+/// `tegmentum:cognition-vision/detect@1.0.0` interface — an
+/// in-memory `image` record in, a `detection-list` out — so
+/// `build_hand_landmark_typed_plan()`'s
+/// `source → palm-detect → nms → roi-extract` chain wires
+/// through with no shim.
+///
+/// The inference wire-through (wasmos:image preprocessing +
+/// wasi:nn graph::load / init-execution-context / compute +
+/// SSD-argmax decode) mirrors the smoke component's proven
+/// path.  Model bytes are loaded from a `wasi:filesystem`
+/// preopen; the compose-time satisfier picks the runtime
+/// lane (LiteRT / ORT / ExecuTorch / TVM) via the wasi:nn
+/// import.
+///
+/// # Model path
+///
+/// The component reads the model from a fixed preopen path:
+/// `palm-detect.tflite` inside the preopened model
+/// directory.  The compose harness that instantiates the
+/// composed pipeline preopens `cognition-models/hand-landmark/`
+/// (or a caller override) at that name.
+///
+/// # Imports
+///
+/// - `wasi:nn/*@0.2.0-rc-2024-10-28` — inference.
+/// - `wasi:filesystem/*@0.2.12` — model file preopen.
+/// - `wasi:cli/environment@0.2.12` — optional runtime encoding
+///   override via env var.
+///
+/// Preprocessing (bilinear resize + [-1, +1] normalize) runs
+/// pure-Rust inside the component; the caller supplies
+/// already-decoded RGB8 pixels via the `image` record, so
+/// there is no encoded-image decode step to delegate to
+/// `wasmos:image`.
+///
+/// # Exports
+///
+/// - `tegmentum:cognition-vision/detect@1.0.0` — the standard
+///   §17 detect task interface.
+
+world palm-detect-component {
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:cli/environment@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    export tegmentum:cognition-vision/detect@1.0.0;
+}

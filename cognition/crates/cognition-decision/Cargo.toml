@@ -1,0 +1,46 @@
+[package]
+name = "cognition-decision"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Cognition semantic capability: typed probabilistic decision inference.
+
+A decision model differs from a generative one in an
+important way:
+
+    generative:  state → tokens
+    decision:    state × question × answer-space → probability distribution
+
+The caller specifies the allowable solution space up front.
+The model evaluates that space and returns probabilities
+over it.
+
+This crate defines the semantic core — types, invariants,
+projections (choose/score/judge from a single evaluate()
+primitive), calibration metadata, batch shape, error
+taxonomy — with no runtime backend required.
+
+Phase 0-1 landing: types + mock backend + tests.  Later
+phases wire real backends (Open-Jev native head, generic
+candidate-logits adapter over ggml-webgpu-consumer, remote
+Jev adapter).
+
+See the design memo (docs/spec/cognition-decision.md) for
+the full 33-section specification.
+
+Compatibility target: Jev/System One semantics.  Open-Jev
+is the phase-3 reference implementation.  OpenJev + Jevify
+serve as differential-test oracles.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_decision"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

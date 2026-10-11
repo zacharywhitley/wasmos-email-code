@@ -1,0 +1,18 @@
+[package]
+name = "cognition-pipeline-validate"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Pipeline-plan validator glue: walks a TypedPlan through the compatibility engine (cognition-pipeline-types) with adapter-registry escalation (cognition-adapter-registry) and component-registry cross-checks (cognition-component-registry), returning a Vec<Diagnostic> (cognition-pipeline-diagnostics).  The five §14/§32/§11/§13 crates snap together here — this is what CLI verbs (`cognition pipeline validate/graph`), VelaFlow's live compat overlay, and CI validators call."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-adapter-registry = { path = "../cognition-adapter-registry" }
+cognition-component-registry = { path = "../cognition-component-registry" }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }

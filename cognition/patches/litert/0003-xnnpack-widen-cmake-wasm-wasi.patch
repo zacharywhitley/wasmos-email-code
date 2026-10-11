@@ -1,0 +1,143 @@
+# X-Apply-In: xnnpack
+# Adapted from ~/git/executorch-wasm/patches/0004-xnnpack-widen-cmake-wasm-wasi.patch
+# Original targets ExecuTorch's XNNPACK submodule (git ff20c25); LiteRT's
+# XNNPACK is FetchContent-fetched at pin 8388bd7869 which sits ~30 commits
+# ahead. Line numbers and the system-name allowlist ("Generic" appended)
+# differ; the semantics of the four wasi-widening hunks are identical to
+# the peer:
+#   (a) target-processor detection: fire the wasm arm for WASI too so the
+#       wasm microkernel manifests get selected instead of the fatal-error
+#       "unknown target processor" path
+#   (b) XNN_ENABLE_CPUINFO=0 for WASI: mirrors the existing Hexagon arm.
+#       Under wasi-sdk-p2 XNNPACK's XNN_ENABLE_CPUINFO=1 path calls
+#       cpuinfo_get_uarch() unconditionally after cpuinfo_initialize()
+#       returns false (see companion patch 0007 for cpuinfo's wasi init
+#       arm). Compile-time microkernel selection makes runtime CPUID
+#       irrelevant for wasm32.
+#   (c) system-name allowlist: extend the regex to accept WASI so XNNPACK's
+#       hard MESSAGE(FATAL_ERROR "Unrecognized CMAKE_SYSTEM_NAME...") doesn't
+#       fire under wasi-sdk
+#   (d) wasm-SIMD compile-options: emit -msimd128 / -mrelaxed-simd (Phase
+#       5.1: NO -mfp16). The Emscripten arm is left untouched and keeps
+#       -mfp16 for Emscripten's own toolchain. -mfp16 emits SIMD-prefix
+#       opcode 0xfd 0x13f (WebAssembly half-precision proposal, phase
+#       2/3), rejected by wasm-tools 1.254 / wasmtime 47 at component
+#       validation. Dropping it keeps -msimd128 and -mrelaxed-simd
+#       (both accepted).
+#   (e) [Phase 5.1] Post-append filter of the WASM microkernel source
+#       lists -- strip fp16 wasmrelaxedsimd microkernels that inline
+#       `wasm_f16x8_*` intrinsics from src/xnnpack/simd/f16-wasmrelaxedsimd.h
+#       (which fail to compile without -mfp16). Anchored regex
+#       `^src/f16-v[a-z]+/gen/f16-v[a-z]+-wasmrelaxedsimd` matches
+#       `src/f16-v{approxgelu,cos,exp,log,sin,sqrt,tanh}/gen/f16-v...-
+#       wasmrelaxedsimd*.c` while KEEPING (i) `src/f32-f16-vcvt/gen/
+#       f32-f16-vcvt-wasmrelaxedsimd*.c` (fp32->fp16 conversion via integer
+#       bitcast -- used by XNNPACK's unary-elementwise-config lookup) and
+#       (ii) `src/f16-v.../gen/f16-f32acc-v...-wasmrelaxedsimd*.c` siblings
+#       (fp32-accumulator entry points from the same fp16 header -- compile
+#       cleanly under -msimd128 -mrelaxed-simd alone). Fp16 kernels excised
+#       fall back to reference / scalar in TFLite's dispatch. Companion
+#       CMake config option XNNPACK_ENABLE_WASMRELAXEDSIMDFP16=OFF (set by
+#       scripts/build-wasi-sdk.sh --with-xnnpack) makes XNNPACK's
+#       src/configs/unary-elementwise-config.c pick the fp32acc fallback
+#       instead of referencing the excised fp16 kernels. Reverse if a
+#       future wasmtime release accepts opcode 0xfd 0x13f.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1db8cfc34e..313aa89dbf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -72,8 +72,8 @@ IF(XNNPACK_BUILD_BENCHMARKS OR XNNPACK_BUILD_TESTS)
+ ENDIF()
+ 
+ # --- [ Determine target processor
+-IF(EMSCRIPTEN)
+-  MESSAGE(STATUS "Building XNNPACK for WebAssembly with Emscripten")
++IF(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  MESSAGE(STATUS "Building XNNPACK for WebAssembly (${CMAKE_SYSTEM_NAME})")
+   SET(XNNPACK_TARGET_PROCESSOR "wasm")
+ ELSEIF(CMAKE_OSX_ARCHITECTURES)
+   LIST(LENGTH CMAKE_OSX_ARCHITECTURES CMAKE_OSX_ARCHITECTURES_COUNT)
+@@ -376,7 +376,16 @@ ADD_COMPILE_DEFINITIONS("XNN_ENABLE_HVX=$<BOOL:${XNNPACK_ENABLE_HVX}>")
+ ADD_COMPILE_DEFINITIONS("XNN_ENABLE_KLEIDIAI=$<BOOL:${XNNPACK_ENABLE_KLEIDIAI}>")
+ ADD_COMPILE_DEFINITIONS("XNN_ENABLE_WASM_REVECTORIZE=$<BOOL:${XNNPACK_ENABLE_WASM_REVECTORIZE}>")
+ 
+-IF(XNNPACK_TARGET_PROCESSOR MATCHES "Hexagon")
++IF(XNNPACK_TARGET_PROCESSOR MATCHES "Hexagon" OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # cpuinfo has no wasm32 processor path (the closest arm requires the
++  # emscripten init TU, which depends on <emscripten/threading.h>).
++  # Under wasi-sdk-p2 XNNPACK's XNN_ENABLE_CPUINFO=1 path calls
++  # cpuinfo_get_uarch() unconditionally after cpuinfo_initialize()
++  # returns false, which fatals. Disable cpuinfo dispatch entirely --
++  # XNNPACK's #else arm falls back to xnn_uarch_unknown, which is
++  # the correct posture for a wasm32 target where microkernel
++  # selection is compile-time (via -msimd128 / -mrelaxed-simd) rather
++  # than runtime CPUID.
+   ADD_COMPILE_DEFINITIONS("XNN_ENABLE_CPUINFO=0")
+ ELSE()
+   ADD_COMPILE_DEFINITIONS("XNN_ENABLE_CPUINFO=1")
+@@ -407,7 +416,7 @@ ENDIF()
+ # ---[ Build flags
+ IF(NOT CMAKE_SYSTEM_NAME)
+   MESSAGE(FATAL_ERROR "CMAKE_SYSTEM_NAME not defined")
+-ELSEIF(NOT CMAKE_SYSTEM_NAME MATCHES "^(Android|Darwin|iOS|Linux|Windows|CYGWIN|MSYS|QURT|Emscripten|Generic)$")
++ELSEIF(NOT CMAKE_SYSTEM_NAME MATCHES "^(Android|Darwin|iOS|Linux|Windows|CYGWIN|MSYS|QURT|Emscripten|Generic|WASI)$")
+   MESSAGE(FATAL_ERROR "Unrecognized CMAKE_SYSTEM_NAME value \"${CMAKE_SYSTEM_NAME}\"")
+ ENDIF()
+ IF(CMAKE_SYSTEM_NAME MATCHES "Windows")
+@@ -419,6 +428,21 @@ IF(EMSCRIPTEN)
+   ADD_COMPILE_OPTIONS("-msimd128")
+   ADD_COMPILE_OPTIONS("-mfp16")
+   ADD_COMPILE_OPTIONS("-mrelaxed-simd")
++ELSEIF(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # wasi-sdk-p2 clang (llvm 22.1) understands the same wasm-SIMD flag surface
++  # emscripten's clang driver does, MINUS -mfp16. Phase 5.1 (2026-08-23):
++  # -mfp16 emits SIMD-prefix opcode 0xfd 0x13f (WebAssembly half-precision
++  # proposal, phase 2/3) which wasm-tools 1.254 and wasmtime 47 both reject
++  # at component validation with "unknown 0xfd subopcode: 0x13f". Dropping
++  # -mfp16 keeps -msimd128 (128-bit SIMD) and -mrelaxed-simd (both accepted
++  # by wasm-tools 1.254 / wasmtime 47) while stripping the fp16 opcode
++  # family. Tradeoff: XNNPACK's fp16 microkernels
++  # (src/xnnpack/simd/f16-wasmrelaxedsimd.h) fall back to fp32 emulation /
++  # reference kernels — acceptable for float32 fixtures like MobileNetV2.
++  # The Emscripten arm above keeps -mfp16 (Emscripten's own toolchain
++  # accepts the fp16 opcodes it emits).
++  ADD_COMPILE_OPTIONS("-msimd128")
++  ADD_COMPILE_OPTIONS("-mrelaxed-simd")
+ ENDIF()
+ 
+ IF(CMAKE_SYSTEM_NAME MATCHES "^(Android)$")
+@@ -913,6 +937,34 @@ IF(XNNPACK_TARGET_PROCESSOR MATCHES "^wasm")
+ 
+   LIST(APPEND NON_PROD_MICROKERNEL_SRCS ${NON_PROD_WASMSIMD_MICROKERNEL_SRCS})
+   LIST(APPEND PROD_MICROKERNEL_SRCS ${PROD_WASMSIMD_MICROKERNEL_SRCS})
++
++  IF(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++    # Phase 5.1 (2026-08-23): strip fp16-native wasmrelaxedsimd microkernels
++    # from the source lists. These files use `wasm_f16x8_*` intrinsics from
++    # src/xnnpack/simd/f16-wasmrelaxedsimd.h, which require -mfp16 to
++    # compile — but -mfp16 emits opcode 0xfd 0x13f (WebAssembly
++    # half-precision proposal, phase 2/3), rejected by wasm-tools 1.254 /
++    # wasmtime 47 at component validation.
++    #
++    # Anchored regex `^src/f16-v[a-z]+/gen/f16-v[a-z]+-wasmrelaxedsimd`
++    # matches `src/f16-v{approxgelu,cos,exp,log,sin,sqrt,tanh}/gen/
++    # f16-v...-wasmrelaxedsimd*.c` while EXCLUDING:
++    #   * `src/f32-f16-vcvt/gen/f32-f16-vcvt-wasmrelaxedsimd*.c` — fp32->fp16
++    #     conversion via integer bitcast, no `wasm_f16x8_*` intrinsics;
++    #     referenced by XNNPACK's unary-elementwise-config.
++    #   * `src/f16-v.../gen/f16-f32acc-v...-wasmrelaxedsimd*.c` siblings —
++    #     same-dir but different basename prefix (f16-f32acc- not f16-v-);
++    #     include the fp16 header but only exercise its fp32-accumulator
++    #     entry points, so no fp16 intrinsics get inlined and they compile
++    #     cleanly under -msimd128 -mrelaxed-simd alone.
++    #
++    # Fp16 kernels excised -> fall back to reference / scalar kernels in
++    # TFLite's dispatch. Fp32 workloads (e.g. MobileNetV2 float32) get the
++    # wasmrelaxedsimd fp32 microkernel majority unchanged. Reverse if a
++    # future wasmtime release accepts opcode 0xfd 0x13f.
++    LIST(FILTER PROD_MICROKERNEL_SRCS EXCLUDE REGEX "^src/f16-v[a-z]+/gen/f16-v[a-z]+-wasmrelaxedsimd")
++    LIST(FILTER NON_PROD_MICROKERNEL_SRCS EXCLUDE REGEX "^src/f16-v[a-z]+/gen/f16-v[a-z]+-wasmrelaxedsimd")
++  ENDIF()
+ ENDIF()
+ 
+ SET(ALL_MICROKERNEL_SRCS ${PROD_MICROKERNEL_SRCS} ${NON_PROD_MICROKERNEL_SRCS})

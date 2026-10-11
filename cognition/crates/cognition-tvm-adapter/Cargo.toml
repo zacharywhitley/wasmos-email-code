@@ -1,0 +1,14 @@
+[package]
+name = "cognition-tvm-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete cognition_runtime::Engine adapter for Apache TVM's Relax VM via inflect-tvm-kernel::HostSession. Third reference impl after cognition-ort-adapter + cognition-litert-adapter."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+inflect-tvm-kernel = { path = "../inflect-tvm-kernel" }
+
+bytemuck = "1"
+thiserror = "1"

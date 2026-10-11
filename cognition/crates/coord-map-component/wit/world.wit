@@ -1,0 +1,13 @@
+package tegmentum:coord-map-component;
+
+/// §18 coord-map wasm component.  Wraps the pure-Rust
+/// normalized-to-pixel coordinate reprojection from
+/// `cognition-hand-landmark-runtime::coord_map` in a
+/// wit-bindgen shell.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world coord-map-component {
+    export tegmentum:cognition-vision/coord-map@1.0.0;
+}

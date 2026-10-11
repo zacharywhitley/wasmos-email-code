@@ -1,0 +1,48 @@
+package tegmentum:ocr-pipeline-component;
+
+/// OCR pipeline that composes a text-region detector with a
+/// text recognizer into a single `tegmentum:ai/vision.detect`
+/// export.
+///
+/// Under the unified detection model (2026-09-24), OCR is object
+/// detection where `Detection.label` carries the recognized text.
+/// This guest bridges two ROLES of the same semantics:
+///
+///   1. `tegmentum:ai/vision.detect` (import) — a text-region
+///      detector (CRAFT / DBNet / text-detect-component-shape).
+///      Returns per-region bboxes with empty labels.
+///   2. `tegmentum:ai/text-recognize.recognize` (import) — a
+///      per-region text recognizer (TrOCR / tesseract).  Given
+///      a cropped region, returns Detections whose first entry's
+///      label is the recognized text.  Same signature +
+///      semantics as vision.detect; a distinct WIT interface
+///      only because wit-bindgen 0.44 doesn't yet parse the
+///      `import name: pkg/iface` aliased-instance syntax that
+///      would let vision.detect be imported under two roles.
+///   3. Pipeline merges: emit one `Detection` per source region
+///      with the original bbox + the recognized text as its
+///      label.
+///
+/// Under `wac plug`, both imports are matched by interface
+/// signature — the detector plug exports `tegmentum:ai/vision`,
+/// the recognizer plug exports `tegmentum:ai/text-recognize`.
+///
+/// Exports:
+///
+///   - `tegmentum:ai/vision.detect` — the pipeline's outer
+///     surface.  Callers see this and get a `Vec<Detection>`
+///     where each entry has both a bbox AND a label; they don't
+///     see the two-stage internals.
+world ocr-pipeline-component {
+    /// Text-region detector plug (empty labels + per-region boxes).
+    /// Plugged with a text-detect-component-composed wasm at wac time.
+    import tegmentum:ai/vision;
+    /// Per-region text recognizer plug (text label + whole-crop bbox).
+    /// Plugged with trocr-composed / tesseract-composed at wac time.
+    import tegmentum:ai/text-recognize;
+    /// Cooperative cancel — polled between per-region recognize calls.
+    import tegmentum:ai/cancel;
+    /// The unified outer surface — callers see a single
+    /// `detect(image) -> Vec<Detection>` covering the whole page.
+    export tegmentum:ai/vision;
+}

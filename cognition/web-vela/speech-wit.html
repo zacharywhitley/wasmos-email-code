@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition &mdash; speech (WIT path)</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">&larr; All panels</a></nav>
+    <h1>Inflect / Piper speech synthesis (WIT-components path)</h1>
+    <p class="lede">
+        TTS synthesis through the native-shape
+        <code>inflect.composed.wasm</code> + <code>wasi-browser-*</code>
+        path.  The previous adopt-wasm artifact was 100% @0.2.3 (pre
+        cargo-component migration);  the recomposed one is 100% @0.2.12.
+        Full Inflect/Piper synthesis lands with Phase 3.2 ORT + voice
+        ONNX wiring.
+    </p>
+
+    <cognition-speech-wit></cognition-speech-wit>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

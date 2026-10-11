@@ -1,0 +1,19 @@
+[package]
+name = "cognition-ort-inference-engine"
+version = "0.1.0"
+edition = "2021"
+description = "ONNX Runtime adapter for the boring inference-engine SPI (wit/spec/inference-engine.wit). Load a model, inspect its signature, run() tensor in tensor out. Symmetric capability-set — request in, delivered out. First mover of the tegmentum:cognition-inference-engine@0.1.0 contract."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# ort — same pin as cognition-ort-adapter. The `download-binaries`
+# feature pulls the ONNX Runtime dylib at build; `copy-dylibs` stages
+# it beside the built artifact.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+bytemuck = "1"
+thiserror = "1"

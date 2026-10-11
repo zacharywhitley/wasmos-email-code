@@ -1,0 +1,23 @@
+[package]
+name = "cognition-pipeline-types"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Type surface for the Cognition Component Pipeline Framework: TypeTag (WIT-shaped structural identity + optional semantic metadata) + Compatibility { Direct | Adaptable | Incompatible } — the compatibility engine consumed by adapter search (§13) and by VelaFlow palette filtering (§46). Spec: docs/spec/cognition-component-pipeline-framework.md §9-§11."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+# Opt-in derive of Serialize+Deserialize on every public type.  Off
+# by default so downstream crates that don't need serde don't pay
+# the compile cost; VelaFlow + persisted pipeline manifests turn
+# it on.
+serde = ["dep:serde"]

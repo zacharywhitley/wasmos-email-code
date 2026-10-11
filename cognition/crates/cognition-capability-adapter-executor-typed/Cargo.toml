@@ -1,0 +1,33 @@
+[package]
+name = "cognition-capability-adapter-executor-typed"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Typed-I/O multi-op pipeline executor.
+
+Extends the shipped `cognition-capability-adapter-executor` (which
+supports Generate/Transform Value-in/out chains) with per-op
+routing between stages that produce non-Value results.  First
+supported pattern: Detect → Classify with region cropping — the
+canonical multi-op example (YOLO or similar → per-crop
+classifier).
+
+Every stage's output is stored in a typed `StageOutput` bundle
+(Value / Detection / Classification / Embedding); the next stage
+picks the shape it wants and the executor supplies the correct
+transformation (crop the pipeline input to each detected region,
+etc.).  Combinations the executor doesn't recognize yet return
+`CapabilityError::Invariant` naming the unsupported pair.
+"""
+
+[lib]
+name = "cognition_capability_adapter_executor_typed"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-registry = { path = "../cognition-capability-adapter-registry" }
+image = { version = "0.25", default-features = false }

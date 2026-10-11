@@ -1,0 +1,25 @@
+[package]
+name = "cactus-engine-runtime-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# W6 — numerical correctness fixture harness for the cactus-wasm port.
+#
+# Current scope: verifies the `libcactus_wasm.a` build artifact exists
+# at $CACTUS_WASM_BUILD_DIR + exports the expected public C API
+# symbols.  Flips to actual numerical fixture tests (CER < 1% for
+# Whistle, token-equivalence for Needle text, caption match for VLM)
+# once the kernel port completes (see
+# ~/git/cactus-wasm/WASM_PORT_STATUS.md).
+#
+# Native-only crate — runs on host via `cargo test -p
+# cactus-engine-runtime-smoke`.  No wasm target.
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[dev-dependencies]

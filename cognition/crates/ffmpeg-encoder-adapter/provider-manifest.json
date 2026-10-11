@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "ffmpeg-encoder-adapter",
+  "requires": [
+    "wasm:mvp",
+    "ffmpeg:component/ffmpeg"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/encode-audio"
+  ],
+  "priority": 100,
+  "note": "Thin adapter over ffmpeg:component/ffmpeg from the sibling ~/git/ffmpeg-wasm/ repo. Reduces the semantic encode(pcm, format, bitrate) call to an ffmpeg transcode-job, delegates run-job, packs the output bytes + inferred MIME into the encoded record. All real codec/mux work happens across the ffmpeg:component/ffmpeg import."
+}

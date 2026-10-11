@@ -1,0 +1,29 @@
+package tegmentum:mock-llm-runtime-component;
+
+/// Reference-mock runtime satisfier for the LLM engine SPI.
+/// Exports `tegmentum:cognition-llm-engine/llm-engine@0.1.0`
+/// with the echo-tokenize-user-turn behavior sibling to
+/// `cognition_llm::MockEngine`.
+///
+/// The wasi:nn-equivalent slot for LLMs.  Consumers of an LLM
+/// backend import `llm-engine`; at compose time
+/// `wasmos_compose::compose` wires a chosen satisfier (this
+/// mock, or a real one) into that import (see the
+/// `text-generation-runner::compose_llm_stack` harness).
+/// Real backends follow the same export shape with a native
+/// binding shim; this crate is the minimum viable satisfier
+/// that proves the WIT surface works end-to-end without
+/// model weights or a native runtime.
+///
+/// # Pure-wasm, no host imports
+///
+/// The engine is stateless and deterministic (space-split the
+/// last user turn's text into words, emit one text-event per
+/// word, emit a usage-event, emit finish(stop)).  No wasi:nn,
+/// no wasi:filesystem, no wasi:http — the whole engine lives
+/// inside the wasm module.
+
+world mock-llm-runtime-component {
+    export tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    export tegmentum:cognition-llm-engine/types@0.1.0;
+}

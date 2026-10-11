@@ -1,0 +1,44 @@
+package tegmentum:text-detect-component;
+
+/// Text-region detection guest.  Loads a CRAFT / DBNet / PP-OCR-
+/// shaped ONNX text detector via `tegmentum:ai/inference`,
+/// preprocesses the input image to the detector's expected shape,
+/// invokes the encoder, and postprocesses the heatmap output into
+/// per-region bounding boxes.
+///
+/// Under the unified detection model (2026-09-24), a text
+/// detector is a special case of object detection: `label` on
+/// each returned `Detection` is the empty string (the detector
+/// doesn't know what the text SAYS, only where it IS), and
+/// `confidence` reflects the per-region heatmap score.  A
+/// downstream `ocr-pipeline-component` composes this guest with
+/// a text-recognizer (trocr / tesseract) to fill in the labels.
+///
+/// Imports:
+///
+///   - `tegmentum:ai/inference` — the generic inference-provider
+///     seam.  Single-graph load (encoder-only; no autoregressive
+///     decoder).  Composed with `inference-provider-ort` under
+///     `wac plug`.
+///
+///   - `tegmentum:ai/cancel` — cooperative cancel polled at the
+///     encoder boundary.  Text-detection isn't iterative like a
+///     decoder loop but the cancel probe still lets a caller
+///     abort a long CPU-bound preprocess step.
+///
+/// Exports:
+///
+///   - `tegmentum:ai/vision` — the unified detection surface.
+///     Returns a Vec<Detection> where each entry is one text
+///     region.  Callers that want prose extraction compose this
+///     guest with a text-recognizer.
+///
+/// Same shape as `detect-component` (YOLO/RT-DETR object
+/// detection) — different postprocess algorithm (heatmap →
+/// connected components → boxes instead of anchor-based →
+/// NMS-filtered → boxes).
+world text-detect-component {
+    import tegmentum:ai/inference;
+    import tegmentum:ai/cancel;
+    export tegmentum:ai/vision;
+}

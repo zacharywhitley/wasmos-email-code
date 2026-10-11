@@ -1,0 +1,19 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "inference-provider-executorch",
+  "requires": [
+    "wasm:mvp",
+    "host:executorch-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:executorch-runtime"
+  ],
+  "provides": [
+    "tegmentum:ai/inference"
+  ],
+  "priority": 90
+}

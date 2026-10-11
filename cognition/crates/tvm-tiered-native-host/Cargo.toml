@@ -1,0 +1,72 @@
+[package]
+name = "tvm-tiered-native-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Wasmtime binary that runs the tvm-tiered-smoke-guest wasm component
+# against a native `host:tvm-runtime@0.1.0` satisfier + a Tiered VM
+# (tvm-wasm) `SharedTvmHost`.
+#
+# Companion of `crates/tvm-tiered-demo` (which drives the same host
+# code path at the Rust level without a wasm guest) and
+# `crates/tvm-tiered-smoke-guest` (the wasm component this binary
+# instantiates).
+#
+# Together, the three shapes bracket the end-to-end tiered path:
+#
+#   Rust-level:    demo → HostTvmRuntime::call (SyncHostCall direct)
+#   WIT-level:     guest → host:tvm-runtime.session::load-by-handle
+#   Native+wasm:   this binary → install_host_call(engine, linker,
+#                                    component, INTERFACE_NAME,
+#                                    HostTvmRuntime::with_tiered_vm)
+#                                → instantiate guest → wasi:cli/run.run()
+#                                → guest calls session::load-by-handle
+#                                → the bridged abstraction handler
+#                                  satisfies the WIT call
+#
+# Wasmtime pin: 48.0.1 (bumped from 47.0.2 post-Arc-B). The
+# ADR-0029 escape-hatch bridge lives in
+# `wasmos-runtime-wasmtime-v48`, so this host tracks the same
+# major. `tvm-wasmtime` already pins wasmtime 48; the bump aligns
+# them.
+
+[[bin]]
+name = "tvm-tiered-native-host"
+path = "src/main.rs"
+
+[dependencies]
+# The abstraction handler under exercise — HostTvmRuntime with the
+# tiered-load path enabled via `with_tiered_vm(shared_tvm_host)`.
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+
+# ADR-0029 abstraction-side runtime types — SyncHostCall trait the
+# handler implements + INTERFACE_NAME constant the bridge keys on.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+
+# ADR-0029 v48 wasmtime adapter — used for its
+# `sync_bridge_resource::install_host_call` escape hatch. Same
+# wiring shape wasi-nn-native-host uses for host:artifact-service
+# (post-Arc-A), just applied to host:tvm-runtime instead.
+# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
+# not the wasmtime-tied adapter directly.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+# wasmtime + wasmtime-wasi bumped to 48.0.1 to match the v48 escape-
+# hatch bridge. The wasi p2 sync `Command` binding gives us the
+# `wasi:cli/run` instantiate + call helper.
+wasmtime = { version = "48.0.1", features = [
+    "component-model",
+    "component-model-bytes",
+    "cranelift",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "48.0.1" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }

@@ -1,0 +1,18 @@
+{
+  "runs": 2,
+  "runtimes": {
+    "litert": {"inference_median_ms":"60.70","inference_min_ms":"59.70","wall_median_ms":"135.50","wall_min_ms":"135.00","argmax":"795","argmax_value":"0.38376686","notes":"ok"},
+    "litert-adopt": {"inference_median_ms":"454.9","inference_min_ms":"454.2","wall_median_ms":"454.9","wall_min_ms":"454.2","argmax":"795","argmax_value":"0.3838","notes":"ok"},
+    "litert-js": {"inference_median_ms":"21.9","inference_min_ms":"21.5","wall_median_ms":"89.8","wall_min_ms":"87.8","argmax":"795","argmax_value":"0.3838","notes":"ok"},
+    "ort": {"inference_median_ms":"377.6","inference_min_ms":"359.3","wall_median_ms":"1241.8","wall_min_ms":"1061.9","argmax":"470","argmax_value":"15205.5010","notes":"ok"},
+    "ort-wasi-nn": {"inference_median_ms":"424.8","inference_min_ms":"401.7","wall_median_ms":"546.8","wall_min_ms":"531.8","argmax":"470","argmax_value":"15205.5009765625","notes":"ok"},
+    "tvm-mobilenet": {"inference_median_ms":"274.31","inference_min_ms":"272.81","wall_median_ms":"-","wall_min_ms":"-","argmax":"470","argmax_value":"15205.5078","notes":"ok"},
+    "tvm-mobilenet-metal": {"inference_median_ms":"6.40","inference_min_ms":"6.06","wall_median_ms":"-","wall_min_ms":"-","argmax":"736","argmax_value":"113777008.0000","notes":"!argmax(gold=470),!argmax_value(gold=15205.5078,tol=5e-4)"},
+    "tvm-mobilenet-webgpu": {"inference_median_ms":"173.3","inference_min_ms":"148.5","wall_median_ms":"189.9","wall_min_ms":"163.2","argmax":"470","argmax_value":"15205.5078","notes":"ok"},
+    "tvm-mobilenet-webgpu-adopt": {"inference_median_ms":"243.2","inference_min_ms":"220.2","wall_median_ms":"358.4","wall_min_ms":"324.4","argmax":"470","argmax_value":"15205.5078","notes":"ok"},
+    "tvm-wasi-nn-mobilenet": {"inference_median_ms":"294.0","inference_min_ms":"289.5","wall_median_ms":"1320.8","wall_min_ms":"1025.5","argmax":"470","argmax_value":"15205.4990234375","notes":"ok (warm-median via INFLECT_INNER_RUNS; cold_inference_ms=613 separately visible; apples-to-apples with ort-wasi-nn seam)"},
+    "executorch": {"inference_median_ms":"3.01","inference_min_ms":"3.00","wall_median_ms":"3.05","wall_min_ms":"3.03","argmax":"904","argmax_value":"3.7807","notes":"ok"},
+    "executorch-adopt-xnnpack": {"inference_median_ms":"68.1","inference_min_ms":"66.3","wall_median_ms":"68.1","wall_min_ms":"66.3","argmax":"904","argmax_value":"-","notes":"ok"},
+    "executorch-adopt-webgpu": {"inference_median_ms":"-","inference_min_ms":"-","wall_median_ms":"-","wall_min_ms":"-","argmax":"-","argmax_value":"-","notes":"SKIP (compose clean, runtime unreachable trap in wasmcm dispatch before EXECUTORCH_OUT: emit — likely WebGPU delegate init through wasi-dawn-shim; see commit 4f0d18c)"}
+  }
+}

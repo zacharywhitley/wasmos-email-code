@@ -1,0 +1,46 @@
+[package]
+name = "cognition-ort-llm-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 5 ORT LLM adapter scaffold — LlmEngine SPI wired through a swappable Backend trait, sibling to cognition-ggml-adapter. Real ORT-LLM backend (via ort-genai or similar) is a follow-on."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+
+# Real ORT runtime bridge — only pulled when the ort-rt feature is
+# enabled. Same version pin as cognition-ort-adapter + all other ORT
+# consumers in the workspace, so all crates load the SAME ORT dylib.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+], optional = true }
+bytemuck = { version = "1", optional = true }
+
+[features]
+default = []
+# Opt in to the OrtRtBackend that bridges to the `ort` crate. Loads
+# the ONNX Runtime dylib at build. Off by default so the plain
+# adapter check (`cargo check -p cognition-ort-llm-adapter`) stays
+# lean — same posture as cognition-tvm-llm-adapter's tvm-rt feature.
+ort-rt = ["dep:ort", "dep:bytemuck"]
+# Ship the OrtGenAiBackend TYPE SURFACE — Backend impl returns
+# UnsupportedTask until the FFI slice against `onnxruntime-genai`
+# lands (planned `ort-genai-real`). Off by default so the trait
+# object graph stays uncluttered; consumers that want to code
+# against the type today opt in explicitly.
+ort-genai = []
+
+[dev-dependencies]
+
+# For the `chat` example under --features ort-rt: wires a real
+# HuggingFace tokenizer via `cognition-stringcheese-tokenizer`
+# so `OrtRtBackend::generate` can run text-in → text-out.  Only
+# pulled when the example is built (dev-dependency).  The
+# `hf-loader` feature enables `BpeTokenizerAdapter::from_hf_json_file`
+# which reads a tokenizer.json from disk directly.
+cognition-stringcheese-tokenizer = { path = "../cognition-stringcheese-tokenizer", features = ["hf-loader"] }

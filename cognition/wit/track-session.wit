@@ -1,0 +1,145 @@
+package tegmentum:ai;
+
+/// Semantic track-session interface — capability-API §14 + §25.
+///
+/// Application-facing seam for stateful multi-object tracking:
+/// callers push encoded frames one at a time, receive per-frame
+/// updates carrying stable IDs across the video.  Applications
+/// never see Kalman filters, Hungarian assignment matrices,
+/// motion prediction gates, or the underlying tracker
+/// (ByteTrack / SORT / DeepSORT / SAM-2 video-mode).
+///
+/// A track is stateful, so this interface uses a WIT resource
+/// (rather than a bare function) to hold that state across
+/// pushes.  Sessions are one-per-video / one-per-scene; callers
+/// build one for each independent stream and call `reset()`
+/// between scenes to avoid identity bleed.
+///
+/// Referenced by `cognition-capability-adapter-track-bytetrack`
+/// and `cognition-capability-adapter-track-sam2-video`.
+interface track-session {
+    /// Container encoding of an incoming frame (mirrors
+    /// `vision.image-format`).
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+
+    /// Encoded frame bytes plus the format hint used to decode
+    /// them.
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    /// Knobs on the per-frame `push` call.  Every field is
+    /// optional; implementations document defaults.
+    record push-options {
+        /// Score threshold on returned tracks — drops entries
+        /// below this.  Default: 0.25.
+        confidence-threshold: option<f32>,
+
+        /// IoU threshold below which cross-frame track/detection
+        /// pairs are rejected.  Default: 0.3.  Only meaningful
+        /// for IoU-based trackers (ByteTrack / SORT / SAM-2
+        /// video-mode's IoU fallback).
+        match-iou-threshold: option<f32>,
+
+        /// Maximum tracks retained per frame.  None = unlimited;
+        /// implementations cap at their internal maximum.
+        max-tracks: option<u32>,
+    }
+
+    /// A tracked instance's bounding box, in pixel-space
+    /// coordinates.
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    /// One tracked instance.  Same as `vision.detection` with a
+    /// stable `id` field added.
+    record tracked-object {
+        /// Stable identifier across frames.  Encoded as a
+        /// caller-opaque string (implementations typically use
+        /// a stringified monotonic u64).
+        id: string,
+        label: string,
+        confidence: f32,
+        %box: bounding-box,
+    }
+
+    /// Failure modes — deliberately coarse, mirrors
+    /// `vision-error`.
+    variant track-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    /// One tracker session.  Holds Kalman / assignment / prior-
+    /// frame state across pushes.
+    resource session {
+        /// Push a frame.  Returns the tracks visible in this
+        /// frame — one per active track that got a hit.
+        /// Occluded tracks may return empty on their occluded
+        /// frames but still exist in the session (dropped only
+        /// after `max-age` misses).
+        push: func(
+            frame: image,
+            options: option<push-options>
+        ) -> result<list<tracked-object>, track-error>;
+
+        /// Reset the tracker.  Drops every active track and
+        /// rewinds the internal ID counter.  Called between
+        /// videos / scenes.
+        reset: func();
+
+        /// Serialise the session's tracker state to opaque
+        /// bytes.  Callers persist and later restore mid-video
+        /// state — the memory-bank primitive that SAM-2 video-
+        /// mode needs, ByteTrack-family sessions can use for
+        /// crash-recovery / offline analysis, and every other
+        /// tracker can opt out of.
+        ///
+        /// The returned bytes are opaque + implementation-
+        /// specific.  Two guarantees:
+        ///
+        ///   * Same-impl round-trip: `restore-state(save-state())`
+        ///     on the same implementation yields a session that
+        ///     produces identical output on all subsequent
+        ///     pushes.
+        ///   * Empty return = the implementation doesn't
+        ///     support state serialisation.  `restore-state`
+        ///     called with empty bytes is a no-op.
+        ///
+        /// Cross-impl compatibility isn't promised — a state
+        /// blob from tracker A restored on tracker B may return
+        /// `unsupported(string)`.
+        save-state: func() -> list<u8>;
+
+        /// Hydrate the session from state previously produced by
+        /// `save-state`.  Returns:
+        ///
+        ///   * `ok` — state restored; subsequent pushes carry
+        ///     over as if the interruption never happened.
+        ///   * `unsupported(_)` — this implementation doesn't
+        ///     support state serialisation, OR the bytes look
+        ///     like a valid blob from a different tracker
+        ///     family that can't be interpreted.
+        ///   * `invalid-input(_)` — bytes are corrupt.
+        ///
+        /// Empty input is a no-op (matches the empty return
+        /// from `save-state`).
+        restore-state: func(state: list<u8>) -> result<_, track-error>;
+    }
+
+    /// Open a new tracker session.  `model` names the specific
+    /// tracker variant; empty string = the implementation's
+    /// default.
+    open: func(model: string) -> result<session, track-error>;
+}

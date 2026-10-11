@@ -1,0 +1,187 @@
+// cognition:ocr@0.1.0 — canonical OCR interface per
+// docs/spec/cognition-ocr.md (§41 WIT proposal).
+//
+// Capability TRI: teg:capability/cognition/ocr
+// (stable per §16 of the TRI spec + §C amendment.)
+//
+// This is the RICH canonical OCR shape — text plus preserved
+// geometry (region tree, per-word bboxes, reading order,
+// confidence, language) in one `document` record. Contrast with
+// the simpler `cognition:recognize@1.0.0` that Phase 4 shipped;
+// both coexist — `recognize` is the terse convenience form,
+// `ocr` the full canonical.
+//
+// § references throughout point at the OCR design document.
+
+package cognition:ocr@0.1.0;
+
+interface types {
+    // §8 — canonical geometry. Floats so scaled / normalized /
+    // transformed engine coord spaces can survive round-trip.
+    // §14 requires the OCR contract to normalize returned coords
+    // into ORIGINAL source-image pixel space regardless of what
+    // the engine works in internally.
+    record rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    // §7 — canonical region hierarchy. Deliberately excludes
+    // semantic kinds (table/heading/caption/form-field) — those
+    // belong to a future cognition:document-layout capability
+    // (§32) that consumes the OCR document.
+    enum region-kind {
+        block,
+        paragraph,
+        line,
+        word,
+        symbol,
+        unknown,
+    }
+
+    // §7 — region record. WIT records can't recurse, so the tree
+    // is FLATTENED into a `list<region>` on `page` with
+    // `parent-index: option<u32>` pointing at the containing
+    // region (or `none` for top-level entries). Rust callers
+    // rehydrate into a tree via `Region::children` on the
+    // capability crate.
+    //
+    // `text` on every level per §19 (deliberate redundancy so
+    // callers can avoid walking the tree). `order` optional per §18.
+    record region {
+        // Position of this region in the enclosing page's
+        // `regions` list. Referenced by children's `parent-index`.
+        index: u32,
+        // Index of this region's parent within the same
+        // `page.regions` list. `none` for top-level regions.
+        parent-index: option<u32>,
+        kind: region-kind,
+        bounds: rect,
+        text: string,
+        confidence: option<f32>,
+        order: option<u32>,
+    }
+
+    // §6 — page structure. `index` starts at 0. `regions` is the
+    // FLATTENED region tree — see the `region` record's
+    // `parent-index` field for rehydration.
+    record page {
+        index: u32,
+        width: u32,
+        height: u32,
+        regions: list<region>,
+    }
+
+    // §24 — provenance metadata attached to a returned document.
+    // Both fields optional so anonymous/stub implementations
+    // don't need to fabricate values.
+    record document-metadata {
+        implementation: option<string>,
+        implementation-version: option<string>,
+    }
+
+    // §5 — canonical result. `text` is the backend's best
+    // plain-text rendering (§19); `pages` carries geometry.
+    // Deliberate redundancy per §19.
+    record document {
+        text: string,
+        pages: list<page>,
+        language: option<string>,
+        confidence: option<f32>,
+        metadata: document-metadata,
+    }
+
+    // §9 — minimum granularity the caller requests. `text` may
+    // skip region-tree construction entirely; `symbols` walks
+    // down to per-character observations. Character-level output
+    // can be expensive; callers ask for what they need.
+    enum detail-level {
+        text,
+        blocks,
+        lines,
+        words,
+        symbols,
+    }
+
+    // §11 — orientation. `automatic` = engine may rotate/reorient
+    // before recognition; `preserve` = do not.
+    enum orientation-mode {
+        automatic,
+        preserve,
+    }
+
+    // §12 — declarative preprocessing knobs. The caller
+    // specifies desired behavior; the adapter picks the algorithm.
+    record preprocessing-options {
+        enabled: bool,
+        deskew: bool,
+        denoise: bool,
+        normalize-contrast: bool,
+        detect-orientation: bool,
+    }
+
+    // §9 — options for the rich `recognize` verb. Empty
+    // `languages` means backend defaults / autodetect per §10.
+    // `region` restricts recognition to a sub-area; returned
+    // geometry stays in ORIGINAL source-image coords per §16.
+    record recognize-options {
+        languages: list<string>,
+        detail: detail-level,
+        region: option<rect>,
+        orientation: orientation-mode,
+        preprocessing: preprocessing-options,
+    }
+
+    // §26 — engine-owned error class per §42 of the TRI spec.
+    // Resolver-owned errors (resolution-failed, signature-invalid,
+    // resource-not-found) are handled upstream by the resolver.
+    variant ocr-error {
+        unsupported-image-format(string),
+        unsupported-language(string),
+        invalid-region,
+        language-data-unavailable(string),
+        resource-exhausted,
+        recognition-failed(string),
+        backend-unavailable(string),
+        internal-error(string),
+    }
+
+    // §14 — image payload. Duplicated per package by design (WIT
+    // cross-package deps would couple release cadences). Rust
+    // callers dedupe via cognition-capability::image::Image.
+    record image {
+        width: u32,
+        height: u32,
+        pixel-format: pixel-format,
+        pixels: list<u8>,
+    }
+
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        bgr8,
+        bgra8,
+        gray8,
+    }
+}
+
+interface ocr {
+    use types.{document, image, ocr-error, recognize-options};
+
+    // §4.1 — the "read this" convenience verb. Behaves as though
+    // the caller requested detail=text, region=none,
+    // orientation=automatic, language=implementation-default.
+    // Adapters MAY skip region-tree construction entirely.
+    recognize-text: func(source: image) -> result<string, ocr-error>;
+
+    // §4.1 / §5 — the rich recognize verb. Returns the full
+    // canonical document with geometry, confidence, reading order.
+    recognize: func(source: image, options: recognize-options)
+             -> result<document, ocr-error>;
+}
+
+world ocr-world {
+    export ocr;
+}

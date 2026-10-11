@@ -1,0 +1,11 @@
+package tegmentum:warm-classify-executorch-actor@0.1.0;
+
+/// wasi-nn warmup pool Phase 2 slice 2 — ExecuTorch lane
+/// Warm-Classify actor world.  Third sibling to
+/// tegmentum:warm-classify-actor (ORT) and
+/// tegmentum:warm-classify-litert-actor (LiteRT).
+world warm-classify-executorch-actor {
+    import girder:actor/host@0.1.0;
+    import host:executorch-runtime/runtime@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

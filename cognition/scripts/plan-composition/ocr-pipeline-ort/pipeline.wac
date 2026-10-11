@@ -1,0 +1,66 @@
+package cognition:ocr-pipeline-ort@0.1.0;
+
+// Full OCR pipeline — CRAFT text-detect + TrOCR text-recognize
+// plugged into the ocr-pipeline-component wrapper, then wired to
+// a shared inference-provider-ort + stringcheese tokenizer.
+//
+// wac spread-only composition doesn't work here because BOTH
+// text-detect AND trocr-recognize export `tegmentum:ai/vision`
+// (text-detect exports per-region bboxes with empty labels;
+// trocr exports a single per-crop bbox with recognized text as
+// label — same WIT signature, different roles).  The pipeline
+// wrapper imports both roles under distinct interface names —
+// `tegmentum:ai/vision` for the detector and
+// `tegmentum:ai/text-recognize` for the recognizer.  We wire
+// them by name below.
+//
+// The other collision: text-detect + trocr both import
+// `tegmentum:ai/inference`.  Spreading `...ip` into each is the
+// right thing — inference is a shared plug.
+
+// inference-provider-ort.  Imports host:onnx-runtime and
+// host:artifact-service, both of which lift to the composed
+// artifact's boundary and are satisfied by the wasmos-linked
+// runner at instantiate time.
+let ip = new local:inference-provider { ... };
+
+// stringcheese tokenizer-source.  Provides
+// tegmentum:tokenizer/tokenizer-source@0.1.0 for TrOCR's BPE
+// detokenizer.  Its own wasi:* imports lift out.
+let tok = new local:tokenizer { ... };
+
+// Text-detect stage.  Imports inference (satisfied by ip) +
+// cancel (lifts to boundary).  Exports
+// `tegmentum:ai/vision` — one Detection per region with empty
+// label + per-region confidence.
+let td = new local:text-detect {
+    ...ip,
+    ...
+};
+
+// TrOCR recognize stage.  Imports inference + tokenizer-source
+// + cancel.  Exports two WIT interfaces with identical
+// signatures: `tegmentum:ai/vision` (whole-crop bbox + text
+// label) and `tegmentum:ai/text-recognize` (same shape under a
+// distinct name so the pipeline wrapper can import both roles;
+// wit-bindgen-0.44 workaround — collapses when bindgen supports
+// aliased instance imports).
+let tr = new local:trocr-recognize {
+    ...ip,
+    ...tok,
+    ...
+};
+
+// ocr-pipeline-component wrapper.  Imports vision (detector
+// role) + text-recognize (recognizer role) + cancel.  Wire the
+// detector role to td's vision export and the recognizer role
+// to tr's text-recognize export.  Exports tegmentum:ai/vision
+// — one Detection per source-image region carrying both the
+// bbox AND the recognized text as its label.
+let pipe = new local:ocr-pipeline {
+    "tegmentum:ai/vision": td["tegmentum:ai/vision"],
+    "tegmentum:ai/text-recognize": tr["tegmentum:ai/text-recognize"],
+    ...
+};
+
+export pipe...;

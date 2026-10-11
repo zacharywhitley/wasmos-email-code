@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Pre-push regression hook — catches the recurrent silent-poison
+# failure modes without blocking on the full ~30 min aggregator run.
+#
+# Install with: bash scripts/install-git-hooks.sh
+# Bypass once:  git push --no-verify   (do NOT make this a habit)
+#
+# What this checks:
+#
+# 1. Runtime-guest drift. Every adopt-mode bench uses
+#    `web/public/runtime/wasmcm_runtime_guest.wasm`, which is pinned
+#    by `web/scripts/vendored-binaries.json`. When peer's wasm-cm
+#    HEAD drifts and someone runs compose with
+#    `RUNTIME_GUEST_ACCEPT_DRIFT=1`, the deployed copy diverges from
+#    the pin and every bench silently traps at wasmcm_call_export_v2.
+#    `scripts/build-pinned-runtime-guest.sh --check` catches that.
+#
+# What this does NOT check:
+#
+# * ORT xnnpack build — needs wasi-sdk + a full recompose, too heavy
+#   for pre-push. Nightly `.github/workflows/bench-mobilenetv2.yml`
+#   would be the place for that (currently runs on the SKIP-tolerant
+#   GitHub-hosted runner; extend when self-hosted lands).
+# * Perf regression — needs stable hardware baseline; local dev
+#   machine is not it.
+#
+# Exit codes: 0 = pass, 1 = drift detected, 2 = infra missing
+#            (bypass with --no-verify if you know what you're doing).
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+if [ ! -x "$REPO_ROOT/scripts/build-pinned-runtime-guest.sh" ]; then
+    echo "pre-push: scripts/build-pinned-runtime-guest.sh missing/not-executable — skipping drift check" >&2
+    exit 0
+fi
+
+# Only run the check if the runtime-guest wasm exists on disk. On a
+# fresh clone with no deploy yet, we don't want to fail the first
+# push — the developer hasn't run the compose flow yet.
+if [ ! -f "$REPO_ROOT/web/public/runtime/wasmcm_runtime_guest.wasm" ]; then
+    echo "pre-push: no runtime-guest deployed yet — skipping drift check" >&2
+    exit 0
+fi
+
+if ! bash "$REPO_ROOT/scripts/build-pinned-runtime-guest.sh" --check >/dev/null 2>&1; then
+    echo "pre-push: FAIL — runtime-guest drift detected" >&2
+    echo "         run: bash scripts/build-pinned-runtime-guest.sh" >&2
+    echo "         see: docs/bench-ort-adopt-howto.md 'Runtime-guest drift'" >&2
+    echo "         bypass once (not recommended): git push --no-verify" >&2
+    exit 1
+fi
+
+# wasi-rs dist check. Skip if peer's checkout isn't at $HOME/git/wasi-rs
+# (fresh clone or dev on a different machine that doesn't have the tree).
+WASI_RS_ROOT="${WASI_RS_ROOT:-$HOME/git/wasi-rs}"
+if [ -d "$WASI_RS_ROOT/.git" ] && [ -x "$REPO_ROOT/scripts/build-pinned-wasi-rs.sh" ]; then
+    if [ -f "$WASI_RS_ROOT/dist/wasi_p2_io.component.wasm" ]; then
+        if ! bash "$REPO_ROOT/scripts/build-pinned-wasi-rs.sh" --check >/dev/null 2>&1; then
+            echo "pre-push: FAIL — wasi-rs dist drift detected" >&2
+            echo "         run: bash scripts/build-pinned-wasi-rs.sh" >&2
+            echo "         see: docs/bench-ort-adopt-howto.md 'wasi-rs dist drift'" >&2
+            echo "         bypass once (not recommended): git push --no-verify" >&2
+            exit 1
+        fi
+    fi
+fi
+
+exit 0

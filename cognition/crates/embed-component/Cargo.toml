@@ -1,0 +1,31 @@
+[package]
+name = "embed-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib alongside cdylib so `cargo test` builds a normal test harness
+# against the same code. Mirrors crates/inflect-component/Cargo.toml
+# and crates/detect-component/Cargo.toml.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# NOTE: this component does NOT bundle the `tokenizers` crate;
+# tokenization happens over the
+# `tegmentum:tokenizer/tokenizer-source@0.1.0` WIT import, plugged
+# in at composition time by
+# stringcheese-tokenizer-component-hf-source.wasm.
+
+# cargo-component metadata. WIT at the repo root (../../wit) is the
+# single source of truth for the semantic API; same pattern
+# crates/detect-component/Cargo.toml uses.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

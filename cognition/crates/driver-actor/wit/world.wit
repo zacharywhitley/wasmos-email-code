@@ -1,0 +1,40 @@
+package tegmentum:driver-actor@0.1.0;
+
+/// Piper-on-Girder Phase 2 — the Driver actor world.
+/// See `docs/spec/piper-on-girder.md` §9 + the payload types
+/// at `wit-packages/tegmentum-piper-actor/wit/piper-
+/// pipeline.wit` (`interface driver-messages`).
+///
+/// # Wire
+///
+/// Turn-actor. Dispatch on `msg.message_type`:
+///
+///   * `"synthesize"` — hand-framed `text-utf8-len: u32,
+///     text-bytes`; reply is `plan(sentence-count: u32,
+///     per-sentence: [text-utf8-len, text-bytes])`. The
+///     driver splits the text into sentences and hands the
+///     plan back to the native runner, which orchestrates
+///     the fan-out across the phonemize / id-build / warm-
+///     session pool / stitcher pipeline.
+///   * `"abort"` — empty payload; reply `aborted`.
+///   * `"release"` — empty payload; reply `released`.
+///
+/// # State
+///
+/// Turn-actor. Init carries the voice-name + language +
+/// pool-size + model-dir the native runner will use when
+/// spawning sibling actors; the driver actor itself just
+/// tracks the current request's sentence count so an `abort`
+/// can be echoed cleanly.
+///
+/// # Why the driver splits, not the runner
+///
+/// Sentence splitting is deterministic UTF-8 work, well-
+/// suited to a wasm actor + benefits from being tested
+/// independent of the runner. Splitting here also lets a
+/// future Phase 3 driver plug in per-language splitters
+/// (Chinese, Japanese, Arabic) without touching the runner.
+world driver-actor {
+    import girder:actor/host@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

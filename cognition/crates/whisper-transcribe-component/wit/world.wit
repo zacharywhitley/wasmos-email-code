@@ -1,0 +1,54 @@
+package tegmentum:whisper-transcribe-component;
+
+/// The Whisper transcribe wasi-p2 component's local world (used by
+/// wit-bindgen at build time; the composition-facing world
+/// `whisper-composed` lives in ../../../wit/world.wit).
+///
+/// Analog of the `piper-tts-component` local world: imports the
+/// same generic inference-provider seam every ONNX-shaped workload
+/// in cognition uses (inflect, detect, embed, gliner, piper) plus a
+/// cooperative cancel port for mid-transcript abort, and exports
+/// the semantic transcribe interface.
+///
+/// Imports:
+///   - tegmentum:ai/inference — the generic inference-provider seam.
+///     Whisper needs TWO named graphs on TWO models (encoder +
+///     decoder ONNX sessions); the `model` resource's
+///     `invoke(model, graph_name, inputs)` shape handles both
+///     without any Whisper-specific extension to the seam.
+///   - tegmentum:ai/cancel — cooperative cancel polled between
+///     decoder-loop steps so a long transcript can be aborted
+///     mid-decode without waiting for `<endoftext>`.
+///
+/// Exports:
+///   - tegmentum:ai/transcribe — the semantic transcribe seam
+///     defined at ~/git/cognition/wit/transcribe.wit; one-shot
+///     `transcribe(audio, options) -> result<transcription,
+///     transcribe-error>`.
+///
+/// Under `wac plug` composition (see
+/// scripts/compose-whisper-ort.sh), the inference-provider import
+/// is satisfied by inference-provider-ort and only `wasi:*` +
+/// `host:onnx-runtime` remain at the composed artifact's boundary
+/// — same shape as `piper.static-table.wasm` and
+/// `embed.composed.wasm`.
+world whisper-transcribe-component {
+    import tegmentum:ai/inference;
+    /// Cooperative cancel — polled between decoder-loop iterations
+    /// in Guest::transcribe so a caller can abort a long
+    /// transcript mid-decode.  See wit/deps/tegmentum-ai/cancel.wit.
+    import tegmentum:ai/cancel;
+    /// Detokenizer — turns whisper's generated BPE token IDs back
+    /// into text.  Resource-based tokenizer-source: guest reads
+    /// `tokenizer.json` from the model bundle's metadata surface
+    /// (`inf::Model::metadata("tokenizer.json")`), hands the bytes
+    /// to `TokenizerHandle::from_json`, and drives the handle.
+    /// Same shape trocr-recognize-component + embed-component use;
+    /// satisfied by `stringcheese-tokenizer-component-hf-source`
+    /// at `wac plug` time.  Retires the baked-pack
+    /// `stringcheese-tokenizer-component-whisper` — whose embedded
+    /// vocab silently drifted vs the model's exporter (see
+    /// [[whisper_tokenizer_vocab_mismatch]] 2026-09-25).
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export tegmentum:ai/transcribe;
+}

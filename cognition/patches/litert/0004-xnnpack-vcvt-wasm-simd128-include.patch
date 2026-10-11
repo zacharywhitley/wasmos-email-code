@@ -1,0 +1,241 @@
+# X-Apply-In: xnnpack
+# Ports ~/git/executorch-wasm/patches/0005-xnnpack-vcvt-wasm-simd128-include.patch
+# to LiteRT's XNNPACK pin (8388bd7869). The 16 generated wasmsimd vcvt sites +
+# 2 templates .c.in include <arm_neon.h> at the top even though the file body is
+# pure wasm intrinsics. Emscripten ships an arm_neon.h that transitively pulls in
+# <wasm_simd128.h>; wasi-sdk has no arm_neon.h so the include fails outright.
+# Swap in <wasm_simd128.h>. Upstreamable — the current include is dead on wasm targets.
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u16.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u16.c
+index 0269bc5c24..a6e23d77ff 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u16.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u16.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u24.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u24.c
+index ab06b7829c..a68488dd44 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u24.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u24.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u32.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u32.c
+index f6c2ec3452..d7864e0515 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u32.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u32.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u8.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u8.c
+index c5201e27c0..b3e8d31405 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u8.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-cvt-u8.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u16.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u16.c
+index f599f30181..589e024a11 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u16.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u16.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u24.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u24.c
+index 6c685ce567..647a525182 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u24.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u24.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u32.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u32.c
+index 2049e2ecfc..0b38d23dbe 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u32.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u32.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u8.c b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u8.c
+index f7bd0871f4..d686aba8f6 100644
+--- a/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u8.c
++++ b/src/f32-qs8-vcvt/gen/f32-qs8-vcvt-wasmsimd-magic-u8.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/wasmsimd-cvt.c.in b/src/f32-qs8-vcvt/wasmsimd-cvt.c.in
+index c0ce7fbce0..46c5f7392d 100644
+--- a/src/f32-qs8-vcvt/wasmsimd-cvt.c.in
++++ b/src/f32-qs8-vcvt/wasmsimd-cvt.c.in
+@@ -8,7 +8,7 @@ $assert BATCH_TILE >= 8
+ $ABC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qs8-vcvt/wasmsimd-magic.c.in b/src/f32-qs8-vcvt/wasmsimd-magic.c.in
+index 87ae1d7416..c1d3b2be69 100644
+--- a/src/f32-qs8-vcvt/wasmsimd-magic.c.in
++++ b/src/f32-qs8-vcvt/wasmsimd-magic.c.in
+@@ -8,7 +8,7 @@ $assert BATCH_TILE >= 8
+ $ABC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u16.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u16.c
+index 93ba2239a0..fe7756ec17 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u16.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u16.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u24.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u24.c
+index 990789d7f6..640528a341 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u24.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u24.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u32.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u32.c
+index a0edf3ef2b..12a75b0769 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u32.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u32.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u8.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u8.c
+index f10ae39762..289e56371f 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u8.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-cvt-u8.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u16.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u16.c
+index 9913116f6a..1c09c0ef9c 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u16.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u16.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u24.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u24.c
+index bda7f18bd7..c1b7f6b6ed 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u24.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u24.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u32.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u32.c
+index 79938b3257..c90b643c79 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u32.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u32.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"
+diff --git a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u8.c b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u8.c
+index 4cbc738c5a..56483506ed 100644
+--- a/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u8.c
++++ b/src/f32-qu8-vcvt/gen/f32-qu8-vcvt-wasmsimd-magic-u8.c
+@@ -10,7 +10,7 @@
+ 
+ #include <assert.h>
+ 
+-#include <arm_neon.h>
++#include <wasm_simd128.h>
+ 
+ #include "src/xnnpack/common.h"
+ #include "src/xnnpack/intrinsics-polyfill.h"

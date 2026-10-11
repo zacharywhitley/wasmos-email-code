@@ -1,0 +1,62 @@
+[package]
+name = "wasi-nn-litert-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code, and matches
+# the sibling `wasi-nn-tvm-component` / `wasi-nn-ort-component` shape in
+# cognition.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt for the exported world's Rust bindings — same version
+# every sibling wasm-component crate uses (adapter-wamr in wasmos,
+# wasi-nn-tvm-component in cognition). No serde/json: unlike TVM's
+# JSON-bundle envelope path (docs/milestone-16-plan.md §5.1 Option C),
+# LiteRT's `.pte` is a single binary program with everything the
+# runtime needs already inside. The `graph.load` path just hands the
+# concatenated `list<graph-builder>` bytes straight to
+# `host:litert-runtime/runtime.session.load`.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration (`wasi-nn-litert-component`) — same shape as
+# `wasi-nn-tvm-component` in cognition. Cross-package deps
+# (`wasi:nn`, `host:litert-runtime`) are path-resolved to the
+# shared `wit/deps/` tree at the repo root so the interfaces stay
+# byte-identical to what any future in-repo consumer links against.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "wasi-nn-litert-component"
+requires = [
+    "wasm:mvp",
+    "host:litert-runtime",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:litert-runtime",
+    # Native embedders that wire the Layer-1 `delegate::vulkan` /
+    # `delegate::gpu-auto` arms through `browser:webgpu` (or through a
+    # `wgpu`-shipped Vulkan / Metal backend) advertise this — see
+    # `docs/milestone-14-plan.md` §3.6 for the analog on the TVM side.
+    "gpu:webgpu?",
+]
+provides = [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors",
+]
+priority = 90

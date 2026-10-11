@@ -1,0 +1,16 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "ocr-model-provider-static",
+  "requires": [
+    "wasm:mvp"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ocr-model-provider/ocr-model-provider"
+  ],
+  "priority": 100,
+  "note": "Reference-only static provider. Serves the build-time-embedded eng.traineddata blob for name=\"eng\"; returns not-found for anything else. Exists to let dist/ocr.tesseract.wasm compose to a self-contained artifact for smoke testing. Production deploys plug in a wasi-filesystem-backed or CDN-backed sibling that speaks the same interface."
+}

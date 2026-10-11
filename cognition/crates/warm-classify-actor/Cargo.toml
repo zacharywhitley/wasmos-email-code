@@ -1,0 +1,21 @@
+[package]
+name = "warm-classify-actor"
+version = "0.1.0"
+edition = "2021"
+description = "wasi-nn warmup pool Phase 1 — Warm-Classify guest wasm actor. Owns an ORT graph resource across turns; responds to warm/classify/release via message dispatch. See docs/spec/wasi-nn-warmup-pool.md."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+# Standalone — excluded from cognition workspace so cargo-component
+# builds against wasm32-wasip2 without the host toolchain.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

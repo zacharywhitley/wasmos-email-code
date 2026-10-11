@@ -1,0 +1,21 @@
+[package]
+name = "zero-shot-text-classify-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# NLI-based zero-shot text classifier (second-batch N1).  Exports
+# `tegmentum:ai/zero-shot-text-classify`.  For each candidate label,
+# forwards the model on (premise=text, hypothesis="This text is
+# about <label>.") and reads the entailment logit.  Reduces per-label
+# logits via softmax (single-label) or sigmoid (multi-label).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

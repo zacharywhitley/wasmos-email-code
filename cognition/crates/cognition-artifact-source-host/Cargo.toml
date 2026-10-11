@@ -1,0 +1,32 @@
+[package]
+name = "cognition-artifact-source-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime satisfier for cognition:artifact-source@1.0.0 — §32/§33 of docs/spec/cognition-llm-runtime.md. Bridges cognition-llm's LazyArtifact trait to the WIT resource so guest components can consume model artifacts lazily via the WIT shape."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_artifact_source_host"
+path = "src/lib.rs"
+
+[dependencies]
+# Same wasmtime 48.0.1 pin the rest of the workspace uses so the
+# generated Linker types line up with sibling host satisfiers
+# (cognition-llama-runtime-host, cognition-openvino-adapter-host).
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+
+# LazyArtifact trait + InMemoryArtifact + LazyArtifactError.  This
+# bridge maps a caller-supplied `Box<dyn LazyArtifact>` into the
+# WIT artifact-source resource.
+cognition-llm = { path = "../cognition-llm" }
+
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"

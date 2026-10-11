@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "face-embed-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/face-embed"],
+  "priority": 100,
+  "note": "FaceNet / ArcFace identity embedding. Image → L2-normalized vector per face."
+}

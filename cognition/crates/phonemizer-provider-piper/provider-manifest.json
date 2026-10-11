@@ -1,0 +1,16 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "phonemizer-provider-piper",
+  "requires": [
+    "wasm:mvp"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:inflect/phonemizer"
+  ],
+  "priority": 100,
+  "note": "Milestone 7.3 stopgap. Only a small hardcoded phrase table is supported; every other input errors. Real espeak-ng bundling is deferred to Milestone 4.6 per docs/milestone-7-plan.md §4.3. The manifest+export shape is identical either way, so composition and WasmOS resolver wiring can land now without waiting on the real phonemizer."
+}

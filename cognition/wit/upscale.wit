@@ -1,0 +1,49 @@
+package tegmentum:ai;
+
+/// Image super-resolution (new-capabilities S2).
+///
+/// Family target: SwinIR / Real-ESRGAN / Swin2SR.  Each exports a
+/// `(1, 3, H, W) → (1, 3, H*s, W*s)` convolutional upscaler.  The
+/// guest implementation tiles the input into fixed-size patches with
+/// overlap feathering so arbitrary resolutions compose without
+/// blowing the WebGPU memory budget.
+interface upscale {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record upscale-options {
+        /// Upscale factor.  2 and 4 are the common model-fixed
+        /// values; the model's native scale wins when it differs.
+        scale: option<u8>,
+        /// Tile size (per axis).  64 keeps the WebGPU working-set
+        /// small; models like Real-ESRGAN perform best at 96–128.
+        tile-size: option<u32>,
+    }
+
+    /// Row-major RGB8 bytes (width * height * 3) at the upscaled
+    /// resolution.
+    record upscaled-image {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    variant upscale-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    upscale: func(
+        image: image,
+        options: option<upscale-options>
+    ) -> result<upscaled-image, upscale-error>;
+}
