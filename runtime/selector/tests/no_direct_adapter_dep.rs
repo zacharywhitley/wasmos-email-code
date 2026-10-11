@@ -78,6 +78,18 @@ const WHITELIST: &[&str] = &[
     // selector-migration-arc.md.
     "tvm-wasm/Cargo.toml",
     "tvm-wasm/crates/tvm-wasmtime/Cargo.toml",
+    // cognition — nested-workspace root (2026-10-11 consolidation).
+    // `cognition/Cargo.toml`'s `[workspace.dependencies]` lists BOTH
+    // `wasmos-runtime-select` (consumed by ~19 member crates via
+    // `.workspace = true`) and `wasmos-runtime-wasmtime-v48` (consumed
+    // by ~7 member crates that still take the direct-adapter dep).
+    // The dual listing is aggregation, not consumption — the per-crate
+    // §6.5 check still fires for any member that names both. Full
+    // migration of cognition's direct-adapter consumers onto the
+    // selector is a follow-on arc tracked separately (see
+    // project_cognition_consolidation memory). Same shape as tvm-wasm
+    // above.
+    "cognition/Cargo.toml",
 ];
 
 #[test]
