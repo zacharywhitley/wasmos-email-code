@@ -1,0 +1,10 @@
+package upstream:indirect-params@0.1.0;
+
+interface things {
+    /// Six scalar params — upstream's indirect-param path mis-marshalled arg #5.
+    many: func(a: s32, b: s32, c: s32, d: s32, e: s32, f: s32) -> s32;
+}
+
+world test {
+    export things;
+}

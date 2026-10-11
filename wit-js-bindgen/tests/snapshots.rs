@@ -928,3 +928,29 @@ fn pr4_multi_instance_transpile_layout() {
         "PR 4 multi-instance transpile layout snapshot drift"
     );
 }
+
+// -------- processing-wasm reproducers --------------------------------------
+// Four fixtures that reproduced bugs during the processing-wasm port.
+// Each is a minimal WIT that triggered one of:
+//   - indirect-params ABI arg mis-marshalling (arg #5 came through as 0)
+//   - enum return lowered to i32 but lifted without `cases[v]` lookup
+//   - kebab-case flag members not round-tripped through camelCase on JS side
+//   - list<u8> result lifted by for-loop copy instead of Uint8Array.slice
+// Submit as separate PRs against upstream wit-js-bindgen.
+// Each test blesses with BLESS=1; drift under any of these = regression.
+#[test]
+fn indirect_params_arg5() {
+    run("90-indirect-params");
+}
+#[test]
+fn enum_return_lift() {
+    run("91-enum-return");
+}
+#[test]
+fn camelcase_flag_members() {
+    run("92-camelcase-flags");
+}
+#[test]
+fn typed_array_fast_path() {
+    run("93-typed-array-fast-path");
+}

@@ -1,0 +1,10 @@
+package upstream:enum-return@0.1.0;
+
+interface tags {
+    enum color { red, green, blue }
+    pick: func(i: u32) -> color;
+}
+
+world test {
+    export tags;
+}

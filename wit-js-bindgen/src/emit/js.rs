@@ -10,7 +10,7 @@ use wit_parser::{
 
 use super::{Ctx, EmitOptions, ResourceInfo, Role};
 use crate::marshal::{JS_P3_SCHEDULER, JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
-use crate::names::{safe_ident, safe_type};
+use crate::names::{camel, safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
     emit_with(resolve, world, Role::Consumer)
@@ -576,10 +576,15 @@ fn emit_flags_helpers(name: &str, f: &Flags, out: &mut String) -> Result<()> {
         FlagsRepr::U16 => (2, 2),
         FlagsRepr::U32(n) => (n * 4, 4),
     };
+    // Flag names are camelCase in the JS object representation
+    // (matches the host-side convention — e.g. GPUBufferUsage uses
+    // `copyDst`, not `copy-dst`). The underlying bit index is the
+    // flag's position in the WIT definition, which is what
+    // `_flagsToObj` / `_flagsFromObj` rely on.
     let names: Vec<_> = f
         .flags
         .iter()
-        .map(|fl| format!("\"{}\"", fl.name))
+        .map(|fl| format!("\"{}\"", camel(&fl.name)))
         .collect();
     let read_fn = disc_read_fn(if size >= 4 { 4 } else { size });
     let write_fn = disc_write_fn(if size >= 4 { 4 } else { size });
@@ -783,10 +788,16 @@ fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) 
     writeln!(out, "function _lift_{name}(m, p) {{")?;
     writeln!(out, "    const ptr = _readU32(m, p);")?;
     writeln!(out, "    const len = _readU32(m, p + 4);")?;
-    writeln!(
-        out,
-        "    return _readList(m, ptr, len, _elemSize_{name}, _elemAlign_{name}, _readElem_{name});"
-    )?;
+    // Typed-array fast path for byte-ish lists — matches the inline
+    // list arm in `lift_flat_expr` / `lift_flat_expr_mem`.
+    let body = match inner {
+        Type::U8 => "return new Uint8Array(m.buffer, ptr, len);".to_string(),
+        Type::S8 => "return new Int8Array(m.buffer, ptr, len);".to_string(),
+        _ => format!(
+            "return _readList(m, ptr, len, _elemSize_{name}, _elemAlign_{name}, _readElem_{name});"
+        ),
+    };
+    writeln!(out, "    {body}")?;
     writeln!(out, "}}")?;
     writeln!(out, "function _lower_{name}(m, r, p, v) {{")?;
     writeln!(
@@ -1839,25 +1850,57 @@ pub(crate) fn emit_imported_resource_binds(
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
         let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
-        writeln!(
-            out,
-            "{body_indent}const _self = _ht_{}.get(args[0]);",
-            r.slug
-        )?;
+
+        // Canonical ABI MAX_FLAT_PARAMS = 16. When total flat params
+        // (including the implicit self handle) exceed the limit, the
+        // guest switches to the indirect calling convention: it packs
+        // every param into a memory blob and passes a single pointer
+        // in args[0]; the indirect-result pointer (if any) moves to
+        // args[1].
+        let total_flat: usize = m.params.iter().map(|p| flat_slots(ctx, &p.ty)).sum();
+        let indirect_params = total_flat > 16;
+
         let mut lifted = Vec::new();
-        let mut cursor = 1usize;
-        for p in m.params.iter().skip(1) {
-            let (expr, n) = lift_flat_expr(ctx, &p.ty, "args", cursor);
-            lifted.push(expr);
-            cursor += n;
+        let next_cursor;
+        if indirect_params {
+            writeln!(out, "{body_indent}const _pp = args[0] | 0;")?;
+            // self is always the first param on a method; handles
+            // are u32 (size 4, align 4) so self sits at offset 0.
+            writeln!(
+                out,
+                "{body_indent}const _self = _ht_{}.get(_readU32(_memory, _pp));",
+                r.slug
+            )?;
+            let mut offset = size_of(ctx, &m.params[0].ty);
+            for p in m.params.iter().skip(1) {
+                offset = align_up(offset, align_of(ctx, &p.ty));
+                let expr = lift_expr_at(ctx, &p.ty, "_memory", &format!("_pp + {offset}"));
+                lifted.push(expr);
+                offset += size_of(ctx, &p.ty);
+            }
+            next_cursor = 1; // indirect-result ptr, if any, is at args[1]
+        } else {
+            writeln!(
+                out,
+                "{body_indent}const _self = _ht_{}.get(args[0]);",
+                r.slug
+            )?;
+            let mut cursor = 1usize;
+            for p in m.params.iter().skip(1) {
+                let (expr, n) = lift_flat_expr(ctx, &p.ty, "args", cursor);
+                lifted.push(expr);
+                cursor += n;
+            }
+            next_cursor = cursor;
         }
+
         let raw_call = format!("_self.{}({})", safe_ident(&short), lifted.join(", "));
         let call = if jspi {
             format!("(await {raw_call})")
         } else {
             raw_call
         };
-        emit_import_result(ctx, &call, &m.result, cursor, body_indent, out)?;
+        emit_import_result(ctx, &call, &m.result, next_cursor, body_indent, out)?;
         emit_import_wrap_close(close, migrate, out)?;
     }
     for s in &r.statics {
@@ -1997,6 +2040,15 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
                         format!("_lowerStream({expr})")
                     }
                 }
+                // Enums arrive from JS as case-name strings; the ABI
+                // wants the discriminant index. Routing through the
+                // generated reverse-lookup table matches what the
+                // memory-lower helpers (`_lower_<name>`) do.
+                TypeDefKind::Enum(_) => {
+                    let name = type_slug(ctx, *id);
+                    format!("_cases_{name}.indexOf({expr})")
+                }
+                TypeDefKind::Type(inner) => lower_flat_scalar_return(ctx, inner, expr),
                 _ => expr.into(),
             }
         }
@@ -3408,15 +3460,27 @@ pub(crate) fn lift_flat_expr_mem(
                         words,
                     )
                 }
-                TypeDefKind::List(_) => {
+                TypeDefKind::List(inner) => {
                     let name = type_slug(ctx, *id);
-                    (
-                        format!(
+                    let expr = match inner {
+                        // Typed-array fast path: handed straight to
+                        // Web APIs (GPUQueue.writeBuffer, FileReader,
+                        // crypto.subtle, ...) without a bounce through
+                        // a plain `Array<number>`.
+                        Type::U8 => format!(
+                            "new Uint8Array({src_mem}.buffer, {arr}[{cursor}], {arr}[{}])",
+                            cursor + 1
+                        ),
+                        Type::S8 => format!(
+                            "new Int8Array({src_mem}.buffer, {arr}[{cursor}], {arr}[{}])",
+                            cursor + 1
+                        ),
+                        _ => format!(
                             "_readList({src_mem}, {arr}[{cursor}], {arr}[{}], _elemSize_{name}, _elemAlign_{name}, _readElem_{name})",
                             cursor + 1
                         ),
-                        2,
-                    )
+                    };
+                    (expr, 2)
                 }
                 TypeDefKind::Type(inner) => lift_flat_expr_mem(ctx, inner, arr, cursor, src_mem),
                 TypeDefKind::Option(inner) => {
@@ -3537,15 +3601,23 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                     let name = type_slug(ctx, *id);
                     (format!("_flagsToObj(_flags_{name}, {arr}[{cursor}])"), 1)
                 }
-                TypeDefKind::List(_) => {
+                TypeDefKind::List(inner) => {
                     let name = type_slug(ctx, *id);
-                    (
-                        format!(
+                    let expr = match inner {
+                        Type::U8 => format!(
+                            "new Uint8Array(_memory.buffer, {arr}[{cursor}], {arr}[{}])",
+                            cursor + 1
+                        ),
+                        Type::S8 => format!(
+                            "new Int8Array(_memory.buffer, {arr}[{cursor}], {arr}[{}])",
+                            cursor + 1
+                        ),
+                        _ => format!(
                             "_readList(_memory, {arr}[{cursor}], {arr}[{}], _elemSize_{name}, _elemAlign_{name}, _readElem_{name})",
                             cursor + 1
                         ),
-                        2,
-                    )
+                    };
+                    (expr, 2)
                 }
                 TypeDefKind::Type(inner) => lift_flat_expr(ctx, inner, arr, cursor),
                 TypeDefKind::Option(inner) => {

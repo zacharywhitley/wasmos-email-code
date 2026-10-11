@@ -1,0 +1,11 @@
+package upstream:typed-array-fast@0.1.0;
+
+interface frames {
+    /// Returning a list<u8> ought to lift as `new Uint8Array(view.buffer, ptr, len).slice()`
+    /// — upstream pre-fix did a byte-by-byte copy loop.
+    frame: func(w: u32, h: u32) -> list<u8>;
+}
+
+world test {
+    export frames;
+}

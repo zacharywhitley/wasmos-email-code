@@ -1,0 +1,14 @@
+package upstream:camelcase-flags@0.1.0;
+
+interface input {
+    flags buttons {
+        mouse-pressed,
+        key-pressed,
+        wheel-moved,
+    }
+    snapshot: func() -> buttons;
+}
+
+world test {
+    export input;
+}
