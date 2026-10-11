@@ -1,0 +1,62 @@
+package tegmentum:ai;
+
+/// Image matting — single image in, foreground RGBA out.
+///
+/// Capability-API §matte: binary / soft-alpha foreground segmentation.
+/// Distinct from `tegmentum:ai/segment` because the output is a single
+/// alpha channel over the input RGB (not a per-class label mask) and
+/// the shape of the pipeline is single-pass with no prompts.
+///
+/// Reference model family: BRIA RMBG-1.4 / RMBG-2.0 (DIS-shaped U-Net
+/// variants) and MODNet-portrait.  Each exports a `(1,3,H,W) → (1,1,H,W)`
+/// sigmoid foreground probability.  The guest preprocesses to the
+/// model's native resolution (1024×1024 for RMBG-1.4), runs forward,
+/// and resizes-back + composites the probability map as the alpha
+/// channel of the output RGBA.
+///
+/// Referenced by `cognition-capability-adapter-matte-component`
+/// (planned) and the browser-side `MatteRuntimePanel`.
+interface matte {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record extract-options {
+        /// Composite the alpha onto a solid-color background instead
+        /// of returning transparent-background RGBA.  When `none`,
+        /// the output is RGBA.
+        background-rgb: option<tuple<u8, u8, u8>>,
+        /// Threshold the alpha channel to a hard 0/255 mask (true)
+        /// instead of returning the raw sigmoid output as a soft
+        /// alpha (false; default).
+        hard-mask: option<bool>,
+    }
+
+    /// RGBA image, same (w, h) as the input.  `data` is row-major
+    /// RGBA8 bytes (width * height * 4).  When `background-rgb` was
+    /// requested, the RGB channels carry the composited image and
+    /// the alpha channel is 255.
+    record matte-image {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    variant matte-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    extract-foreground: func(
+        image: image,
+        options: option<extract-options>
+    ) -> result<matte-image, matte-error>;
+}

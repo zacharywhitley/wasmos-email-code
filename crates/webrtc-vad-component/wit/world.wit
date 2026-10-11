@@ -1,0 +1,32 @@
+package tegmentum:webrtc-vad-component;
+
+/// The `webrtc-vad-component`'s world — real WebRTC VAD backed by
+/// libfvad (the Chromium fork extracted by Daniel Pirch), the same
+/// C code the native `cognition-webrtc-vad` crate uses via the
+/// `webrtc-vad = "0.4"` crate.
+///
+/// Sibling to `mock-vad-component`; same exported seam
+/// (`tegmentum:ai/voice-activity`) but with a real GMM-based
+/// speech classifier behind it. Design contract:
+///
+///   - Supported sample rates: 8/16/32/48 kHz native. Other rates
+///     get downsampled to 16 kHz internally (VAD is envelope-
+///     sensitive, not phase-sensitive, so a decimation resampler
+///     is fine).
+///   - Frame sizes: 10/20/30 ms per libfvad's contract. We pick
+///     20 ms as the middle option — 320 samples @ 16 kHz.
+///   - Aggressiveness knob derived from `vad-config.threshold`
+///     when set (0..1 mapped to modes 0..3); explicit
+///     `vad-config.aggressiveness` overrides.
+///   - `min-silence-ms` gates the SpeechEnded transition — the
+///     underlying libfvad reports per-frame speech probability,
+///     we accumulate silence-run length and only emit
+///     SpeechEnded once it exceeds the configured window.
+///
+/// Composition-time this world stays imports-free; the C source
+/// for libfvad is cross-compiled into the component via
+/// cc::Build against wasi-sdk during `cargo build --target
+/// wasm32-wasip2`.
+world webrtc-vad-component {
+    export tegmentum:ai/voice-activity;
+}

@@ -1,0 +1,45 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 end-to-end pass — ggml-webgpu.component.wasm instantiates under wasmtime, and cognition:webgpu-shim/backend#register successfully registers ggml's WebGPU backend.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "size_bytes": 8584738,
+    "runtime": "browser-webgpu-host (bcd9b35, local ~/git/browser-wit) built against wasmtime 47.0.2 + wgpu 26.0.1",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "toggle_env": "BROWSER_WEBGPU_HOST_LIBRARY_MODE"
+  },
+  "results": {
+    "output": "backend.register returned true",
+    "exit_code": 0,
+    "backend_registered": true,
+    "wall_seconds": 1
+  },
+  "notes": [
+    "First-of-kind: cognition:webgpu-shim/backend#register invoked end-to-end through the wasmtime substrate, ggml_backend_webgpu_reg() registered the WebGPU backend with ggml's backend registry, returned true.",
+    "Every gate in the historical §3.4 framing is now closed:",
+    "  * JSPI async — was a phantom blocker (wit-bindgen 0.62 sync-form-canon.lower is JSPI-compatible);",
+    "  * browser:webgpu-ext@0.10.0 impls — 5 packages ported to Rust in browser-wit@7dc5b24+ext.rs (adapter-has-feature, compute-pipeline-reflection, timestamp-queries, buffer-mapped-range, adapter-info-decomposed);",
+    "  * wasm exceptions — enabled via wasmtime's `gc` + `gc-null` cargo features + `cfg.wasm_exceptions(true)` at browser-wit@9302e4f;",
+    "  * library-vs-command component shape — new run_component_backend_register() at browser-wit@bcd9b35 that instantiates library components and invokes named exports.",
+    "The full chain (cognition -> browser-wit -> executorch pattern) proved out today with:",
+    "  cognition@e28d7274 (submit borrow WIT bump)",
+    "  cognition@37a6298c (shim WIT tracking) ",
+    "  browser-wit@7dc5b24 + <ext files> (5 ext impls)",
+    "  browser-wit@9302e4f (gc+gc-null+wasm_exceptions)",
+    "  browser-wit@bcd9b35 (library-mode entry)",
+    "Reproduce (from fresh checkout):",
+    "  1. bash ~/git/cognition/crates/cognition-webgpu-c-shim/scripts/spike-d1-full.sh",
+    "     -> produces /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm (8.2 MB)",
+    "  2. cd ~/git/browser-wit && cargo build --release",
+    "     -> produces target/release/browser-webgpu-host",
+    "  3. BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 \\",
+    "     ~/git/browser-wit/target/release/browser-webgpu-host \\",
+    "     --dir /tmp/wgpu_smoke_full/wasm:. \\",
+    "     /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "     -> prints: backend.register returned true",
+    "The wasmtime substrate's WebGPU capability is now proven for the ggml-webgpu lane.  Downstream ggml compute (matmul kernels, activation, etc.) would exercise the registered backend via ggml's normal graph-execution path — not exercised here since register alone is the D2 gate."
+  ]
+}

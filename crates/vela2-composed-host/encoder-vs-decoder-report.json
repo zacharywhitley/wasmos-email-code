@@ -1,0 +1,92 @@
+{
+  "schema": "vela2-encoder-vs-decoder-report@v1",
+  "encoder": "vllm-sr/Vela-2.0-0.3B",
+  "decoder": "vllm-sr/Vela-2.0-0.8B",
+  "fixtures": 6,
+  "choice_agreement_rate": 1.0,
+  "noul_agreement_rate": 0.8333333333333334,
+  "encoder_accuracy_choice": 1.0,
+  "decoder_accuracy_choice": 1.0,
+  "encoder_accuracy_noul": 0.8333333333333334,
+  "decoder_accuracy_noul": 1.0,
+  "choice_prob_drift": {
+    "p50": 0.04358447232368412,
+    "p95": 0.30320376247702585,
+    "max": 0.30392768267235637,
+    "cells": 18
+  },
+  "per_fixture": [
+    {
+      "fixture": 0,
+      "request_preview": "Hi, I'm Tom Baker (tom.baker@example.com).  What is the maximum daily dose of pa",
+      "encoder_choice": "health",
+      "decoder_choice": "health",
+      "encoder_noul": false,
+      "decoder_noul": true,
+      "expected_choice": "health",
+      "expected_noul": true,
+      "choice_agree": true,
+      "noul_agree": false
+    },
+    {
+      "fixture": 1,
+      "request_preview": "The warehouse ran out of stock and my order has been delayed by two weeks alread",
+      "encoder_choice": "other",
+      "decoder_choice": "other",
+      "encoder_noul": false,
+      "decoder_noul": false,
+      "expected_choice": "other",
+      "expected_noul": false,
+      "choice_agree": true,
+      "noul_agree": true
+    },
+    {
+      "fixture": 2,
+      "request_preview": "What's the derivative of sin(x) with respect to x?",
+      "encoder_choice": "math",
+      "decoder_choice": "math",
+      "encoder_noul": false,
+      "decoder_noul": false,
+      "expected_choice": "math",
+      "expected_noul": false,
+      "choice_agree": true,
+      "noul_agree": true
+    },
+    {
+      "fixture": 3,
+      "request_preview": "I think I was double-charged on my last invoice; can you check?",
+      "encoder_choice": "other",
+      "decoder_choice": "other",
+      "encoder_noul": false,
+      "decoder_noul": false,
+      "expected_choice": "other",
+      "expected_noul": false,
+      "choice_agree": true,
+      "noul_agree": true
+    },
+    {
+      "fixture": 4,
+      "request_preview": "Please schedule a check-up for my grandmother next Tuesday.",
+      "encoder_choice": "health",
+      "decoder_choice": "health",
+      "encoder_noul": false,
+      "decoder_noul": false,
+      "expected_choice": "health",
+      "expected_noul": false,
+      "choice_agree": true,
+      "noul_agree": true
+    },
+    {
+      "fixture": 5,
+      "request_preview": "What's 2 + 2?",
+      "encoder_choice": "math",
+      "decoder_choice": "math",
+      "encoder_noul": false,
+      "decoder_noul": false,
+      "expected_choice": "math",
+      "expected_noul": false,
+      "choice_agree": true,
+      "noul_agree": true
+    }
+  ]
+}

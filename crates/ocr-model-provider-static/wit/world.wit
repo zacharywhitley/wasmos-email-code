@@ -1,0 +1,27 @@
+package tegmentum:ocr-model-provider-static;
+
+/// The `ocr-model-provider-static` component's world. First (and today
+/// only) reference implementation of the `tegmentum:ocr-model-provider`
+/// seam.
+///
+/// Exports:
+///
+///   - `tegmentum:ocr-model-provider/ocr-model-provider@0.1.0` — the
+///     Layer-2 byte-source provider seam. This crate serves a
+///     build-time-embedded `eng.traineddata` blob and errors for every
+///     other name.
+///
+/// Imports nothing beyond the transitive wasi:* that cargo-component
+/// wires up by default (no wasi:filesystem — the traineddata bytes are
+/// baked into the binary via `include_bytes!` at build time; there is
+/// no runtime file lookup). That deliberate no-import shape is what
+/// makes `dist/ocr.tesseract.wasm` self-contained enough to be
+/// plugged and shipped without a WASI preopen.
+///
+/// A wasi-filesystem-backed sibling (`ocr-model-provider-fs`) is the
+/// obvious next provider; it would export the same interface and
+/// import `wasi:filesystem/types`. The adapter and semantic seam do
+/// not change — the composition swap does.
+world provider {
+    export tegmentum:ocr-model-provider/ocr-model-provider@0.1.0;
+}

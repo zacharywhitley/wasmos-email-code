@@ -1,0 +1,81 @@
+[package]
+name = "cognition-capability-adapter-detect-panoptic"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Panoptic-segmentation detect adapter — first in-tree implementer of
+`cognition_capability_api::Cognition::detect` that populates the
+`DetectedObject.is_thing` field.
+
+Wraps a pluggable `PanopticBackend` (identical shape to
+`cognition-capability-adapter-detect-composed`'s `DetectBackend`)
+that returns raw boxes with numeric category ids.  The adapter
+tags each object thing/stuff via a caller-supplied
+`ThingStuffMap`.  A built-in COCO Panoptic (133-category)
+mapping covers the two shipping ONNX bundles — Mask2Former-
+Panoptic and Panoptic-FCN — that this adapter targets.
+
+The composed-wasm inference chain (Mask2Former-Panoptic ONNX
+through ORT) is gated behind the `composed-wasm` feature and only
+runs when a bundle directory is present on disk (env var
+`PANOPTIC_BUNDLE_DIR`).  Ships with a shape-only unit test that
+exercises the adapter shell against a fixture-shape `FixedBackend`
+without touching a wasm bundle.
+"""
+
+[lib]
+name = "cognition_capability_adapter_detect_panoptic"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+# Optional: shared composed-wasm detect runner + native ORT chain.
+# Panoptic-FCN and Mask2Former-Panoptic ONNX bundles slot in
+# behind the same runner interface — only the thing/stuff map
+# differs from YOLO-family detectors.
+detect-component-wasmos-linked = { path = "../detect-component-wasmos-linked", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+tempfile = { version = "3", optional = true }
+
+# Native ORT backend — same pin as every other in-tree ORT consumer
+# (see cognition-ort-adapter, cognition-ort-wasmos-satisfier,
+# cognition-t5, …).  DO NOT bump without a workspace-wide sweep.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+], optional = true }
+
+serde_json = "1"
+thiserror = "1"
+
+[features]
+default = ["composed-wasm"]
+# Ships `ComposedPanopticBackend` — pulls the composed-wasm
+# detect runner + native ORT chain + image encoder.  Turn off
+# to build just the adapter shell + shape tests against a
+# custom `PanopticBackend`.
+composed-wasm = [
+    "dep:detect-component-wasmos-linked",
+    "dep:image",
+    "dep:tempfile",
+]
+# Ships `OrtPanopticBackend` — direct ONNX Runtime backend that
+# skips the composed-wasm indirection.  Loads a Mask2Former-
+# Panoptic (or Panoptic-FCN) ONNX + a `labels.json` from disk
+# and runs preprocessing (RGB8 → NCHW f32) + `Session::run`
+# inline.  Postprocessing (mask decoding + panoptic fusion) is
+# currently a `todo!()` — see [`OrtPanopticBackend`] docs.
+ort-native = ["dep:ort"]
+
+[dev-dependencies]
+# `tempfile` for the ort-native load-path test.  The
+# `composed-wasm` feature already pulls tempfile at runtime; adding
+# it here lets the ort-native test compile whether or not
+# composed-wasm is on.
+tempfile = "3"

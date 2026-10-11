@@ -1,0 +1,198 @@
+package host:artifact-service@0.2.1;
+
+/// Runtime artifact resolution — name → bytes, with optional
+/// content-address integrity, streaming, and manifest inspection.
+///
+/// Layer-1 host primitive that Wasm providers import when they need
+/// artifact bytes AT RUNTIME (post-bootstrap): model weights,
+/// tokenizer bundles, per-workload fixture files, embedded blobs.
+/// Complements the two neighbouring primitives:
+///
+///   - `host:artifact-fetch@0.1.0` — content-addressed, admission-
+///     scoped (ADR-0002 fc-admission). Digest in, bytes out, host
+///     verifies hash. Not name-based; not streaming.
+///   - `wasmos:bootstrap-host/artifact-source@1.0.0` — name-based
+///     but bootstrap-only (pre-WasmCM, one-shot, buffered). Its
+///     docstring explicitly says "MUST stay primitive."
+///
+/// This is the missing runtime, name-based, streaming-capable primitive
+/// the delivery layer (wasmos ADR-0017 Phase D1) implements host-side
+/// and every downstream inference provider imports to load models.
+///
+/// The host owns the name → transport mapping: browser `fetch` +
+/// Cache API, wasi:filesystem preopen, embedded blob, OCI registry,
+/// HTTPS URL, or the manifest-declared workload artifacts
+/// (`wasmos:manifest.workload-ref.artifact-name`). Providers see a
+/// uniform surface.
+///
+/// ## Failure taxonomy
+///
+/// Deliberately aligned with `wasmos:bootstrap-host/artifact-error`
+/// so a provider that fans out across both interfaces has one arm
+/// switch. Growth beyond these five arms is coordinated across both
+/// packages.
+///
+/// ## Read shape
+///
+/// v0.2.0 ships buffered `read()` only — `list<u8>` return with the
+/// `resource-exhausted` failure arm to signal host size caps. A
+/// still-unlanded `open-stream() -> result<stream<u8>,
+/// artifact-error>` addition on the same `artifact` resource is
+/// deferred until the wit-bindgen 0.4x async runtime story
+/// stabilises across guest ecosystems (wit-bindgen 0.41's generator
+/// emits `wit_bindgen_rt::async_support::…` bodies that don't match
+/// 0.44's runtime — a version-bump problem, not a design problem).
+///
+/// ## v0.2.1 changes (this file)
+///
+/// Adds `artifact-manifest.source: option<string>` — provenance
+/// hint the host MAY populate to indicate where a resolved artifact
+/// came from (`"cache"`, `"origin"`, `"workload-manifest"`, host-
+/// specific token). Optional; hosts that don't track provenance
+/// leave it `none`. Guests currently do not branch on this field
+/// but it's exposed for diagnostics / bundle-shape tooling that
+/// walks `list-artifacts()` results.
+///
+/// Note on semver: adding a field to a record changes the canonical
+/// ABI wire layout, so callers built against @0.2.0 will not
+/// interoperate with a host serving @0.2.1 and vice-versa. Downstream
+/// consumers MUST rebuild against the new WIT. The `@0.2.1` patch-
+/// version bump follows the ADR-0028 rollout plan; readers who prefer
+/// a semver-minor bump for wire changes may cite this file as
+/// precedent for revisiting the convention.
+///
+/// ## Scope of this v0.2.0
+///
+/// This interface serves **model bytes and side-input bytes** — the
+/// weights, tokenizer bundles, and fixture files an inference
+/// provider loads at runtime. It does **NOT** carry composed `.wasm`
+/// component bytes; those continue to load via
+/// `Component::from_file` (native) or `fetch('/adopt/*.wasm')`
+/// (browser). Keeping component-load outside this surface preserves
+/// `wasmos_runtime::boot::parse_manifest_from_wasm(&[u8])` API
+/// stability and keeps the introduction of this package strictly
+/// additive.
+///
+/// See `docs/adr/ADR-0028-artifact-service-interface.md` for
+/// motivation, rejected alternatives, and the ADR-0004 / ADR-0017 /
+/// ADR-0027 relationships.
+interface service {
+    variant artifact-error {
+        /// No source known to the host serves this name.
+        not-found,
+        /// Bytes were retrieved but integrity check (digest,
+        /// signature) rejected them. Callers MUST NOT retry.
+        integrity(string),
+        /// Host-side transport failure (network, disk, permission).
+        /// Callers MAY retry with backoff at their discretion.
+        io(string),
+        /// Artifact exists but exceeds a host-configured size limit.
+        /// v0.2.1 will add `open-stream` for the unbounded case; in
+        /// v0.2.0 the caller has no recourse and MUST NOT retry.
+        resource-exhausted,
+        /// Anything the host cannot classify. Terminal for this
+        /// name; the next fall-through source (if any) has already
+        /// been consulted by the host before this arm is returned.
+        internal(string),
+    }
+
+    /// Metadata for one artifact, without bytes. Analogous to
+    /// `wasmos:bootstrap.artifact-descriptor` and
+    /// `wasmos:manifest.workload-ref`; overlapping field set kept
+    /// deliberately so tooling that walks all three surfaces shares
+    /// one struct-shape assumption.
+    record artifact-manifest {
+        /// Name the caller passed to `lookup`.
+        name: string,
+        /// Content digest, `"<algo>:<hex>"` — typically
+        /// `"blake3:..."` or `"sha256:..."`. Empty when the host
+        /// did not compute one. When non-empty, the host has
+        /// verified the returned bytes against it before ANY read
+        /// verb returns.
+        digest: string,
+        /// Total size in bytes. Zero when unknown (streaming source
+        /// without a Content-Length header).
+        size: u64,
+        /// Optional media-type hint (`"application/octet-stream"`,
+        /// `"application/onnx"`, `"application/x-tflite"`).
+        /// Providers ignore; tooling and diagnostics use.
+        content-type: option<string>,
+        /// Optional caller-facing role hint — mirrors
+        /// `host:bootstrap.artifact-descriptor.role`. Free-form
+        /// (`"model"`, `"tokenizer"`, `"config"`, `"labels"`).
+        role: option<string>,
+        /// Optional provenance hint. Free-form; canonical values are
+        /// `"cache"` (host served from an in-process or on-disk cache),
+        /// `"origin"` (host fetched from the transport-of-record),
+        /// `"workload-manifest"` (host resolved via
+        /// `wasmos:manifest.workload-ref`), or a host-specific token.
+        /// Hosts that don't track provenance leave this `none`.
+        /// Added in @0.2.1 for diagnostics/tooling — guests currently
+        /// do not branch on the value.
+        source: option<string>,
+    }
+
+    /// A resolved artifact. Owned by the host; dropping it releases
+    /// any streaming resources still open on the host side. Manifest
+    /// is available synchronously; bytes are pulled through the
+    /// buffered or streaming read verbs.
+    resource artifact {
+        /// The metadata for this artifact — populated at `lookup`
+        /// time. Cheap to call repeatedly; hosts MUST NOT do I/O.
+        manifest: func() -> artifact-manifest;
+
+        /// Buffered read: materialise every byte into one list.
+        /// MAY fail with `resource-exhausted` if a host size cap
+        /// applies. v0.2.0 has no streaming alternative — for
+        /// unbounded reads, wait for v0.2.1's `open-stream`.
+        read: func() -> result<list<u8>, artifact-error>;
+    }
+
+    /// Resolve a name to an artifact handle. Manifest is populated
+    /// eagerly at lookup; bytes remain unfetched until `read` fires
+    /// — so an inference provider can call `lookup("encoder.onnx",
+    /// "")` cheaply during bundle-shape probing without pulling
+    /// model bytes.
+    ///
+    /// The `hint` string is opaque to this interface. Implementations
+    /// MAY use it to prefer a source, a workload, or a version:
+    ///   - `""` — host default resolution.
+    ///   - `"workload:<name>"` — prefer this workload's manifest
+    ///     scope (matches `wasmos:manifest.workload-ref`).
+    ///   - `"cache-only"` — do not touch the network.
+    ///   - `"digest:<algo>:<hex>"` — the caller already knows a
+    ///     digest and wants the host to verify against it.
+    ///
+    /// Unrecognised hints MUST NOT trap; the host falls back to
+    /// default resolution.
+    lookup: func(name: string, hint: string)
+        -> result<artifact, artifact-error>;
+
+    /// Enumerate every name the host is willing to resolve. Powers
+    /// diagnostics and bundle-shape autodetect — analogous to the
+    /// directory-listing probes that inference providers use to
+    /// distinguish encoder+decoder shape from single-graph shape.
+    ///
+    /// The list is a snapshot. Hosts backing dynamic sources
+    /// (a mutable OCI registry, a lazy CDN) MAY return a subset
+    /// representing only artifacts they have already cached — this
+    /// is not a discovery API, it is a "what do you know about
+    /// right now" query.
+    list-artifacts: func() -> list<artifact-manifest>;
+}
+
+/// The world a component that satisfies `host:artifact-service`
+/// exports (used by the adopt-lane JS host shim's WIT projection
+/// and by any downstream in-guest satisfier component).
+world artifact-service-provider {
+    export service;
+}
+
+/// The world a NATIVE wasmtime host targets when generating bindings
+/// via `wasmtime::component::bindgen!` to implement the service on
+/// the host side. Same interface, opposite direction — the host
+/// implements the `Host` / `HostArtifact` traits the wit-bindgen
+/// macro emits from this import.
+world artifact-service-native-host {
+    import service;
+}

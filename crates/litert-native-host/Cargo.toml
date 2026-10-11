@@ -1,0 +1,129 @@
+[package]
+name = "litert-native-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── Wasmtime host binary satisfying host:litert-runtime@0.1.0 ────────
+#
+# Loads the composed wasi-nn-litert-mobilenet-smoke artifact produced
+# by `scripts/compose-wasi-nn-litert-cpu.sh`, wires
+#
+#   * wasi:cli / wasi:filesystem / wasi:io  via wasmtime-wasi 47 (sync)
+#   * host:litert-runtime@0.1.0             via litert-runtime-native
+#
+# then instantiates the artifact as a wasi:cli/command and invokes
+# its `wasi:cli/run.run()` export. The smoke wasm reads the .tflite
+# fixture + input bytes off a WASI preopen, drives wasi:nn::graph::
+# load + init-execution-context + compute, and prints
+# `INFERENCE_MS=/SAMPLES=/ARGMAX=/ARGMAX_VALUE=/NOTE=` to stdout —
+# this binary greps those and emits the standard `RUN:` line the
+# adopt bench aggregator consumes.
+#
+# ── Positioning ────────────────────────────────────────────────────
+#
+# Fourth sibling to cognition's `executorch-native-host` (ExecuTorch
+# CPU/GPU lanes) and to the ORT native host stack. Same shape as the
+# ExecuTorch peer — pared down: no tiered-VM wire, no
+# session-retention cache, no graph-loader import. LiteRT's
+# libtensorflowlite_c handles its own model bytes lifetime; the
+# session lives on the wasm-side handle.
+#
+# ── Build story ────────────────────────────────────────────────────
+#
+# `litert-runtime-native` reads `LITERT_LIB_DIR` at build time and
+# emits the link line for libtensorflowlite_c. Set it to the
+# directory containing the shared lib the LiteRT CMake target
+# produces (e.g. `~/git/LiteRT/cmake_build_c_api/`). See
+# `docs/litert-wasm-phases/PHASE_2_5B_FINDINGS.md` for the build
+# recipe and expected artifact locations.
+
+[[bin]]
+name = "litert-native-host"
+path = "src/main.rs"
+
+# ── Native target: real deps ─────────────────────────────────────────
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Wasmtime pinned to 48.0.1 — same major/minor as
+# `litert-runtime-native` (bumped to 48 in the wasmos v0.3.0 adopt
+# arc) so their `wasmtime::component::Linker<T>` types line up; a
+# mismatch would give two distinct linker types and
+# `add_litert_runtime_to_linker` wouldn't be callable on ours. Same
+# pin the `wasi-nn-native-host` sibling stack uses so both hosts
+# resolve to the same `wasmtime` crate in the dep graph.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    # `cache` wires the built-in wasmtime code-cache so
+    # `Component::from_file` transparently becomes a fast
+    # deserialize on a cache hit — see the LITERT_NATIVE_HOST_CACHE_DIR
+    # env var handling in `src/main.rs`. Off by default; opt-in only.
+    "cache",
+    # `anyhow` enables the impl From<wasmtime::Error> for
+    # anyhow::Error bridge so .map_err(anyhow::Error::from) on the
+    # numerous Result<_, wasmtime::Error> returns lands cleanly.
+    "anyhow",
+] }
+
+# wasmtime-wasi sync-flavoured — the wasi:cli/command bindings.
+# `litert-runtime-native` uses non-async wasmtime, so this host
+# stays sync end-to-end.
+wasmtime-wasi = "48.0.1"
+
+# Fourth sibling to cognition's ORT + TVM + ExecuTorch host stacks
+# — implements host:litert-runtime@0.1.0 by wrapping libtensorflowlite_c
+# via bindgen against tflite/c/c_api.h.
+litert-runtime-native = { path = "../litert-runtime-native" }
+
+# `host:artifact-service@0.2.1` satisfier — ADR-0029 abstraction path.
+# The crate's wasmtime bindgen surface (`add_to_linker` +
+# `HostArtifactServiceCtx`) was retired in wasmos v0.3.0 (see
+# `wasmos/CHANGELOG.md`); the only satisfier shape shipped now is the
+# abstraction handler `abstraction::HostArtifactServiceHost` +
+# `FsRootBackend`. This host installs that handler onto its own
+# wasmtime linker via `wasmos-runtime-wasmtime-v48`'s escape-hatch
+# bridge — see `install_artifact_service_abstraction` in `src/main.rs`
+# for the wiring shape, mirrored on the `wasi-nn-native-host` sibling.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# ADR-0029 abstraction-side runtime types — the `SyncHostCall` trait
+# the artifact-service handler implements and that the v48 escape-
+# hatch bridge (below) consumes.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+
+# ADR-0029 v48 wasmtime adapter — used ONLY for its
+# `sync_bridge_resource::install_host_call` escape hatch (bridges an
+# abstraction `SyncHostCall` handler onto a consumer-owned wasmtime
+# `Linker<S>`). This host stays on its own raw wasmtime Engine +
+# Linker + Store + Component + CommandPre pipeline; the bridge is
+# the minimally-invasive path to satisfy `host:artifact-service` now
+# that the crate's `add_to_linker` fn is gone.
+# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
+# not the wasmtime-tied adapter directly.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+# CLI + errors.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[features]
+# Roadmap §3 Phase E — cascade the webgpu-dispatch feature all the
+# way to litert-webgpu-delegate/dispatch-runtime so the delegate's
+# wgpu bridge lands real WebGPU dispatch instead of null stubs.
+# Enabled by scripts/bench-wasi-nn-litert-webgpu-plugin.sh.
+webgpu-dispatch = ["litert-runtime-native/webgpu-dispatch"]
+
+# ── Wasm target: empty crate ─────────────────────────────────────────
+# This binary is native-only; on wasm it degenerates to an empty
+# rlib-equivalent so a workspace-wide
+# `cargo build --target wasm32-wasip1 --workspace` from the wasi-nn
+# component justfile still succeeds. Same discipline as
+# `executorch-native-host`.
+[target.'cfg(target_family = "wasm")'.dependencies]

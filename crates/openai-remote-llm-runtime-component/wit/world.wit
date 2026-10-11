@@ -1,0 +1,36 @@
+package tegmentum:openai-remote-llm-runtime-component;
+
+/// Third runtime satisfier for the LLM-engine WIT slot — the
+/// first REAL-inference one.  Exports the LLM-engine SPI and
+/// delegates every `generate()` call to a remote OpenAI-
+/// compatible `POST /v1/chat/completions` endpoint via
+/// `wasi:http`.
+///
+/// # Imports
+///
+/// - `wasi:http/outgoing-handler` + `wasi:http/types` — the
+///   outbound HTTP client.  The host has to satisfy these
+///   via `wasmtime_wasi_http::add_to_linker_async` (or a
+///   sibling browser satisfier).
+/// - `wasi:cli/environment` — reads OPENAI_API_BASE /
+///   OPENAI_API_KEY / OPENAI_MODEL at load() time.
+/// - `wasi:io` — pollables + streams for the wasi:http
+///   client dance.
+///
+/// # Exports
+///
+/// - `tegmentum:cognition-llm-engine/{llm-engine,types}@0.1.0`
+///   — same shape as mock-llm-runtime-component and
+///   scripted-llm-runtime-component; the frontend adapter is
+///   satisfier-agnostic.
+
+world openai-remote-llm-runtime-component {
+    import wasi:http/outgoing-handler@0.2.12;
+    import wasi:http/types@0.2.12;
+    import wasi:cli/environment@0.2.12;
+    import wasi:io/poll@0.2.12;
+    import wasi:io/streams@0.2.12;
+
+    export tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    export tegmentum:cognition-llm-engine/types@0.1.0;
+}

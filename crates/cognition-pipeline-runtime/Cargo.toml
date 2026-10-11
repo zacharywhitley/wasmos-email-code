@@ -1,0 +1,23 @@
+[package]
+name = "cognition-pipeline-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Pipeline-execution driver on top of wasmos-runtime-api.  Given an ExecutionPlan + a per-node component-source map, prepares an executable pipeline: compiles + instantiates each ResolvedNode via the wasmos Runtime, wires ResolvedChannels to per-edge queues.  Sample-driving is a follow-on; this initial slice covers the prepare + wire lifecycle.  Respects §60 ownership boundary — wasmos owns runtime, this crate is the cognition-side glue."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-plan = { path = "../cognition-pipeline-plan" }
+cognition-pipeline-error = { path = "../cognition-pipeline-error" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "macros", "rt"] }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }

@@ -1,0 +1,13 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "cactus-engine-runtime-component",
+  "requires": [
+    "wasm:mvp"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": [
+    "host:cactus-engine/runtime@0.1.0"
+  ],
+  "priority": 100,
+  "note": "Wasm-first host:cactus-engine satisfier. Static-links the forked libcactus_wasm.a from tegmentum/cactus-wasm. Stub mode when the archive isn't built."
+}

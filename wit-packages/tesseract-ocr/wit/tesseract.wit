@@ -1,0 +1,282 @@
+package tesseract:ocr@0.1.0;
+
+/// The OCR interface this component exports. Full resource-based session
+/// mirroring the shape of Tesseract's TessBaseAPI.
+interface session {
+    /// Page segmentation modes — matches Tesseract's `tesseract::PageSegMode`
+    /// enum by ordinal so implementations can pass through unchanged.
+    enum psm {
+        osd-only,                  // 0
+        auto-osd,                  // 1
+        auto-only,                 // 2
+        auto,                      // 3  (default)
+        single-column,             // 4
+        single-block-vert-text,    // 5
+        single-block,              // 6
+        single-line,               // 7
+        single-word,               // 8
+        circle-word,               // 9
+        single-char,               // 10
+        sparse-text,               // 11
+        sparse-text-osd,           // 12
+        raw-line,                  // 13
+    }
+
+    /// OCR engine mode — matches `tesseract::OcrEngineMode`.
+    enum oem {
+        tesseract-only,            // 0  (legacy)
+        lstm-only,                 // 1
+        tesseract-lstm-combined,   // 2
+        default,                   // 3
+    }
+
+    /// Raw pixel layouts that skip the codec round-trip.
+    enum pixel-format {
+        gray8,        // one byte per pixel, luminance
+        rgb8,         // three bytes per pixel, R G B
+        rgba8,        // four bytes per pixel, R G B A (alpha ignored)
+        binary,       // 1 bit per pixel, MSB-first, thresholded
+    }
+
+    record raw-image {
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: pixel-format,
+        dpi: option<u32>,
+        pixels: list<u8>,
+    }
+
+    /// Encoded image bytes. Format is sniffed by Leptonica's `pixReadMem`,
+    /// which routes to the correct WIT-imported codec (png:codec / jpeg:codec
+    /// / tiff:codec) — those imports are declared on the component's world
+    /// below and satisfied by libpng-wasm / libjpeg-turbo-wasm / libtiff-wasm
+    /// at composition time.
+    record encoded-image {
+        bytes: list<u8>,
+        dpi: option<u32>,
+    }
+
+    variant image {
+        encoded(encoded-image),
+        raw(raw-image),
+    }
+
+    /// A word/line/paragraph result from the page iterator.
+    record recognized-region {
+        text: string,
+        confidence: f32,           // 0..100
+        left: u32,
+        top: u32,
+        right: u32,
+        bottom: u32,
+        baseline-y: option<u32>,
+    }
+
+    enum level {
+        block,
+        para,
+        textline,
+        word,
+        symbol,
+    }
+
+    variant error {
+        invalid-traineddata(string),
+        init-failed(string),
+        no-image,
+        decode-failed(string),
+        recognize-failed(string),
+        invalid-argument(string),
+        internal(string),
+    }
+
+    resource ocr {
+        constructor(traineddata: list<u8>, lang: string, mode: oem);
+        set-variable: func(key: string, value: string) -> result<_, error>;
+        set-psm: func(mode: psm);
+        set-image: func(img: image) -> result<_, error>;
+        recognize-text: func() -> result<string, error>;
+        recognize-hocr: func(page-number: u32) -> result<string, error>;
+        recognize-tsv: func() -> result<string, error>;
+        recognize-regions: func(at: level) -> result<list<recognized-region>, error>;
+        mean-confidence: func() -> s32;
+    }
+}
+
+/// Stateless one-shot OCR entry point.
+///
+/// Exists as a sibling to `session` because the portable wasmos:runtime
+/// surface does NOT carry resource handles across the JS/adapter boundary
+/// (see wasmos adapter-js canonical.rs — own/borrow return unsupported in
+/// the MVP). This interface marshals through pure primitives + list<u8> +
+/// string, which the adapter DOES support, so browser JS can drive OCR
+/// end-to-end without ever touching an `ocr` resource handle.
+///
+/// Design note on shared types: `level` and `error` are pulled straight
+/// from `session` via `use` — the two interfaces model the exact same
+/// concepts and there is no reason to duplicate them. `psm` and `oem`
+/// remain mirrored: they are the tightest hot-path enums the wasmos JS
+/// adapter has to encode by ordinal, and keeping locally-owned copies
+/// side-steps a wit-bindgen C-backend quirk where cross-interface enum
+/// sharing occasionally reshuffles case ordinals when the two interfaces
+/// are emitted in different orders. Structural types (`level`, `error`,
+/// `region-node`) don't hit that path.
+interface run {
+    /// Shared with the session interface — same wire shape, single
+    /// source of truth. The C++ shim converts the enum to
+    /// tesseract::PageIteratorLevel and populates the `error` variant
+    /// through the session type's canonical-ABI symbol.
+    use session.{level, error};
+
+    /// Mirror of session.psm — see the interface doc-comment above for
+    /// why this one stays local.
+    enum psm {
+        osd-only,                  // 0
+        auto-osd,                  // 1
+        auto-only,                 // 2
+        auto,                      // 3  (default)
+        single-column,             // 4
+        single-block-vert-text,    // 5
+        single-block,              // 6
+        single-line,               // 7
+        single-word,               // 8
+        circle-word,               // 9
+        single-char,               // 10
+        sparse-text,               // 11
+        sparse-text-osd,           // 12
+        raw-line,                  // 13
+    }
+
+    /// Mirror of session.oem — see the interface doc-comment above.
+    enum oem {
+        tesseract-only,            // 0  (legacy)
+        lstm-only,                 // 1
+        tesseract-lstm-combined,   // 2
+        default,                   // 3
+    }
+
+    /// What the one-shot call should compute. `text` and
+    /// `mean-confidence` are always returned (essentially free once
+    /// TessBaseAPI::Recognize has run); the three booleans below opt
+    /// into additional outputs that map directly onto GetHOCRText /
+    /// GetTSVText / GetIterator inside Tesseract. Enabling all three
+    /// still runs Recognize only once — Tesseract caches the page's
+    /// recognition result across those calls.
+    ///
+    /// When `want-regions` is true the shim walks the Tesseract page
+    /// iterator once at RIL_SYMBOL and returns the FULL observation
+    /// hierarchy (block > paragraph > textline > word > symbol). It is
+    /// intentionally NOT parameterised by a target level — callers that
+    /// only care about words or lines can walk `run-result.regions` and
+    /// stop descending; there is no cheaper way to reconstruct a level
+    /// that the iterator does not visit.
+    record run-options {
+        /// Include the observation tree as `result.regions`. When
+        /// false, `result.regions` is none and the page iterator is
+        /// not walked (skipping the walk saves the per-symbol UTF-8
+        /// and bounding-box calls).
+        want-regions: bool,
+        /// Include GetHOCRText output as `result.hocr`.
+        want-hocr: bool,
+        /// Include GetTSVText output as `result.tsv`.
+        want-tsv: bool,
+    }
+
+    /// A single node in the observation tree returned by `run` when
+    /// `run-options.want-regions` is true.
+    ///
+    /// WIT does not permit records to reference themselves (even via
+    /// `list<>`), so the natural `children: list<region-node>` shape
+    /// is flattened here into a single `list<region-node>` on
+    /// `run-result.regions` with each node carrying its `parent`
+    /// index. The forest invariant the shim guarantees is:
+    ///
+    ///   1. Nodes are emitted in DFS pre-order — a subtree's root
+    ///      appears immediately before the entire subtree that
+    ///      descends from it.
+    ///   2. `parent` is strictly less than the node's own index,
+    ///      so single-pass reconstruction (walk the list once,
+    ///      append each node to `regions[parent].children`) is
+    ///      always safe.
+    ///   3. `parent` is `none` iff the node's `kind` is `block` —
+    ///      every non-block node has a parent.
+    ///
+    /// Every node's `text`, `confidence` and bounding-box come from
+    /// the Tesseract page iterator at that node's own level (i.e. a
+    /// block's `text` is the block's UTF-8 as Tesseract computed it,
+    /// NOT a naive concatenation of child words). Coordinates are in
+    /// pixels of the source image; `confidence` is 0..100 with the
+    /// same semantics as tesseract::ResultIterator::Confidence.
+    record region-node {
+        kind: level,
+        /// Index of this node's parent inside the same `regions`
+        /// list. `none` for block-kind roots. See the forest
+        /// invariants above.
+        parent: option<u32>,
+        text: string,
+        confidence: f32,           // 0..100
+        left: u32,
+        top: u32,
+        right: u32,
+        bottom: u32,
+    }
+
+    /// The record returned by `run`. `text` and `mean-confidence` are
+    /// always populated; the three `option` fields track the
+    /// corresponding booleans in `run-options`. `regions`, when
+    /// present, is the flattened DFS-pre-order forest described on
+    /// `region-node` (an empty list means the page recognised no
+    /// text).
+    record run-result {
+        text: string,
+        mean-confidence: s32,      // 0..100, -1 if TessBaseAPI has none
+        regions: option<list<region-node>>,
+        hocr: option<string>,
+        tsv: option<string>,
+    }
+
+    /// One-shot OCR call. Convenience wrapper that internally does
+    /// constructor + set-image + recognize + drop, so it can be
+    /// invoked through the portable wasmos:runtime surface (which
+    /// does not carry resource handles).
+    ///
+    /// `image` is encoded PNG / JPEG / TIFF bytes; Leptonica's
+    /// pixReadMem sniffs the magic and routes to the imported codec.
+    /// For raw pixel buffers, use the session interface directly.
+    ///
+    /// `opts` selects which of hOCR / TSV / regions to include in
+    /// the result alongside plain text; see `run-options`.
+    run: func(
+        traineddata: list<u8>,
+        image: list<u8>,
+        lang: string,
+        mode: oem,
+        psm: psm,
+        opts: run-options,
+    ) -> result<run-result, error>;
+}
+
+/// The world exported by the component.
+///
+/// Exports the OCR session interface plus a stateless `run` entry point.
+/// Imports three codec interfaces that Leptonica needs to decode/encode
+/// PNG/JPEG/TIFF image bytes — those are declared here (not inside
+/// `session`) because they cross the component boundary as host-provided
+/// implementations satisfied by the sibling libpng-wasm / libjpeg-turbo-wasm
+/// / libtiff-wasm components.
+world tesseract-component {
+    // Exports
+    export session;
+    export run;
+
+    // Imports satisfied at composition time. Package identities match the
+    // sibling repos' WIT verbatim (see ../{libpng-wasm,libjpeg-turbo-wasm,
+    // libtiff-wasm}/wit/).
+    import png:codec/codec@0.1.0;
+    import png:codec/info@0.1.0;
+    import jpeg:codec/compress@0.1.0;
+    import jpeg:codec/info@0.1.0;
+    import tiff:codec/tiff@0.1.0;
+    import tiff:codec/info@0.1.0;
+}

@@ -1,0 +1,541 @@
+package ffmpeg:component@0.1.0;
+
+/// Shared building blocks used across the ffmpeg / media / codec /
+/// filter / progress interfaces. Kept in their own interface so
+/// every consumer imports them the same way and strict WIT parsers
+/// (wasm-tools) don't reject cross-interface refs that were
+/// previously implicit.
+interface types {
+  /// A rational number (fraction). Frame rates, aspect ratios.
+  record rational {
+    num: s32,
+    den: s32,
+  }
+
+  /// A metadata key-value pair. File-level, per-stream, and
+  /// per-output-stream metadata all use the same shape.
+  record metadata-entry {
+    key: string,
+    value: string,
+  }
+
+  /// Stream type classification.
+  enum stream-type {
+    video,
+    audio,
+    subtitle,
+    data,
+    attachment,
+  }
+
+  /// Log level settings. Applies both to a single job's global
+  /// options and to any future component-level logging controls.
+  enum log-level {
+    quiet,
+    panic,
+    fatal,
+    error,
+    warning,
+    info,
+    verbose,
+    debug,
+    trace,
+  }
+
+  /// Stream disposition flags. Attach a set of these to an output
+  /// stream (via `media.output-stream.disposition`) or read them
+  /// back from a probed stream (via `ffmpeg.stream-info.disposition`).
+  record stream-disposition {
+    default: bool,
+    dub: bool,
+    original: bool,
+    comment: bool,
+    lyrics: bool,
+    karaoke: bool,
+    forced: bool,
+    hearing-impaired: bool,
+    visual-impaired: bool,
+    clean-effects: bool,
+    attached-pic: bool,
+    captions: bool,
+    descriptions: bool,
+    metadata: bool,
+  }
+}
+
+/// Core FFmpeg component interface for running transcoding operations.
+///
+/// Owns the top-level job-runner verbs (`run`, `run-job`, `probe`)
+/// plus the transcode-job / job-result / error variants that live
+/// with them. Shared building blocks (rational, metadata-entry,
+/// stream-disposition, stream-type, log-level) live in `types` and
+/// are `use`d from there.
+interface ffmpeg {
+  use types.{log-level, rational, metadata-entry, stream-type, stream-disposition};
+  use media.{media-input, media-output, stream-mapping};
+  use codec.{codec-config};
+  use filter.{filtergraph};
+  use progress.{progress-handler};
+
+  /// Returns the component version string.
+  version: func() -> string;
+
+  /// Returns the target triple the component was built for.
+  target: func() -> string;
+
+  /// Runs an ffmpeg invocation with raw CLI arguments and returns the exit code.
+  /// This is the escape hatch for unsupported features.
+  run: func(args: list<string>) -> s32;
+
+  /// Runs a structured transcoding job and returns the exit code.
+  run-job: func(job: transcode-job) -> result<job-result, transcode-error>;
+
+  /// Probe a media file and return its metadata.
+  probe: func(path: string) -> result<media-info, probe-error>;
+
+  /// Encode uncompressed f32 PCM into the named container/codec
+  /// and return the encoded bytes. Purpose-built bytes-in /
+  /// bytes-out entry point for callers that don't want to
+  /// materialize input on a virtual filesystem for `run-job`.
+  ///
+  /// `format` uses the OpenAI `/v1/audio/speech`
+  /// `response_format` vocabulary: `"wav"`, `"pcm"` (raw
+  /// s16le), `"mp3"`, `"opus"`, `"aac"`, `"flac"`, `"ogg"`.
+  /// Implementations return `codec-not-supported` for any
+  /// format they can't produce.
+  ///
+  /// `samples` is interleaved f32 PCM in [-1.0, 1.0], the same
+  /// shape `speech.audio.samples` carries. Multi-channel is
+  /// interleaved by frame: [ch0_f0, ch1_f0, ch0_f1, ...].
+  ///
+  /// Added post-1.0 as an additive semver change alongside the
+  /// existing `run-job` path.
+  encode-pcm: func(
+    samples: list<f32>,
+    sample-rate: u32,
+    channels: u32,
+    format: string,
+  ) -> result<list<u8>, transcode-error>;
+
+  /// A complete transcoding job specification.
+  record transcode-job {
+    /// Input media files with their configurations.
+    inputs: list<media-input>,
+    /// Output media files with their configurations.
+    outputs: list<media-output>,
+    /// Global filtergraph (filter_complex).
+    filtergraph: option<filtergraph>,
+    /// Stream mappings from inputs to outputs.
+    mappings: list<stream-mapping>,
+    /// Global options.
+    global-options: global-options,
+  }
+
+  /// Global options that apply to the entire job.
+  record global-options {
+    /// Overwrite output files without asking.
+    overwrite: option<bool>,
+    /// Number of threads to use (0 = auto).
+    threads: option<u32>,
+    /// Log level.
+    log-level: option<log-level>,
+    /// Copy timestamps from input.
+    copy-timestamps: bool,
+    /// Start at zero timestamp.
+    start-at-zero: bool,
+    /// Hide banner in output.
+    hide-banner: bool,
+    /// Enable/disable stats output.
+    stats: option<bool>,
+  }
+
+  /// Result of a completed transcode job.
+  record job-result {
+    /// Exit code (0 = success).
+    exit-code: s32,
+    /// Duration of the job in milliseconds.
+    duration-ms: u64,
+    /// Output file sizes in bytes.
+    output-sizes: list<u64>,
+  }
+
+  /// Errors that can occur during transcoding.
+  variant transcode-error {
+    /// Input file not found or unreadable.
+    input-not-found(string),
+    /// Output path is not writable.
+    output-not-writable(string),
+    /// Codec not supported.
+    codec-not-supported(string),
+    /// Filter not supported.
+    filter-not-supported(string),
+    /// Invalid configuration.
+    invalid-config(string),
+    /// Runtime error during transcoding.
+    runtime-error(string),
+    /// Job was cancelled.
+    cancelled,
+  }
+
+  /// Errors that can occur during probing.
+  variant probe-error {
+    /// File not found.
+    file-not-found(string),
+    /// File format not recognized.
+    format-not-recognized(string),
+    /// Error reading file.
+    read-error(string),
+  }
+
+  /// Information about a media file obtained through probing.
+  record media-info {
+    /// File path.
+    path: string,
+    /// Container format name.
+    format: string,
+    /// Duration in seconds.
+    duration: option<f64>,
+    /// Total bitrate in bits per second.
+    bitrate: option<u64>,
+    /// Streams in the file.
+    streams: list<stream-info>,
+    /// File-level metadata.
+    metadata: list<metadata-entry>,
+  }
+
+  /// Information about a single stream.
+  record stream-info {
+    /// Stream index.
+    index: u32,
+    /// Stream type.
+    stream-type: stream-type,
+    /// Codec name.
+    codec: string,
+    /// Bitrate in bits per second.
+    bitrate: option<u64>,
+    /// For video: width in pixels.
+    width: option<u32>,
+    /// For video: height in pixels.
+    height: option<u32>,
+    /// For video: frame rate as num/den.
+    frame-rate: option<rational>,
+    /// For video: pixel format.
+    pixel-format: option<string>,
+    /// For audio: sample rate in Hz.
+    sample-rate: option<u32>,
+    /// For audio: number of channels.
+    channels: option<u32>,
+    /// For audio: channel layout name.
+    channel-layout: option<string>,
+    /// Stream metadata.
+    metadata: list<metadata-entry>,
+    /// Stream disposition flags.
+    disposition: stream-disposition,
+  }
+}
+
+/// Media input/output descriptors.
+interface media {
+  use types.{rational, metadata-entry, stream-disposition};
+
+  /// An input media source.
+  record media-input {
+    /// File path or URL.
+    path: string,
+    /// Input format override (auto-detect if not specified).
+    format: option<string>,
+    /// Seek to this position before reading (in seconds).
+    seek-start: option<f64>,
+    /// Read only this duration (in seconds).
+    duration: option<f64>,
+    /// Input-specific options.
+    options: list<input-option>,
+  }
+
+  /// Input-specific options.
+  variant input-option {
+    /// Hardware acceleration method.
+    hwaccel(string),
+    /// Hardware acceleration device.
+    hwaccel-device(string),
+    /// Hardware acceleration output format.
+    hwaccel-output-format(string),
+    /// Thread queue size for this input.
+    thread-queue-size(u32),
+    /// Read input at native frame rate.
+    realtime,
+    /// Loop the input N times (-1 = infinite).
+    stream-loop(s32),
+    /// Input timestamp offset in seconds.
+    input-ts-offset(f64),
+    /// Safe mode for concat demuxer.
+    safe(bool),
+    /// Custom option key-value pair.
+    custom(tuple<string, string>),
+  }
+
+  /// An output media destination.
+  record media-output {
+    /// File path or URL.
+    path: string,
+    /// Output format override (auto-detect if not specified).
+    format: option<string>,
+    /// Output-specific options.
+    options: list<output-option>,
+    /// Stream configurations for this output.
+    streams: list<output-stream>,
+  }
+
+  /// Output-specific options.
+  variant output-option {
+    /// Maximum output file size in bytes.
+    file-size-limit(u64),
+    /// Output duration limit in seconds.
+    duration-limit(f64),
+    /// End output at this timestamp.
+    end-position(f64),
+    /// Use shortest input duration.
+    shortest,
+    /// MOV/MP4 flags (e.g., "faststart").
+    movflags(string),
+    /// Timecode to embed.
+    timecode(string),
+    /// Custom option key-value pair.
+    custom(tuple<string, string>),
+  }
+
+  /// Configuration for an output stream.
+  record output-stream {
+    /// Stream specifier (e.g., "v:0", "a", "s").
+    specifier: option<string>,
+    /// Codec configuration.
+    codec: stream-codec,
+    /// Bitstream filters to apply.
+    bitstream-filters: list<string>,
+    /// Metadata to set on this stream.
+    metadata: list<metadata-entry>,
+    /// Disposition flags to set.
+    disposition: option<stream-disposition>,
+    /// Additional codec-specific options.
+    options: list<tuple<string, string>>,
+  }
+
+  /// Codec configuration for an output stream.
+  variant stream-codec {
+    /// Copy the stream without re-encoding.
+    copy,
+    /// Disable this stream type.
+    none,
+    /// Encode with the specified codec.
+    encode(codec-spec),
+  }
+
+  /// Codec specification with encoding parameters.
+  record codec-spec {
+    /// Codec name (e.g., "libx264", "aac").
+    name: string,
+    /// Video-specific parameters.
+    video-params: option<video-params>,
+    /// Audio-specific parameters.
+    audio-params: option<audio-params>,
+  }
+
+  /// Video encoding parameters.
+  record video-params {
+    /// Output resolution (width x height).
+    size: option<tuple<u32, u32>>,
+    /// Frame rate.
+    frame-rate: option<rational>,
+    /// Pixel format.
+    pixel-format: option<string>,
+    /// Aspect ratio.
+    aspect-ratio: option<rational>,
+    /// Bitrate in bits per second.
+    bitrate: option<u64>,
+    /// Maximum bitrate for VBV.
+    max-bitrate: option<u64>,
+    /// Buffer size for VBV.
+    buffer-size: option<u64>,
+    /// CRF quality value.
+    crf: option<f32>,
+    /// Encoder preset.
+    preset: option<string>,
+    /// Encoder tune setting.
+    tune: option<string>,
+    /// Encoder profile.
+    profile: option<string>,
+    /// Encoder level.
+    level: option<string>,
+    /// GOP size (keyframe interval).
+    gop-size: option<u32>,
+    /// B-frames count.
+    b-frames: option<u32>,
+    /// Two-pass encoding pass number.
+    pass: option<u32>,
+    /// Pass log file prefix.
+    passlogfile: option<string>,
+  }
+
+  /// Audio encoding parameters.
+  record audio-params {
+    /// Sample rate in Hz.
+    sample-rate: option<u32>,
+    /// Number of channels.
+    channels: option<u32>,
+    /// Channel layout name.
+    channel-layout: option<string>,
+    /// Bitrate in bits per second.
+    bitrate: option<u64>,
+    /// Quality scale (codec-specific).
+    quality: option<f32>,
+  }
+
+  /// Stream mapping specification.
+  record stream-mapping {
+    /// Source specification.
+    source: mapping-source,
+    /// Target output index.
+    output-index: u32,
+    /// Optional target stream specifier.
+    target-specifier: option<string>,
+  }
+
+  /// Source for a stream mapping.
+  variant mapping-source {
+    /// Map from input stream (input_index, stream_specifier).
+    input(tuple<u32, option<string>>),
+    /// Map from filter output pad.
+    filter-output(string),
+    /// Negative mapping (exclude stream).
+    exclude(tuple<u32, option<string>>),
+  }
+}
+
+/// Codec information and configuration.
+interface codec {
+  /// Codec configuration for encoding.
+  record codec-config {
+    /// Codec name.
+    name: string,
+    /// Codec type.
+    codec-type: codec-type,
+    /// Whether this codec can encode.
+    can-encode: bool,
+    /// Whether this codec can decode.
+    can-decode: bool,
+  }
+
+  /// Codec type classification.
+  enum codec-type {
+    video,
+    audio,
+    subtitle,
+    data,
+  }
+
+  /// List available codecs.
+  list-codecs: func() -> list<codec-config>;
+
+  /// Check if a codec is available.
+  has-codec: func(name: string) -> bool;
+}
+
+/// Filter and filtergraph definitions.
+interface filter {
+  /// A complete filtergraph specification.
+  record filtergraph {
+    /// The filtergraph expression string.
+    expression: string,
+    /// Parsed filter chains (for validation).
+    chains: list<filter-chain>,
+  }
+
+  /// A chain of filters connected in series.
+  record filter-chain {
+    /// Input pad labels.
+    inputs: list<string>,
+    /// Filters in this chain.
+    filters: list<filter-spec>,
+    /// Output pad labels.
+    outputs: list<string>,
+  }
+
+  /// A single filter specification.
+  record filter-spec {
+    /// Filter name.
+    name: string,
+    /// Filter options string.
+    options: option<string>,
+  }
+
+  /// Filter information.
+  record filter-info {
+    /// Filter name.
+    name: string,
+    /// Input type (e.g., "V" for video).
+    input-type: string,
+    /// Output type (e.g., "V" for video).
+    output-type: string,
+    /// Whether the filter supports timeline editing.
+    timeline-support: bool,
+    /// Whether the filter supports slice threading.
+    slice-threading: bool,
+    /// Whether the filter supports commands.
+    command-support: bool,
+  }
+
+  /// List available filters.
+  list-filters: func() -> list<filter-info>;
+
+  /// Check if a filter is available.
+  has-filter: func(name: string) -> bool;
+
+  /// Parse and validate a filtergraph expression.
+  parse-filtergraph: func(expression: string) -> result<filtergraph, string>;
+}
+
+/// Progress reporting and job control.
+interface progress {
+  /// Progress information for a running job.
+  record progress-info {
+    /// Current frame number being processed.
+    frame: u64,
+    /// Current FPS (frames per second).
+    fps: f32,
+    /// Total size written so far in bytes.
+    size: u64,
+    /// Current timestamp being processed in seconds.
+    time: f64,
+    /// Current bitrate in kbits/s.
+    bitrate: f32,
+    /// Encoding speed (e.g., 1.0 = realtime).
+    speed: f32,
+    /// Estimated progress percentage (0-100).
+    progress-percent: option<f32>,
+  }
+
+  /// A handle to control a running job.
+  resource progress-handler {
+    /// Request cancellation of the job.
+    cancel: func();
+
+    /// Check if cancellation was requested.
+    is-cancelled: func() -> bool;
+
+    /// Get the latest progress information.
+    get-progress: func() -> option<progress-info>;
+  }
+}
+
+/// Top-level component world. Renamed from `ffmpeg` (which
+/// collided with `interface ffmpeg` in the same package — WIT
+/// forbids re-using a short name for both a world and an
+/// interface, though some lenient parsers accept it).
+world ffmpeg-component {
+  export types;
+  export ffmpeg;
+  export media;
+  export codec;
+  export filter;
+  export progress;
+}

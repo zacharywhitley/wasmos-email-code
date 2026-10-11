@@ -1,0 +1,65 @@
+[package]
+name = "embed-e5-component-wasmos-linked"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ADR-0029 abstraction-side embedder for the Milestone-12 embed-e5
+# composed artifact, post-cognition-port. Same abstraction pipeline
+# as `crates/embed-component-wasmos-linked/` (M11 nomic) — both
+# artifacts bind the SAME `embedder-composed` WIT world and export
+# the same `tegmentum:ai/embed.embed` function; workload-specific
+# differences here are the preopen mount (`/models/e5-small-v2`),
+# the CLI defaults (task=query, dim=384), and the M12 acceptance
+# assertions the e2e test drives (Classification -> Unsupported,
+# non-384 target-dim -> InvalidInput, determinism). See
+# `docs/milestone-12-completion.md` §5.3.
+
+[[bin]]
+name = "embed-e5-component-wasmos-linked"
+path = "src/main.rs"
+
+[lib]
+name = "embed_e5_component_wasmos_linked"
+path = "src/lib.rs"
+
+[dependencies]
+# ADR-0029 §6 runtime abstraction (see detect-linked's Cargo.toml for
+# the fuller comment). Same v0.2.0 pin as the sibling embed / detect
+# / inflect linked crates.
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+
+# Shared `host:onnx-runtime/runtime@0.1.0` abstraction-path satisfier
+# (Step 3a of the ADR-0029 arc).
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+
+# `host:artifact-service/service@0.2.1` abstraction-path satisfier
+# (Step 2 of the arc), rooted at the caller-supplied model_dir.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# Tokio: the abstraction runs its instantiate + call_export path on
+# an async runtime; the CLI and tests build a multi-threaded runtime.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# CLI + errors + JSON output.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# `libc::_exit(0)` shim for the Dawn+ORT shutdown-mutex on
+# `--execution-provider web-gpu` (see sibling embed-component-
+# wasmos-linked's Cargo.toml for the full rationale).
+libc = "0.2"
+
+[features]
+# Slice B.2 macOS WebGPU (2026-09-26): cascade to the abstracted
+# `wasmos-host-primitives` which gained EP selection the same day.
+webgpu-macos = ["wasmos-host-primitives/webgpu-macos"]
+webgpu = ["wasmos-host-primitives/webgpu"]
+
+[dev-dependencies]
+tempfile = "3"

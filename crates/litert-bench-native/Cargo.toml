@@ -1,0 +1,38 @@
+[package]
+name = "litert-bench-native"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Minimal native bench harness for the LiteRT inference lane. Loads a
+# `.tflite` program via the bindgen-wrapped TFLite C API (see
+# `crates/litert-runtime-native/build.rs`), runs it across N warm
+# iterations after a warmup, reports median/min/max/p95 + argmax on a
+# single-line `BENCH:` marker.
+#
+# Fourth sibling to cognition's `executorch-bench-native`,
+# `inflect-bench-native`, and `ort-bench-native`. Same output shape so
+# a downstream aggregator can slot LiteRT numbers into the same
+# per-provider comparison table.
+#
+# ── Build story ─────────────────────────────────────────────────────
+#
+# Requires `LITERT_LIB_DIR` env var (pointing at a directory that
+# contains `libtensorflowlite_c.{so,dylib}`) at compile time. Without
+# it, `litert-runtime-native` builds as a stub and this binary compiles
+# but every `just bench-native` run reports "stub build" and exits 1.
+#
+# Wasm target: empty binary crate — every dep is gated by
+# `[target.'cfg(not(target_family = "wasm"))'.dependencies]` so a
+# workspace-wide `cargo build --target wasm32-wasip1 --workspace` still
+# succeeds. Same target-gating discipline as `litert-runtime-native`.
+
+[[bin]]
+name = "litert-bench-native"
+path = "src/main.rs"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+litert-runtime-native = { path = "../litert-runtime-native" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }

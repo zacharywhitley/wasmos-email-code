@@ -1,0 +1,164 @@
+package tegmentum:ai;
+
+/// Milestone 3 — minimal semantic speech interface.
+///
+/// The application-facing seam for TTS-shaped operations: raw text in,
+/// raw audio out. Applications never see tokens, tensors, models, or the
+/// inference provider that runs behind this interface.
+///
+/// Design rationale lives in docs/milestone-3-speech-wit.md. Short
+/// version of the load-bearing choices:
+///
+///   - Audio is uncompressed 32-bit float PCM plus sample-rate + channel
+///     count. Semantically what the model produces; callers do
+///     WAV/opus/etc. encoding themselves if they want it.
+///   - synthesis-options are all optional. Implementations document
+///     their defaults; callers set only what they care about.
+///   - speech-error is deliberately coarse (three variants). Callers get
+///     details in the payload string; new variants get added when a
+///     concrete caller needs to branch on one.
+///   - Determinism guarantee is per-provider, not per-interface. See the
+///     synthesize() doc-comment.
+///
+/// Provisional in the strict sense that it will grow — progress
+/// reporting for long takes, streaming synthesis, voice/speaker
+/// selection, and transcribe() are all deferred. See
+/// milestone-3-speech-wit.md §5.
+interface speech {
+    /// Knobs a caller may set on an individual synthesis request. Every
+    /// field is optional; each implementation documents its own defaults
+    /// and any values it does not honor.
+    ///
+    /// Fields chosen to match the concrete knobs the Inflect UI exposes
+    /// today; adding new ones is expected as new semantic components
+    /// arrive.
+    ///
+    /// The `voice` + `language` fields DELIBERATELY overlap with
+    /// what WasmOS composition covers — most workloads still pick a
+    /// voice at compose time (one voice-per-artifact, decided by the
+    /// plugged provider). These fields exist so a multi-voice
+    /// provider (e.g. an OpenAI-compatible /v1/audio/speech backend
+    /// serving many voices behind one composed artifact) can hint
+    /// per-request without a compose-time fork. Providers that
+    /// don't support per-request selection ignore both fields (and
+    /// document that in their component-level docs); providers that
+    /// receive an unknown value surface `speech-error::unsupported`
+    /// rather than falling back silently, so callers can detect the
+    /// mismatch.
+    record synthesis-options {
+        /// Playback-rate multiplier. 1.0 is the model's natural rate;
+        /// higher is faster, lower is slower.
+        speed: option<f32>,
+
+        /// Amount of stochastic variation between takes. 0.0 is
+        /// deterministic mean output; higher values sound more expressive.
+        /// Providers may clamp to their own supported range.
+        variation: option<f32>,
+
+        /// Seed for reproducible output. Same seed + same text + same
+        /// options + same provider = same audio.
+        seed: option<u64>,
+
+        /// Voice-selection hint for multi-voice providers. Format is
+        /// provider-specific — Piper uses the voice bundle name
+        /// ("en_US-lessac-medium"); OpenAI-compatible providers use
+        /// the OpenAI voice slug ("alloy", "echo", ...). Providers
+        /// that only serve one voice ignore this field.
+        voice: option<string>,
+
+        /// Language / locale hint for multi-language providers.
+        /// Format is provider-specific — Piper uses espeak-ng voice
+        /// codes ("en-us", "de", ...); other providers may use
+        /// BCP-47 ("en-US"). Providers that only serve one language
+        /// ignore this field.
+        language: option<string>,
+    }
+
+    /// Uncompressed audio in the model's native format.
+    ///
+    /// samples are 32-bit floats in [-1.0, 1.0], hard-clipped by the
+    /// producer. Multi-channel audio is interleaved by frame:
+    /// [ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]. Length is
+    /// channels * frame-count.
+    ///
+    /// Container encoding (WAV, opus, ...) is the caller's
+    /// responsibility. A browser demo wanting a data: URL wraps this in
+    /// a WAV header itself; a native app feeding a codec skips that
+    /// step. Semantic components MUST NOT return codec-encoded bytes
+    /// through this type.
+    record audio {
+        sample-rate: u32,
+        channels: u32,
+        samples: list<f32>,
+    }
+
+    /// Failure modes exposed to callers.
+    ///
+    /// Deliberately coarse. Each variant's string payload carries
+    /// implementation-specific detail (which input was invalid, which
+    /// inference-provider failure surfaced, which feature is
+    /// unsupported). Callers that want to branch on a specific condition
+    /// should ask for a new variant; the ones here cover the general
+    /// shape and can be extended without breaking existing consumers.
+    variant speech-error {
+        /// The input text or options were unusable — empty, produced no
+        /// speakable tokens after normalization, or hit an unrecoverable
+        /// tokenization problem (e.g. an unknown phoneme symbol).
+        invalid-input(string),
+
+        /// The inference provider (or an underlying compute backend)
+        /// failed while executing the operation. Not the caller's fault.
+        inference-failed(string),
+
+        /// The option or input is well-formed but this implementation
+        /// does not support it (a variation setting outside its range,
+        /// a text length past a hard internal limit, ...).
+        unsupported(string),
+    }
+
+    /// Turn text into audio.
+    ///
+    /// Determinism guarantee: with identical (text, options), a single
+    /// implementation running against a single inference-provider
+    /// backend produces identical `audio.samples`. Output MAY differ
+    /// within perceptual equivalence when a different inference-provider
+    /// backend executes the same call — CPU and WebGPU (and, later,
+    /// TVM/AOT) legitimately produce different floating-point samples
+    /// for the same seed. See docs/milestone-1-baseline.md for the
+    /// empirical data.
+    synthesize: func(
+        text: string,
+        options: option<synthesis-options>
+    ) -> result<audio, speech-error>;
+
+    /// Turn text into audio, split into natural chunks the caller
+    /// can play/stream progressively. A "chunk" is whatever unit
+    /// the provider naturally emits: per-sentence for
+    /// text-splitting synthesizers (Piper), per-utterance for
+    /// non-split providers, per-N-tokens for progressive vocoders.
+    ///
+    /// Callers wanting the whole utterance concat-ed into one
+    /// audio value use synthesize; callers wanting to emit
+    /// `response.audio.delta` frames (OpenAI realtime API pattern)
+    /// use this one and forward each chunk as it becomes
+    /// available.
+    ///
+    /// All chunks in the returned list share the same
+    /// sample-rate + channels; the caller assembles a single
+    /// stream by concatenating `samples` in order.
+    ///
+    /// Cancel semantics: providers that receive a cancel
+    /// mid-synth via `tegmentum:ai/cancel` return a truncated
+    /// list containing every chunk they had fully synthesized
+    /// before the cancel flipped. The call as a whole returns
+    /// `ok` in that case (partial success), not `err` — the
+    /// caller decides whether to keep or discard.
+    ///
+    /// Providers that don't natively chunk return a
+    /// single-element list; callers that don't care about
+    /// chunking use synthesize instead.
+    synthesize-chunks: func(
+        text: string,
+        options: option<synthesis-options>
+    ) -> result<list<audio>, speech-error>;
+}

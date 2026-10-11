@@ -1,0 +1,33 @@
+[package]
+name = "inflect-ort-kernel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Plain native rlib. No wit-bindgen, no cdylib — this crate is the
+# ORT-wrapping kernel (tensor conversion + session cache) shared by:
+#   - `crates/inflect-component-host/`         (M5 wasmtime host)
+#   - `crates/inference-provider-ort/` native rlib tests
+# (`crates/inflect-component-wasmos-host/` was a third consumer
+# historically; retired in the Q3 dep-discipline revisit.)
+#
+# `ort` links against the C++ ONNX Runtime and does not build for
+# `wasm32-wasip1`; this crate is native-only, full stop. There is no
+# `#[cfg(target_family = "wasm")]` gate here — a wasm build of this
+# crate fails at link time, which is the right answer.
+
+[dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+ndarray = "0.16"
+anyhow = "1"
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

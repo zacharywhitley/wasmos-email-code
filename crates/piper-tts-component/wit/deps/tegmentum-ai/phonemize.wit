@@ -1,0 +1,83 @@
+package tegmentum:ai;
+
+/// Semantic phonemization interface — orthographic text in, phoneme
+/// string out.
+///
+/// Traditionally an implementation detail of the TTS pipeline (Piper
+/// links piper-phonemize; espeak-based backends shell to `espeak-ng`);
+/// promoted to a first-class seam here so:
+///
+///   - A Piper-family TTS component can `import phonemize` and have
+///     the phonemizer plugged in at compose time (espeak-ng vs.
+///     piper-phonemize vs. a hand-curated static table) without
+///     rebuilding the TTS component itself.
+///
+///   - License isolation lands at the WIT boundary. `piper-phonemize`
+///     is GPL-3.0-or-later; a component that plugs it in inherits
+///     GPL obligations, but a component that plugs the espeak-ng
+///     variant instead stays clean. Same discipline the Rust
+///     prototype uses with `cognition-piper-phonemize` (GPL) vs
+///     `cognition-phonemize::EspeakCliPhonemizer` (MIT/Apache).
+///
+///   - A future language-model-based phonemizer (byT5, phonemizer-en)
+///     drops in behind the same seam.
+///
+/// The Rust prototype at `crates/cognition-phonemize::Phonemizer` maps
+/// 1:1: `phonemize(&self, text: &str) -> Result<String, Error>` plus
+/// a per-backend voice-code parameter.
+///
+/// Design lineage: same discipline as the other `tegmentum:ai/*`
+/// semantic seams. Load-bearing choices:
+///
+///   - **Output is a single string.** Backends decide the phoneme
+///     alphabet (IPA / X-SAMPA / eSpeak's Kirshenbaum) and separator
+///     convention. Callers that need per-sentence boundaries can
+///     split on the separator the backend documents, or use a
+///     structured-output variant (a `phoneme-sentence` record with
+///     `sentences: list<string>`) added as a backwards-compatible
+///     extension when a caller asks.
+///
+///   - **Voice code is BCP-47-ish.** The eSpeak voice codes
+///     (`"en-us"`, `"en-gb"`, `"de"`, `"pt-br"`) are the de-facto
+///     standard for the phonemizers Piper is trained against. Other
+///     backends map best-effort.
+///
+///   - **Coarse errors + string payloads.** Same three-variant
+///     discipline as the other seams.
+interface phonemize {
+    /// Failure modes exposed to callers.
+    variant phonemize-error {
+        /// The input text was unusable — empty, or contained a
+        /// codepoint the backend cannot handle, or the voice code
+        /// named a language this backend doesn't support.
+        invalid-input(string),
+
+        /// The backend failed while phonemizing (subprocess spawn
+        /// failure, library-init failure, corrupted state). Not the
+        /// caller's fault.
+        backend-failed(string),
+
+        /// The voice code / text combination is well-formed but this
+        /// implementation does not support it (an eSpeak voice
+        /// missing from a stripped install, an SSML-shaped input
+        /// on a plain-text backend, ...).
+        unsupported(string),
+    }
+
+    /// Convert text to its phoneme sequence for the named voice.
+    ///
+    /// `voice` is a BCP-47-ish voice code (`"en-us"`, `"de"`,
+    /// `"pt-br"`, ...). Each backend documents the codes it accepts;
+    /// eSpeak-derived backends accept the eSpeak voice registry.
+    ///
+    /// Output alphabet and separator are backend-specific but stable
+    /// per (backend, voice): with the same (text, voice) a single
+    /// backend returns the same string across calls. Different
+    /// backends MAY return different alphabets — a caller that
+    /// depends on a specific alphabet must pick the matching backend
+    /// at compose time.
+    phonemize: func(
+        text: string,
+        voice: string,
+    ) -> result<string, phonemize-error>;
+}

@@ -1,0 +1,22 @@
+[package]
+name = "pose-landmark-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# MediaPipe Pose / MoveNet semantic guest (new-capabilities M2).
+# Exports `tegmentum:ai/pose-landmark`.  LiteRT lane via
+# host:litert-runtime; MoveNet-singlepose is single-shot (one input,
+# one output of 17 keypoints), BlazePose adds a pose-detector first
+# stage.  The component auto-detects which family by output shape.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

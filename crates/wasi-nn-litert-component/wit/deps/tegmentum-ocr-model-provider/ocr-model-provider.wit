@@ -1,0 +1,95 @@
+package tegmentum:ocr-model-provider@0.1.0;
+
+/// Byte-source seam for OCR model bundles. Layer-2 provider seam
+/// sibling to `tegmentum:ai/inference` (M5), `hf:tokenizers/
+/// tokenizer-interface` (M11), and `tegmentum:inflect/phonemizer`
+/// (M4.6) — same discipline in every case: the semantic component
+/// asks by name; the provider owns resolution and byte-loading;
+/// portable primitives cross the seam.
+///
+/// The name-based `load(name: string)` shape follows
+/// `tegmentum:ai/inference.load(name)`: the provider decides how to
+/// resolve a name (embedded blob, wasi-filesystem lookup, HTTP
+/// fetch, WasmOS artifact-service handle, ...) and the semantic
+/// component stays hermetic to that choice. Cognition's first
+/// provider (`crates/ocr-model-provider-static/`) resolves a
+/// hardcoded set of names against build-time-embedded blobs; a
+/// production wasi-filesystem-backed sibling would follow the same
+/// interface with a different `load` body.
+///
+/// ## Design rationale — load-bearing choices
+///
+///   - **Passing raw bytes back.** `list<u8>` in a `result`, not a
+///     `resource` handle. Deliberate portability constraint while
+///     wasmos:runtime does not carry resource handles across its
+///     portable JS/adapter surface (same constraint that drove
+///     `tesseract:ocr/run` to exist as a primitive-typed sibling of
+///     the resource-based `tesseract:ocr/session`). Grows to a
+///     resource-based handle when the runtime supports it — a
+///     backwards-compatible addition alongside the byte-returning
+///     `load`. Consumers holding today's `list<u8>` result don't
+///     break.
+///
+///   - **Name is opaque to this interface.** For Tesseract callers
+///     the name is a language code (`"eng"`, `"eng+deu"`) or a
+///     bundle identifier the provider knows about; nothing here
+///     validates or parses it. Same discipline as
+///     `tegmentum:ai/inference.load` where the model name is
+///     opaque and the provider resolves.
+///
+///   - **model-error is coarse (three variants).** Grow only when a
+///     concrete caller needs to branch on a specific case — same
+///     rule as `speech-error`, `vision-error`, `inference-error`,
+///     `embed-error`.
+///
+/// Provisional: streaming `load` (for very large bundles that
+/// shouldn't be materialised whole) and byte-range fetches are
+/// future additions when a caller arrives — the flat blob shape is
+/// fine for `.traineddata` files, which run 4–20 MB per language in
+/// the tessdata_fast set.
+interface ocr-model-provider {
+    /// Failure modes exposed to callers.
+    ///
+    /// Deliberately coarse. Each variant's string payload carries
+    /// implementation-specific detail (which name was unknown,
+    /// which filesystem error surfaced, which internal invariant
+    /// broke). Callers that want to branch on a specific condition
+    /// should ask for a new variant; the ones here cover the
+    /// general shape and can be extended without breaking existing
+    /// consumers.
+    variant model-error {
+        /// The provider does not have a model registered under this
+        /// name. Callers routing across multiple providers use this
+        /// to fall through to the next one.
+        not-found(string),
+
+        /// A model registered under this name exists but the
+        /// provider could not materialise its bytes — filesystem
+        /// EIO, decompression failure, network error, ...
+        read-failed(string),
+
+        /// The provider hit an unrecoverable internal invariant —
+        /// programmer error rather than caller error or environment
+        /// trouble. Distinguished so callers can log/alarm on this
+        /// but silently retry `read-failed`.
+        internal(string),
+    }
+
+    /// Load a model bundle by name. The provider resolves the name
+    /// to whatever bytes it holds — an embedded blob, a wasi
+    /// filesystem read, an HTTP fetch, a WasmOS artifact-service
+    /// handle, ... — and returns them unchanged. The caller passes
+    /// the returned bytes straight to whichever consumer needs them
+    /// (for OCR: as the `traineddata` argument to
+    /// `tesseract:ocr/run.run` or the `ocr` resource constructor).
+    ///
+    /// Name conventions are provider-specific. Cognition's Tesseract
+    /// adapter passes ISO language codes verbatim (`"eng"`,
+    /// `"eng+deu"`, ...) — the underlying tesseract-wasm accepts
+    /// multi-language `+`-joined strings natively.
+    load: func(name: string) -> result<list<u8>, model-error>;
+}
+
+world provider {
+    export ocr-model-provider;
+}

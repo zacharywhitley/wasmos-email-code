@@ -1,0 +1,25 @@
+[package]
+name = "inflect-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib alongside cdylib lets `cargo test` build a normal test harness
+# against the same code; cdylib alone doesn't participate in cargo test.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit)
+# rather than under crates/inflect-component/wit/ so it stays the single
+# source of truth for the semantic API. See docs/milestone-4-plan.md §3.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

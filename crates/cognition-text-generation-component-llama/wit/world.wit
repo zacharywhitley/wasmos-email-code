@@ -1,0 +1,41 @@
+package tegmentum:text-generation-component-llama;
+
+/// Slice 5d — the "real llama.cpp" variant of
+/// text-generation-component. Sibling to
+/// `cognition-text-generation-component`; same
+/// `tegmentum:ai/text-generation` export, but the guest
+/// dispatches through `host:llama-runtime/runtime@0.1.0` instead
+/// of the in-guest MockBackend.
+///
+/// Composed artifact's boundary after cargo-component build:
+///   imports:
+///     wasi:filesystem/*  — reads GGUF from a preopen
+///     wasi:cli/*         — for stdio + argv (LTO-strippable if unused)
+///     host:llama-runtime/runtime@0.1.0
+///                        — session.load, session.generate,
+///                          session.embed (satisfied natively by
+///                          cognition-llama-runtime-host on
+///                          wasmtime consumers)
+///   exports:
+///     tegmentum:ai/text-generation
+///
+/// # Model discovery
+///
+/// The guest reads `MODEL_PATH` from wasi environment (default:
+/// `/models/llm/model.gguf`) and loads it once on the first
+/// invocation. Subsequent calls reuse the cached session. A
+/// wasmtime consumer wires the preopen via `WasiCtxBuilder`
+/// (see cognition-llama-runtime-host tests for the fixture).
+///
+/// # Why a sibling world instead of a feature-gated variant
+///
+/// `cargo component` reads the target world from
+/// `[package.metadata.component.target]` at build time — static
+/// config, not feature-gated. A sibling crate lets slice 5c
+/// (mock) and slice 5d (llama) coexist on disk without a
+/// build-time toggle. Same shape wasmos uses for the
+/// `piper.static-table.wasm` / `piper.mimir.wasm` split.
+world text-generation-component-llama {
+    import host:llama-runtime/runtime@0.1.0;
+    export tegmentum:ai/text-generation;
+}

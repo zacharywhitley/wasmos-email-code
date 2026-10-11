@@ -1,0 +1,33 @@
+# Plan-v1 composition source for the ggml-webgpu text-gen browser lane.
+# Replaces wac compose with cognitionc plan + submit-plan (wasmos-compose
+# via wac-graph as a library) — wac-graph registers packages by id, so
+# shared types (wasi:io/poll::pollable) unify by reference instead of
+# being re-embedded per component.  This directly fixes the type
+# mismatch wac compose reports when wiring ggml-webgpu-consumer against
+# wasi-browser-clocks.
+#
+# Build:
+#   bash scripts/compose-generate-via-ggml-webgpu-plan.sh
+#
+# Produces:
+#   web/public/runtime/generate-via-ggml-webgpu.wit-composed.wasm
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "generate-via-ggml-webgpu-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "text-generation.via-ggml-webgpu.composed.wasm + wasi-browser-{io,cli,fs,clocks} — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/text-generation@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app"    = "components/text_generation_via_ggml_webgpu.wasm"
+"local:io"     = "components/wasi_browser_io.wasm"
+"local:cli"    = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs"     = "components/wasi_browser_fs.wasm"
+"local:random" = "components/wasi_browser_random.wasm"

@@ -1,0 +1,75 @@
+# X-Apply-In: xnnpack
+# Ports ~/git/executorch-wasm/patches/0006-xnnpack-emscripten-header-guards-wasi.patch
+# to LiteRT's XNNPACK pin (8388bd7869) and adds a third hunk unique to LiteRT:
+#   (a) src/memory.c: narrow `#if XNN_PLATFORM_WEB` (fires on any __wasm__)
+#       to `#if defined(__EMSCRIPTEN__)` around the emscripten-only
+#       <emscripten/emscripten.h> include. wasi-sdk has no emscripten headers.
+#   (b) src/runtime.c: set _POSIX_C_SOURCE=200809L on __wasi__ before <time.h>
+#       is included, so clock_gettime + CLOCK_MONOTONIC are declared. wasi-libc
+#       gates them on POSIX feature-test macros; linux/mac hosts get them
+#       transitively but wasi doesn't.
+#   (c) src/xnnpack/common.h: force XNN_HAS_MMAP=0 on __wasi__ (mirrors the
+#       existing WINDOWS arm). Without this, src/memory.c's allocate_buffer /
+#       release_buffer / resize_buffer paths reach for mmap/munmap/MAP_ANONYMOUS/
+#       PROT_READ/PROT_WRITE which wasi-libc guards behind an #error requiring
+#       _WASI_EMULATED_MMAN; even with the shim linked, MAP_ANONYMOUS is not
+#       supported (returns MAP_FAILED). The malloc-emulation fallback in each
+#       function is the correct wasi posture.
+# Extension beyond the peer patch: hunk (c) added because the newer XNNPACK
+# pin uses mmap in the weight-cache allocator; the older pin didn't.
+diff --git a/src/memory.c b/src/memory.c
+index 70da0c4890..0aee236adc 100644
+--- a/src/memory.c
++++ b/src/memory.c
+@@ -6,9 +6,13 @@
+ // Include first for the platform detection macros.
+ #include "src/xnnpack/common.h"
+ 
+-#if XNN_PLATFORM_WEB
++#if defined(__EMSCRIPTEN__)
++// Narrowed from XNN_PLATFORM_WEB (which fires on any __wasm__ target) to
++// __EMSCRIPTEN__ so wasi-sdk-p2 builds don't try to include the
++// emscripten-only header. The include is unused here; runtime.c uses
++// emscripten_get_now under a __EMSCRIPTEN__ guard.
+ #include <emscripten/emscripten.h>
+-#endif  // XNN_PLATFORM_WEB
++#endif  // __EMSCRIPTEN__
+ 
+ #if XNN_PLATFORM_WINDOWS
+ #ifndef WIN32_LEAN_AND_MEAN
+diff --git a/src/runtime.c b/src/runtime.c
+index db97f90ba0..236815aa48 100644
+--- a/src/runtime.c
++++ b/src/runtime.c
+@@ -3,6 +3,14 @@
+ // This source code is licensed under the BSD-style license found in the
+ // LICENSE file in the root directory of this source tree.
+ 
++// wasi-libc guards clock_gettime and CLOCK_MONOTONIC behind the standard
++// POSIX feature-test macros; the linux/glibc host build gets it implicitly
++// via other headers, but under wasi-sdk clang -std=c99 neither is declared
++// without one of these macros. Set it before <time.h> is included below.
++#if defined(__wasi__) && !defined(_POSIX_C_SOURCE)
++#define _POSIX_C_SOURCE 200809L
++#endif
++
+ #include <assert.h>
+ #include <inttypes.h>
+ #include <stddef.h>
+diff --git a/src/xnnpack/common.h b/src/xnnpack/common.h
+index 1dbb4571a8..e2c9168cbc 100644
+--- a/src/xnnpack/common.h
++++ b/src/xnnpack/common.h
+@@ -152,7 +152,11 @@
+ #endif
+ 
+ #ifndef XNN_HAS_MMAP
+-#if XNN_PLATFORM_WINDOWS
++#if XNN_PLATFORM_WINDOWS || defined(__wasi__)
++// wasi-libc's <sys/mman.h> #error's without -D_WASI_EMULATED_MMAN and the
++// wasi-emulated-mman shim does not support MAP_ANONYMOUS (returns MAP_FAILED
++// unconditionally on anonymous maps). Force the malloc-emulation fallback
++// in src/memory.c's allocate_buffer / release_buffer / resize_buffer.
+ #define XNN_HAS_MMAP 0
+ #else
+ #define XNN_HAS_MMAP 1

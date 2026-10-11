@@ -1,0 +1,16 @@
+[package]
+name = "cognition-tvm-inference-engine"
+version = "0.1.0"
+edition = "2021"
+description = "TVM adapter for the boring inference-engine SPI (wit/spec/inference-engine.wit). Sibling of cognition-litert/ort-inference-engine. Wraps inflect-tvm-kernel::HostSession (the low-level primitive that also underlies cognition-tvm-adapter) to expose load / inspect / capabilities / run over the shared trait surface."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# inflect-tvm-kernel supplies HostSession (load / load_from_path / run)
+# against Apache TVM's Relax VM. TVM's runtime dylibs are dlopen'd
+# lazily inside HostSession, so this crate builds anywhere the
+# tvm-ffi C headers are on disk (the pip `tvm_ffi` wheel, or
+# TVM_FFI_INCLUDE_DIR pointing at one). No link-time TVM dependency.
+inflect-tvm-kernel = { path = "../inflect-tvm-kernel" }
+bytemuck = "1"
+thiserror = "1"

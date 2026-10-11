@@ -1,0 +1,120 @@
+[package]
+name = "text-generation-runner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Compose + host runner for the text-generation LLM stack.
+
+Uses `wasmos_compose::compose` (the framework's composition
+path — architectural choice per user direction, sibling to
+what cognition-t5-runner does for T5) to wire:
+
+  text-generation-llm-adapter (consumer, exports text-generation,
+                               imports llm-engine)
+                +
+  mock-llm-runtime-component  (satisfier, exports llm-engine)
+
+into a single `text-generation.via-mock.composed.wasm` whose
+only remaining imports are wasi:*.  The composed guest is
+hosted at runtime through `wasmos_runtime_api::Runtime` — the
+framework's driver-side runtime API (wasmtime is a wasmos
+backend detail, not something this crate touches directly).
+
+This first slice ships the compose half.  The host-runtime
+half (loading the composed guest through wasmos_runtime_api
++ calling its `generate()` export end-to-end) lands as the
+follow-on that graduates the D.2 openai-server flip from
+Rust-runtime pluggable to compose-time pluggable.
+"""
+
+[lib]
+name = "text_generation_runner"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+sha2 = "0.10"
+anyhow = "1"
+
+# Host runtime side (step 3).  Same 48.0.1 pin every other
+# cognition wasmtime consumer uses so linker types line up
+# across the workspace.  wasmos-runtime is the framework's
+# driver — we go through its add_all_to_linker + HostState;
+# wasmtime is a wasmos backend detail.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"
+# The composed guest in via-openai-remote imports
+# `wasi:http/{types, outgoing-handler}`.  Wired into the linker
+# by `add_to_linker_composed` alongside wasmtime-wasi's p2 surface;
+# no-op for the mock/scripted/llama-cpp composed guests that don't
+# import wasi:http.
+wasmtime-wasi-http = "48.0.1"
+wasmos-runtime = { path = "../../../wasmos" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
+# not the wasmtime-tied adapter directly.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# Streaming counterpart of generate_chat — `ComposedGuestHost::
+# generate_chat_stream` returns a `futures_util::Stream` so the
+# SSE handler in cognition-openai-server can flush frames as
+# tokens arrive.
+futures-util = "0.3"
+
+# Optional — the wasmtime satisfier for
+# `host:llama-runtime@0.1.0`.  Enabling this feature drags in
+# the `llama-cpp` compile via cognition-ggml-adapter, so it's
+# off by default.  When on, `HostState::add_to_linker_composed`
+# registers the linker addition + a `HostState::new_with_llama_model_dir`
+# helper preopens the model directory at
+# `/models/llm/` for guests reading `MODEL_PATH`-defaulted paths.
+cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host", optional = true }
+
+[features]
+default = []
+# Register the native `host:llama-runtime@0.1.0` satisfier on
+# the composed-guest linker + expose a wasi:filesystem preopen
+# helper for the GGUF model dir.  Turns on the C++ compile in
+# `cognition-ggml-adapter` (~1-2 minutes first-cut).
+llama-runtime = ["dep:cognition-llama-runtime-host"]
+
+[[bin]]
+name = "compose-via-mock"
+path = "src/bin/compose_via_mock.rs"
+
+[[bin]]
+name = "compose-via-scripted"
+path = "src/bin/compose_via_scripted.rs"
+
+[[bin]]
+name = "compose-via-openai-remote"
+path = "src/bin/compose_via_openai_remote.rs"
+
+[[bin]]
+name = "compose-via-llama-cpp"
+path = "src/bin/compose_via_llama_cpp.rs"
+
+[[bin]]
+name = "compose-via-ggml-webgpu"
+path = "src/bin/compose_via_ggml_webgpu.rs"
+
+[[bin]]
+name = "host-via-mock"
+path = "src/bin/host_via_mock.rs"
+
+# Live-runtime host bin for the llama_cpp compose variant.  Gated
+# behind the `llama-runtime` feature (see [features] below) —
+# turning that on activates the C++ compile in
+# `cognition-ggml-adapter`, so this bin is opt-in per invocation.
+[[bin]]
+name = "host-via-llama-cpp"
+path = "src/bin/host_via_llama_cpp.rs"
+required-features = ["llama-runtime"]

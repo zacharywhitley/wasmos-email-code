@@ -1,0 +1,23 @@
+package tegmentum:ai;
+
+/// Sentiment analysis (second-batch N2).
+///
+/// Single-pass text classifier returning per-label probabilities.
+/// Family target: distilbert-base-uncased-finetuned-sst-2-english
+/// (binary POS/NEG) and cardiffnlp/twitter-roberta-base-sentiment
+/// (three-way POS/NEU/NEG).  Model's `id2label` picks the label
+/// strings.
+interface sentiment {
+    record scored-sentiment {
+        label: string,
+        score: f32,
+    }
+
+    variant sentiment-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    analyze: func(text: string) -> result<list<scored-sentiment>, sentiment-error>;
+}

@@ -1,0 +1,30 @@
+[package]
+name = "cognition-vit-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "WIT-facing wrap of cognition-vit's ViTBackend. Slice 3 of the ViT semantic-model roadmap. Ships the tegmentum:ai/image-classification interface backed by MockViTBackend; a follow-on wires OrtViTBackend behind host:onnx-runtime for the real classifier loop."
+
+# Slice 3: ships both rlib (for cargo test on any host) +
+# cdylib (for cargo-component build → wasi-p2 component wasm).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cognition-vit = { path = "../cognition-vit" }
+thiserror = "1"
+
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses (see workspace root's [patch.crates-io]
+# for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "3"
+description = "WIT + Guest impl wrapping MockViTBackend + wasi-p2 component build via scripts/build-image-classification-vit-component.sh (dist/image-classification.vit.mock.wasm). Slice 4 swaps MockViTBackend for OrtViTBackend behind host:onnx-runtime."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

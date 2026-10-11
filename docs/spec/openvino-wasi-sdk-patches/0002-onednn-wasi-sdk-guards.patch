@@ -1,0 +1,61 @@
+diff --git a/src/common/memory_debug.cpp b/src/common/memory_debug.cpp
+index 9229efe..12f9f97 100644
+--- a/src/common/memory_debug.cpp
++++ b/src/common/memory_debug.cpp
+@@ -20,8 +20,8 @@
+ #include <windows.h>
+ #endif
+ 
+-#if defined __unix__ || defined __APPLE__ || defined __FreeBSD__ \
+-        || defined __Fuchsia__
++#if (defined __unix__ || defined __APPLE__ || defined __FreeBSD__ \
++        || defined __Fuchsia__) && !defined(__wasi__)
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #endif
+@@ -61,7 +61,11 @@ size_t protect_size() {
+     return (size_t)num_protect_pages() * getpagesize();
+ }
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__wasi__)
++// wasi-libc has no real mprotect (no page-protection story on
++// wasm32-wasip2).  Take the same no-op path Windows takes — the
++// debug-scratchpad protect/unprotect is diagnostic-only and safe
++// to short-circuit here; production kernels don't rely on it.
+ #define PROT_NONE 0
+ #define PROT_READ 1
+ #define PROT_WRITE 2
+diff --git a/src/common/utils.cpp b/src/common/utils.cpp
+index 90a8bf9..55e8f21 100644
+--- a/src/common/utils.cpp
++++ b/src/common/utils.cpp
+@@ -137,6 +137,13 @@ status_t check_for_symlinks(const char *filename, bool *res) {
+                 : status::invalid_arguments;
+     *res = (attr & FILE_ATTRIBUTE_REPARSE_POINT);
+     return status::success;
++#elif defined(__wasi__)
++    // wasi-libc doesn't expose lstat/S_IFLNK.  wasm sandboxes
++    // don't traverse symlinks in a security-relevant way anyway
++    // — the preopen model already restricts what a guest sees.
++    (void)filename;
++    *res = false;
++    return status::success;
+ #else
+     struct stat finfo;
+     // checking for ENOENT allows the application to open new files without
+@@ -181,6 +188,14 @@ int getpagesize() {
+     SYSTEM_INFO info;
+     GetSystemInfo(&info);
+     return info.dwPageSize;
++#elif defined(__wasi__)
++    // wasi-libc doesn't expose getpagesize().  wasm32 uses a
++    // fixed 64 KiB page size at the linear-memory-page level;
++    // memory-debug consumers here want the OS-page size which is
++    // conventionally 4096 on wasi hosts.  Since memory-debug is
++    // a no-op on wasi (see the mprotect stub in memory_debug.cpp),
++    // any non-zero value works.
++    return 4096;
+ #else
+     return ::getpagesize();
+ #endif

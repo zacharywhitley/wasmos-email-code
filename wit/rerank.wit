@@ -1,0 +1,39 @@
+package tegmentum:ai;
+
+/// Reranker — cross-encoder relevance scoring (new-capabilities S4).
+///
+/// Family target: bge-reranker-base / bge-reranker-v2-m3 / ms-marco
+/// MiniLM.  All cross-encoders tokenize `(query [SEP] doc)` and read
+/// a single scalar logit off the [CLS] position.  The guest batches
+/// over the candidate dimension and returns the sorted candidate
+/// indices + scores.
+interface rerank {
+    record scored-doc {
+        /// Index into the input `docs` array (preserves ordering so
+        /// the caller can line up results with their original slot).
+        index: u32,
+        /// Raw [CLS] logit.  Higher = more relevant.  Unnormalized.
+        score: f32,
+    }
+
+    record rerank-options {
+        /// Maximum sequence length per (query, doc) pair.  Longer
+        /// pairs are truncated; models typically use 512.
+        max-length: option<u32>,
+        /// Return at most `top-k` entries (sorted descending).  When
+        /// `none`, returns every candidate.
+        top-k: option<u32>,
+    }
+
+    variant rerank-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    rerank: func(
+        query: string,
+        docs: list<string>,
+        options: option<rerank-options>
+    ) -> result<list<scored-doc>, rerank-error>;
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "inference-provider-ort",
+  "requires": [
+    "wasm:mvp",
+    "host:onnx-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/inference"
+  ],
+  "priority": 100
+}

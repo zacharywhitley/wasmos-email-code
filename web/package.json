@@ -1,0 +1,61 @@
+{
+  "name": "cognition-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Browser demo shell for cognition Wasm components (runtime-mode via @tegmentum/wasmos-browser): Inflect TTS, nomic-embed-text-v1.5, e5-small-v2, opencv-wasm.",
+  "scripts": {
+    "postinstall": "node scripts/ensure-runtime-placeholders.mjs && node scripts/copy-espeak-data.mjs",
+    "predev": "node scripts/ensure-runtime-placeholders.mjs && node scripts/copy-espeak-data.mjs",
+    "models:copy": "node scripts/copy-models.mjs",
+    "runtime:copy-espeak-data": "node scripts/copy-espeak-data.mjs",
+    "runtime:copy-assets": "node scripts/copy-runtime-assets.mjs",
+    "build:runtime": "node scripts/build-runtime.mjs",
+    "build:component": "npm run build:component:embed-runtime && npm run build:component:embed-e5-runtime && npm run build:component:gliner-runtime",
+    "build:component:embed-runtime": "node scripts/build-embed-runtime.mjs",
+    "build:component:embed-runtime-artifact-service": "node scripts/build-embed-runtime-artifact-service.mjs",
+    "build:component:embed-e5-runtime": "node scripts/build-embed-e5-runtime.mjs",
+    "build:component:gliner-runtime": "node scripts/build-gliner-runtime.mjs",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test test/",
+    "smoke:wall-1": "node scripts/run-wall-1-smoke.mjs",
+    "build:ort-bench": "node scripts/build-ort-bench.mjs",
+    "bench:ort-wasm-browser": "node test/bench-runtime-ort-wasm-browser.mjs"
+  },
+  "dependencies": {
+    "@tegmentum/browser-file-system": "file:../../wasmos/packages/browser-file-system",
+    "@tegmentum/cognition": "file:../packages/cognition",
+    "@tegmentum/onnxruntime-wasm-js": "file:../../onnxruntime-wasm/js",
+    "@tegmentum/wasmos-browser": "file:../../wasmos/wit-js-bindgen/examples/wasmos-browser",
+    "@tegmentum/wasmos-host-js": "file:../../wasmos/wasmos-host-js",
+    "@tegmentum/wasmos-huggingface-source": "file:../../wasmos/packages/wasmos-huggingface-source",
+    "@tegmentum/wasmos-image": "file:../../wasmos/packages/wasmos-image",
+    "@tegmentum/wasmos-deployment-boot": "file:../../wasmos/packages/wasmos-deployment-boot",
+    "@wasmos/browser-primitives": "file:../../wasmos/packages/browser-primitives",
+    "@wasmos/runtime-guest-bridge": "file:../../wasmos/packages/runtime-guest-bridge",
+    "@wasmos/wasi-plugins": "file:../../wasmos/packages/wasi-plugins",
+    "@xyflow/react": "^12.4.3",
+    "dagre": "^0.8.5",
+    "onnxruntime-web": "^1.27.0",
+    "phonemizer": "^1.2.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@litertjs/core": "^2.5.3",
+    "@tensorflow-models/mobilenet": "^2.1.1",
+    "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.63.0",
+    "sharp": "^0.35.4",
+    "vite": "^7.1.0",
+    "webgpu": "^0.4.0"
+  },
+  "allowScripts": {
+    "webgpu@0.4.0": true,
+    "onnxruntime-node@1.24.3": true
+  }
+}

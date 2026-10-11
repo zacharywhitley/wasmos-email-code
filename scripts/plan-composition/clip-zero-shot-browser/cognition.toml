@@ -1,0 +1,24 @@
+# Plan-v1 composition source for the clip-zero-shot browser lane.
+# New capability shipped under docs/new-capabilities-plan-2026-10-04.md.
+# Replaces hypothetical compose-clip-zero-shot-wit-components.sh with
+# cognitionc plan + submit-plan (wasmos-compose via wac-graph as
+# library) per [[wac-compose-vs-wasmos-compose-resource-identity]].
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "clip-zero-shot-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "clip-zero-shot composed artifact + wasi-browser-* — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/zero-shot-image-classify@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/clip_zero_shot_composed.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

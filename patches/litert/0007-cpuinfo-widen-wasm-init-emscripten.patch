@@ -1,0 +1,40 @@
+# X-Apply-In: cpuinfo
+# Ports ~/git/executorch-wasm/patches/0009-cpuinfo-widen-wasm-init-emscripten.patch
+# to LiteRT's cpuinfo pin (8ce83db). Narrow the wasm arm of
+# cpuinfo_initialize (CPUINFO_ARCH_ASMJS || CPUINFO_ARCH_WASM || CPUINFO_ARCH_WASMSIMD)
+# to only call cpuinfo_emscripten_init when __EMSCRIPTEN__ is defined.
+# Under wasi-sdk-p2 clang defines __wasm__ + __wasm_simd128__ (so
+# CPUINFO_ARCH_WASMSIMD=1) but not __EMSCRIPTEN__; src/emscripten/init.c
+# is only compiled under CMAKE_SYSTEM_NAME=Emscripten so the wasi build
+# was link-failing with undefined cpuinfo_emscripten_init.
+# XNNPACK's hardware-config.c handles cpuinfo_initialize() returning
+# false by falling back to xnn_uarch_unknown — the correct posture on
+# wasm32 where microkernel selection is compile-time (via -msimd128).
+diff --git a/src/init.c b/src/init.c
+index 81d5721..04bd92b 100644
+--- a/src/init.c
++++ b/src/init.c
+@@ -50,6 +50,7 @@ bool CPUINFO_ABI cpuinfo_initialize(void) {
+ 	cpuinfo_log_error("operating system is not supported in cpuinfo");
+ #endif
+ #elif CPUINFO_ARCH_ASMJS || CPUINFO_ARCH_WASM || CPUINFO_ARCH_WASMSIMD
++#if defined(__EMSCRIPTEN__)
+ #if defined(__EMSCRIPTEN_PTHREADS__)
+ 	pthread_once(&init_guard, &cpuinfo_emscripten_init);
+ #else
+@@ -58,6 +59,15 @@ bool CPUINFO_ABI cpuinfo_initialize(void) {
+ 	}
+ 	init_guard = true;
+ #endif
++#else
++	// Non-emscripten wasm targets (wasi-sdk-p2 for the litert-wasm lane)
++	// don't compile src/emscripten/init.c — it depends on
++	// <emscripten/threading.h>. Report cpuinfo as unavailable rather than
++	// link-fail on cpuinfo_emscripten_init. Callers that guard on the
++	// return value (XNNPACK's hardware-config.c) fall through to their
++	// portable path.
++	cpuinfo_log_error("operating system is not supported in cpuinfo");
++#endif
+ #else
+ 	cpuinfo_log_error("processor architecture is not supported in cpuinfo");
+ #endif

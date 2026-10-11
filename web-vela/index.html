@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Vela component library</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+    <style>
+        body { max-width: 52rem; }
+        ul.panels {
+            list-style: none; padding: 0; margin: 1.5rem 0;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+            gap: 0.75rem;
+        }
+        ul.panels li { padding: 0; margin: 0; }
+        ul.panels a {
+            display: block; padding: 0.75rem 1rem;
+            border: 1px solid var(--border); border-radius: 0.5rem;
+            text-decoration: none; color: inherit; transition: border-color 0.15s;
+        }
+        ul.panels a:hover { border-color: var(--accent); }
+        ul.panels a.pending { opacity: 0.65; }
+        ul.panels a.pending::after {
+            content: " (substrate ready)"; color: var(--muted);
+            font-size: 0.85em;
+        }
+        .kind {
+            display: block; font-size: 0.8rem; color: var(--muted);
+            margin-top: 0.15rem;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        h2 { margin-top: 2rem; font-size: 1.1rem; color: var(--muted); }
+    </style>
+</head>
+<body>
+    <h1>Cognition — Vela component library</h1>
+    <p class="lede">
+        Each Cognition ML capability ships as a browser-native
+        custom element (<code>&lt;cognition-*&gt;</code>).  Drop
+        the tag in plain HTML, in a vela app-shell's rendered
+        subtree, or in a React / Vue / Svelte tree — all work
+        identically.  No framework mediation.  ML orchestration
+        lives inside each element; the page composes them.
+    </p>
+
+    <h2>Live</h2>
+    <ul class="panels">
+        <li><a href="/decision.html">Decision<span class="kind">candidate-logits over WebGPU llama.cpp</span></a></li>
+        <li><a href="/vlm.html">VLM<span class="kind">image → text via SmolVLM-256M</span></a></li>
+        <li><a href="/llama-webgpu.html">Llama-webgpu<span class="kind">Qwen2.5-0.5B streaming generate</span></a></li>
+        <li><a href="/speech.html">Speech<span class="kind">Inflect TTS synthesis</span></a></li>
+        <li><a href="/embed.html">Embed<span class="kind">nomic-embed 1.5 sentence vectors</span></a></li>
+        <li><a href="/embed-e5.html">Embed E5<span class="kind">e5-small-v2 sentence vectors</span></a></li>
+        <li><a href="/gliner.html">GLiNER<span class="kind">zero-shot NER</span></a></li>
+        <li><a href="/opencv.html">OpenCV<span class="kind">image ops via wasm-opencv</span></a></li>
+        <li><a href="/classify.html">Image classification<span class="kind">MobileNet V2 via LiteRT</span></a></li>
+        <li><a href="/pipeline-graph.html">Pipeline graph<span class="kind">wac composition viewer</span></a></li>
+        <li><a href="/flow-editor.html">Flow editor<span class="kind">xyflow/vela node canvas</span></a></li>
+    </ul>
+
+    <h2>WIT-components pilot (Phase 3.2 ◐ · 3.3 ◐)</h2>
+    <ul class="panels">
+        <li><a href="/detect.html">Object detection<span class="kind">RT-DETR via wac compose + wasi-browser-*</span></a></li>
+        <li><a href="/segment.html">Segmentation<span class="kind">native-shape via WIT path</span></a></li>
+        <li><a href="/ocr.html">OCR pipeline<span class="kind">CRAFT + TrOCR via WIT path</span></a></li>
+        <li><a href="/gliner-wit.html">GLiNER (WIT path)<span class="kind">zero-shot NER through wac compose</span></a></li>
+        <li><a href="/embed-minilm-wit.html">MiniLM embed (WIT path)<span class="kind">sentence-transformers via wac compose</span></a></li>
+        <li><a href="/embed-e5-wit.html">e5-small-v2 embed (WIT path)<span class="kind">post stringcheese cargo-component migration</span></a></li>
+        <li><a href="/embed-nomic-wit.html">nomic-embed (WIT path)<span class="kind">same stringcheese substrate as e5</span></a></li>
+        <li><a href="/classify-wit.html">Image classification (WIT path)<span class="kind">LiteRT via no-http model-store</span></a></li>
+        <li><a href="/speech-wit.html">Speech synthesis (WIT path)<span class="kind">Inflect/Piper recomposed @0.2.12</span></a></li>
+    </ul>
+
+    <h2>Vela integration</h2>
+    <ul class="panels">
+        <li><a href="/shell.html">App-shell demo<span class="kind">DomPatcher hosts &lt;cognition-decision&gt;</span></a></li>
+    </ul>
+
+    <h2>Troubleshooting</h2>
+    <p style="color: var(--muted); font-size: 0.9rem;">
+        If a panel reports
+        <code>digest mismatch</code> or gets stuck reloading the
+        same model, wipe every OPFS namespace at once:
+    </p>
+    <button id="reset-caches" style="margin-bottom: 1rem;">Clear all model caches</button>
+    <span id="reset-status" class="status"></span>
+    <script type="module">
+        import { clearXetCache } from "/@fs/Users/zacharywhitley/git/cognition/web/src/runtime/xet-model-fetch.js";
+        const NAMESPACES = [
+            "cognition-qwen2.5-0.5b-q8_0",
+            "cognition-smolvlm-256m-q8",
+            "cognition-nomic-embed-text-v1.5",
+            "cognition-e5-small-v2",
+            "cognition-gliner_medium-v2.1",
+            "cognition-inflect-nano",
+            "cognition-espeak-ng-data",
+            "cognition-mobilenet-v2-1.0-224-litert",
+            // WIT-components pilot panels
+            "cognition-yolov8n",
+            "cognition-all-minilm-l6-v2",
+        ];
+        const btn = document.getElementById("reset-caches");
+        const status = document.getElementById("reset-status");
+        btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            status.textContent = "clearing…";
+            let ok = 0, fail = 0;
+            for (const ns of NAMESPACES) {
+                try { await clearXetCache(ns); ok += 1; }
+                catch { fail += 1; }
+            }
+            status.textContent = `cleared ${ok} caches${fail > 0 ? ` (${fail} skipped — never opened)` : ""}. Reload panels.`;
+            btn.disabled = false;
+        });
+    </script>
+
+    <h2>Using in your own page</h2>
+    <details class="snippet" open>
+        <summary>A single <code>&lt;script&gt;</code>, then drop the tag</summary>
+        <pre><code>&lt;script type="module" src="/src/elements/index.mjs"&gt;&lt;/script&gt;
+
+&lt;cognition-decision&gt;&lt;/cognition-decision&gt;
+
+&lt;script&gt;
+document.querySelector("cognition-decision")
+  .addEventListener("cognition-result", (e) =&gt; {
+    console.log(e.detail.result);  // { summary, distribution }
+  });
+&lt;/script&gt;</code></pre>
+    </details>
+    <p style="color: var(--muted); font-size: 0.9rem;">
+        Every element exposes the same shape:
+        <code>el.ready</code> (Promise), <code>el.run(...)</code>
+        (method), and fires <code>cognition-ready</code>,
+        <code>cognition-run-start</code>,
+        <code>cognition-result</code>, <code>cognition-error</code>
+        CustomEvents.  See
+        <code>docs/vela-migration.md</code> for the full pattern.
+    </p>
+</body>
+</html>

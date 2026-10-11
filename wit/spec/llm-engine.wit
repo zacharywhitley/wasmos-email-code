@@ -1,0 +1,442 @@
+// tegmentum:cognition-llm-engine@0.1.0 — Phase 0 core contract for
+// the LLM runtime spec (docs/spec/cognition-llm-runtime.md).
+//
+// Consolidates §10 engine SPI + §11 engine-model / session
+// separation + §12 generation events + §13 generation request +
+// §16 chat semantics + §18 structured generation + §19 tool
+// calling + §36 session + §41 telemetry + §51 error model.
+//
+// AD-1 (§60): NO llama.cpp / GGUF / vLLM / ONNX / TVM leak into
+// this contract. Engines implement it; applications never see it.
+// AD-9: tokenizer semantics live in tegmentum:cognition-tokenizer,
+// not here — an engine that ships its own tokenizer exposes it
+// through that package.
+// AD-10: streaming is the primitive. Anything shaped like
+// "wait for the full string" is a convenience built on top of
+// the `generation` resource's pull.
+// AD-11: `engine-model` and `session` are separate resources so
+// weights load once and back many sessions.
+//
+// This WIT is self-contained (no cross-package imports) —
+// pipeline-stage-level type sharing with cognition-tokenizer /
+// cognition-device is deferred to a follow-on that sets up a
+// proper deps tree. For now, `device-kind` and `tokenizer-ref`
+// are declared locally so `wasm-tools component wit` accepts
+// this file standalone.
+
+package tegmentum:cognition-llm-engine@0.1.0;
+
+interface types {
+    // ── Identity / references (§7, TRI spec) ────────────────
+
+    // A logical model reference. The canonical model manifest
+    // lives in the semantic-model framework; §0 queue item #6
+    // will replace this with a proper `use` when that package
+    // lands. Until then, `tri` carries the full Cognition TRI
+    // string ("tg:model/qwen/qwen3-4b@sha256:…").
+    record model-ref {
+        tri: string,
+    }
+
+    // Tokenizer reference — an engine that produces tokens
+    // reports which tokenizer contract those ids belong to so
+    // downstream `tegmentum:cognition-tokenizer` handles round-
+    // trip correctly. Same TRI shape as `model-ref`.
+    record tokenizer-ref {
+        tri: string,
+    }
+
+    // ── Tasks + capabilities (§4.1, §7) ─────────────────────
+
+    // The public tasks Cognition exposes. `chat`, `complete`,
+    // `embed`, `rerank`, `classify`, `generate` from §1;
+    // vision-language / speech-language reserved so
+    // multimodal models can advertise correctly from day one.
+    enum task {
+        text-generation,
+        chat,
+        embedding,
+        reranking,
+        classification,
+        vision-language,
+        speech-language,
+    }
+
+    // §10 optional engine features. `supports()` returns a
+    // list of these plus a numeric score so the planner can
+    // rank candidates.
+    enum engine-feature {
+        streaming,
+        embeddings,
+        structured-output,
+        grammar,
+        speculative-decoding,
+        kv-cache,
+        prefix-cache,
+        multimodal,
+        tool-calls,
+        cancellation,
+    }
+
+    // §29 device kind duplicated here for the engine SPI —
+    // when cross-package WIT deps are wired up (queued), this
+    // becomes `use tegmentum:cognition-device.types.{device-kind}`.
+    enum device-kind {
+        cpu,
+        gpu,
+        npu,
+        remote,
+    }
+
+    // ── Engine metadata (§10) ───────────────────────────────
+
+    record engine-info {
+        id: string,
+        version: string,
+        // Artifact media types the engine can consume
+        // ("application/vnd.gguf", "application/vnd.tegmentum.tvm-model",
+        //  "application/onnx", …).
+        formats: list<string>,
+        // Model architectures the engine recognizes ("qwen3",
+        // "llama", "gemma3", …). Advisory — `supports()` still
+        // makes the final call.
+        architectures: list<string>,
+        devices: list<device-kind>,
+        features: list<engine-feature>,
+    }
+
+    // §10 execution requirements the caller passes to
+    // `supports()`. `device-preference` is a hint, not a
+    // requirement, unless `require-device` is set.
+    record execution-requirements {
+        task: task,
+        device-preference: option<device-kind>,
+        require-device: bool,
+        // Bytes. None means "no cap".
+        max-memory: option<u64>,
+        need-structured-output: bool,
+        need-streaming: bool,
+    }
+
+    // §10 support decision. NOT a bool — a structured result
+    // so the planner can rank and diagnose. `score` is
+    // engine-reported (0-100 range recommended); `reasons`
+    // explains a rejection.
+    variant support-result {
+        supported(support-detail),
+        unsupported(list<support-reason>),
+    }
+
+    record support-detail {
+        score: u32,
+        device: device-kind,
+        estimated-memory: option<u64>,
+        features: list<engine-feature>,
+    }
+
+    enum support-reason {
+        unsupported-architecture,
+        unsupported-format,
+        unsupported-task,
+        unsupported-device,
+        insufficient-memory,
+        missing-feature,
+        engine-disabled,
+    }
+
+    // §33 artifact-source-shape carried as a plain byte list
+    // for phase 0. A proper `resource artifact-source` with
+    // ranged reads lands in a follow-on so multi-GiB artifacts
+    // don't cross the ABI as one buffer.
+    record load-options {
+        // Tokenizer contract this artifact's tokens belong to.
+        // Engines that ship an integrated tokenizer still
+        // advertise which contract it satisfies.
+        tokenizer: option<tokenizer-ref>,
+        // Target device selected by the planner. The engine
+        // reports it back on `engine-model.memory-usage()` so
+        // observers can confirm.
+        device: option<device-kind>,
+    }
+
+    // §11 memory breakdown. Every field is bytes; None means
+    // "engine can't attribute this class separately".
+    record memory-info {
+        // §31 classes.
+        weights: option<u64>,
+        kernels: option<u64>,
+        kv-cache: option<u64>,
+        temporary: option<u64>,
+        gpu-buffers: option<u64>,
+        tokenizer: option<u64>,
+    }
+
+    // ── Session (§11, §36) ──────────────────────────────────
+
+    record session-options {
+        // Maximum context tokens for this session. Engine may
+        // cap lower; caller should read `session.stats()` to
+        // confirm.
+        max-context: option<u32>,
+        // Reserve KV up front vs allocate on demand. Advisory.
+        preallocate-kv: option<bool>,
+        seed: option<u64>,
+    }
+
+    // §41 telemetry. Cumulative across the session's lifetime;
+    // reset by `session.reset()`.
+    record session-stats {
+        input-tokens: u64,
+        output-tokens: u64,
+        load-duration-ns: option<u64>,
+        prefill-duration-ns: u64,
+        decode-duration-ns: u64,
+        first-token-duration-ns: option<u64>,
+        peak-memory: option<u64>,
+    }
+
+    // ── Chat semantics (§16) ────────────────────────────────
+
+    enum role {
+        system,
+        developer,
+        user,
+        assistant,
+        tool,
+    }
+
+    // Multimodal `content` from day one per §16 — a text-only
+    // engine simply rejects non-text variants. `image` /
+    // `audio` / `document` carry a TRI ref (bytes accessed
+    // via the artifact-source layer) so a message payload
+    // doesn't drag N × MiB across the ABI.
+    variant content {
+        text(string),
+        image(media-ref),
+        audio(media-ref),
+        document(media-ref),
+        tool-result(tool-result),
+    }
+
+    record media-ref {
+        tri: string,
+        media-type: string,
+    }
+
+    record message {
+        role: role,
+        content: list<content>,
+    }
+
+    // ── Tool calling (§19) ──────────────────────────────────
+
+    // `schema` is opaque bytes so the engine and the caller
+    // can agree on JSON Schema / Cognition IR / whatever
+    // representation Phase 4's structured-generation batch
+    // canonicalizes. The engine reports which schema
+    // dialect(s) it understands via `engine-info.features`
+    // + a future capability query.
+    record tool {
+        name: string,
+        description: option<string>,
+        input-schema: list<u8>,
+        schema-dialect: string,
+    }
+
+    record tool-result {
+        name: string,
+        // Serialized in whatever shape the tool's schema
+        // dictates — the LLM sees it round-tripped through
+        // the chat template.
+        payload: list<u8>,
+        payload-media-type: string,
+    }
+
+    // §12 tool-call event when generation decides to invoke.
+    record tool-call-event {
+        // Correlate replies to this call with the same id.
+        id: string,
+        name: string,
+        arguments: list<u8>,
+        arguments-media-type: string,
+    }
+
+    // ── Structured / grammar (§18) ──────────────────────────
+
+    // Opaque bytes with a dialect string, following the tool
+    // pattern. Grammar and schema are separate because some
+    // engines support one but not the other.
+    record grammar {
+        dialect: string,
+        bytes: list<u8>,
+    }
+
+    variant response-format {
+        text,
+        json,
+        json-schema(grammar),
+        grammar-bnf(grammar),
+    }
+
+    // ── Generation request + events (§12, §13) ──────────────
+
+    // §13 engine-independent options. Every field optional so
+    // callers only pin what they care about. Unknown fields
+    // are added by additive semver (WIT extension discipline
+    // — see memory: [[wit_extension_preference]]).
+    record generation-options {
+        max-output-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        min-p: option<f32>,
+        seed: option<u64>,
+        stop: list<string>,
+        repetition-penalty: option<f32>,
+        grammar: option<grammar>,
+        response-format: option<response-format>,
+        tools: list<tool>,
+    }
+
+    // §12 generation event variants. `token` for engines that
+    // want to expose ids; `text` for engines that already
+    // detokenize incrementally. Both may appear in the same
+    // stream; consumers dedupe by their needs.
+    record token-event {
+        token: u32,
+        // Rendered bytes for this specific token. Chunks may
+        // sit mid-UTF-8; consumers concatenate before decoding.
+        piece: list<u8>,
+    }
+
+    record text-event {
+        text: string,
+    }
+
+    record usage-event {
+        input-tokens: u64,
+        output-tokens: u64,
+    }
+
+    enum finish-reason {
+        stop,
+        length,
+        tool-call,
+        content-filter,
+        cancelled,
+        error,
+    }
+
+    variant generation-event {
+        token(token-event),
+        text(text-event),
+        tool-call(tool-call-event),
+        usage(usage-event),
+        finish(finish-reason),
+    }
+
+    // ── Normalized error model (§51) ────────────────────────
+
+    // §51 categories. Engine-specific diagnostic detail is
+    // carried in the trailing `detail` string so applications
+    // don't parse engine-specific strings (AD-1).
+    variant engine-error {
+        model-not-found(string),
+        artifact-not-found(string),
+        integrity-failure(string),
+        unsupported-model(string),
+        unsupported-task(string),
+        unsupported-device(string),
+        insufficient-memory(string),
+        invalid-input(string),
+        invalid-template(string),
+        engine-failure(string),
+        device-lost(string),
+        network-failure(string),
+        resource-limit(string),
+    }
+
+    variant generation-error {
+        context-overflow(string),
+        invalid-input(string),
+        invalid-template(string),
+        engine-failure(string),
+        device-lost(string),
+        cancelled,
+        resource-limit(string),
+    }
+
+    // ── Resources (§11, §12, §36) ───────────────────────────
+
+    // §12 generation resource. Pull-based `next()` is the
+    // portable form — direct component streams are the
+    // preferred shape when the target Wasmtime/WasmOS async
+    // WIT lands, at which point the resource sprouts a
+    // corresponding stream-typed method as an additive
+    // extension.
+    resource generation {
+        next: func() -> result<option<generation-event>, generation-error>;
+        cancel: func();
+    }
+
+    // §11 + §36 session resource. `generate()` returns a
+    // `generation` handle the caller drains. `reset()`
+    // clears mutable state (KV cache, sampler counters);
+    // `stats()` snapshots §41 telemetry.
+    //
+    // Future methods (queue item #26) — `snapshot()`,
+    // `restore()`, `fork()` — land as additive extensions.
+    resource session {
+        generate: func(
+            messages: list<message>,
+            options: generation-options
+        ) -> result<generation, generation-error>;
+
+        reset: func();
+        stats: func() -> session-stats;
+    }
+
+    // §11 engine-model resource. Owns largely immutable model
+    // state (weights, compiled kernels). Multiple sessions
+    // share one engine-model (AD-11).
+    resource engine-model {
+        create-session: func(options: session-options)
+            -> result<session, engine-error>;
+
+        memory-usage: func() -> memory-info;
+
+        // Which tokenizer contract the model's tokens use.
+        tokenizer: func() -> tokenizer-ref;
+    }
+}
+
+// §10 engine SPI proper. Engine components export this world;
+// the Cognition planner imports it via a runtime binding.
+interface llm-engine {
+    use types.{
+        engine-info, model-ref, execution-requirements, support-result,
+        load-options, engine-model, engine-error,
+    };
+
+    inspect: func() -> engine-info;
+
+    supports: func(
+        model: model-ref,
+        requirements: execution-requirements
+    ) -> support-result;
+
+    // Phase 0 signature — accepts artifact bytes inline.
+    // Phase 3 (§0 queue item #11) replaces `artifact` with a
+    // proper artifact-source resource so multi-GiB models
+    // don't cross the ABI as one buffer. This is an
+    // intentional breaking change scheduled for the migration
+    // to 0.2.0.
+    load: func(
+        artifact: list<u8>,
+        options: load-options
+    ) -> result<engine-model, engine-error>;
+}
+
+world llm-engine-world {
+    export llm-engine;
+}

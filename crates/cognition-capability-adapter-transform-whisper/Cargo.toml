@@ -1,0 +1,42 @@
+[package]
+name = "cognition-capability-adapter-transform-whisper"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Sixth in-tree implementer of `cognition_capability_api::Cognition`
+— covers the `transform` operation for the Audio → Text case
+(automatic speech recognition) via whisper-composed-host's
+`run_transcribe` runner.
+
+Fifth operation with a live implementer (after embed / detect /
+classify / generate).  Value::Audio (16-bit or f32 samples,
+16 kHz mono per Whisper's contract; downmix / resample happens
+before the adapter) → Whisper decode → Value::Text with the
+recognized transcript.
+
+Pulls per-op knobs from `InvocationOptions.parameters`:
+* `"language"` — BCP-47 hint (e.g. `"en"`, `"de"`)
+* `"prompt"` — decoder-priming string (biases toward domain
+  vocabulary)
+* `"translate"` — bool; when true, produce English regardless of
+  source language
+* `"temperature"` — sampling temperature (0.0 = greedy)
+"""
+
+[lib]
+name = "cognition_capability_adapter_transform_whisper"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+whisper-composed-host = { path = "../whisper-composed-host", optional = true }
+
+serde_json = "1"
+
+[features]
+default = ["composed-wasm"]
+composed-wasm = ["dep:whisper-composed-host"]

@@ -1,0 +1,41 @@
+[package]
+name = "vela2-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Vela 2.0 semantic-routing / decision-model guest.  Exports
+# `tegmentum:ai/vela2-decide` (Choice / Noul / Set verbs).  Backbone
+# is the vllm-sr/Vela-2.0-0.3B 22-layer ModernBERT encoder exported
+# to ONNX, driven through host:onnx-runtime.  See
+# docs/vela2-integration-plan-2026-10-09.md.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+[dev-dependencies]
+# Wasmtime-based integration tests load the compiled wasm32-wasip2
+# component and exercise it against a mock host that implements
+# `tegmentum:ai/inference` + `tegmentum:tokenizer/tokenizer-source`
+# with programmable logits + tokenization.  No model weights
+# needed; the mock is deterministic so plumbing-level claims
+# (window count, probability sums, batch slicing) are directly
+# verifiable.  See `tests/wasmtime_integration.rs`.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+] }
+wasmtime-wasi = "48.0.1"

@@ -1,0 +1,31 @@
+[package]
+name = "palm-detect-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 palm-detection wasm component.  Exports the shared
+`tegmentum:cognition-vision/detect@1.0.0` task interface so
+`build_hand_landmark_typed_plan()` composes this component
+directly into the reference hand-landmark pipeline (roadmap
+B.3 concrete driver).
+
+The sibling `wasi-nn-palm-detect-smoke` crate ships the same
+inference / SSD-argmax logic wrapped in a self-contained
+smoke world with duplicated types + file-path input; this
+crate ports that proven logic onto the pipeline-shared
+interface with an in-memory `image` record input, so the
+composed graph can wire it straight into `nms` + `roi-extract`
+downstream without a shim.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

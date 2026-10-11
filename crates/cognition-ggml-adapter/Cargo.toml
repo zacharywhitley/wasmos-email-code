@@ -1,0 +1,69 @@
+[package]
+name = "cognition-ggml-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 1 llama.cpp/ggml adapter — LlmEngine SPI wired through a swappable Backend trait (docs/spec/cognition-llm-runtime.md §20-§22). Sibling to cognition-{litert,ort,tvm,executorch}-adapter."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+cognition-language = { path = "../cognition-language", optional = true }
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+tempfile = { version = "3", optional = true }
+
+# The real llama.cpp/ggml integration. OPTIONAL + narrow-featured —
+# default `cargo build -p cognition-ggml-adapter` stays fast
+# (NoopBackend only). Turn on with `--features llama-cpp` to trigger
+# the C++ build. `default-features = false` drops openmp (needs
+# libomp on macOS) + android-shared-stdcxx (irrelevant off-Android);
+# the `common` feature keeps the sampling / chat-template helpers
+# the crate consumes.
+llama-cpp-2 = { version = "0.1", optional = true, default-features = false, features = ["common"] }
+
+# Self-referential struct helper for Phase 1.6 KV persistence
+# (bundles `Arc<LlamaModel>` with a `LlamaContext<'model>` on
+# the session handle so the KV cache survives across
+# generate() calls). Only needed with the real backend.
+ouroboros = { version = "0.18", optional = true }
+
+[features]
+default = []
+llama-cpp = ["dep:llama-cpp-2", "dep:tempfile", "dep:cognition-language", "dep:ouroboros"]
+
+# Phase 2 (§58 Phase 2) — enable ggml's WebGPU/Metal backend on
+# Apple Silicon. Requires `llama-cpp` and pulls llama-cpp-2's
+# Metal feature (which drops the ggml-metal library into the
+# build). Opt-in so non-Apple targets don't try to link it.
+metal = ["llama-cpp", "llama-cpp-2/metal"]
+
+# Vulkan backend — cross-platform GPU acceleration where a
+# Vulkan driver is available. Same opt-in shape as metal.
+vulkan = ["llama-cpp", "llama-cpp-2/vulkan"]
+
+# §34 MTP speculative decoding — llama.cpp's same-model
+# multi-token-prediction drafter. Only useful with models
+# trained with MTP heads (DeepSeek-V2, some Qwen2.5 variants);
+# non-MTP models fall through to the normal decode path
+# without erroring. Opt-in because the adapter needs to
+# allocate a second LlamaContext even on the fall-through
+# probe, which is wasted work on non-MTP setups.
+mtp-speculative = ["llama-cpp"]
+
+# Runnable Phase 1 CPU acceptance demo — needs the real backend,
+# so it's excluded from default workspace builds.
+[[example]]
+name = "chat"
+required-features = ["llama-cpp"]
+
+[[example]]
+name = "chat_persistent"
+required-features = ["llama-cpp"]
+
+[dev-dependencies]
+# FsPrefixCache end-to-end test needs a scratch dir per case.
+tempfile = "3"
+# chat_persistent example hashes the loaded GGUF + rendered prompt
+# into the §37 KvKey. Kept a dev-dep so default cargo build stays
+# lean; production consumers already have sha2 via cognition-llm.
+sha2 = "0.10"

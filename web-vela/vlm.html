@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — VLM</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>VLM</h1>
+    <p class="lede">Image + prompt → streaming text via libllama + libmtmd on WebGPU.</p>
+
+    <cognition-vlm></cognition-vlm>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getVlmWebgpuService } from "@cognition/adopt/vlm-webgpu.js";
+
+const service = await getVlmWebgpuService({
+  modelId, textGgufBytes, mmprojGgufBytes,
+});
+
+for await (const piece of service.generateStream({
+  prompt, imageRgb, imageWidth, imageHeight, maxTokens,
+})) {
+  output += piece;
+}</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

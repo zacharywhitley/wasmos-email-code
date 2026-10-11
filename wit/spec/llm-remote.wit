@@ -1,0 +1,12 @@
+// tegmentum:cognition-remote@0.1.0 — remote/OpenAI-compat
+// engine-family identity. See llm-engine-family.wit.
+
+package tegmentum:cognition-remote@0.1.0;
+
+interface identity {
+    runtime-requirement: func() -> string;
+}
+
+world remote-world {
+    export identity;
+}

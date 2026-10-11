@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "caption-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/caption"],
+  "priority": 100,
+  "note": "ViT-GPT2 / BLIP image captioning. ViT encoder + GPT-2 decoder with KV cache; same recipe as TrOCR."
+}

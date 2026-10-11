@@ -1,0 +1,84 @@
+package tegmentum:ai;
+
+/// LLM text-generation seam. Framework §5, WIT-facing wrap
+/// around cognition-llm's Rust surface (Registry / Session /
+/// Generation).
+///
+/// The interface is deliberately capability-shaped, not
+/// backend-shaped: any decoder-only LLM (Llama, Mistral,
+/// Phi, Gemma, Qwen) whose runtime wires the composed wasm
+/// satisfies the same verbs. Backend selection is a runtime
+/// concern via a plugged inference-provider (host:llama-
+/// runtime, host:llamacpp-webgpu, remote OpenAI, …).
+///
+/// Slice 5b (this WIT + a mock component impl) ships the
+/// surface. Slice 5c wires a real llama.cpp Backend behind
+/// it — that step needs Send-safe Backend-in-store-state
+/// handling that lives with the cognition-llm engine work.
+interface text-generation {
+    /// One decoded token event. Streaming shape: consumers
+    /// receive a `token` per iteration + a terminal `done`
+    /// or `error`. Backend-agnostic — the wasm never returns
+    /// full-response bytes so consumers can render mid-decode.
+    variant event {
+        /// A single decoded token (already detokenized to its
+        /// UTF-8 surface form; the wasm does the join).
+        token(string),
+        /// Terminal — generation completed normally with the
+        /// given aggregate stop reason.
+        done(stop-reason),
+        /// Terminal — a substrate error broke decoding.
+        error(string),
+    }
+
+    /// Why did the loop end.
+    enum stop-reason {
+        /// Hit the sampler's stop-token list.
+        stop-token,
+        /// Hit max-tokens.
+        max-tokens,
+        /// External cancel via tegmentum:ai/cancel.
+        cancelled,
+        /// Ran out of KV budget before hitting a natural stop.
+        out-of-cache,
+    }
+
+    /// Sampling knobs. All fields optional so callers can pass
+    /// `{}` for defaults; backend chooses sane values
+    /// (temperature=1.0, top-p=1.0, …).
+    record sampling-options {
+        max-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        seed: option<u64>,
+        stop-sequences: option<list<string>>,
+    }
+
+    /// Kick off a generation. Returns a stream of events;
+    /// consumers pull until they see `done` or `error`.
+    ///
+    /// The prompt is UTF-8 text. Chat-templated prompts are
+    /// the caller's job (see cognition-llm's ChatTemplate
+    /// built-ins on the Rust side).
+    generate: func(
+        prompt: string,
+        options: sampling-options,
+    ) -> list<event>;
+
+    /// Embed a single string into a fixed-dim vector.
+    /// f32 to keep the boundary simple; consumers cast if they
+    /// need bfloat/int8.
+    embed: func(text: string) -> list<f32>;
+}
+
+/// External stop signal so realtime consumers can abort
+/// mid-generation. Same shape as tegmentum:ai/cancel elsewhere
+/// in this WIT package; declared here for convenience so a
+/// standalone text-generation-component doesn't have to import
+/// the full cancel module.
+interface cancel-signal {
+    /// True when the caller has asked for cancellation. The
+    /// composed wasm polls this between decode steps.
+    is-cancelled: func() -> bool;
+}

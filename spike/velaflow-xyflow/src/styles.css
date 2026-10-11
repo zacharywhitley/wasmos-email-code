@@ -1,0 +1,155 @@
+/* VelaFlow xyFlow spike — vanilla styling.
+   Palette leans on the same tokens VelaFlow itself will use so the
+   spike is visually representative rather than a raw wireframe. */
+
+:root {
+  --vf-bg: #0e1015;
+  --vf-grid: #1a1d26;
+  --vf-panel: #171a22;
+  --vf-panel-hi: #1f2330;
+  --vf-fg: #d9dde8;
+  --vf-fg-dim: #7d8497;
+  --vf-accent: #7cf0c8;
+  --vf-accent-dim: #3f7f6a;
+  --vf-danger: #f27878;
+  --vf-handle: #4c556b;
+  --vf-handle-hot: var(--vf-accent);
+  --vf-edge: #7cf0c8;
+  --vf-edge-shadow: rgba(124, 240, 200, 0.35);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--vf-bg);
+  color: var(--vf-fg);
+  font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+.hud {
+  position: fixed;
+  inset: 12px 12px auto 12px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 12px;
+  background: rgba(23, 26, 34, 0.85);
+  border: 1px solid var(--vf-panel-hi);
+  border-radius: 8px;
+  backdrop-filter: blur(6px);
+}
+.hud strong { color: var(--vf-accent); letter-spacing: 0.02em; }
+.hud-hint { color: var(--vf-fg-dim); font-size: 12px; flex: 1; }
+.hud-hint em { color: var(--vf-fg); font-style: normal; }
+
+.criteria {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+}
+.criteria li {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--vf-panel-hi);
+  color: var(--vf-fg-dim);
+}
+.criteria li.pass {
+  color: var(--vf-accent);
+  border-color: var(--vf-accent-dim);
+  background: rgba(124, 240, 200, 0.08);
+}
+
+.velaflow {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background-image:
+    linear-gradient(var(--vf-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--vf-grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-position: 0 0;
+  touch-action: none;
+}
+
+.vf-viewport {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  /* actual transform applied via inline style by JS */
+}
+
+.vf-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.vf-edge {
+  fill: none;
+  stroke: var(--vf-edge);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px var(--vf-edge-shadow));
+}
+.vf-edge-preview {
+  stroke: var(--vf-accent);
+  stroke-dasharray: 4 4;
+  opacity: 0.7;
+}
+.vf-edge-preview.invalid {
+  stroke: var(--vf-danger);
+}
+
+.vf-node {
+  position: absolute;
+  min-width: 160px;
+  padding: 8px 10px 10px;
+  background: linear-gradient(180deg, var(--vf-panel-hi), var(--vf-panel));
+  border: 1px solid var(--vf-panel-hi);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  cursor: grab;
+  user-select: none;
+  color: var(--vf-fg);
+}
+.vf-node[data-dragging="true"] { cursor: grabbing; }
+.vf-node-title {
+  font-weight: 600;
+  color: var(--vf-accent);
+  letter-spacing: 0.02em;
+  margin-bottom: 4px;
+}
+.vf-node-kind {
+  font-size: 11px;
+  color: var(--vf-fg-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.vf-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--vf-handle);
+  border: 2px solid var(--vf-bg);
+  transform: translate(-50%, -50%);
+  cursor: crosshair;
+  transition: background 120ms, box-shadow 120ms;
+}
+.vf-handle:hover,
+.vf-handle[data-hot="true"] {
+  background: var(--vf-handle-hot);
+  box-shadow: 0 0 0 4px rgba(124, 240, 200, 0.18);
+}
+.vf-handle[data-position="left"]   { left: 0;   top: 50%; }
+.vf-handle[data-position="right"]  { left: 100%; top: 50%; }
+.vf-handle[data-position="top"]    { left: 50%; top: 0; }
+.vf-handle[data-position="bottom"] { left: 50%; top: 100%; }

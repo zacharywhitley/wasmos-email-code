@@ -1,0 +1,67 @@
+// cognition:detect@1.0.0 — §21 of docs/spec/cognition-tri.md.
+//
+// Capability TRI: teg:capability/cognition/detect-objects
+//   (stable per §16 / §C amendment.)
+//
+// Object detection — bounding boxes + labels + scores.
+//
+// §H amendment: coordinates SHALL be normalized to [0.0, 1.0]
+// of the ORIGINAL input image space. Any letterbox padding, aspect-
+// ratio-preserving resize, or center-crop applied by the
+// implementation SHALL be un-mapped by the postprocessor before
+// the detection is returned. Coordinates outside [0.0, 1.0] are
+// a spec violation for this interface.
+
+package cognition:detect@1.0.0;
+
+interface detect {
+    // Axis-aligned bounding box in ORIGINAL-image normalized
+    // space [0.0, 1.0]. Caller computes pixel coords as:
+    //   px_x = region.x * original_input_width
+    //   px_y = region.y * original_input_height
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    record detection {
+        region: bounding-box,
+        label: string,
+        score: f32,
+    }
+
+    // Image payload — same shape as cognition:classify::image.
+    record image {
+        width: u32,
+        height: u32,
+        pixel-format: pixel-format,
+        pixels: list<u8>,
+    }
+
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        bgr8,
+        bgra8,
+        gray8,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        unsupported-pixel-format(string),
+        // Detector can't un-map its coord space to the original
+        // image (e.g. a grid-based detector on a non-square input
+        // where the postprocessor lacks calibration data). §H
+        // requires this to be an error, not padded-space output.
+        cannot-unmap-coordinates(string),
+    }
+
+    detect: func(input: image) -> result<list<detection>, error>;
+}
+
+world detect-world {
+    export detect;
+}

@@ -1,0 +1,33 @@
+[package]
+name = "terminal-null-shim"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# build` on a native host produce an empty rlib (the wasm-target guest
+# impl is `#[cfg(target_family = "wasm")]`-gated).
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen for the guest-side exports. The `wit/` directory holds
+# `world.wit` plus a `deps` symlink to the workspace-shared
+# `../../wit/deps/`. Componentization is done downstream by
+# `wasm-tools component new` with an explicit adapter — see
+# `scripts/componentize.sh`.
+#
+# Migrated off `cargo component` to skip its embedded (stale) adapter.
+# The wit-bindgen 0.44+ macro generates types + bindings inline; no
+# separate `src/bindings.rs` file, no `[package.metadata.component]`
+# stanza.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Adapter artefacts land in the cargo registry cache; the compose
+# script reads them by cache path via `wasm-tools component new
+# --adapt`. This build-dep exists purely to force the artefacts
+# into cache; the crate itself never links against them.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

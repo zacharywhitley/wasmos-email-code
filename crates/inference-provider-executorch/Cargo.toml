@@ -1,0 +1,67 @@
+[package]
+name = "inference-provider-executorch"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code, and matches
+# the sibling `inference-provider-ort` / `inference-provider-tvm`
+# shape.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# When on, `load(name)` fetches the model .pte bytes via
+# `host:artifact-service.lookup("<name>/model.pte").read()` (wasmos
+# ADR-0028) and calls `host:executorch-runtime.session.load(bytes)`
+# to construct a real session. Off (default): `load(name)` returns
+# `inference-error::model-not-found` unchanged (the v0.1 stub the
+# provider ships with).
+#
+# LTO drops the unreferenced bindings module when the feature is
+# off, so the composed .wasm's WIT surface toggles: host:artifact-
+# service/service@0.2.0 present with the feature, absent without —
+# same pattern as the ORT and TVM siblings.
+wasmos-artifact-service = []
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Only wit-bindgen-rt. v0.1 is a shape-only stub — `load(name)` returns
+# `inference-error::model-not-found` unconditionally (host:artifact-service@0.2.0
+# WIT is landed per wasmos ADR-0028; wiring to lookup(name).read()
+# lands in m5.6 Steps 6-7); `invoke` is the fully
+# wired forwarder to `host:executorch-runtime/runtime.session.run` for
+# when the resolver lands. No serde/json because there is no bundle
+# manifest to parse in v0.1 (ExecuTorch's `.pte` carries its own
+# method/input signatures — a future manifest-aware crate revision may
+# re-add serde_json alongside a `manifest.json` sidecar).
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit),
+# same source of truth as `crates/inference-provider-tvm/` and
+# `crates/inference-provider-ort/`. World declaration lives in
+# `wit/world.wit` at the repo root (`world inference-provider-executorch`).
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "inference-provider-executorch"
+requires = [
+    "wasm:mvp",
+    "host:executorch-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:executorch-runtime",
+]
+provides = [
+    "tegmentum:ai/inference",
+]
+priority = 90
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

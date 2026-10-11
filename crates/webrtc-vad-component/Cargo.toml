@@ -1,0 +1,32 @@
+[package]
+name = "webrtc-vad-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "wasi-p2 component that exports tegmentum:ai/voice-activity backed by libfvad (the Chromium WebRTC VAD C source via the webrtc-vad Rust crate). Sibling to mock-vad-component (which only validates the WIT shape) — this one does real speech/silence classification."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# Same underlying C library the native cognition-webrtc-vad
+# crate uses. cc::Build in the crate's build.rs cross-compiles
+# libfvad's ~10 small C files against whichever compiler cargo
+# points at — for wasm32-wasip2 that's wasi-sdk's clang. When
+# built for wasm targets, the CC env var (or the target
+# triple's default in the wasi-sdk toolchain) must point at a
+# wasi-sdk clang.
+webrtc-vad = "0.4"
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "webrtc-vad-component"
+requires = ["wasm:mvp"]
+enhanced-by = ["component-model", "wasi:preview2"]
+provides = ["tegmentum:ai/voice-activity"]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

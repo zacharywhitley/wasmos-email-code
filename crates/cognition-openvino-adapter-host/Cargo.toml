@@ -1,0 +1,52 @@
+[package]
+name = "cognition-openvino-adapter-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime satisfier for host:openvino-runtime@0.1.0 — Phase 2N slice 2 of the OpenVINO integration. Wraps libopenvino_c via cognition-openvino-adapter's ffi module; registers `runtime.session` on a wasmtime::component::Linker. Mirrors wasmos-host-primitives-w48's ORT lane."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_openvino_adapter_host"
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime pinned to the same 48.0.1 the wasmos-host-primitives-w48
+# ORT satisfier uses.  Mismatching majors gives two distinct
+# `wasmtime::component::Linker` types that don't interoperate, and
+# every wasmos-linked embedder in this workspace pins 48.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    # cranelift enables Component::new (JIT compile from bytes) —
+    # needed by the composed_wasm_instantiate integration test to
+    # load the 30 MB openvino_runtime_component.wasm.  Without
+    # this, only Component::deserialize (from pre-compiled) works.
+    "cranelift",
+    # gc is required by wasm_exceptions per wasmtime 48's
+    # feature-dependency graph (Config::wasm_exceptions is only
+    # compiled when `gc` is on).  The composed wasm uses phase-4
+    # try_table wasm-eh; without this, Config::wasm_exceptions is
+    # not available.
+    "gc",
+    "gc-drc",
+] }
+
+# The Rust engine adapter — provides the bindgen'd OpenVINO C API
+# surface as `cognition_openvino_adapter::real::ffi` (feature-gated).
+# `real-runtime` is required; this satisfier IS a real runtime.
+cognition-openvino-adapter = { path = "../cognition-openvino-adapter", features = ["real-runtime"] }
+
+anyhow = "1"
+
+[dev-dependencies]
+# For the integration smoke — reads the inflect-nano fixture from
+# in-tree, feeds it through the satisfier's Host + HostSession
+# impls without needing a full wasmtime instance dance.
+tempfile = "3"
+# For the composed-wasm instantiation test — loads the wac-plugged
+# openvino_runtime_component.wasm into a wasmtime engine with
+# wasm_exceptions(true) and confirms the whole stack (30 MB of
+# OpenVINO C++ + wasm-eh + wasi:*) links + JITs cleanly.
+wasmtime-wasi = "48.0.1"

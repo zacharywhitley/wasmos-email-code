@@ -1,0 +1,40 @@
+package tegmentum:llama-cpp-llm-runtime-component;
+
+/// Fourth runtime satisfier for the LLM-engine WIT slot —
+/// the first LOCAL real-inference one.  Exports the
+/// LLM-engine SPI and delegates every `generate()` call to
+/// `host:llama-runtime@0.1.0`.  The host binding is
+/// `cognition-llama-runtime-host::add_llama_runtime_to_linker`,
+/// backed by `cognition-ggml-adapter::LlamaCppBackend`.
+///
+/// # Model discovery
+///
+/// The satisfier reads the model file from a
+/// `wasi:filesystem` preopen at a fixed path
+/// (`/models/llm/model.gguf`) on load().  Compose-time
+/// harnesses preopen the model directory at that mount.
+///
+/// # Imports
+///
+/// - `host:llama-runtime/runtime@0.1.0` — the native llama.cpp
+///   session resource; satisfied by
+///   `cognition-llama-runtime-host` on wasmtime hosts.
+/// - `wasi:filesystem/*@0.2.12` — read the model file bytes.
+/// - `wasi:cli/environment@0.2.12` — read `MODEL_PATH`
+///   override.
+///
+/// # Exports
+///
+/// - `tegmentum:cognition-llm-engine/{llm-engine,types}@0.1.0`
+///   — same shape as mock / scripted / openai-remote
+///   satisfiers; the frontend adapter is satisfier-agnostic.
+
+world llama-cpp-llm-runtime-component {
+    import host:llama-runtime/runtime@0.1.0;
+    import wasi:cli/environment@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    export tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    export tegmentum:cognition-llm-engine/types@0.1.0;
+}

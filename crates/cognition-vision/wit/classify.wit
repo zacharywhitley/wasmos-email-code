@@ -1,0 +1,20 @@
+// §17 task-interface — cognition:vision/classify.
+//
+// A classifier takes an image and returns a top-k
+// classification-list.  Consumers stamp exports against this
+// interface so wac-graph composition can resolve any classifier
+// implementation (image-classifier / audio-classifier /
+// text-classifier — the interface is engine-neutral) without
+// hand-wiring.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface classify {
+    use types.{image, classification-list};
+
+    /// Classify one image, returning a top-k list ordered by
+    /// descending confidence.  `k` bounds the returned list —
+    /// the classifier MAY return fewer entries when its model
+    /// emits low-confidence hits below its internal threshold.
+    classify: func(input: image, %k: u32) -> classification-list;
+}

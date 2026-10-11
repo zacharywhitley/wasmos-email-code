@@ -1,0 +1,35 @@
+[package]
+name = "cognition-capability-adapter-extract-generate"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Ninth in-tree Cognition trait implementer — covers the `extract`
+operation by dispatching to a caller-supplied
+`generate`-capable Cognition adapter.
+
+Extract's contract (§11 of the capability API spec) is
+`EXTRACT(Value, Schema) -> Extraction { value: JSON }`.  This
+adapter formats a schema-guided prompt from the request's input +
+JSON-Schema payload, dispatches through the wrapped generator,
+and parses the response as JSON.
+
+Substrate: any `generate` adapter — the shipped
+`cognition-capability-adapter-generate-llama-cpp` is the natural
+pair.  For hardened extraction (guaranteed valid JSON), plug an
+adapter with constrained decoding — the JSON parse would then
+never fail.  This adapter falls back to a permissive JSON-fenced
+regex when the raw response isn't pure JSON, so most
+free-form LLM outputs still parse.
+"""
+
+[lib]
+name = "cognition_capability_adapter_extract_generate"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

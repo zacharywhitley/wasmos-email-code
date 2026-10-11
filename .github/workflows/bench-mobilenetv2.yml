@@ -1,0 +1,109 @@
+# Nightly cross-runtime MobileNetV2 aggregator run + artifact upload.
+#
+# ## What this job does
+#
+# Runs `scripts/bench-mobilenetv2-all-runtimes.sh --json` on GitHub's
+# `ubuntu-latest`. Almost every leg will SKIP — the runner has none of
+# the composed .wasm artifacts, no cognition-models fixtures, no wasi-
+# sdk build products, no Metal, no wgpu-native. That's the point:
+#
+#   * The aggregator itself must produce valid JSON even when every
+#     leg SKIPs — this is the CI gate.
+#   * A leg script that hard-errors instead of SKIPing (bash typo,
+#     missing SKIP-on-missing guard, awk parse failure) turns the job
+#     red.
+#   * A row added to `LEG_NAMES` without corresponding JSON emit call
+#     malforms the output — jq validation catches it.
+#   * The uploaded artifact is the canonical "what a fresh checkout
+#     produces" reference; useful when triaging a broken row someone
+#     hits locally.
+#
+# ## Why this is separate from ci.yml
+#
+# ci.yml is per-push/per-PR; this is per-day. The aggregator's ~30-min
+# wall (when legs actually run) would blow the ci.yml timeout budget.
+# On a fresh runner every leg SKIPs, so this completes in seconds —
+# but keeping it separate leaves room for future self-hosted-runner
+# enablement with the full prereq stack.
+#
+# ## What this doesn't do
+#
+# * NO gating on perf numbers. Perf regression detection needs a
+#   consistent hardware baseline; GitHub-hosted runners drift too
+#   much across days for that to be meaningful.
+# * NO cross-checking argmax gold. Legs enforce their own gold; if
+#   a leg regresses on correctness under its OWN prereqs, that leg
+#   fails locally, not here.
+# * NO wasi-sdk / cognition-models / wgpu-native install. Adding
+#   any of those changes the wall from seconds to tens of minutes;
+#   defer to a self-hosted runner that has them cached.
+
+name: bench-mobilenetv2
+
+on:
+  # 06:00 UTC = 22:00 PST / 23:00 PDT — off-hours for the author's TZ,
+  # avoids clashing with the per-push ci.yml runs.
+  schedule:
+    - cron: '0 6 * * *'
+  # Manual trigger for on-demand runs (e.g. after landing a new row).
+  workflow_dispatch:
+
+# Only one nightly at a time — a queued run supersedes any older
+# nightly still running (unlikely but not impossible if the runner
+# stalls).
+concurrency:
+  group: bench-mobilenetv2
+  cancel-in-progress: true
+
+jobs:
+  # Visibility gate — see .github/workflows/ci.yml for the rationale.
+  # Skips while the repo is private; runs on public + under nektos/act.
+  visibility-gate:
+    name: gate — public repo or local act
+    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.private != true }}
+    steps:
+      - run: echo "gate open"
+
+  aggregator:
+    needs: visibility-gate
+    name: bench-mobilenetv2-all-runtimes (all-SKIPs expected)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (needed for JSPI, though most legs skip)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run aggregator in --json mode
+        # `MOBILENET_BENCH_RUNS=1` — leg scripts propagate this as
+        # INFLECT_BENCH_RUNS. On a fresh runner this doesn't matter
+        # since every leg SKIPs before running any iteration, but if
+        # a future runner has some prereqs, keep the wall short.
+        run: |
+          MOBILENET_BENCH_RUNS=1 bash scripts/bench-mobilenetv2-all-runtimes.sh --json \
+            > mobilenetv2-snapshot.json
+          echo "=== leg counts ==="
+          jq '.runtimes | to_entries | map({runtime: .key, notes: .value.notes})' mobilenetv2-snapshot.json
+
+      - name: Validate JSON structure
+        # jq exits non-zero on malformed JSON — catches an aggregator
+        # bug that would silently produce broken output. Also verifies
+        # the runtimes object has at least one entry (a totally-empty
+        # object would slip past raw jq validation).
+        run: |
+          jq -e '.runtimes | length > 0' mobilenetv2-snapshot.json
+          echo "JSON valid, $(jq '.runtimes | length' mobilenetv2-snapshot.json) rows"
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobilenetv2-snapshot-${{ github.run_id }}
+          path: mobilenetv2-snapshot.json
+          # Kept for 90 days — long enough to eyeball trend windows
+          # without ballooning storage. GH default is also 90.
+          retention-days: 90

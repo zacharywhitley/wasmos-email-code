@@ -1,0 +1,177 @@
+package tegmentum:ai;
+
+/// Semantic voice-activity-detection interface — an inbound audio
+/// stream in, a stream of "is the speaker currently talking" decisions
+/// out. Underlies the realtime API's server-side VAD (barge-in,
+/// automatic turn-taking), and any application that wants to gate an
+/// STT call on actual speech.
+///
+/// Design lineage: same discipline as the other `tegmentum:ai/*`
+/// semantic seams. VAD is inherently stateful (Silero holds an LSTM
+/// hidden state; WebRTC-VAD holds a per-band GMM), so the interface
+/// is resource-shaped rather than pure-function. Callers construct
+/// one `detector` per audio session and feed it fixed-length frames.
+///
+/// Load-bearing choices:
+///
+///   - **Frame-at-a-time API.** `analyze` takes one PCM frame and
+///     returns a decision. Backends declare their required
+///     frame-size + sample-rate up front via `frame-shape()` so the
+///     caller can pre-buffer correctly. This matches how both Silero
+///     (16 kHz / 512 samples) and WebRTC-VAD (8/16/32 kHz / 80·160·240
+///     samples) actually want to be driven.
+///
+///   - **Resource-based lifecycle.** `constructor(config)` allocates
+///     backend state; the resource is dropped when the session ends,
+///     freeing that state deterministically. Same pattern as
+///     `tegmentum:ai/inference::model` — no ambient session cache
+///     on the interface.
+///
+///   - **Coarse decision variant.** Four states: `quiet`,
+///     `speech-started` (transition edge), `speech-continuing`,
+///     `speech-ended` (transition edge). Callers that only need
+///     edges filter to the two `-started` / `-ended` variants;
+///     callers that need instantaneous activity check for
+///     `speech-continuing` OR `speech-started`.
+///
+///   - **`reset` is explicit.** Long-lived sessions accumulate model
+///     state that eventually decays into noise; a caller can `reset`
+///     between turns without re-instantiating the resource. Skips the
+///     model-load cost of a fresh construct.
+///
+///   - **No timestamps in decisions.** The caller knows what frame
+///     index it just fed in (it did the buffering); attaching a
+///     timestamp to every decision would duplicate that context. If
+///     a future backend needs sub-frame timing (word-level edges,
+///     say), we add a companion verb — not extend this one.
+///
+/// The Rust prototype at `crates/cognition-audio::VadDetector` maps
+/// 1:1: `analyze(&mut self, &[u8]) -> VadDecision`. The WIT surface
+/// uses `list<f32>` for the frame (uncompressed PCM matching the
+/// `speech.audio` convention) rather than raw bytes, so the caller
+/// doesn't smuggle a sample-format assumption across the boundary.
+interface voice-activity {
+    /// Backend-specific tuning surface for a detector. Every field is
+    /// optional; each implementation documents its own defaults.
+    ///
+    /// The Rust prototype's `VadConfig` (sample-rate + threshold +
+    /// min-silence-ms) maps into this shape. Backends that don't honor
+    /// a knob ignore it silently rather than erroring — matches the
+    /// discipline of `synthesis-options` and `transcribe-options`.
+    record vad-config {
+        /// Sample rate the caller intends to feed. Silero accepts
+        /// 8/16 kHz; WebRTC-VAD accepts 8/16/32/48 kHz. Providers
+        /// return `unsupported` on `open()` if the rate isn't in
+        /// their supported set.
+        sample-rate-hz: u32,
+
+        /// Speech-probability threshold in [0.0, 1.0]. Only meaningful
+        /// for backends that emit a continuous probability (Silero).
+        /// Backends with a fixed decision (WebRTC-VAD's mode enum)
+        /// ignore this and use `aggressiveness` instead.
+        threshold: option<f32>,
+
+        /// Continuous silence duration (in milliseconds) required to
+        /// trigger `speech-ended`. Providers apply this as a
+        /// sliding-window trailing-silence gate on top of their
+        /// per-frame decision.
+        min-silence-ms: option<u32>,
+
+        /// WebRTC-VAD aggressiveness mode (0 = least aggressive,
+        /// 3 = most). Silero and other probability-based backends
+        /// ignore this; use `threshold` instead.
+        aggressiveness: option<u8>,
+    }
+
+    /// The fixed frame shape the caller must feed. Backends set this
+    /// at `open()` time so the caller can pre-buffer correctly.
+    record frame-shape {
+        /// Number of f32 samples per frame the `analyze` verb
+        /// accepts. Callers MUST feed exactly this many samples per
+        /// call.
+        samples-per-frame: u32,
+        /// Sample rate the frames must be at. Matches the
+        /// `vad-config.sample-rate-hz` the detector was opened with,
+        /// echoed here so a caller reading a bound detector doesn't
+        /// have to remember its own config.
+        sample-rate-hz: u32,
+    }
+
+    /// Per-frame decision from the detector. Two transition edges
+    /// (`speech-started` / `speech-ended`) mark the start and end of
+    /// an utterance; two steady states (`quiet` / `speech-continuing`)
+    /// carry the between-frame state so callers can distinguish "no
+    /// speech" from "still speaking".
+    variant vad-decision {
+        /// Frame contains no speech. Detector's speech state is
+        /// low across this frame.
+        quiet,
+        /// Frame contains the start of an utterance. Detector's
+        /// speech state transitioned quiet → speech on this frame.
+        /// Emitted exactly once per utterance.
+        speech-started,
+        /// Frame contains ongoing speech mid-utterance. Detector
+        /// stayed in the speech state across this frame.
+        speech-continuing,
+        /// Frame contains the end of an utterance. Detector's
+        /// speech state transitioned speech → quiet on this frame,
+        /// gated by the `min-silence-ms` window. Emitted exactly
+        /// once per utterance.
+        speech-ended,
+    }
+
+    /// Failure modes exposed to callers. Same three-variant
+    /// discipline as the other semantic seams.
+    variant vad-error {
+        /// The frame was the wrong shape (sample count mismatch) or
+        /// the config named a sample-rate this backend doesn't
+        /// accept. Distinct from `unsupported` because the failure
+        /// is on the caller's side of the seam.
+        invalid-input(string),
+        /// The backend failed while analyzing the frame (inference
+        /// error, corrupted state, ...). Not the caller's fault.
+        backend-failed(string),
+        /// The config is well-formed but this implementation does
+        /// not honor it (a `threshold` on a mode-based backend,
+        /// an out-of-range `aggressiveness`, ...).
+        unsupported(string),
+    }
+
+    /// A stateful VAD detector bound to one audio session. Dropping
+    /// the resource frees the backend state deterministically.
+    ///
+    /// The resource is single-threaded from the caller's perspective
+    /// (backends aren't required to be reentrant); a component that
+    /// wants concurrent sessions constructs one resource per session.
+    resource detector {
+        /// Construct a detector with the given config. Backends
+        /// validate the config eagerly and MAY return `invalid-input`
+        /// or `unsupported` here — but since a constructor cannot
+        /// return a result in Component Model syntax, implementations
+        /// with unsupported configs must trap or fall back to a
+        /// sensible default. Prefer using `open()` (below) which does
+        /// return a result.
+        constructor(config: vad-config);
+
+        /// Alternate constructor that returns a result. Prefer this
+        /// over the plain constructor for real code paths — it lets
+        /// the caller distinguish "backend doesn't support this
+        /// sample-rate" from a trap.
+        open: static func(config: vad-config) -> result<detector, vad-error>;
+
+        /// The fixed frame shape this detector accepts. Callers
+        /// MUST feed exactly this many samples per `analyze` call.
+        frame-shape: func() -> frame-shape;
+
+        /// Feed one PCM frame and get the detector's decision for
+        /// it. `frame` MUST have exactly `frame-shape.samples-per-frame`
+        /// entries at `frame-shape.sample-rate-hz`.
+        analyze: func(frame: list<f32>) -> result<vad-decision, vad-error>;
+
+        /// Reset the detector's internal state to the same shape it
+        /// had immediately after `open()`. Useful between turns in a
+        /// long-lived session to shed accumulated state drift
+        /// without the model-load cost of a fresh construct.
+        reset: func();
+    }
+}

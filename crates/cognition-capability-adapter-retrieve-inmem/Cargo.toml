@@ -1,0 +1,32 @@
+[package]
+name = "cognition-capability-adapter-retrieve-inmem"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Eighth in-tree Cognition trait implementer — covers the `retrieve`
+operation via an in-memory embedding corpus.
+
+Retrieve = rank + candidate discovery: given a query, produce
+top-K hits from a pre-embedded corpus.  The adapter holds one or
+more named corpora (keyed by URI, matching `RetrieveRequest::corpus`)
+where each entry is `(id, embedding, optional inline value)`.
+On retrieve, the caller-supplied embedder embeds the query and
+the adapter cosine-scores against every corpus entry.
+
+Simplest possible substrate — no FAISS-style ANN index, no
+persistence.  Fine for corpora up to ~100k entries; larger
+callers plug their own adapter with a real index behind the
+same Cognition trait.
+"""
+
+[lib]
+name = "cognition_capability_adapter_retrieve_inmem"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

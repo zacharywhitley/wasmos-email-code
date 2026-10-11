@@ -1,0 +1,311 @@
+package host:onnx-runtime@0.1.0;
+
+/// The native ONNX Runtime capability. Wasm providers that need to
+/// execute ONNX graphs import this interface; the host implements it
+/// against a linked ONNX Runtime C++ library (via the Rust `ort` crate
+/// on wasmtime-based hosts). Shaped after ORT's own C API (named
+/// sessions, named tensors, `run(inputs) -> outputs`), not after any
+/// portable abstraction — see `docs/host-onnx-runtime-plan.md` §4.1.1
+/// for why.
+///
+/// Positioning: this is the ADR-0004 Layer-1 primitive
+/// (`/Users/zacharywhitley/git/wasmos/docs/adr/ADR-0004-...md`). Callers do
+/// not use it directly for portability — they call the portable
+/// `tegmentum:ai/inference` interface, which is provided by a wasm
+/// component (`inference-provider-ort`) that owns model-bundle
+/// assembly, session cache, and error mapping. This interface is the
+/// C++-edge primitive that provider imports.
+///
+/// Design decisions recorded in `docs/host-onnx-runtime-plan.md` §8:
+///   - Interface name is ORT-specific (`host:onnx-runtime`, not
+///     `host:tensor-runtime`); TVM et al. would get their own primitive.
+///   - Tensor types are re-declared here (not `use`'d from
+///     `tegmentum:ai/inference`) so this Layer-1 primitive package is
+///     self-contained; the wasm provider translates by copy.
+///   - `session::load` takes bytes only. No `load-from-path` variant in
+///     v0.1.0 (path-based flavor deferred as an optimization).
+///   - No global `runtime` resource. Each session is self-contained.
+interface runtime {
+    /// Element-type + payload for one tensor. Byte-identical layout to
+    /// `tegmentum:ai/inference.tensor-data`; the wasm provider (which
+    /// bridges the two interfaces) translates by a value-level copy.
+    /// Deliberately not `use`'d across packages so this Layer-1
+    /// primitive doesn't depend on any Layer-2 capability types.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is batch-major
+    /// little-endian, matching ONNX and NumPy convention. A scalar
+    /// tensor has `shape: []` and a single-element `data` list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `run`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// One entry in `tensor-schema.shape`: either a fixed dim
+    /// or a symbolic/dynamic dim the graph left unresolved
+    /// (batch dim `-1`, sequence length, etc.).  Callers that
+    /// need to allocate output-shape buffers before running
+    /// treat `symbolic` as "any positive integer at run time".
+    variant dim {
+        /// Concrete dim size declared by the ONNX graph.
+        fixed(u32),
+        /// Dynamic / symbolic dim.  The graph declares this
+        /// axis but leaves the size to the runtime; the guest
+        /// must supply a concrete value at input time.
+        symbolic,
+    }
+
+    /// Element-type companion to `tensor-data`.  Kept as a
+    /// separate enum (rather than reusing `tensor-data` — which
+    /// carries payload) so a schema can describe the type
+    /// without any payload allocation.  Same set of variants
+    /// as `tensor-data` in the same order.
+    enum element-type {
+        float32,
+        float16,
+        int32,
+        int64,
+        uint8,
+        int8,
+    }
+
+    /// Declared shape + dtype for one graph input or output.
+    /// Extracted from the loaded ONNX model's declaration; used
+    /// by guests that want to adapt to model shape (choose
+    /// output-vector dim, pre-allocate KV-cache buffers) rather
+    /// than hardcoding the per-model shape in guest code.
+    ///
+    /// Introduced in additive fashion alongside the pre-existing
+    /// `input-names` / `output-names` methods.  A guest that
+    /// doesn't need shape info continues using the names-only
+    /// variant unchanged.
+    record tensor-schema {
+        name: string,
+        dtype: element-type,
+        shape: list<dim>,
+    }
+
+    /// Failure modes from `session::load` and `session::run`. Five
+    /// cases, close in shape to `tegmentum:ai/inference.inference-error`;
+    /// the wasm provider maps between them.
+    variant runtime-error {
+        /// Model bytes could not be parsed as an ONNX graph, or the
+        /// host's ONNX Runtime rejected them.
+        invalid-model(string),
+        /// An input tensor was structurally wrong (unknown name,
+        /// shape mismatch, dtype mismatch, missing required input).
+        invalid-input(string),
+        /// The graph parsed and ran but the runtime raised an error
+        /// during execution.
+        execution-failed(string),
+        /// The host doesn't support something asked for (e.g. an
+        /// element type this interface declares but the host's ORT
+        /// build wasn't compiled with).
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, unexpected
+        /// state). Message-only, no structured payload — callers
+        /// should treat it as "the host is unhappy, retry unlikely to
+        /// help." Kept as a distinct variant from `execution-failed`
+        /// so callers can log/route the two differently.
+        internal-error(string),
+    }
+
+    /// Host-side tensor cache — the guest uploads a tensor once via
+    /// `session::upload` and holds a handle referencing the cached
+    /// value. Subsequent `session::run-borrowed` calls pass the handle
+    /// instead of re-marshalling the payload across the wasm boundary
+    /// on every step. Framework §46 / §66 zero-copy pattern applied to
+    /// inference inputs.
+    ///
+    /// Introduced as an additive extension: pre-existing
+    /// `session::run(inputs)` is unchanged; guests that don't need the
+    /// cache use it verbatim.
+    ///
+    /// Handles are bound to the session that produced them — passing a
+    /// handle from session A into session B's `run-borrowed` yields
+    /// `runtime-error::invalid-input`.
+    ///
+    /// Name convention: the resource is `tensor-handle` (not `tensor`)
+    /// to preserve the pre-existing `record tensor` shape used by
+    /// `named-tensor`.
+    resource tensor-handle {}
+
+    /// Execution provider the host will register on a session.
+    /// Additive to the pre-existing CPU-default `session::load` path
+    /// — passed via `session-options.execution-providers` to the new
+    /// `load-with-options` verb.
+    ///
+    /// Ordering in the list decides fallback: for each graph op the
+    /// first EP that supports it wins; unsupported ops fall through
+    /// to the next EP, ultimately to `cpu`.  A list containing only
+    /// `cpu` (or empty) is equivalent to the pre-existing `load`.
+    ///
+    /// Host-side support is per-build — `runtime-error::unsupported`
+    /// surfaces when the host's ORT build wasn't compiled with the
+    /// requested EP.  Callers that want to negotiate at run time can
+    /// try `load-with-options` with progressively narrower lists and
+    /// fall back to `load` on failure.
+    ///
+    /// **Compilation matrix** (host implementation choice, not part
+    /// of this WIT surface):
+    ///
+    ///   * `cpu`          — always available.
+    ///   * `core-ml`      — macOS-only (Neural Engine + Metal GPU).
+    ///                      Requires `ort` crate's `coreml` feature.
+    ///   * `web-gpu`      — browser and native-via-Dawn.  Requires
+    ///                      the ORT WebGPU fork at
+    ///                      `~/git/onnxruntime-wasm/`; native binding
+    ///                      via wgpu-native or Dawn dylib.
+    ///   * `directml`     — Windows-only.
+    ///   * `cuda`, `tensor-rt` — NVIDIA GPU; feature-gated per host.
+    enum execution-provider {
+        cpu,
+        core-ml,
+        web-gpu,
+        directml,
+        cuda,
+        tensor-rt,
+    }
+
+    /// Optional configuration for `session::load-with-options`.
+    /// Additive to `load` — every field has a sensible default.
+    ///
+    /// `ep-options-json` carries EP-specific tunables in a
+    /// JSON-encoded string (empty = defaults).  Shape is
+    /// EP-dependent and out-of-scope for this WIT — see
+    /// `docs/spec/host-onnx-runtime-execution-providers.md` for
+    /// the per-EP schema.
+    record session-options {
+        execution-providers: list<execution-provider>,
+        ep-options-json: string,
+    }
+
+    /// A loaded ONNX session. Owned by the host. The guest holds a
+    /// handle; dropping it releases the host-side ORT session.
+    ///
+    /// Design note: one session = one graph, matching ORT's C API.
+    /// A wasm provider that composes multiple graphs into a "model
+    /// bundle" (e.g. encoder + decoder in Inflect) holds multiple
+    /// `session` resources — one per `.onnx` file.
+    resource session {
+        /// Load an ONNX graph from its raw bytes. Blocking; may take
+        /// seconds for large models. Returns a session ready for `run`.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape.
+        ///
+        /// Uses the host's CPU execution provider only.  Callers that
+        /// want GPU acceleration (CoreML, WebGPU, CUDA, ...) invoke
+        /// `load-with-options` with an EP list.  Kept for back-compat;
+        /// downstream call sites that don't need EP configuration
+        /// continue calling this verbatim.
+        load: static func(model-bytes: list<u8>) -> result<session, runtime-error>;
+
+        /// Load an ONNX graph with caller-supplied
+        /// [`session-options`] — the additive path that opens
+        /// execution-provider configuration to the wasm guest.
+        ///
+        /// Behavior identical to `load` when `options.execution-providers`
+        /// is empty or `[cpu]`.  When it names EPs the host wasn't
+        /// compiled with, returns `runtime-error::unsupported` naming
+        /// the missing EP so the caller can retry with a narrower
+        /// list.  When the host DOES support an EP but session
+        /// creation fails (device unavailable, driver mismatch),
+        /// returns `runtime-error::execution-failed`.
+        ///
+        /// Per-EP JSON schema:
+        /// see `docs/spec/host-onnx-runtime-execution-providers.md`.
+        load-with-options: static func(
+            model-bytes: list<u8>,
+            options: session-options,
+        ) -> result<session, runtime-error>;
+
+        /// Names of the inputs the loaded graph declares. Order matches
+        /// the ONNX graph's declared input order.
+        input-names: func() -> list<string>;
+
+        /// Names of the outputs the loaded graph declares.
+        output-names: func() -> list<string>;
+
+        /// Declared shape + dtype for each input.  Order matches
+        /// `input-names`.  Guests that adapt to model shape
+        /// (retire hardcoded 768-dim / [1,3,224,224] / etc.
+        /// assumptions) call this at model-load time and cache
+        /// the result.  Empty list means the host doesn't have
+        /// schema info for this session — treat as "any shape";
+        /// don't fail closed.
+        input-schemas: func() -> list<tensor-schema>;
+
+        /// Declared shape + dtype for each output.  Symmetric to
+        /// `input-schemas`.
+        output-schemas: func() -> list<tensor-schema>;
+
+        /// Run the session with the given named inputs. Order in either
+        /// list is not significant; outputs are returned in the graph's
+        /// declared output order.
+        run: func(inputs: list<named-tensor>) -> result<list<named-tensor>, runtime-error>;
+
+        /// Upload a tensor payload to the host once and return a
+        /// handle. The handle's lifetime bounds the cached payload;
+        /// dropping the handle releases the host-side allocation.
+        /// Intended for inputs that repeat unchanged across many
+        /// `run-borrowed` calls (KV-cache cross-attention state,
+        /// encoder hidden states, ...).
+        upload: func(named: named-tensor) -> result<tensor-handle, runtime-error>;
+
+        /// Run the session with a mix of cached and inline inputs.
+        /// `upload-names` and `upload-handles` are two parallel lists
+        /// forming named-borrow pairs — each i-th entry names the
+        /// input the i-th handle satisfies. `fresh` carries the
+        /// remaining inputs by value in the pre-existing `run` shape.
+        /// Duplicate names across the two buckets surface as
+        /// `runtime-error::invalid-input`.
+        run-borrowed: func(
+            upload-names: list<string>,
+            upload-handles: list<borrow<tensor-handle>>,
+            fresh: list<named-tensor>,
+        ) -> result<list<named-tensor>, runtime-error>;
+
+        /// Variant of `run-borrowed` that returns any output named
+        /// in `handle-outputs` as a `tensor-handle` instead of
+        /// materialising its payload back through the wasm
+        /// boundary.  Intended for the loopback case: outputs the
+        /// guest will feed straight back as inputs on the next
+        /// `run-borrowed` call (KV-cache self-attention state
+        /// during autoregressive decode).  The handle stays
+        /// host-side for its full round-trip; no `Vec<f32>` marshal
+        /// on the return leg either.
+        ///
+        /// Outputs NOT listed in `handle-outputs` come back inline
+        /// as `named-tensor` (same shape as `run-borrowed`) so a
+        /// caller can capture some outputs by handle and others by
+        /// value from one call.
+        ///
+        /// Returns `(fresh-outputs, captured-handles)` where
+        /// `captured-handles` is 1:1 parallel to the input
+        /// `handle-outputs` list — the i-th handle corresponds to
+        /// the i-th requested name.  Names in `handle-outputs` the
+        /// graph doesn't declare surface as
+        /// `runtime-error::invalid-input`.
+        run-borrowed-into-handles: func(
+            upload-names: list<string>,
+            upload-handles: list<borrow<tensor-handle>>,
+            fresh: list<named-tensor>,
+            handle-outputs: list<string>,
+        ) -> result<tuple<list<named-tensor>, list<tensor-handle>>, runtime-error>;
+    }
+}

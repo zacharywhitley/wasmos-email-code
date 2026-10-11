@@ -1,0 +1,13 @@
+package tegmentum:resize-normalize-component;
+
+/// §18 resize+normalize wasm component.  Wraps the pure-Rust
+/// nearest-neighbor resize + mean/std normalization logic
+/// from `cognition-hand-landmark-runtime::resize_normalize`
+/// in a wit-bindgen shell.
+///
+/// Pure-CPU, deterministic, no wasi:nn / wasi:filesystem
+/// dependencies.
+
+world resize-normalize-component {
+    export tegmentum:cognition-vision/resize-normalize@1.0.0;
+}

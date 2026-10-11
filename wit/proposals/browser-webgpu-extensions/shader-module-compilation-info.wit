@@ -1,0 +1,80 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 6 of 6 — Shader-module compilation diagnostics.
+///
+/// Adds `shader-module.get-compilation-info` per the WebGPU
+/// spec § "GPUShaderModule.getCompilationInfo" — the async
+/// diagnostics feed that yields WGSL parse/type/validation
+/// messages the driver produced for a compiled module.
+///
+/// Shim entry point unblocked:
+///   * `wgpuShaderModuleGetCompilationInfo` —
+///     cognition-webgpu-c-shim/src/lib.rs line 1805
+///
+/// Rationale: ggml-webgpu's WGSL kernels are generated
+/// programmatically (per-dtype, per-workgroup-size, per-op
+/// variants); a syntax bug in the emitter can produce a
+/// module that the driver silently accepts at
+/// `create-shader-module` time and then rejects at pipeline
+/// creation with a `gpu-error::validation` whose message the
+/// browser is free to make as unhelpful as it likes. The
+/// spec's `getCompilationInfo` is the developer-facing surface
+/// that carries source-mapped line/column ranges — without it,
+/// the WGSL error UX in cognition-web is guessing. This
+/// addition is a records-only shape (no new resource); upstream
+/// adoption folds `get-compilation-info` into a method on
+/// `resource shader-module` and lifts the two records into the
+/// mainline `types` interface. The severity enum matches the
+/// spec's `GPUCompilationMessageType` 1:1.
+///
+/// Async model: matches the file-level convention in the
+/// mainline `webgpu.wit` header — synchronous in WIT, JSPI-
+/// suspends the guest thread on hosts that carry preview3-
+/// async. Return becomes `future<compilation-info>`
+/// mechanically once both packages migrate.
+interface shader-module-compilation-info {
+    use browser:webgpu/gpu@0.9.0.{shader-module, gpu-error};
+
+    /// `GPUCompilationMessageType`. `info` is diagnostic-only;
+    /// `warning` and `error` are per the driver's WGSL front-
+    /// end classification. Callers SHOULD treat `error` as
+    /// blocking; `warning` and `info` MAY be suppressed at
+    /// the UI layer.
+    enum compilation-message-type {
+        %error,
+        warning,
+        info,
+    }
+
+    /// `GPUCompilationMessage`. All position fields index into
+    /// the WGSL source text the module was created from
+    /// (`device.create-shader-module(wgsl)`). `line-num` and
+    /// `line-pos` are 1-based per spec; `offset` and `length`
+    /// are 0-based UTF-16 code-unit offsets into the whole
+    /// source. `length` may be 0 for a point-in-source
+    /// diagnostic that names no span.
+    record compilation-message {
+        message: string,
+        %type: compilation-message-type,
+        line-num: u64,
+        line-pos: u64,
+        offset: u64,
+        length: u64,
+    }
+
+    /// `GPUCompilationInfo`. Aggregate of all diagnostics the
+    /// driver produced for the module. Order matches the
+    /// driver's — usually source-order, but the spec does not
+    /// require it; callers that display these should sort by
+    /// `(line-num, line-pos)` if they need a stable ordering.
+    record compilation-info {
+        messages: list<compilation-message>,
+    }
+
+    /// `shaderModule.getCompilationInfo()`. Sync in WIT / async
+    /// on the wire — see the async-model note in this file's
+    /// header comment.
+    get-compilation-info: func(
+        module: borrow<shader-module>,
+    ) -> result<compilation-info, gpu-error>;
+}

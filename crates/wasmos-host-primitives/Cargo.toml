@@ -1,0 +1,90 @@
+[package]
+name = "wasmos-host-primitives"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ADR-0029 abstraction-side satisfiers for the ADR-0004 Layer-1
+# primitives `host:onnx-runtime@0.1.0` and `host:tvm-runtime@0.1.0`.
+# Consumers on the wasmos-runtime abstraction pipeline register via
+# `wasmos_runtime_api::HostImports::register_sync`; raw-wasmtime
+# consumers bridge the same handler onto their linker via
+# `wasmos-runtime-wasmtime-v48`'s escape-hatch. This crate has no
+# wasmtime dependency of its own — see the sibling crate
+# `wasmos-host-primitives-w48` for the wasmtime 48 bindgen path.
+#
+# History: this crate used to be `wasmos-host-primitives-w47` — the
+# "-w47" suffix marked a wasmtime 47 bindgen path that shipped
+# alongside the abstraction module. Both were retired in Arc B
+# (wasmtime path deleted with its last three consumers; abstraction
+# module flattened to top-level {onnx,tvm}). The crate no longer
+# pins any wasmtime version, so the suffix was dropped.
+
+[lib]
+name = "wasmos_host_primitives"
+path = "src/lib.rs"
+
+[dependencies]
+# ORT for the `host:onnx-runtime` handler. Same version + feature
+# set as the -wasmos-linked consumer crates so composed-path
+# numerics stay comparable.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+
+# The TVM Layer-1 substrate; provides `HostSession` + `GenericTensor` /
+# `TensorPayload` / `GenericInferenceError` for the `host:tvm-runtime`
+# handler.
+inflect-tvm-kernel = { path = "../inflect-tvm-kernel" }
+
+# Tiered VM (tvm-wasm, NOT Apache TVM — see
+# `docs/tvm-tiered-vm-integration-plan.md` "Naming — read this first"
+# and MEMORY note `two_tvms_disambiguation`). Powers the
+# `HostTvmRuntime::with_tiered_vm(shared_tvm_host)` upgrade path that
+# wires `session::load-by-handle` + `session::load-by-handles` against
+# `SharedTvmHost`. Only the `SharedTvmHost` + `BytesHost::read` bits
+# are used — no wasmtime types cross the boundary, so this dep does
+# NOT pull wasmtime into the crate's public surface.
+tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+# ADR-0029 abstraction-side runtime types — HostImports,
+# HostCallContext, SyncHostCall, Resource, WitBridge derives.
+# Cognition's workspace [patch] block redirects this git dep to
+# `../wasmos/runtime/api` in a colocated dev checkout, so local edits
+# round-trip without a push. The declared version is v0.1.0 — the
+# first tagged wasmos release, which is what any peer cognition
+# checkout resolves against without the patch.
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+
+anyhow = "1"
+
+# EP-options JSON parser for
+# `INFERENCE_PROVIDER_ORT_EP_OPTIONS_JSON` (Slice C.1 knobs
+# reaching the abstracted path via env-var side channel — 2026-09-26).
+# Same version pin as the -w48 sibling for parity.
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[features]
+# WebGPU execution-provider support (mirrors the same feature on
+# `wasmos-host-primitives-w48` — see that crate's Cargo.toml for
+# the full commentary on prebuilt-vs-source-built ORT + the macOS
+# link-time trap around libwebgpu_dawn).  Off by default because
+# the prebuilt `download-binaries` ORT only ships WebGPU on
+# Linux/Windows/wasm32.
+webgpu = ["ort/webgpu"]
+
+# Slice B.2 macOS WebGPU: source-built libonnxruntime.dylib
+# produced by `scripts/build-ort-webgpu-macos.sh`.  Only turns
+# on `ort/load-dynamic` — NOT `ort/webgpu` — so link-time
+# `-lwebgpu_dawn` doesn't fire against the prebuilt binaries.
+# The `WebGPUExecutionProvider::build()` call is guarded by
+# `#[cfg(any(feature = "load-dynamic", feature = "webgpu"))]`,
+# so `load-dynamic` alone is sufficient to reach the EP
+# dispatch path at runtime with `ORT_DYLIB_PATH` pointed at
+# the source-built dylib that has WebGPU support baked in.
+webgpu-macos = ["ort/load-dynamic"]

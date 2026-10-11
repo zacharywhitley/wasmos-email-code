@@ -1,0 +1,128 @@
+package tegmentum:wasi-nn-image-classify-smoke;
+
+/// The `wasi-nn-image-classify-smoke` world — wasm-side image
+/// classifier tying `wasmos:image` (decode + preprocess) to
+/// `wasi:nn` (inference).
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/*@0.2.0-rc-2024-10-28` — same as the
+///     sibling `wasi-nn-*-mobilenet-smoke` crates. The satisfier
+///     wac-plugged at compose time picks the runtime lane
+///     (LiteRT / ORT / ExecuTorch / TVM).
+///
+///   * IMPORTS `wasmos:image/image@0.1.0` — the preprocessing
+///     primitive. Satisfied on Node by the sharp-backed
+///     `@tegmentum/wasmos-image` package (`packages/wasmos-image/`
+///     in wasmos); browser satisfier is a future add. Native
+///     wasmtime satisfier would need to link a Rust-side
+///     implementation (libvips FFI or a pure-Rust image crate;
+///     v0.1 doesn't ship that).
+///
+///   * IMPORTS `wasi:cli/imports@0.2.12` — standard command-shape
+///     surface (stdio, env, filesystem, clocks, ...).
+///
+///   * EXPORTS `tester` — harness-facing interface. Signature is
+///     `classify(image-path, model-path) -> result<smoke-result>`.
+///     The bench driver invokes via `boot.driver.callExport`.
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — standard command entry
+///     point for native wasmtime bench harnesses.
+///
+/// # Contract vs sibling smokes
+///
+/// The mobilenet smokes take a `.bin` file of pre-normalized f32
+/// bytes and hand them to wasi:nn verbatim — that's the raw-tensor
+/// path. This crate takes a JPEG / PNG / WebP / BMP / TIFF file
+/// and does the preprocessing pipeline (decode → resize →
+/// normalize → NCHW) INSIDE the component, on the wasm side, via
+/// wasmos:image. The wasi:nn side is byte-identical to the sibling
+/// smokes' post-preprocessing tensor upload.
+///
+/// # Motivating driver
+///
+/// The `wasi-nn-*-mobilenet-smoke` crates artificially advantage
+/// the wasm side by moving preprocessing to host build-time (the
+/// `.bin` file is generated once by an external Python script).
+/// Real callers have images. This crate closes that gap — it's the
+/// wasm-side sibling of the `sharp-ortweb` JS bench row landed in
+/// commit a8fe842.
+
+interface tester {
+    record smoke-result {
+        /// Output logit count.
+        sample-count: u32,
+        /// Argmax over the output vector.
+        argmax: u32,
+        /// Top-1 value, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    /// Classify the image at `image-path` against the model at
+    /// `model-path`. Preprocessing (decode → resize → normalize →
+    /// NCHW) happens via wasmos:image; inference via wasi:nn.
+    ///
+    /// The satisfier composed at wac-plug time picks the encoding
+    /// (Tensorflowlite / ONNX / etc.); v0.1 assumes MobileNetV2
+    /// input shape (1×3×224×224 fp32) + ImageNet normalization
+    /// (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225],
+    /// scale-by-255=true).
+    classify: func(
+        image-path: string,
+        model-path: string,
+    ) -> result<smoke-result, string>;
+
+    /// Classify N images through the SAME loaded model. Amortizes
+    /// the wasi:nn::graph::load cost — internally uses the same
+    /// per-instance graph cache as classify() so iters 2..N skip
+    /// graph load entirely. Returns one smoke-result per image, in
+    /// input order.
+    ///
+    /// The batch verb is not "batched inference" at the compute
+    /// layer (input tensor is still 1×3×224×224 per call); it's
+    /// batched-in-the-guest across the wasi:nn boundary so a caller
+    /// crossing the WIT surface once per bulk classify amortizes
+    /// the wasm crossing too. Alternative to INFLECT_INNER_RUNS
+    /// (env-var-loop pattern) — cleaner API for programmatic
+    /// callers.
+    classify-batch: func(
+        image-paths: list<string>,
+        model-path: string,
+    ) -> result<list<smoke-result>, string>;
+}
+
+world wasi-nn-image-classify-smoke {
+    // wasi:nn imports — crossed by whichever wasi:nn satisfier
+    // (LiteRT / ORT / ExecuTorch / TVM) is wac-plugged at compose
+    // time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // wasmos:image — preprocessing primitive. Satisfied on Node
+    // by @tegmentum/wasmos-image (sharp/libvips backend).
+    import wasmos:image/image@0.1.0;
+    import wasmos:image/types@0.1.0;
+
+    // wasi:cli imports for the command-shape surface.
+    include wasi:cli/imports@0.2.12;
+
+    // xet-wasm content-addressed model store. Satisfied at compose
+    // time by wac-plugging cognition-model-component (built from
+    // ~/git/xet-wasm/crates/cognition-model-component). When the
+    // caller passes `model://ns/name[@rev]` as model-path, the
+    // classify() body opens the store, resolves the ref, and reads
+    // artifact bytes via store.read instead of std::fs::read on the
+    // preopen path. Plain-path callers bypass the store entirely.
+    // See cognition's docs/xet-wasm-integration.md.
+    import tegmentum:cognition-model-store/store@0.1.0;
+
+    // Custom harness-facing export.
+    export tester;
+
+    // Standard command-shaped entry point.
+    export wasi:cli/run@0.2.12;
+}

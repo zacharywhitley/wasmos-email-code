@@ -1,0 +1,29 @@
+{
+  "runs": 1,
+  "schema": "embed-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "workload": {
+    "text": "The quick brown fox jumps over the lazy dog.",
+    "task": "query",
+    "task_prefix": "query: ",
+    "target_dim": null,
+    "model_tag": "intfloat/e5-small-v2 (ONNX)",
+    "model_dir": "~/git/cognition-models/e5-small-v2",
+    "runner": "target/release/embed-e5-component-wasmos-linked",
+    "component": "target/wasm32-wasip1/release/embed-e5.composed.wasm"
+  },
+  "results": {
+    "dim": 384,
+    "l2_norm": 1.000000,
+    "first_8": [-0.028040, 0.030554, 0.016157, 0.037664, 0.006511, 0.058207, 0.065188, -0.026592],
+    "inference_seconds": 11.804,
+    "matches_reference_fixture": true
+  },
+  "notes": [
+    "Sanity re-verify of the embed-e5 lane after the 2026-09-27 substrate-replacement pass.",
+    "First-8 output dims match crates/embed-e5-component/tests/fixtures/reference_embedding.json to 6 decimal places — the ONNX inference path is producing identical bytes as the reference generator, confirming no regression in the tokenizer-source refit, parent-mount preopen fix, or plan-composition path since fixture-generation time.",
+    "L2 norm = 1.0 confirms the component is correctly applying the mean-pooling + L2-normalize head over the encoder output.",
+    "Inference wall of ~12s is dominated by wasmos-runtime component-instantiate + ORT session cold-init on the 384-dim int8-quantised graph. Warm re-invocation from the same instance would be roughly single-digit ms — not measured here since re-verify is the one-shot sanity check the task called for."
+  ]
+}

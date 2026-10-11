@@ -1,0 +1,344 @@
+// cognition:tokenizer@1.0.0 — §37 of
+// docs/spec/cognition-semantic-model-framework.md
+// (2026-09-05 stringcheese-ownership amendment).
+//
+// Capability TRI: teg:capability/cognition/tokenizer
+//
+// This WIT is the cognition-framework-scoped tokenizer
+// capability contract. It supersedes the LLM-runtime-scoped
+// `tegmentum:cognition-tokenizer@0.1.0` (`llm-tokenizer.wit`)
+// for framework-level consumers by ADDING semantic-model
+// identity fields on top of the same encode / decode shape —
+// the LLM-runtime WIT stays at @0.1.0 as an SPI subset for
+// engines that only need the minimum surface.
+//
+// # Ownership boundary (§37 amendment 2026-09-05)
+//
+// **Concrete tokenizer implementations live in stringcheese**
+// (`~/git/stringcheese/crates/stringcheese-tokenizer-{hf,
+// tiktoken, component, component-*}`) which already covers
+// BPE / WordPiece / SentencePiece / Unigram / byte-BPE via the
+// HuggingFace `tokenizers` interop layer + tiktoken. Stringcheese
+// exports the bare capability contract as
+// `tegmentum:tokenizer@0.1.0` (see
+// `~/git/stringcheese/component/wit/tokenizer/`).
+//
+// Cognition contributes THIS WIT and nothing more:
+//   1. A framework-scoped superset that carries tokenizer
+//      *identity* (which model this vocabulary belongs to, what
+//      chat template ships with it, which vocab entries were
+//      added post-training) — the fields a CMP-aware caller
+//      needs but that a bare tokenizer library has no reason
+//      to know.
+//   2. The `special-tokens` accessor — canonical name → id
+//      mapping (BOS / EOS / UNK / PAD / SEP / MASK / CLS) that
+//      generation loops read to decide when to stop and how to
+//      wrap prompts.
+//   3. The `chat-template` accessor — Jinja / Cognition template
+//      source + role hints that §36 chat semantics consumes.
+//
+// A stringcheese tokenizer component IMPLEMENTS this WIT by
+// exporting `tokenizer` from `cognition:tokenizer/tokenizer` in
+// addition to (or instead of) its own `tegmentum:tokenizer/
+// tokenizer` — the shape of encode / decode / token-piece /
+// vocabulary-size is intentionally identical so a stringcheese
+// impl can re-export in place.
+//
+// # AD-1 (deliberately no cross-package `use`)
+//
+// Per the house rule the other `wit/spec/*.wit` files follow
+// (see the header of `wit/spec/embed.wit`, `classify.wit`,
+// `llm-engine.wit`), this file duplicates the encoding / error
+// shapes rather than importing them from a sibling package —
+// `wasm-tools component wit` accepts each `spec/*.wit`
+// standalone that way, and the Cognition-side WIT deps tree
+// stays flat. A future arc that vendors stringcheese under
+// `wit/deps/` can replace the duplicated shapes with a `use`
+// clause without changing the wire surface.
+
+package cognition:tokenizer@1.0.0;
+
+interface types {
+    // ── Wire types (identical shape to stringcheese) ─────────
+
+    /// Vocabulary index. `u32` is large enough for every
+    /// tokenizer the stringcheese subsystem ships (o200k_base's
+    /// ~200 000 ids being the current maximum) and matches the
+    /// tiktoken / HuggingFace convention.
+    type token-id = u32;
+
+    /// Half-open byte range in the pre-normalization input.
+    /// `start` and `end` are both byte offsets; `end` is
+    /// exclusive.
+    record range {
+        start: u32,
+        end: u32,
+    }
+
+    /// The full output of an `encode` call. Every non-empty
+    /// per-token vector has the same length as `ids`. A
+    /// tokenizer that does not track a particular axis returns
+    /// an empty vector for it — fully populated or absent,
+    /// never partial (matches stringcheese's contract).
+    ///
+    /// * `ids` — token IDs in emission order.
+    /// * `offsets` — half-open byte range in the input per
+    ///   token. Empty when not tracked.
+    /// * `special-mask` — `true` iff the id is a registered
+    ///   special token. Empty when not tracked.
+    /// * `type-ids` — segment id per token (`0` for the `A`
+    ///   slot of a pair, `1` for `B`; always `0` for a single-
+    ///   side encode). Empty when not tracked.
+    /// * `attention-mask` — `true` for real tokens, `false`
+    ///   for pad tokens (populated by caller-side `pad-batch`).
+    ///   Empty when not tracked.
+    record encoding {
+        ids: list<token-id>,
+        offsets: list<range>,
+        special-mask: list<bool>,
+        type-ids: list<u32>,
+        attention-mask: list<bool>,
+    }
+
+    /// Options for encode. Every field optional; a caller
+    /// supplies only what it wants to steer.
+    record encode-options {
+        /// Prepend the tokenizer's beginning-of-sequence
+        /// tokens if any are registered. Defaults to `true` —
+        /// most chat / generation flows want it.
+        add-special-tokens: option<bool>,
+        /// Truncate to this many tokens after adding specials.
+        /// `none` means "don't truncate".
+        max-length: option<u32>,
+    }
+
+    /// Options for decode. Every field optional.
+    record decode-options {
+        /// Include special tokens in the rendered string.
+        /// Defaults to `false` — user-facing output usually
+        /// strips them.
+        skip-special-tokens: option<bool>,
+    }
+
+    /// Typed failure modes. Narrow so callers can react per
+    /// variant. Shape matches stringcheese's `tokenizer-error`.
+    variant tokenizer-error {
+        /// Input contained a byte sequence that is not valid
+        /// UTF-8, or decode produced bytes that no longer form
+        /// valid UTF-8.
+        invalid-utf8,
+        /// A surface string (encode) or id (decode) was not
+        /// present in the vocabulary and no fallback is
+        /// configured. Payload is the offending surface form
+        /// or stringified id.
+        unknown-token(string),
+        /// The input contained a special-token surface string
+        /// that the caller's policy rejects.
+        disallowed-special-token(string),
+        /// A merge table, vocabulary, or special-token map is
+        /// internally inconsistent.
+        vocabulary-mismatch,
+        /// A domain-specific failure that does not fit the
+        /// fixed variants. Payload carries a short message.
+        other(string),
+    }
+
+    // ── Framework metadata (cognition-side additions) ────────
+
+    /// Backend identity + vocabulary shape. Cheap; safe to call
+    /// once at load time and cache. Same shape as stringcheese's
+    /// `capabilities` record so a stringcheese impl can hand its
+    /// own record straight through.
+    ///
+    /// * `model-type` — "bpe" | "wordpiece" | "unigram" |
+    ///   "wordlevel" | "sentencepiece" | "tiktoken". Matches the
+    ///   `model.type` field of a HuggingFace `tokenizer.json`.
+    /// * `variant-id` — stable variant name ("cl100k_base",
+    ///   "o200k_base", "llama-3", …). Empty if the backend
+    ///   has no canonical name.
+    /// * `version` — semver of the backend's model / algorithm
+    ///   corpus.
+    /// * `vocab-size` — total ids in the vocabulary (specials
+    ///   included).
+    /// * `has-byte-fallback` — `true` when OOV inputs route
+    ///   through 256 reserved `<0xXX>` byte-fallback tokens.
+    /// * `has-special-tokens` — `true` when at least one
+    ///   special token is registered.
+    record capabilities {
+        model-type: string,
+        variant-id: string,
+        version: string,
+        vocab-size: u32,
+        has-byte-fallback: bool,
+        has-special-tokens: bool,
+    }
+
+    /// The canonical special tokens generation loops read. Each
+    /// field is `none` when the tokenizer does not register that
+    /// role — a caller reads `eos-id.is_some()` before adding an
+    /// EOS termination check. Values are token ids into the
+    /// same vocabulary space as `encoding.ids`.
+    ///
+    /// The seven roles cover HuggingFace + tiktoken conventions:
+    /// BOS = beginning of sequence; EOS = end of sequence /
+    /// stop; UNK = unknown fallback; PAD = padding filler;
+    /// SEP = separator between sequence pairs; MASK = masked
+    /// language modelling position; CLS = classification head.
+    /// Extras that don't fit these seven roles surface through
+    /// [`added-tokens`].
+    record special-tokens {
+        bos-id: option<token-id>,
+        eos-id: option<token-id>,
+        unk-id: option<token-id>,
+        pad-id: option<token-id>,
+        sep-id: option<token-id>,
+        mask-id: option<token-id>,
+        cls-id: option<token-id>,
+    }
+
+    /// A vocabulary entry added AFTER the tokenizer was trained
+    /// — chat-role markers ("<|user|>", "<|assistant|>"),
+    /// tool-call delimiters ("<|tool_call_begin|>"), custom
+    /// stop tokens, etc. Callers building a chat template
+    /// against a modern instruct-tuned model read this list to
+    /// find the role markers instead of hardcoding them.
+    ///
+    /// * `id` — token id in the vocabulary.
+    /// * `surface` — the human-readable form the id renders as.
+    /// * `is-special` — `true` iff the tokenizer marks this as
+    ///   a special token (skipped by default in decode).
+    record added-token {
+        id: token-id,
+        surface: string,
+        %is-special: bool,
+    }
+
+    /// The chat template + role vocabulary a stringcheese-hosted
+    /// tokenizer ships alongside its weights. Callers building
+    /// prompts from `list<message>` (per LLM-runtime §16) feed
+    /// this through their Jinja / Cognition template engine to
+    /// produce the prompt string.
+    ///
+    /// * `template` — Jinja2 source (HuggingFace convention).
+    ///   Empty when the tokenizer has no chat template.
+    /// * `role-vocab` — normalized list of role names the
+    ///   template understands ("system", "user", "assistant",
+    ///   "tool"). Empty when the template is free-form.
+    /// * `default-system-prompt` — optional baseline system
+    ///   prompt the model was trained with. `none` when none.
+    /// * `source` — where the template came from ("tokenizer-
+    ///   config-json" | "manifest" | "vendor-default"). Callers
+    ///   reporting a chat template to the user can name the
+    ///   provenance.
+    record chat-template {
+        template: string,
+        role-vocab: list<string>,
+        default-system-prompt: option<string>,
+        source: string,
+    }
+
+    /// Package-level identity — which CMP + weight artifact
+    /// this tokenizer was trained against. Callers verifying
+    /// tokenizer / model coherence read this before assuming
+    /// ids from encode() map to the correct vocabulary space
+    /// on decode(). §37's central mistake to avoid: a
+    /// tokenizer + model mismatch that silently produces
+    /// garbled output.
+    ///
+    /// * `model-tri` — canonical TRI of the model this
+    ///   tokenizer belongs to (`teg:model/qwen/qwen3-4b`).
+    ///   Empty for a bare tokenizer with no associated model.
+    /// * `source-digest` — sha256 of the tokenizer's source
+    ///   artifact (typically `tokenizer.json`), lowercase hex,
+    ///   no prefix. Empty when the tokenizer was built from a
+    ///   compiled representation with no reproducible source.
+    /// * `provider-id` — id of the stringcheese crate /
+    ///   component that provides this tokenizer
+    ///   ("stringcheese-tokenizer-hf",
+    ///   "stringcheese-tokenizer-component-cl100k", …).
+    record tokenizer-identity {
+        model-tri: string,
+        source-digest: string,
+        provider-id: string,
+    }
+}
+
+interface tokenizer {
+    use types.{
+        token-id, encoding, encode-options, decode-options,
+        tokenizer-error, capabilities, special-tokens,
+        added-token, chat-template, tokenizer-identity,
+    };
+
+    // ── Wire surface (semantically identical to stringcheese) —
+
+    /// Encode `text` into a full `encoding`. Every populated
+    /// per-token axis on the returned value has the same length
+    /// as `ids`.
+    encode: func(text: string, options: encode-options)
+        -> result<encoding, tokenizer-error>;
+
+    /// Decode a sequence of ids back into a string. Given
+    /// `encode(text)?.ids`, must return the original text modulo
+    /// the tokenizer's documented lossy exceptions
+    /// (normalization, unknown-byte replacement, truncation).
+    decode: func(ids: list<token-id>, options: decode-options)
+        -> result<string, tokenizer-error>;
+
+    /// Raw bytes of a single token. Callers wanting a string
+    /// utf-8 decode themselves; returning bytes preserves
+    /// partial-UTF-8 tokens intact (byte-pair encodings can
+    /// split mid-codepoint).
+    token-piece: func(token: token-id)
+        -> result<list<u8>, tokenizer-error>;
+
+    /// Total ids in the vocabulary (specials included).
+    vocabulary-size: func() -> u32;
+
+    /// Count tokens without materializing the full encoding.
+    /// Runtimes with a cheaper count fast path route through it
+    /// here; the default is `encode(text, ..)?.ids.len()`.
+    count: func(text: string, options: encode-options)
+        -> result<u32, tokenizer-error>;
+
+    // ── Framework metadata (cognition-side surface) ──────────
+
+    /// Backend identity + vocabulary shape. Cheap; safe to call
+    /// once at load and cache.
+    get-capabilities: func() -> capabilities;
+
+    /// Canonical role → id map (BOS / EOS / UNK / PAD / SEP /
+    /// MASK / CLS). Generation loops read this to decide when
+    /// to stop.
+    get-special-tokens: func() -> special-tokens;
+
+    /// Vocabulary entries added AFTER training (chat-role
+    /// markers, tool-call delimiters, custom stops). Empty
+    /// list when none.
+    get-added-tokens: func() -> list<added-token>;
+
+    /// Chat template + role vocabulary the tokenizer ships.
+    /// Returns a `chat-template` with empty `template` when
+    /// the tokenizer has none.
+    get-chat-template: func() -> chat-template;
+
+    /// Package-level identity. See [`types.tokenizer-identity`]
+    /// for why callers verify this before trusting round-trips
+    /// across a tokenizer + engine boundary.
+    get-identity: func() -> tokenizer-identity;
+}
+
+/// The reference tokenizer-provider world. Exports the
+/// framework tokenizer interface + nothing else — no imports
+/// from the host, no I/O, no clocks. A conforming component is
+/// a pure library that a caller can `wac plug` into any
+/// pipeline that needs tokenization.
+///
+/// Stringcheese components ship a superset — they export
+/// BOTH `cognition:tokenizer/tokenizer` (this WIT) AND
+/// `tegmentum:tokenizer/tokenizer` (their own package), so a
+/// caller can `use` either package name depending on which
+/// import graph they were composed under.
+world tokenizer-provider {
+    export tokenizer;
+}

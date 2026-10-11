@@ -1,0 +1,40 @@
+[package]
+name = "cognition-capability-adapter-classify-wasi-nn"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Fourth in-tree implementer of `cognition_capability_api::Cognition`
+— covers the `classify` operation via the shipped wasi-nn
+image-classify lane (`cognition-vit-runner::Runner::classify`).
+
+Third operation covered by the trait now: after
+embed (composed-wasm + llama.cpp) and detect (composed-wasm),
+this adds classify.  Value::Image with Rgb8 raw pixels →
+byte-to-f32 normalize (with optional ImageNet mean/std) → HWC to
+CHW permute → runner.classify → map runner's `Vec<ClassScore>`
+into Cognition's `Classification { predictions:
+Vec<ClassPrediction> }` using a caller-supplied label set.
+"""
+
+[lib]
+name = "cognition_capability_adapter_classify_wasi_nn"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+cognition-vit-runner = { path = "../cognition-vit-runner", optional = true }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+
+[features]
+default = ["wasi-nn"]
+# Ships [`WasiNnClassifyBackend`] via `cognition-vit-runner`.
+# Turn off to build just the adapter shell + tests against a
+# custom [`ClassifyBackend`].
+wasi-nn = ["dep:cognition-vit-runner"]

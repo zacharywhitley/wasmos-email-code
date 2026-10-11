@@ -1,0 +1,1566 @@
+package tegmentum:ai;
+
+/// The Inflect TTS component's world.
+///
+/// Exports the semantic speech interface (application-facing seam A) and
+/// imports the generic inference-provider interface (seam B) plus a
+/// temporary phonemization import:
+///
+///   - `tegmentum:ai/inference` — the generic inference-provider seam.
+///     Callers request named models and invoke named graphs on them
+///     with named tensors. Every ONNX-shaped call the pipeline used
+///     to make through the Milestone 4 shim now crosses this seam.
+///     See wit/inference.wit and docs/milestone-5-plan.md §3.6 for
+///     the design; docs/milestone-5-completion.md §4 for the
+///     empirical result.
+///   - `tegmentum:inflect/phonemizer` — a temporary host-provided
+///     phonemization import used until espeak-ng is bundled into the
+///     component itself (docs/milestone-4-plan.md §4.C, sub-task 4.6).
+///     Deleted when sub-task 4.6 succeeds. Renamed from
+///     `internal:inflect/phonemizer` in Milestone 7 to comply with
+///     WasmOS's one-vocabulary rule (docs/milestone-7-plan.md §3.2).
+///
+/// The Milestone 4 `internal:inflect/onnx-shim` is gone, deleted
+/// alongside its private WIT interface in the Milestone 5 big-bang
+/// commit. `wit/deps/tegmentum-inflect/` survives only for the
+/// phonemizer.
+world inflect {
+    import inference;
+    import tegmentum:inflect/phonemizer;
+    export speech;
+}
+
+/// The inference-provider-ort component's world.
+///
+/// Exports the generic `tegmentum:ai/inference` seam so the Inflect
+/// component (and any other caller) can request named models and invoke
+/// named graphs on them across a WasmOS-composed boundary.
+///
+/// Imports `host:onnx-runtime/runtime` — the ADR-0004 Layer-1 native
+/// primitive introduced in `docs/host-onnx-runtime-plan.md`. The
+/// provider owns model-bundle assembly (encoder + decoder + config),
+/// session cache, and error mapping; the actual `Session::run` C++ call
+/// happens across this import in the embedder. The `wasi:*` transitive
+/// imports (currently `wasi:filesystem` for reading model bytes off
+/// disk, per docs/milestone-7-plan.md §3.4) come in through
+/// cargo-component's default plumbing.
+///
+/// See `crates/inference-provider-ort/` for the implementation and its
+/// `wasmos-provider-manifest` custom section (ADR-0001 Decided #3).
+world inference-provider {
+    import host:onnx-runtime/runtime@0.1.0;
+    import host:artifact-service/service@0.2.1;
+    export inference;
+}
+
+/// The inference-provider-tvm component's world. Sibling to
+/// `inference-provider` (ORT variant). Same exported seam so any caller
+/// against `tegmentum:ai/inference` can plug either provider without
+/// caring which runtime is on the other side.
+///
+/// Imports `host:tvm-runtime/runtime` — the ADR-0004 Layer-1 native
+/// primitive introduced in `docs/host-tvm-runtime-plan.md`, sibling to
+/// `host:onnx-runtime`. The provider owns model-bundle assembly
+/// (encoder + decoder + config + graph-io.json), session cache, error
+/// mapping, and the shape-generality reconciliation
+/// (pad-to-compiled-shape on inputs, y_mask-driven truncation on
+/// outputs — the Inflect vocabulary the host stays free of, per
+/// docs/host-tvm-runtime-plan.md §2). The actual Relax VM `main` call
+/// happens across this import in the embedder.
+///
+/// See `crates/inference-provider-tvm/` for the implementation.
+world inference-provider-tvm {
+    import host:tvm-runtime/runtime@0.1.0;
+    import host:artifact-service/service@0.2.1;
+    export inference;
+}
+
+/// The inference-provider-executorch component's world. Third sibling
+/// to `inference-provider` (ORT) and `inference-provider-tvm`. Same
+/// exported `tegmentum:ai/inference` seam so any caller against it can
+/// plug any of the three providers without caring which runtime is on
+/// the other side.
+///
+/// Imports `host:executorch-runtime/runtime` — the ADR-0004 Layer-1
+/// native primitive introduced in `docs/host-executorch-runtime-plan.md`,
+/// third sibling to `host:onnx-runtime` and `host:tvm-runtime`. The
+/// provider owns model-bundle assembly, session cache, error mapping,
+/// and (in v0.2) a name↔bytes resolver against the wasmos artifact
+/// service. The actual ExecuTorch `Module::execute` C++ call happens
+/// across this import in the embedder (see
+/// `crates/executorch-runtime-native/`).
+///
+/// The provider is the tegmentum:ai/inference half of a three-crate
+/// ExecuTorch family: `wasi-nn-executorch-component` speaks the
+/// standard wasi:nn seam, `inference-provider-executorch` (this one)
+/// speaks the tegmentum:ai/inference seam, and
+/// `executorch-runtime-native` is the native embedder both import.
+/// Same three-way pattern the ORT and TVM families follow
+/// (ort/tvm/executorch on the tegmentum:ai/inference side).
+///
+/// See `crates/inference-provider-executorch/` for the implementation.
+world inference-provider-executorch {
+    import host:executorch-runtime/runtime@0.1.0;
+    import host:artifact-service/service@0.2.1;
+    export inference;
+}
+
+/// The inference-provider-executorch-tiered component's world. Fourth
+/// sibling to `inference-provider` (ORT), `inference-provider-tvm`,
+/// and `inference-provider-executorch`. Exports the same
+/// `tegmentum:ai/inference` seam.
+///
+/// Phase 3 sub-item C (landed 2026-08-15) grew the import set from
+/// the single Layer-1 `host:executorch-runtime/runtime@0.1.0`
+/// primitive up to three imports so the tiered load path can actually
+/// work end-to-end:
+///
+///   - `host:graph-loader/loader@0.1.0` — the new Phase 3 sub-item
+///     B.2 Layer-1 primitive that stages a `.pte` file into a
+///     tvm-wasm (Tiered Virtual Memory) region and returns the
+///     packed `(handle, len)` pair. The wasm side never touches the
+///     bytes; the host reads the file, allocates a `BlobArena`
+///     region, writes the bytes in, and returns the handle. See
+///     `wit-packages/host-graph-loader/wit/graph-loader.wit`.
+///
+///   - `wasi:nn/graph@0.2.0-rc-2024-10-28` — the wasm satisfier that
+///     turns the `(handle, len)` pair into an actual loaded graph.
+///     The tiered crate builds a fixed-shape 24-byte "TIER" header
+///     (magic + handle_count + handle + len, matching
+///     `wasi-nn-executorch-component/src/lib.rs::tiered_load`) and
+///     passes it as a single `GraphBuilder` chunk to
+///     `graph::load(builder, encoding::pytorch, target::cpu)`. That
+///     call is satisfied at compose-time by
+///     `wasi-nn-executorch-component`, which detects the header shape
+///     and dispatches through `host:executorch-runtime/runtime.
+///     session::load-by-handle` on the host side.
+///
+///   - `wasi:nn/inference@0.2.0-rc-2024-10-28`,
+///     `wasi:nn/tensor@0.2.0-rc-2024-10-28`,
+///     `wasi:nn/errors@0.2.0-rc-2024-10-28` — companion interfaces
+///     the graph resource depends on (execution contexts, tensor
+///     resources, error resources) so the `invoke` verb can call
+///     `graph.init-execution-context().compute(inputs)`.
+///
+/// The Layer-1 `host:executorch-runtime/runtime@0.1.0` primitive is
+/// no longer imported directly — the tiered crate reaches it
+/// transitively through the wasi:nn/graph load-by-handle dispatch in
+/// `wasi-nn-executorch-component`. Dropping the direct import keeps
+/// the tiered crate's WIT surface honest about which primitives it
+/// actually calls.
+///
+/// The behavioral advantage over the non-tiered
+/// `inference-provider-executorch` sibling: the wasm side never
+/// materializes model bytes in its own 4 GiB linear memory. `.pte`
+/// files above 4 GiB (Llama-13B-Q4 and up) load without OOM. See
+/// `docs/tvm-tiered-vm-integration-plan.md` for the design frame and
+/// `~/git/tvm-wasm/` for the memory substrate.
+///
+/// STATUS: **active** as of 2026-08-15 (Phase 3 sub-item C landed
+/// via cognition local commit; every sub-item A + A' + B.1 + B.2 + C
+/// landed).
+///
+/// Naming: this is the tvm-wasm (Tiered Virtual Memory) variant —
+/// NOT the Apache TVM variant. See the plan doc's "Naming — read
+/// this first" section for the discipline.
+///
+/// See `crates/inference-provider-executorch-tiered/` for the
+/// implementation.
+world inference-provider-executorch-tiered {
+    import host:graph-loader/loader@0.1.0;
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    export inference;
+}
+
+/// The inference-provider-litert component's world. Fourth sibling
+/// to `inference-provider` (ORT), `inference-provider-tvm`, and
+/// `inference-provider-executorch`. Same exported
+/// `tegmentum:ai/inference` seam so any caller against it can plug
+/// any of the four providers without caring which runtime is on the
+/// other side.
+///
+/// Imports `host:litert-runtime/runtime` — the ADR-0004 Layer-1
+/// native primitive introduced in the tegmentum-owned litert-wasm
+/// repo (see `wit-packages/host-litert-runtime/`), fourth sibling to
+/// `host:onnx-runtime`, `host:tvm-runtime`, and
+/// `host:executorch-runtime`. The provider owns model-bundle
+/// assembly, session cache, error mapping, and (in v0.2) a
+/// name↔bytes resolver against the wasmos artifact service. The
+/// actual `TfLiteInterpreter*` C API call happens across this
+/// import in the embedder (see `crates/litert-runtime-native/`).
+///
+/// The provider is the tegmentum:ai/inference half of a three-crate
+/// LiteRT family: `wasi-nn-litert-component` speaks the standard
+/// wasi:nn seam, `inference-provider-litert` (this one) speaks the
+/// tegmentum:ai/inference seam, and `litert-runtime-native` is the
+/// native embedder both import. Same three-way pattern the ORT, TVM,
+/// and ExecuTorch families follow.
+///
+/// See `crates/inference-provider-litert/` for the implementation.
+world inference-provider-litert {
+    import host:litert-runtime/runtime@0.1.0;
+    import host:artifact-service/service@0.2.1;
+    export inference;
+}
+
+/// The inference-provider-openvino component's world.  Fifth sibling
+/// to `inference-provider` (ORT), `inference-provider-tvm`,
+/// `inference-provider-executorch`, and `inference-provider-litert`.
+/// Same exported `tegmentum:ai/inference` seam so any caller against
+/// it can plug any of the five providers without caring which
+/// runtime is on the other side.
+///
+/// Imports `host:openvino-runtime/runtime@0.1.0` — the Phase 2N
+/// slice 1 Layer-1 primitive introduced in
+/// `docs/spec/cognition-openvino.md` §7 (WIT at
+/// `wit-packages/host-openvino-runtime/`).  Native satisfier lives
+/// in `crates/cognition-openvino-adapter-host` (Phase 2N slice 2).
+/// Composition target: this component + the native satisfier =
+/// full OpenVINO inference lane at the same shape as the ORT lane.
+///
+/// See `crates/inference-provider-openvino/` for the implementation.
+world inference-provider-openvino {
+    import host:openvino-runtime/runtime@0.1.0;
+    export inference;
+}
+
+/// The phonemizer-provider-piper component's world. Exports the
+/// tegmentum:inflect/phonemizer interface (the same seam the M5 host
+/// used to satisfy via a Node subprocess). Milestone 4.6 will bundle
+/// espeak-ng into this component to eliminate the M7 stopgap noted in
+/// docs/milestone-7-plan.md §4.3.
+world phonemizer-provider {
+    export tegmentum:inflect/phonemizer;
+}
+
+/// The composed Inflect artifact from Milestone 7.4's PARTIAL `wac plug`
+/// (phonemizer baked in via the plug; inference left as an unresolved
+/// import for the embedder to satisfy natively).
+///
+/// The M7.5 host at `crates/inflect-component-wasmos-host/` (retired
+/// 2026-09-03; see docs/ARCHIVED_CRATES.md) used this world for
+/// `wasmtime::component::bindgen!` when it wanted to bypass the
+/// extra WIT hop that `inflect-composed` introduces (the perf-sensitive
+/// path — one fewer copy per tensor, per the ADR-0004 §Layer-3
+/// pattern). Same `tegmentum:ai/speech` export as `world inflect`; only
+/// `tegmentum:ai/inference` remains on the import side because the
+/// phonemizer got plugged in during composition. See scripts/compose.sh
+/// for the recipe and docs/milestone-7-plan.md §4.4 for the design
+/// rationale.
+world inflect-partial {
+    import inference;
+    export speech;
+}
+
+/// The FULL composed Inflect artifact — all three components plugged
+/// via `wac plug`. Introduced by `docs/host-onnx-runtime-plan.md`.
+///
+/// After the host-onnx-runtime plan lands the M7.2 stub in
+/// `inference-provider-ort` becomes a real provider that imports
+/// `host:onnx-runtime/runtime` and forwards to it. `wac plug`ing all
+/// three components resolves `tegmentum:ai/inference` (via
+/// inference-provider-ort) and `tegmentum:inflect/phonemizer` (via
+/// phonemizer-provider-piper); what remains on the import side is
+/// `host:onnx-runtime/runtime` (the ADR-0004 Layer-1 primitive the
+/// embedder satisfies natively) plus the transitive `wasi:*` imports.
+///
+/// The M7.5 embedder at `crates/inflect-component-wasmos-host/` (retired
+/// 2026-09-03; see docs/ARCHIVED_CRATES.md) used this world for
+/// `wasmtime::component::bindgen!` in its default full-composition
+/// execution path.
+world inflect-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export speech;
+}
+
+/// The FULL composed Inflect artifact — TVM variant. Same shape as
+/// `inflect-composed` but the plugged `inference-provider-tvm` (in
+/// place of `inference-provider-ort`) imports `host:tvm-runtime`
+/// instead of `host:onnx-runtime`. Introduced by
+/// `docs/host-tvm-runtime-plan.md`.
+///
+/// After that plan lands, `inference-provider-tvm`'s M9 stub becomes a
+/// real provider that imports `host:tvm-runtime/runtime` and forwards
+/// to it. `wac plug`ing all three components (inflect_component +
+/// phonemizer_provider_piper + inference_provider_tvm) resolves
+/// `tegmentum:ai/inference` and `tegmentum:inflect/phonemizer`; what
+/// remains on the import side is `host:tvm-runtime/runtime` (the
+/// ADR-0004 Layer-1 primitive the embedder satisfies natively via
+/// inflect-tvm-kernel::HostSession) plus the transitive `wasi:*`
+/// imports.
+///
+/// The M7.5 embedder at `crates/inflect-component-wasmos-host/` (retired
+/// 2026-09-03; see docs/ARCHIVED_CRATES.md) used this world for
+/// `wasmtime::component::bindgen!` when built with `--features
+/// provider-tvm` in its full-composition path.
+world inflect-composed-tvm {
+    import host:tvm-runtime/runtime@0.1.0;
+    export speech;
+}
+
+/// The FULL composed Inflect artifact — TVM-on-WebGPU variant.
+/// Introduced by `docs/milestone-14-plan.md` §3.6. Same shape as
+/// `inflect-composed-tvm` but the plugged `tvm-runtime-component` is
+/// built with its WebGPU backend enabled instead of the CPU-wasm
+/// backend, and it imports `browser:webgpu` alongside `host:tvm-runtime`
+/// (the runtime still owns Relax-VM session lifecycle; WebGPU is the
+/// device-API compute target the kernels dispatch to). M15 retired the
+/// M14-vintage `host:webgpu@0.1.0` interface in favour of the vendored
+/// spec-aligned `browser:webgpu@0.9.0` at `wit-packages/browser-webgpu/`.
+///
+/// `browser:webgpu` is the Layer-1 primitive the embedder satisfies
+/// natively — in the browser via `navigator.gpu`, in Node via the
+/// `webgpu` npm package (or `@webgpu/dawn.node`). Cognition's
+/// browser/Node satisfier lives at `web/src/adopt/webgpu-host-impl.js`.
+///
+/// The compose recipe `scripts/compose-adopt.sh --provider=tvm-webgpu`
+/// produces the composed artifact `inflect.adopt.tvm-webgpu.wasm`
+/// that targets this world (M14 sub-task 14.9).
+world inflect-composed-tvm-webgpu {
+    import host:tvm-runtime/runtime@0.1.0;
+    import browser:webgpu/gpu@0.9.0;
+    export speech;
+}
+
+/// The Detect (YOLOv8n object detection) component's world.
+///
+/// Milestone 10's second semantic workload. Exports the semantic vision
+/// interface (application-facing seam A) and imports the generic
+/// inference-provider interface (seam B, shared verbatim with Inflect
+/// per milestone-5-completion.md §4):
+///
+///   - `tegmentum:ai/inference` — same generic seam Inflect uses. M10
+///     did NOT change this interface, which is the strongest possible
+///     validation that the M5 design generalises across workloads (plan
+///     §4.6).
+///
+/// The M10 stopgap `tegmentum:vision/image-codec` import was retired in
+/// sub-task 10.6 (docs/milestone-10-plan.md §4.5): the `image` Rust
+/// crate compiles cleanly to wasm32-wasip1, so its jpeg/png/webp
+/// decoders are bundled directly into `crates/detect-component/`.
+/// Analogous to the M4 → M4.6 arc for phonemization, but simpler
+/// because no wasi-sdk C-crate cross-compile was required.
+///
+/// The M10 embedder at `crates/detect-component-wasmos-host/` (retired
+/// 2026-09-03; see docs/ARCHIVED_CRATES.md) targeted this world for
+/// `wasmtime::component::bindgen!`. There is no separate
+/// `detect-partial` world — after 10.6, the plain semantic component
+/// IS the partial-composition shape (only `tegmentum:ai/inference`
+/// remains for the embedder to satisfy natively).
+///
+/// See wit/vision.wit for the semantic API and
+/// crates/detect-component/ for the pipeline that runs behind it.
+world detect {
+    import inference;
+    export vision;
+}
+
+/// The FULL composed Detect artifact — `detect_component.wasm`
+/// composed with `inference-provider-ort.wasm` via `wac plug`
+/// (scripts/compose.sh). Post-M10.6 the image codec is bundled inside
+/// the semantic component itself, so the composition has just the two
+/// inputs.
+///
+/// The composed artifact exports `tegmentum:ai/vision` (unchanged from
+/// `world detect`) and imports `host:onnx-runtime/runtime@0.1.0` — the
+/// ADR-0004 Layer-1 primitive the wasmos-linked embedder at
+/// `crates/detect-component-wasmos-linked/` satisfies natively via
+/// `ort`. Same import/export shape as `world inflect-composed`, only
+/// the exported semantic interface differs.
+///
+/// See docs/wasmos-integration-plan.md §4 for why the wasmos-linked
+/// embedder existed alongside the raw-wasmtime `-wasmos-host` embedder
+/// (regression control against wasmos-runtime as a transparent
+/// wrapper). Post-2026-09-03 the `-wasmos-host` siblings retired;
+/// see docs/ARCHIVED_CRATES.md.
+world detect-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export vision;
+}
+
+/// The FULL composed Piper artifact — `piper_tts_component.wasm`
+/// composed with `static_table_phonemizer_component.wasm` (or any
+/// swap-compatible phonemizer) and `inference_provider_ort.wasm` via
+/// `wac plug` (scripts/compose-piper-tts.sh; output at
+/// `dist/piper.static-table.wasm`).
+///
+/// The composed artifact exports `tegmentum:ai/speech` (unchanged
+/// from `world piper` — the semantic TTS seam from
+/// wit/speech.wit) and imports `host:onnx-runtime/runtime@0.1.0` —
+/// the ADR-0004 Layer-1 primitive the wasmos-linked embedder at
+/// `crates/piper-tts-composed-host/` satisfies via the shared
+/// `wasmos-host-primitives-w48::add_onnx_runtime_to_linker` (NOT a
+/// per-seam bridge; same ORT satisfier every ORT-backed composed
+/// artifact uses). Same import/export shape as `world
+/// inflect-composed`, only the pipeline body inside the composed
+/// artifact differs.
+///
+/// Milestone alignment: Phase 6 of the audio-wasm migration (see
+/// docs/cognition-audio-wasm-migration.md). Piper is the first
+/// speech-seam-exporting composed artifact that isn't Inflect;
+/// validating the wasmos-linked pattern generalizes to a second
+/// pipeline body under the same speech WIT is part of the phase's
+/// exit criteria.
+world piper-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    /// Cooperative cancel for realtime barge-in (see
+    /// wit/cancel.wit). piper-tts-component polls this between
+    /// sentence chunks; the wasmos-linked embedder satisfies it
+    /// with a per-call CancelSignal-backed handler.
+    import cancel;
+    export speech;
+}
+
+/// The Whisper (whisper-ort) transcribe composed artifact's world
+/// (task #782).
+///
+/// Analog of `world piper-composed`: `whisper-transcribe-component`
+/// composed with `inference-provider-ort` via `wac plug` produces
+/// `dist/whisper-ort.wasm` importing only `host:onnx-runtime`
+/// (satisfied by the wasmos-linked embedder) + `cancel` (satisfied
+/// per-call) + `wasi:*`.  Exports `tegmentum:ai/transcribe`.
+///
+/// Both encoder + decoder ONNX sessions live behind the shared
+/// `host:onnx-runtime` primitive; the iterative greedy-decoder
+/// loop that today lives in `cognition-whisper-ort` gets ported
+/// into `whisper-transcribe-component` so the composed artifact
+/// is self-contained.
+///
+/// Status: WIT world declared here as a target for future
+/// bindgen; `whisper-transcribe-component` + `whisper-composed-
+/// host` crates + `scripts/compose-whisper-ort.sh` still need to
+/// be written.  Same shape follow-on as the piper arc that landed
+/// as tasks #723-#733.
+world whisper-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    /// Cooperative mid-transcript cancel — the decoder loop polls
+    /// between decode steps so a caller can abort a long
+    /// transcription without waiting for completion.
+    import cancel;
+    export transcribe;
+}
+
+/// The Recognize (TrOCR / Donut / Nougat VED-transformer OCR)
+/// composed component's world.
+///
+/// Analog of `world whisper-composed`: `trocr-recognize-component`
+/// composed with `inference-provider-ort` + a stringcheese
+/// BPE-shaped tokenizer via `wac plug` produces `dist/trocr-ort.wasm`
+/// importing only `host:onnx-runtime` (satisfied by the wasmos-linked
+/// embedder) + `cancel` (satisfied per-call) + `wasi:*`.  Exports
+/// both `tegmentum:ai/ocr` and `tegmentum:ai/read` (matches the
+/// two-surface split the tesseract adapter carries).
+///
+/// Same two-graph shape whisper uses — encoder + decoder ONNX
+/// sessions both live behind `host:onnx-runtime`, and the guest
+/// runs the greedy autoregressive decoder loop from
+/// `cognition-greedy-decoder`.
+world trocr-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    /// Cooperative mid-transcript cancel — the decoder loop polls
+    /// between decode steps so a caller can abort a long-image
+    /// recognize call without waiting for completion.
+    import cancel;
+    /// Unified detection surface — OCR is object detection where
+    /// `Detection.label` carries the recognized text.  TrOCR
+    /// returns one Detection per call (whole-image bbox); a
+    /// downstream `ocr-pipeline-component` composes with a
+    /// text-detector to produce per-region Detections.
+    export vision;
+}
+
+/// The composed text-detect artifact — `text_detect_component.wasm`
+/// composed with `inference-provider-ort.wasm` via wac plug
+/// (scripts/compose-text-detect-ort.sh).  Sibling of
+/// `trocr-composed`; same shape (single-guest + shared ORT
+/// satisfier), different runtime path (CRAFT text-region
+/// detector vs TrOCR VED recognizer).
+///
+/// Runs standalone via `crates/text-detect-composed-host/` —
+/// image bytes in, per-region Detections out (each with empty
+/// label + heatmap confidence + source-space bbox).  Used for
+/// isolated text-detect diagnostics (before composing with a
+/// recognizer) and for stage-3 of the numerics-validation
+/// harness (encoder pass + preprocess + postprocess round-trip
+/// against a Python reference).
+///
+/// The full OCR pipeline (text-detect + trocr/tesseract + wrapper
+/// = one artifact) is `world ocr-pipeline-composed` below.
+world text-detect-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    /// Cooperative cancel — polled at the encoder boundary
+    /// so a caller can abort a long CPU-bound preprocess step.
+    import cancel;
+    /// Unified detection surface — one Detection per detected
+    /// text region.  `label` is empty (text-detect doesn't know
+    /// WHAT the text says); a downstream ocr-pipeline-component
+    /// composes this world's output with a text-recognizer to
+    /// fill the labels.
+    export vision;
+}
+
+/// The full OCR pipeline (text-detect + text-recognize plugs
+/// composed together) — the composed artifact produced by
+/// plugging text-detect + trocr/tesseract into
+/// ocr-pipeline-component.  Runs end-to-end via a single
+/// `detect(image)` call: internally decodes → detects regions →
+/// crops per-region → recognizes each → merges labels.
+///
+/// Two ONNX-shaped sub-graphs live inside the composed artifact
+/// (CRAFT for text-detect + TrOCR encoder-decoder OR tesseract
+/// for text-recognize); both use `host:onnx-runtime` through the
+/// same inference-provider-ort plug.  Model bundles must be
+/// preopened at the runner's `/models` directory under distinct
+/// names — `craft/` and `trocr-encoder/`+`trocr-decoder/` (or
+/// `eng.traineddata` for the tesseract case).
+world ocr-pipeline-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    /// Cooperative mid-page cancel — polled between per-region
+    /// recognize calls so a caller can abort a long full-page OCR
+    /// without waiting for every region.
+    import cancel;
+    /// Unified detection surface — outer callers see a single
+    /// `detect(image) -> Vec<Detection>` where each entry
+    /// carries both a source-space bbox AND the recognized text
+    /// as its label.
+    export vision;
+}
+
+/// The Embed (nomic-embed-text-v1.5 sentence embedding) component's
+/// world.
+///
+/// Milestone 11's third semantic workload. Exports the semantic embed
+/// interface (application-facing seam A) and imports two provider
+/// seams — one shared with Inflect and Detect, one Layer-2 tokenizer
+/// provider new to Milestone 11 (revised):
+///
+///   - `tegmentum:ai/inference` — same generic seam. Two workloads not
+///     diffing the seam was a promising validation in M10; three
+///     workloads not diffing the seam is the M11 plan §1.3 gate.
+///
+///   - `hf:tokenizers/tokenizer-interface` — the reusable
+///     Layer-2 tokenizer provider (source in ~/git/tokenizers-wasm/).
+///     The revised M11 plan swapped the M11.2 inline `tokenizers`
+///     crate bundle for this import so any future
+///     BERT-/WordPiece-/BPE-shaped workload can plug the same
+///     provider instead of re-bundling. Same discipline as Layer-2
+///     for `tegmentum:ai/inference` itself: the token-crunching
+///     compute is orthogonal to the semantic pipeline.
+///
+/// The M11 embedder at `crates/embed-component-wasmos-host/` (retired
+/// 2026-09-03; see docs/ARCHIVED_CRATES.md) targeted this world for
+/// `wasmtime::component::bindgen!`. There is no separate
+/// `embedder-partial` world — after composition with
+/// tokenizer-component + inference-provider-ort, the resulting
+/// `embed.composed.wasm` imports only `host:onnx-runtime` and
+/// `wasi:*`, same shape as `inflect-composed`.
+///
+/// Named `embedder` (not `embed`) because a WIT package can't reuse
+/// the same short name for both a world and an interface. Same
+/// spelling relationship as Detect's `world detect` vs.
+/// `interface vision`: the world names the component that does the
+/// work; the interface names the capability family.
+///
+/// See wit/embed.wit for the semantic API and
+/// crates/embed-component/ for the pipeline that runs behind it.
+world embedder {
+    import inference;
+    // Retrofit from `hf:tokenizers/tokenizer-interface` to the
+    // resource-based `tegmentum:tokenizer/tokenizer-source`; same
+    // migration pattern the embed-e5 sibling landed with (see the
+    // world embedder-e5 docstring below).  Composed
+    // `embed.composed.wasm` now plugs
+    // `stringcheese-tokenizer-component-hf-source.wasm` in place of
+    // the vendored `tokenizer_component.wasm`.
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export embed;
+}
+
+/// The FULL composed Embed artifact — `embed_component.wasm` composed
+/// with `tokenizer_component.wasm` (Layer-2 provider from
+/// ~/git/tokenizers-wasm) and `inference-provider-ort.wasm` via
+/// `wac plug` (scripts/compose.sh).
+///
+/// The composed artifact exports `tegmentum:ai/embed` (unchanged from
+/// `world embedder`) and imports `host:onnx-runtime/runtime@0.1.0` —
+/// the ADR-0004 Layer-1 primitive the wasmos-linked embedder at
+/// `crates/embed-component-wasmos-linked/` satisfies natively via
+/// `ort`. Same import/export shape as `world inflect-composed` and
+/// `world detect-composed`, only the exported semantic interface
+/// differs.
+///
+/// See docs/wasmos-integration-plan.md §4 for why the wasmos-linked
+/// embedder existed alongside the raw-wasmtime `-wasmos-host` embedder
+/// (regression control against wasmos-runtime as a transparent
+/// wrapper). Post-2026-09-03 the `-wasmos-host` siblings retired;
+/// see docs/ARCHIVED_CRATES.md.
+world embedder-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export embed;
+}
+
+/// The Embed-e5 (intfloat/e5-small-v2 sentence embedding) component's
+/// world.
+///
+/// Milestone 12's same-seam-different-implementation gate. Exports the
+/// SAME semantic embed interface as `world embedder` (Milestone 11's
+/// nomic-embed-text-v1.5 workload) — the whole point of M12 is to
+/// validate that `wit/embed.wit` and `wit/inference.wit` absorb a
+/// second implementation of an existing seam without diffing either
+/// file. WIT diff = 0 is the load-bearing gate; see
+/// docs/milestone-12-plan.md §3.
+///
+/// Imports mirror `world embedder` exactly:
+///
+///   - `tegmentum:ai/inference` — same generic seam. FOURTH workload
+///     not diffing the seam.
+///
+///   - `hf:tokenizers/tokenizer-interface` — same Layer-2 tokenizer
+///     provider. E5-small-v2 uses WordPiece tokenization like nomic,
+///     so the same `tokenizer_component.wasm` plugs in unchanged.
+///
+/// The embed-e5 component differs from embed-component in three
+/// implementation-side ways only:
+///   - `MODEL_NAME` = "e5-small-v2" (vs "nomic-embed-text-v1.5").
+///   - `EMBED_DIM` = 384 (vs 768).
+///   - `task_prefix()` returns "passage: " / "query: " for
+///     document/query and `Err(Unsupported)` for
+///     classification/clustering — e5-small-v2 was not trained on
+///     those tasks. `target-dim: Some(n≠384)` returns
+///     `Err(InvalidInput)` because e5-small-v2 is not a matryoshka
+///     representation (fixed 384 dim).
+///
+/// Named `embedder-e5` (not `embed-e5`) for the same WIT-naming
+/// reason `embedder` was picked in M11 — a package can't reuse the
+/// same short name for both a world and an interface.
+///
+/// See wit/embed.wit for the semantic API (unchanged from M11) and
+/// crates/embed-e5-component/ for the pipeline that runs behind it.
+world embedder-e5 {
+    import inference;
+    // Retrofit from `hf:tokenizers/tokenizer-interface` to the
+    // resource-based `tegmentum:tokenizer/tokenizer-source` (see
+    // wit/deps/tegmentum-tokenizer/tokenizer.wit for the interface
+    // shape).  Same runtime-bytes ownership stance — the guest still
+    // fetches tokenizer.json across the metadata seam and hands the
+    // provider a UTF-8 blob at load — just crossing the newer WIT
+    // instead of the legacy tokenizers-wasm one.  The composed
+    // `embed-e5.composed.wasm` now plugs the shared
+    // `stringcheese-tokenizer-component-hf-source.wasm` (one
+    // satisfier for every hf:tokenizers consumer) in place of the
+    // per-shape `tokenizer_component.wasm`.  See docs/design/
+    // tokenizer-source-retrofit.md for the migration rationale.
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export embed;
+}
+
+/// The GLiNER-2 (zero-shot NER) component's world.
+///
+/// Milestone 17's first semantic workload. Exports the `tegmentum:ai/ner`
+/// seam (wit/ner.wit) and imports the same two provider seams the M11
+/// embed workloads use — same-shape-different-semantics, another proof
+/// that `tegmentum:ai/inference` + `hf:tokenizers/tokenizer-interface`
+/// generalise across workload families:
+///
+///   - `tegmentum:ai/inference` — same generic inference seam Inflect,
+///     Detect, Embed, Embed-e5 all use. Fifth workload not diffing the
+///     seam.
+///
+///   - `hf:tokenizers/tokenizer-interface` — same Layer-2 tokenizer
+///     provider. `knowledgator/gliner-multitask-v1.0` uses a
+///     DeBERTa-v3 SentencePiece BPE tokenizer, which the HF
+///     `tokenizers`-crate wrapper (`tokenizer_component.wasm`) loads
+///     from `tokenizer.json` unchanged.
+///
+/// Named `embedder-gliner` (not `ner`) for the same WIT-naming reason
+/// `embedder` was picked in M11 — a package can't reuse the same short
+/// name for both a world and an interface. Same relationship as
+/// `world detect` / `interface vision` and `world embedder` /
+/// `interface embed`.
+///
+/// The composed artifact `gliner.adopt.wasm` is assembled via
+/// `web/scripts/build-gliner-adopt.mjs` — same three-input `wac plug`
+/// recipe as `embed.adopt.wasm` (semantic + tokenizer +
+/// inference-provider-ort), followed by the shared `wasi_stack.wasm`
+/// plug. Provider-swap to executorch is a v2 milestone: same
+/// `gliner-component` crate, different plugged inference-provider.
+///
+/// See wit/ner.wit for the semantic API and crates/gliner-component/
+/// for the pipeline that runs behind it.
+world embedder-gliner {
+    import inference;
+    // Retrofit from `hf:tokenizers/tokenizer-interface` to the
+    // resource-based `tegmentum:tokenizer/tokenizer-source`; same
+    // migration pattern the embed / embed-e5 siblings landed with.
+    // Composed `gliner.adopt.wasm` now plugs
+    // `stringcheese-tokenizer-component-hf-source.wasm` in place of
+    // the vendored `tokenizer_component.wasm`.
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export ner;
+}
+
+/// The FULL composed GLiNER-NER artifact — `gliner_component.wasm`
+/// composed with `tokenizer_component.wasm` (Layer-2 provider from
+/// ~/git/tokenizers-wasm) and `inference-provider-ort.wasm` via
+/// `wac plug` (web/scripts/build-gliner-adopt.mjs).
+///
+/// The composed artifact exports `tegmentum:ai/ner` (unchanged from
+/// `world embedder-gliner`) and imports `host:onnx-runtime/runtime@0.1.0` —
+/// the ADR-0004 Layer-1 primitive the browser satisfies via the JS-side
+/// `onnxruntime-web` router (`web/src/adopt/onnx-runtime-impl.js`) or,
+/// in v2, the executorch-runtime primitive when the `executorch-adopt-
+/// webgpu` swap lands. Same import/export shape as `world embedder-
+/// composed`, `world inflect-composed`, `world detect-composed`; only
+/// the exported semantic interface differs.
+///
+/// A sibling native embedder (`gliner-component-wasmos-linked`) is
+/// v1.1 scaffolding — deferred until a CI signal is needed. The
+/// analogous `-wasmos-host` sibling was never scaffolded and would
+/// not be added now (see docs/ARCHIVED_CRATES.md for the pattern's
+/// retirement). See docs/wasmos-integration-plan.md §4 for the
+/// pattern.
+world embedder-gliner-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export ner;
+}
+
+/// The `ocr-tesseract-adapter` component's world — the
+/// semantic-adapter-side of the OCR / read seam. Thin adapter shape
+/// sibling to `world detect`, `world inflect`, `world embedder`:
+/// exports the two application-facing seams (`tegmentum:ai/ocr` and
+/// `tegmentum:ai/read`) and imports every provider it needs to
+/// satisfy them.
+///
+/// The recognition work does NOT live here — it lives inside the
+/// `tesseract:ocr` component imported below (from the sibling
+/// `~/git/tesseract-wasm/` repo). The adapter's real job is
+/// `recognize-options` translation, `run-result` fanout into the
+/// observation `document`, and error mapping.
+///
+/// Imports:
+///
+///   - `tesseract:ocr/run@0.1.0` — the one-shot Tesseract entry
+///     point extended in Phase 1 to return the full observation
+///     tree. Chosen over `tesseract:ocr/session` because the
+///     resource-based `session` interface cannot cross the portable
+///     wasmos:runtime surface today (same reason the base
+///     tesseract-wasm component ships both).
+///
+///   - `tegmentum:ocr-model-provider/ocr-model-provider@0.1.0` —
+///     the Layer-2 byte-source provider seam. Adapter asks for
+///     traineddata bytes by language name; whichever provider is
+///     plugged decides where the bytes come from (embedded blob,
+///     wasi-filesystem lookup, HTTP fetch, WasmOS artifact-service
+///     handle, ...). Cognition's first reference provider is
+///     `crates/ocr-model-provider-static/`.
+///
+///   - The three codec packages (`png:codec`, `jpeg:codec`,
+///     `tiff:codec`) surface transitively through the plugged
+///     `tesseract:ocr` component, NOT declared here — the adapter's
+///     own Rust body never calls a codec. `wac plug` lifts
+///     unresolved imports from every plugged component up to the
+///     composed artifact's world, which is where those codecs
+///     surface until the composition adds the libpng-wasm /
+///     libjpeg-turbo-wasm / libtiff-wasm plugs on top.
+///
+/// Exports:
+///
+///   - `tegmentum:ai/vision@0.1.0` — universal "what's in this
+///     image and where" verb.  Under the unified detection model
+///     landed 2026-09-24, OCR is object detection where
+///     `Detection.label` carries the recognized text.  Tesseract's
+///     region tree fans out into one Detection per WORD; see the
+///     crate-local wit/world.wit for the migration timeline.
+///
+/// See wit/vision.wit for the unified detection API and
+/// crates/ocr-tesseract-adapter/ for the pipeline that runs behind
+/// it.  (The pre-migration `tegmentum:ai/ocr` + `tegmentum:ai/read`
+/// interfaces were retired 2026-09-24; wit/ocr.wit + wit/read.wit
+/// are no longer used by any consumer.)
+world ocr-tesseract {
+    import tesseract:ocr/run@0.1.0;
+    import tegmentum:ocr-model-provider/ocr-model-provider@0.1.0;
+
+    export vision;
+}
+
+/// The `ocr-model-provider-static` component's world. First (and
+/// today only) reference implementation of the
+/// `tegmentum:ocr-model-provider` seam. Serves a
+/// build-time-embedded `eng.traineddata` blob and returns
+/// `not-found` for every other name.
+///
+/// Deliberately imports nothing beyond the transitive `wasi:*`
+/// cargo-component wires up by default — the traineddata bytes are
+/// baked in via `include_bytes!` at build time. That no-import
+/// shape is what makes `dist/ocr.tesseract.wasm` self-contained
+/// enough to plug and ship without a WASI preopen.
+///
+/// A wasi-filesystem-backed sibling (`ocr-model-provider-fs`) is
+/// the obvious next provider: same exported interface, adds a
+/// `wasi:filesystem/types` import for runtime lookups. Neither the
+/// semantic seam nor the adapter change; the composition swap does.
+world ocr-model-provider {
+    export tegmentum:ocr-model-provider/ocr-model-provider@0.1.0;
+}
+
+/// The FULL composed OCR artifact — the semantic
+/// `ocr-tesseract-adapter` component composed with the tesseract-
+/// wasm base component, the three codec components, and the
+/// static model provider via `wac plug` (see
+/// `scripts/compose-ocr.sh`).
+///
+/// After composition the four provider imports are all satisfied:
+///   - `tesseract:ocr/run@0.1.0`   → plugged tesseract.wasm
+///   - `png:codec/*@0.1.0`          → plugged libpng.wasm
+///   - `jpeg:codec/*@0.1.0`         → plugged libjpeg.wasm
+///   - `tiff:codec/*@0.1.0`         → plugged libtiff.wasm
+///   - `tegmentum:ocr-model-provider/ocr-model-provider@0.1.0`
+///                                  → plugged
+///                                    ocr_model_provider_static.wasm
+///
+/// Nothing but the two semantic seams and the transitive `wasi:*`
+/// remain on the artifact's WIT surface. Same import/export
+/// discipline as `world detect-composed` and
+/// `world inflect-composed`; the exported seams differ.
+world ocr-tesseract-composed {
+    export vision;
+}
+
+/// -----------------------------------------------------------------
+/// Audio-pipeline worlds — Phase 1 of the wasm-first audio migration.
+/// -----------------------------------------------------------------
+///
+/// The Rust prototype at `crates/cognition-{audio,piper,whisper-cpp,
+/// whisper-ort,silero-vad,webrtc-vad,phonemize,piper-phonemize,
+/// ffmpeg-encoder}` is a native monolith bolted onto the
+/// `cognition-openai-server` axum surface. That prototype violates
+/// the wasm-first thesis every other subsystem in this repo follows
+/// (detect, embed, inflect, gliner, ocr — all wasi-p2 components
+/// against `tegmentum:ai/*` seams).
+///
+/// The worlds below carve the same seam pattern for audio. Each
+/// backend becomes its own wasi-p2 component exporting one (or two)
+/// of the semantic interfaces (`speech`, `transcribe`,
+/// `voice-activity`, `phonemize`, `encode-audio`); the openai-server
+/// stops being the AudioEncoder / SpeechRecognizer / SpeechSynthesizer
+/// registration point and becomes a component embedder that plugs
+/// components in via wasmtime, same shape the ORT / TVM / ExecuTorch
+/// inference-provider embedders already use.
+///
+/// STATUS: interface + world drafts only. Rust migration is a
+/// follow-on effort, one backend at a time. The native trait crates
+/// stay usable in the meantime so the realtime API doesn't regress.
+///
+/// See docs/cognition-audio-wasm-migration.md for the phased plan
+/// and the ownership boundaries between what a component owns and
+/// what the host / composition owns.
+
+/// The Piper TTS component's world. Exports the semantic speech
+/// interface (the existing M3 seam), imports:
+///
+///   - `tegmentum:ai/inference` — the generic inference-provider
+///     seam. Piper's ONNX voice runs behind this like every other
+///     ONNX-shaped workload in the repo (inflect, detect, embed,
+///     gliner). Composed against `inference-provider-ort` for the
+///     first cut; `inference-provider-tvm` and
+///     `inference-provider-executorch` become drop-in swaps if a
+///     Piper voice ever gets recompiled through those backends.
+///
+///   - `tegmentum:ai/phonemize` — text → phoneme string. Composed
+///     against `espeak-phonemizer-component` (MIT/Apache) or
+///     `piper-phonemize-provider` (GPL) depending on the deployment's
+///     license posture; the Piper component itself stays under
+///     Piper's own license (MIT).
+///
+/// The Rust prototype `crates/cognition-piper` collapses inference,
+/// phonemization, and sentence-splitting into one Rust crate; the
+/// wasm version splits those apart along the seam boundaries so the
+/// composition-time license decision is possible.
+world piper-tts {
+    import inference;
+    import phonemize;
+    export speech;
+}
+
+// The `whisper-cpp-stt` world (planned Phase 7) requires two
+// packages that don't exist in the wit-tree yet:
+//   - host:whisper-cpp-runtime/runtime@0.1.0 — Layer-1 native
+//     primitive that wraps the whisper.cpp `whisper_full` C++ entry
+//     point (sibling to host:onnx-runtime, host:tvm-runtime, ...).
+//   - host:artifact-service/service@0.2.1 — already exists,
+//     already imported by every other inference-provider world.
+//
+// The world lands once the whisper-cpp Layer-1 primitive is
+// authored (see docs/host-onnx-runtime-plan.md for the sibling
+// pattern). Named `whisper-cpp-stt` (not `whisper-stt`) to leave
+// the neutral prefix free for a family-selector world.
+
+/// The whisper-ort STT component's world. Sibling to
+/// `whisper-cpp-stt`, same exported seam, different provider path.
+/// Uses the ONNX-exported Whisper (via `optimum-onnx`) so the
+/// component plugs against any of the four
+/// `inference-provider-{ort,tvm,executorch,litert}` sibling
+/// components. Cognition's ORT / ExecuTorch inference providers
+/// already have WebGPU backends, so this world reaches a browser
+/// lane the moment the composition picks a WebGPU-capable
+/// inference-provider.
+///
+/// Same discipline as the four inference-provider sibling worlds
+/// upstream: one exported seam (`transcribe`), one imported provider
+/// seam (`inference`), the runtime lives behind the provider.
+world whisper-ort-stt {
+    import inference;
+    export transcribe;
+}
+
+/// The Silero VAD component's world. Exports `voice-activity`,
+/// imports `inference` — Silero ships as an ONNX bundle, so the
+/// same inference-provider that runs Whisper / Piper / embed can
+/// run it. LSTM state lives inside the component's own linear
+/// memory (per-detector, matches the resource-based
+/// `voice-activity` shape).
+world silero-vad {
+    import inference;
+    export voice-activity;
+}
+
+// The `webrtc-vad` world (planned Phase 3 pilot) requires:
+//   - host:webrtc-vad-runtime/runtime@0.1.0 — Layer-1 native
+//     primitive that wraps the WebRTC voice-engine C source. May
+//     be skipped if the C source cross-compiles cleanly through
+//     wasi-sdk and lives inside the component itself (same
+//     pattern Inflect's M4.6 phonemizer uses for espeak-ng data).
+//
+// Once the runtime primitive (or the embedded-C variant) is
+// authored:
+//   world webrtc-vad {
+//     import host:webrtc-vad-runtime/runtime@0.1.0;
+//     export voice-activity;
+//   }
+
+/// The eSpeak-NG phonemizer component's world. Bundles espeak-ng's
+/// C source + data internally (same discipline as M4.6 for Inflect's
+/// phonemizer — cross-compile the C via wasi-sdk, embed the data
+/// via `include_bytes!`), so the component is fully self-contained
+/// and imports nothing beyond transitive `wasi:*` for filesystem
+/// access during dev builds.
+///
+/// MIT/Apache-compatible license posture (eSpeak-NG is GPLv3, but
+/// the phoneme *tables* are BSD-style; a hand-embedded phoneme-only
+/// bundle stays MIT/Apache-clean).
+world espeak-phonemizer {
+    export phonemize;
+}
+
+/// The piper-phonemize provider component's world. Same exported
+/// seam as `espeak-phonemizer`, different license posture:
+/// `piper-phonemize` is GPL-3.0-or-later, so any composition that
+/// plugs this component in inherits GPL obligations. Kept as a
+/// separate world so the composition-time decision is explicit.
+world piper-phonemize-provider {
+    export phonemize;
+}
+
+/// The FFmpeg encoder adapter component's world. Exports
+/// `encode-audio`; imports the `ffmpeg:component/ffmpeg` interface
+/// vendored at `wit-packages/ffmpeg-component/` from
+/// `~/git/ffmpeg-wasm/`'s `ffmpeg-component` (post-WIT-refactor:
+/// the shared building-block types moved into
+/// `ffmpeg:component/types`, the primary `ffmpeg` interface
+/// `use`s them, and the world was renamed from `ffmpeg` to
+/// `ffmpeg-component` to avoid a short-name collision with its
+/// own primary interface).
+///
+/// The adapter's job is translation only — it accepts the semantic
+/// `encode-audio.encode(pcm, format, bitrate)` call, builds an
+/// ffmpeg transcode-job (input = s16le/f32le PCM, output = the
+/// requested container/codec), calls `ffmpeg.run-job`, and packs
+/// the output bytes + inferred MIME into the `encoded` record.
+///
+/// The composition (see scripts/compose-encode-audio.sh, planned)
+/// plugs `ffmpeg-component.wasm` + this adapter, producing one
+/// artifact that speaks `tegmentum:ai/encode-audio` and needs only
+/// the transitive `wasi:*` on the import side.
+///
+/// STATUS: WIT resolves as of Phase 2 Step 1. The adapter crate,
+/// composition recipe, and wasmtime embedder in
+/// `cognition-openai-server` land in Phase 2 Steps 2-6 — gated on
+/// `~/git/ffmpeg-wasm/build-components/build.py` producing a
+/// working `ffmpeg-component.wasm` (see
+/// docs/cognition-audio-wasm-migration.md Phase 2).
+world ffmpeg-encoder-adapter {
+    import ffmpeg:component/ffmpeg@0.1.0;
+    export encode-audio;
+}
+
+/// The text-generation composed-guest's host-side world.
+///
+/// Bindgen target for `text-generation-runner::host` — a
+/// wasmtime-hosted embedder that instantiates
+/// `dist/text-generation.via-mock.composed.wasm` (produced by
+/// `wasmos_compose::compose` wiring
+/// `text-generation-llm-adapter` + `mock-llm-runtime-component`
+/// or a real llm-engine satisfier) and calls
+/// `tegmentum:ai/text-generation.generate` from a native
+/// caller.
+///
+/// The composed guest imports only `wasi:*`; the host wires
+/// wasmos's full linker surface via
+/// `wasmos_runtime::add_all_to_linker` plus `wasmtime_wasi::
+/// p2::add_to_linker_async` for the wasi:preview2 surface
+/// (same structural pattern as `world piper-composed`, minus
+/// the ORT + artifact-service + cancel primitives the mock
+/// doesn't need).
+///
+/// Step 3 of the LLM-engine WIT-slot plan: this is the
+/// harness `cognition-openai-server` wires its
+/// `/v1/chat/completions` route through once the composed
+/// artifact is loaded — replacing the Rust-runtime pluggable
+/// `Cognition::from_registry(engine, resolver)` path with a
+/// compose-time-pluggable one.
+world text-generation-composed {
+    export text-generation;
+    export tegmentum:ai-chat/text-generation-chat;
+}
+
+/// The composed palm-detect §18 pipeline node.  Produced by
+/// `scripts/compose-hand-landmark-palm-detect-litert-native.sh`
+/// (palm-detect-component + wasi-nn-litert-component +
+/// plan_compose_pair).  Exports the shared vision `detect`
+/// interface — same shape any object detector satisfies —
+/// and imports `host:litert-runtime@0.1.0` for the native
+/// LiteRT satisfier the host wires via `wasi-nn-native-host::
+/// add_all_wasi_nn_primitives`.
+///
+/// The host preopens `cognition-models/hand-landmark/` on the
+/// guest's wasi:filesystem so the component reads
+/// `palm-detect.tflite` at the fixed name it expects.
+world palm-detect-composed {
+    import host:litert-runtime/runtime@0.1.0;
+    export tegmentum:cognition-vision/detect@1.0.0;
+}
+
+/// Sibling of `palm-detect-composed` — the composed
+/// landmarks-model §18 pipeline node.  Produced by
+/// `scripts/compose-hand-landmark-landmarks-model-litert-native.sh`.
+/// Exports `tegmentum:cognition-vision/landmarks` (the
+/// per-instance landmark inference verb; distinct from
+/// detect's per-image bbox verb) and imports the same
+/// LiteRT primitive the host provides.
+world landmarks-model-composed {
+    import host:litert-runtime/runtime@0.1.0;
+    export tegmentum:cognition-vision/landmarks@1.0.0;
+}
+
+/// The composed decision-guest artifact wired against the
+/// llama.cpp real-backend lane (Phase 4 of
+/// docs/spec/cognition-decision.md §32).
+///
+/// Wraps `cognition-decision-guest` (with `--features
+/// real-backend`), which drives Phase-2's CandidateLogits
+/// strategy through `host:llama-runtime/runtime@0.1.0`'s
+/// `session.candidate-logprob` verb.  Exports the
+/// `tegmentum:cognition-decision@0.1.0#decision` interface.
+///
+/// The wasmos-linked embedder at
+/// `crates/decision-composed-host/` satisfies the llama-runtime
+/// primitive natively via `cognition-llama-runtime-host` —
+/// same three-crate template `trocr-composed-host` uses
+/// (wasmos-runtime driver + host-primitives satisfier +
+/// artifact-service).
+///
+/// The mock lane (`decision-guest` world in the guest's own
+/// wit/) has no non-wasi imports and doesn't need a composed
+/// world here — it runs standalone via
+/// `scripts/build-decision-guest-for-web.sh` + a plain
+/// wasmtime host.
+world decision-composed-llama {
+    import host:llama-runtime/runtime@0.1.0;
+    export tegmentum:cognition-decision/decision@0.1.0;
+}
+
+/// Segment semantic-component world.  Same shape as `world detect`:
+/// import the `tegmentum:ai/inference` seam (satisfied by an
+/// inference-provider-* variant at compose time), export the
+/// `tegmentum:ai/segment` interface declared in `wit/segment.wit`.
+///
+/// The world is named `segmenter` (not `segment`) because WIT
+/// forbids a world sharing a name with an interface in the same
+/// package — the interface is `segment` in wit/segment.wit.
+world segmenter {
+    import inference;
+    export segment;
+}
+
+/// The FULL composed Segment artifact — `segment_component.wasm`
+/// composed with `inference-provider-ort.wasm` via wasmos-compose.
+/// Boundary imports `host:onnx-runtime` for the C++-edge ORT
+/// primitive the wasmos-linked embedder at
+/// `crates/segment-component-wasmos-linked/` satisfies natively.
+world segmenter-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export segment;
+}
+
+/// SAM-2 (Segment-Anything V2) prompt-driven semantic-component
+/// world.  Same export interface as `world segmenter`
+/// (`tegmentum:ai/segment`); the guest inside handles two-graph
+/// encoder + decoder inference with prompt encoding (points /
+/// boxes / grid).  Routing table's SAM-2 sub-branch points here.
+world sam2-segmenter {
+    import inference;
+    export segment;
+}
+
+world sam2-segmenter-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export segment;
+}
+
+/// Depth-estimation semantic-component world.  Consumes the
+/// `tegmentum:ai/depth` sub-interface of `wit/estimate.wit`.
+world depth-estimate {
+    import inference;
+    export depth;
+}
+
+/// The FULL composed Depth artifact — semantic guest composed
+/// with an inference-provider variant.  Boundary imports
+/// `host:onnx-runtime`; wasmos-linked embedder at
+/// `crates/depth-component-wasmos-linked/` satisfies it.
+world depth-estimate-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export depth;
+}
+
+/// Optical-flow semantic-component world.  Two-frame variant —
+/// consumes the `tegmentum:ai/flow` sub-interface.
+world flow-estimate {
+    import inference;
+    export flow;
+}
+
+world flow-estimate-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export flow;
+}
+
+/// Scalar-regression semantic-component world.  Consumes the
+/// `tegmentum:ai/scalar-regression` sub-interface of
+/// `wit/estimate.wit`.  Family target: image or text input →
+/// single scalar out (age estimation, quality scoring, sentiment
+/// intensity, formality).
+world regression-estimate {
+    import inference;
+    export scalar-regression;
+}
+
+world regression-estimate-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export scalar-regression;
+}
+
+/// ByteTrack composed track-session guest.  Imports the
+/// `tegmentum:ai/vision` seam (an underlying detect guest
+/// provides it via wasmos-compose) and exports the resource-based
+/// `tegmentum:ai/track-session` interface.  Each `push` runs a
+/// detect + Kalman/Hungarian association pass.
+world track-bytetrack {
+    import vision;
+    export track-session;
+}
+
+/// Fully composed artifact: `track-bytetrack-component` +
+/// `detect-component` + `inference-provider-*` wired together.
+/// The boundary imports the ORT primitive.
+world track-bytetrack-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export track-session;
+}
+
+/// SAM-2 video-mode composed track-session guest.  Imports the
+/// `tegmentum:ai/segment` seam (any segmenter guest satisfies
+/// it, but the routing table's SAM-2 sub-branch pairs this
+/// specifically with `segment-sam2-component`) and exports
+/// the resource-based `tegmentum:ai/track-session` interface.
+///
+/// Per push: request per-mask segmentation, derive bboxes from
+/// the emitted bitmap masks, drive ByteTrack for cross-frame
+/// association.  Bbox-from-mask propagation gives mask-driven
+/// tracking without needing an explicit detect model in the
+/// composition — matches SAM-2 video-mode's mask-driven shape.
+world track-sam2-video {
+    import segment;
+    export track-session;
+}
+
+world track-sam2-video-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export track-session;
+}
+
+/// Image-matting semantic-component world (new-capabilities S1).
+/// Consumes `tegmentum:ai/matte` — single-image foreground RGBA out
+/// through a BRIA-RMBG family model.  Imports the generic inference
+/// seam; satisfied at compose time by inference-provider-ort.
+world matte-estimate {
+    import inference;
+    export matte;
+}
+
+/// FULL composed Matte artifact — semantic guest composed with an
+/// inference-provider variant.  Boundary imports `host:onnx-runtime`;
+/// wasmos-linked embedder satisfies it.
+world matte-estimate-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export matte;
+}
+
+/// Reranker semantic-component world (new-capabilities S4).  Consumes
+/// `tegmentum:ai/rerank` — cross-encoder relevance scoring over a
+/// (query, [docs]) pair through a bge-reranker-family model.  Imports
+/// the generic inference seam + a tokenizer source.
+world reranker {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export rerank;
+}
+
+/// FULL composed Rerank artifact — semantic guest composed with
+/// tokenizer-component + inference-provider-ort.  Boundary imports
+/// `host:onnx-runtime`.
+world reranker-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export rerank;
+}
+
+/// Super-resolution semantic-component world (new-capabilities S2).
+/// Consumes `tegmentum:ai/upscale` — image upscaling via tile-based
+/// forward inference through a SwinIR or Real-ESRGAN family model.
+world upscaler {
+    import inference;
+    export upscale;
+}
+
+world upscaler-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export upscale;
+}
+
+/// CLIP zero-shot image classification semantic-component world
+/// (new-capabilities S3).  Consumes `tegmentum:ai/zero-shot-image-classify`
+/// — image + candidate labels in, scored labels out.  Imports two
+/// inference-provider seams (vision_model + text_model are separate
+/// ONNX graphs) + a tokenizer source for CLIP BPE.
+world clip-zero-shot {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export zero-shot-image-classify;
+}
+
+world clip-zero-shot-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export zero-shot-image-classify;
+}
+
+/// Face-detect semantic-component world (new-capabilities M3).
+/// Consumes `tegmentum:ai/face-detect` — image in, face bboxes + 5
+/// landmark points per face out.  Imports the generic inference seam;
+/// RetinaFace / SCRFD both plug the same way.
+world face-detector {
+    import inference;
+    export face-detect;
+}
+
+world face-detector-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export face-detect;
+}
+
+/// Face-landmark semantic-component world (new-capabilities M1).
+/// Consumes `tegmentum:ai/face-landmark` — image + detected faces in,
+/// 468 landmarks + irises per face out.  LiteRT lane (MediaPipe
+/// FaceMesh models are TFLite).  Two-stage internal pipeline shares
+/// the BlazeFace detector embedded in the hand-landmark component's
+/// RoI shape.
+world face-landmarker {
+    import inference;
+    export face-landmark;
+}
+
+world face-landmarker-composed {
+    import host:litert-runtime/runtime@0.1.0;
+    export face-landmark;
+}
+
+/// Pose-landmark semantic-component world (new-capabilities M2).
+/// Consumes `tegmentum:ai/pose-landmark` — image in, 33 keypoints
+/// per person out.  LiteRT lane (BlazePose / MoveNet).
+world pose-landmarker {
+    import inference;
+    export pose-landmark;
+}
+
+world pose-landmarker-composed {
+    import host:litert-runtime/runtime@0.1.0;
+    export pose-landmark;
+}
+
+/// Image-captioning semantic-component world (new-capabilities M4).
+/// Consumes `tegmentum:ai/caption` — image in, autoregressively-decoded
+/// caption text out.  ViT-encoder + GPT-2 decoder with KV cache; same
+/// shape as TrOCR, different weights.
+world captioner {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export caption;
+}
+
+world captioner-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export caption;
+}
+
+/// Zero-shot text classification semantic-component world
+/// (second-batch N1).  NLI-based classifier treating each (text,
+/// label) pair as a (premise, hypothesis) entailment check.
+world zero-shot-text-classifier {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export zero-shot-text-classify;
+}
+
+world zero-shot-text-classifier-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export zero-shot-text-classify;
+}
+
+/// Sentiment analysis semantic-component world (second-batch N2).
+world sentiment-analyzer {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export sentiment;
+}
+
+world sentiment-analyzer-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export sentiment;
+}
+
+/// Extractive QA semantic-component world (second-batch N3).
+world qa-answerer {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export qa;
+}
+
+world qa-answerer-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export qa;
+}
+
+/// Fill-mask / MLM semantic-component world (second-batch N4).
+world fill-masker {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export fill-mask;
+}
+
+world fill-masker-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export fill-mask;
+}
+
+/// Audio classification semantic-component world (second-batch N5).
+/// LiteRT lane — YAMNet / AST / VGGish ship as .tflite bundles.
+world audio-classifier {
+    import inference;
+    export audio-classify;
+}
+
+world audio-classifier-composed {
+    import host:litert-runtime/runtime@0.1.0;
+    export audio-classify;
+}
+
+/// Image colorization semantic-component world (third-batch T1).
+/// DDColor family: grayscale image → predicted AB chroma map in Lab
+/// space; component recomposes with input's L channel + converts to RGB.
+world colorizer {
+    import inference;
+    export colorize;
+}
+
+world colorizer-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export colorize;
+}
+
+/// Zero-shot object detection semantic-component world (third-batch T2).
+/// OWLv2 family: CLIP-style text encoder + DETR-shaped region proposer;
+/// each candidate box scored against caller-provided text labels.
+world zero-shot-detector {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export zero-shot-detect;
+}
+
+world zero-shot-detector-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export zero-shot-detect;
+}
+
+/// Document layout semantic-component world (third-batch T3).
+/// LayoutLMv3 family: OCR'd word tokens + their bboxes → per-token
+/// structural classification.
+world document-layouter {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export document-layout;
+}
+
+world document-layouter-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export document-layout;
+}
+
+/// Face embedding semantic-component world (third-batch T4).
+/// FaceNet / ArcFace: cropped-face image → L2-normalized identity
+/// vector.  Composes naturally with M3 face-detect.
+world face-embedder {
+    import inference;
+    export face-embed;
+}
+
+world face-embedder-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    export face-embed;
+}
+
+/// Whistle (Cactus Compute) ASR component world (2026-10-09).
+/// Imports `host:needle-runtime/runtime` directly — Needle's `.cact`
+/// engine is a complete transcription pipeline, not a generic
+/// inference primitive, so there's no indirection through
+/// `tegmentum:ai/inference`.  Analogous to `decision-composed-llama`
+/// importing `host:llama-runtime` directly.
+///
+/// Exports two semantic surfaces:
+///   - `tegmentum:ai/whistle` — richer shape (word timestamps,
+///     detected language, decode-rate telemetry, speech embedding).
+///   - `tegmentum:ai/transcribe` — plain audio-in-text-out, for
+///     callers that treat Whistle as a drop-in Whisper replacement.
+/// Whistle (ASR) semantic-component world — imports
+/// host:cactus-engine (Layer-1 primitive wrapping Cactus's shipped
+/// engine) and exports the semantic whistle + plain transcribe seams.
+world whistle-asr {
+    import host:cactus-engine/runtime@0.1.0;
+    export whistle;
+    export transcribe;
+}
+
+/// FULL composed Whistle artifact — the `whistle-component` plugged
+/// against the native Cactus satisfier.  Only the host primitive +
+/// transitive wasi remain on the import side; same shape as
+/// `piper-composed` with Cactus in Piper's slot.
+world whistle-asr-composed {
+    import host:cactus-engine/runtime@0.1.0;
+    export whistle;
+    export transcribe;
+}
+
+/// Cactus-text component world — exposes Needle 3's text completion
+/// + tool-calling via the richer host:cactus-engine WIT.
+/// Supersedes the earlier `needle-text` world which bridged over
+/// Cactus's shipped text-only `cactus:needle/engine@3.0.0`.
+world cactus-text {
+    import host:cactus-engine/runtime@0.1.0;
+    export text-generation;
+}
+
+world cactus-text-composed {
+    import host:cactus-engine/runtime@0.1.0;
+    export text-generation;
+}
+
+/// Needle VLM — image + optional prompt → caption / structured output.
+world cactus-vlm {
+    import host:cactus-engine/runtime@0.1.0;
+    export caption;
+}
+
+world cactus-vlm-composed {
+    import host:cactus-engine/runtime@0.1.0;
+    export caption;
+}
+
+/// Needle tool-call — text or audio input → structured function_calls
+/// JSON.  Cactus's headline feature.
+world cactus-tool-call {
+    import host:cactus-engine/runtime@0.1.0;
+    export tool-call;
+}
+
+world cactus-tool-call-composed {
+    import host:cactus-engine/runtime@0.1.0;
+    export tool-call;
+}
+
+/// Needle text-generation semantic-component world (2026-10-09
+/// follow-up).  Bridges Cactus Compute's shipped `cactus:needle/engine`
+/// WIT (text verbs only — `complete`, `embed`, `load`, `init`,
+/// `reset`) into cognition's `tegmentum:ai/text-generation` seam.
+///
+/// Rationale: Cactus's wasm-component ships text-only verbs today;
+/// Whistle audio transcription is blocked on upstream WIT extension.
+/// This world lights up the TEXT path through their shipped
+/// `needle.component.wasm` (4.25 MB, Apache-2.0, from HF
+/// `Cactus-Compute/needle3/wasm-component/`).
+///
+/// See docs/whistle-integration-plan-2026-10-09.md § follow-up status.
+world needle-text {
+    import cactus:needle/engine@3.0.0;
+    export text-generation;
+}
+
+world needle-text-composed {
+    import cactus:needle/engine@3.0.0;
+    export text-generation;
+}
+
+/// Vela 2.0 — semantic-routing / decision model.
+///
+/// vllm-sr/Vela-2.0-0.3B is a 22-layer ModernBERT encoder exported
+/// to ONNX, running through our existing host:onnx-runtime Layer-1
+/// primitive.  Answers five question types (Choice/Noul/Set/
+/// Score/Span) over a shared (state, instructions, over, criteria)
+/// request; this slice ships Choice/Noul/Set.  See
+/// docs/vela2-integration-plan-2026-10-09.md.
+world vela2-decider {
+    import inference;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export vela2-decide;
+}
+
+world vela2-decider-composed {
+    import host:onnx-runtime/runtime@0.1.0;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export vela2-decide;
+}
+
+/// Vela 2.0 DECODER-variant world — a Qwen3.5-based decoder
+/// (0.8B / 4B / 9B sibling of the encoder) routes through the
+/// LLM-engine SPI instead of host:onnx-runtime.  Exports the
+/// SAME vela2-decide interface so callers can swap backbones
+/// transparently.  See docs/vela2-adjacent-work-plan-2026-10-09.md
+/// Item D; implementation ships as a scaffold with
+/// `inference-failed("decoder backend not yet implemented")` for
+/// each verb — full wiring is a separate arc.
+world vela2-decoder {
+    import tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    import tegmentum:tokenizer/tokenizer-source@0.1.0;
+    export vela2-decide;
+}

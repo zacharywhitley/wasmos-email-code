@@ -1,0 +1,13 @@
+[package]
+name = "cognition-remote-vllm"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 5 vLLM adapter — sibling of cognition-remote-adapter. Translates cognition GenerationOptions into vLLM's OpenAI-compat extensions (top_k, min_p, repetition_penalty, guided_json / guided_regex / guided_grammar) and ships via the OpenAI wire. See docs/spec/cognition-llm-runtime.md §26."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+cognition-remote-adapter = { path = "../cognition-remote-adapter", features = ["openai"] }
+serde_json = "1"
+
+[dev-dependencies]

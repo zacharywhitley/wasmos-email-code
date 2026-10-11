@@ -1,0 +1,41 @@
+[package]
+name = "open-jev"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+description = """
+Reference implementation of the Open-Jev native decision head
+(Phase 3 of docs/spec/cognition-decision.md §30).
+
+Implements `cognition_decision::strategies::NativeHeadSource`
+against a deterministic mock scorer today; a follow-on drop
+plugs in a real Qwen-base + LoRA + calibrated decision head.
+The mock is production-quality for tests and pipeline smoke:
+it satisfies every §11 distribution invariant and advertises
+its own confidence scalar via the ModelNative surface, so the
+NativeHeadStrategy path can be exercised end-to-end without a
+real neural network in the loop.
+
+Naming: this crate is the Cognition-side Rust reference; the
+`crates/open-jev-guest/` sibling (future) will re-export it as
+a wasi-p2 component satisfier for `tegmentum:cognition-decision`.
+"""
+
+[lib]
+name = "open_jev"
+path = "src/lib.rs"
+
+[dependencies]
+# Interface — NativeHeadSource + NativeHeadResponse.  The
+# semantic-core crate owns the invariants; this reference impl
+# just fills the source-side slot.
+cognition-decision = { path = "../cognition-decision" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[package.metadata.cognition-slice]
+slice = "decision-phase-3"
+description = "Open-Jev native-head reference NativeHeadSource impl; mock scorer today, real Qwen + LoRA weights in a follow-on."

@@ -1,0 +1,94 @@
+// tegmentum:cognition-registry@0.1.0 — §38/§40 of docs/spec/cognition-llm-runtime.md.
+//
+// Cross-engine planner selection + per-observation perf DB.
+//
+// Rust surface: `cognition_llm::planner::{rank_candidates,
+// PlannerCandidate, PlannerConfig, PlannerRequest}` +
+// `cognition_llm::perf_db::{PerfDatabase, PerfMeasurement,
+// PerfSummary, PerfKey, PerfRecord}`.
+
+package tegmentum:cognition-registry@0.1.0;
+
+interface types {
+    // §29 device-kind, mirrored locally so this file validates
+    // standalone. Canonical definition at
+    // `tegmentum:cognition-device/types.device-kind`; identical
+    // layout. Downstream wit-bindgen consumers with the device
+    // package in their dep tree can replace this local enum
+    // with a cross-package `use`.
+    enum device-kind {
+        cpu,
+        gpu,
+        npu,
+        remote,
+    }
+
+    // §40 one perf-DB measurement — a single benchmark result
+    // recorded against a (model, engine, device) triple.
+    record perf-measurement {
+        // Warm-p50 tokens-per-second the engine achieved.
+        decode-tokens-per-sec: option<f32>,
+        // Prefill-side throughput.
+        prefill-tokens-per-sec: option<f32>,
+        // Wall-clock for one representative run.
+        wall-ms: option<f64>,
+    }
+
+    // §40 aggregated summary across measurements. `mean-*` are
+    // arithmetic means; percentiles are Tukey-hinge estimates.
+    record perf-summary {
+        sample-count: u32,
+        mean-decode-tokens-per-sec: option<f32>,
+        p50-decode-tokens-per-sec: option<f32>,
+        p95-decode-tokens-per-sec: option<f32>,
+    }
+
+    // §38 one candidate the planner considers.
+    record planner-candidate {
+        id: string,                                 // Engine TRI or short-name.
+        device: device-kind,
+        available-memory-bytes: u64,
+        historical-perf: option<perf-summary>,
+        warm-cache: bool,
+        model-bytes: u64,
+        kv-bytes-per-token: u64,
+    }
+
+    // §38 caller's request shape — what the workload needs.
+    record planner-request {
+        // Total context tokens (prompt + max output) the caller
+        // wants to fit in memory.
+        input-tokens: u32,
+        max-output-tokens: u32,
+        preferred-device: option<device-kind>,
+        // Wall-clock budget the caller wants met, if any.
+        latency-budget-ms: option<f64>,
+    }
+
+    // §38 weight table biasing the score.
+    record planner-config {
+        tps-weight: f64,
+        device-weight: f64,
+        warm-weight: f64,
+    }
+
+    // Ranked candidate + score. Sorted highest-score-first;
+    // deterministic tie-break by candidate id.
+    record ranked-candidate {
+        candidate: planner-candidate,
+        score: f64,
+    }
+}
+
+interface planner {
+    use types.{planner-request, planner-candidate, planner-config, ranked-candidate};
+
+    // Rank the candidates against the request. Returns only
+    // candidates that fit memory; deterministic ordering.
+    rank-candidates: func(request: planner-request, candidates: list<planner-candidate>, config: planner-config) -> list<ranked-candidate>;
+}
+
+world registry-world {
+    export types;
+    export planner;
+}

@@ -1,0 +1,33 @@
+{
+  "name": "@tegmentum/cognition",
+  "version": "0.1.0-alpha.1",
+  "description": "JavaScript loader for .cognition model packages. Reads CMP archives, resolves xet:// artifacts via a pluggable ArtifactResolver, and exposes the Transformers.js-shape pipeline(task, model) facade. Framework §9-§10.",
+  "keywords": ["cognition", "cmp", "model", "wasm", "xet", "huggingface"],
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./cmp": "./src/cmp.mjs",
+    "./pipeline": "./src/pipeline.mjs",
+    "./resolver": "./src/resolver.mjs"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "smol-toml": "^1.3.4",
+    "jszip": "^3.10.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

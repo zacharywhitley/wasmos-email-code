@@ -1,0 +1,18 @@
+package cognition:image-classify-litert@0.1.0;
+
+// Plug wasi_stack into every component EXCEPT cognition-model-component.
+// model-store's WIT imports wasi:http/types (for CAS fetch), which
+// transitively references wasi:io/streams.input-stream with its own
+// embedded ResourceId; wasi_stack's own wasi:io/streams export uses
+// a different ResourceId, and wac-graph's post-encode validation
+// (correctly) rejects the type-identity divergence when the wire
+// tries to unify them. Leaving model-store's wasi:* imports to
+// lift to the outer world lets the bench harness (which registers
+// its own wasi:http backing) satisfy them at runtime.
+let wasi = new local:wasi-stack { ... };
+let runtime = new local:runtime { ...wasi, ... };
+let satisfier = new local:satisfier { ...runtime, ...wasi, ... };
+let model-store = new local:model-store { ... };
+let smoke = new local:smoke { ...satisfier, ...model-store, ...wasi, ... };
+
+export smoke...;

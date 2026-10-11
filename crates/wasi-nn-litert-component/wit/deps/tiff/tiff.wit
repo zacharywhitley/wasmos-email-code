@@ -1,0 +1,106 @@
+package tiff:codec@0.1.0;
+
+/// TIFF file reading/writing interface
+interface tiff {
+    /// Error codes
+    enum error-code {
+        ok,
+        file-not-found,
+        invalid-format,
+        read-error,
+        write-error,
+        unsupported-format,
+        memory-error,
+    }
+
+    /// Sample format
+    enum sample-format {
+        unsigned-int,
+        signed-int,
+        floating-point,
+        undefined,
+    }
+
+    /// Photometric interpretation
+    enum photometric {
+        min-is-white,
+        min-is-black,
+        rgb,
+        palette,
+        mask,
+        separated,
+        ycbcr,
+        cielab,
+    }
+
+    /// Compression type
+    enum compression {
+        none,
+        lzw,
+        jpeg,
+        deflate,
+        packbits,
+    }
+
+    /// Image info
+    record image-info {
+        width: u32,
+        height: u32,
+        bits-per-sample: u32,
+        samples-per-pixel: u32,
+        sample-format: sample-format,
+        photometric: photometric,
+        compression: compression,
+        tile-width: option<u32>,
+        tile-height: option<u32>,
+    }
+
+    /// TIFF reader resource
+    resource reader {
+        /// Open TIFF from memory
+        from-memory: static func(data: list<u8>) -> result<reader, error-code>;
+
+        /// Get number of directories (images)
+        directory-count: func() -> u32;
+
+        /// Set current directory
+        set-directory: func(index: u32) -> result<_, error-code>;
+
+        /// Get image info for current directory
+        get-info: func() -> result<image-info, error-code>;
+
+        /// Read image as raw bytes
+        read-image: func() -> result<list<u8>, error-code>;
+
+        /// Read RGBA image (converted)
+        read-rgba: func() -> result<list<u8>, error-code>;
+    }
+
+    /// TIFF writer resource
+    resource writer {
+        /// Create new TIFF in memory
+        new-memory: static func() -> result<writer, error-code>;
+
+        /// Set image info for current directory
+        set-info: func(info: image-info) -> result<_, error-code>;
+
+        /// Write image data
+        write-image: func(data: list<u8>) -> result<_, error-code>;
+
+        /// Add new directory
+        write-directory: func() -> result<_, error-code>;
+
+        /// Get output data
+        get-data: func() -> result<list<u8>, error-code>;
+    }
+}
+
+/// Version information
+interface info {
+    version: func() -> string;
+}
+
+world libtiff {
+    export tiff;
+    export info;
+}

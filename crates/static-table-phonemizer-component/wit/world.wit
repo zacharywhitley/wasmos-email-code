@@ -1,0 +1,19 @@
+package tegmentum:static-table-phonemizer-component;
+
+/// wasi-p2 component that exports the phonemize seam backed
+/// by a hand-curated word→IPA table embedded at build time.
+///
+/// Sibling to `webrtc-vad-component` in the Phase 3-5 arc of
+/// the audio-wasm migration. Same pattern: pure-Rust
+/// implementation, no external C/native deps, ships a
+/// self-contained wasi-p2 component that plugs into anywhere
+/// a `tegmentum:ai/phonemize` provider is expected.
+///
+/// The table is tiny by design — sufficient for the smoke-
+/// test paths in the realtime API and for demos, not for
+/// full-domain TTS. Deployments that need real coverage plug
+/// `espeak-phonemizer` (Phase 5 continuation) or
+/// `piper-phonemize-provider` (GPL) instead.
+world static-table-phonemizer-component {
+    export tegmentum:ai/phonemize;
+}

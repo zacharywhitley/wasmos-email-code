@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "segment-sam2-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/segment"
+  ],
+  "priority": 100,
+  "note": "SAM-2 prompt-driven segmentation guest.  Two-graph encoder + decoder inference; point / box / grid prompts."
+}

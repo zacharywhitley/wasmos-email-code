@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "regression-estimate-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/scalar-regression"
+  ],
+  "priority": 100,
+  "note": "Image-in scalar-regression heads (age, quality, aesthetic scoring).  Text-in heads route through a follow-on `text-regression-component` (needs a tokenizer plug)."
+}

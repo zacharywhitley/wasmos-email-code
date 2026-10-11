@@ -1,0 +1,25 @@
+[package]
+name = "cognition-text-generation-component-llama"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Slice 5d of Semantic Model Framework §5. Real-llama-backed sibling of cognition-text-generation-component: exports tegmentum:ai/text-generation, dispatches through host:llama-runtime@0.1.0 (satisfied natively by cognition-llama-runtime-host on wasmtime consumers)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen driver for the wasm target — same pin the rest of
+# the workspace uses (see workspace root's [patch.crates-io] for
+# the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "5d"
+description = "Guest wasi-p2 component exporting tegmentum:ai/text-generation, dispatching through host:llama-runtime@0.1.0 (cognition-llama-runtime-host provides the wasmtime satisfier)."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

@@ -1,0 +1,20 @@
+package tegmentum:vit-component;
+
+/// The ViT image-classification wasi-p2 component's local
+/// world (used by wit-bindgen at build time).
+///
+/// Slice 3 (this build): mock backend only — no host imports
+/// needed. Backed by cognition-vit::MockViTBackend
+/// deterministic geometric-decay scores.
+///
+/// Slice 4 (planned): adds `import host:onnx-runtime/runtime
+/// @0.1.0` once OrtViTBackend is plumbed as a wasmtime host
+/// resource (analogous to slice 5d for llama.cpp text-
+/// generation).
+///
+/// Composed artifact's boundary after wac plug:
+///   imports: wasi:*
+///   exports: tegmentum:ai/image-classification
+world vit-component {
+    export tegmentum:ai/image-classification;
+}

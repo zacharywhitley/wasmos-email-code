@@ -1,0 +1,20 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "wasi-nn-ort-component",
+  "requires": [
+    "wasm:mvp",
+    "host:onnx-runtime"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:onnx-runtime"
+  ],
+  "provides": [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors"
+  ],
+  "priority": 90
+}

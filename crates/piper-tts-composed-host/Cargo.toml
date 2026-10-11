@@ -1,0 +1,110 @@
+[package]
+name = "piper-tts-composed-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Phase 6 of the audio-wasm migration (see
+# docs/cognition-audio-wasm-migration.md). Wasmos-linked embedder for
+# the composed `dist/piper.static-table.wasm` produced by
+# `scripts/compose-piper-tts.sh` — the wac-plug composition of
+# piper-tts-component + static-table-phonemizer-component +
+# inference-provider-ort.
+#
+# The composed artifact imports only wasi:* + host:onnx-runtime@0.1.0.
+# This crate satisfies the ORT Layer-1 primitive via the SHARED
+# wasmos-host-primitives-w48 satisfier (NOT a per-seam bridge — same
+# ORT satisfier every ORT-backed composed artifact reuses). Every
+# wasi:* import goes through wasmos's WasiCtx; the resolver can see
+# the wasmos-provider-manifest custom section embedded in the wasm.
+#
+# Mirrors `crates/detect-component-wasmos-linked/` verbatim aside from
+# the workload-specific bits: target world (`piper-composed` vs
+# `detect-composed`), request/result shapes, the CLI (text in + WAV
+# out vs image in + JSON detections), and the e2e correctness gate
+# (audio-sample count + framing vs IoU tolerance).
+
+[[bin]]
+name = "piper-tts-composed-host"
+path = "src/main.rs"
+
+# #794 slice 3: driver that answers "is persistent-Instance
+# worth flipping to default?".  Loops N synth calls through
+# ComposedPiperSynthesizer and prints per-call timing
+# breakdown (via PIPER_COMPOSED_TIMING=1 the library-side
+# probe emits).  Run twice, with and without
+# PIPER_COMPOSED_PERSISTENT_INSTANCE=1, and compare.
+[[bin]]
+name = "speak-bench"
+path = "src/bin/speak_bench.rs"
+
+[lib]
+name = "piper_tts_composed_host"
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime + WASI pinned to the wasmos-runtime version. Mismatch would
+# yield two distinct `wasmtime::component::Linker` types that don't
+# interoperate. Same feature set as the sibling wasmos-linked crates.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    "async",
+] }
+wasmtime-wasi = "48.0.1"
+
+# Wasmos runtime — path dep against the sibling checkout per
+# docs/wasmos-integration-plan.md §4.
+wasmos-runtime = { path = "../../../wasmos" }
+
+# Shared native impl of `host:onnx-runtime/runtime@0.1.0`. Extracted
+# so every wasmos-linked ORT-backed embedder in the workspace uses one
+# implementation — no per-seam copies.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+# host:artifact-service@0.2.1 satisfier (wasmos ADR-0028 / ADR-0029).
+# The pre-v0.3 wasmtime bindgen shape retired; the abstraction handler
+# +  `sync_bridge_resource` escape-hatch is the new wiring surface.
+# Registered unconditionally; guest sees no runtime cost if it doesn't
+# call lookup().
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+# Escape-hatch bridge for consumers on a raw wasmtime linker (not on
+# HostImports). Matches the wasi-nn-native-host wiring shape.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
+# not the wasmtime-tied adapter directly.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+
+# Tokio — wasmos-runtime registers async host fns via add_all_to_linker.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# CLI + errors.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+# byteorder for the WAV header writer. No `image` crate here — the
+# Piper pipeline is text→PCM.
+byteorder = "1"
+
+# SpeechSynthesizer + SpeechOptions + CancelSignal — the trait
+# cognition-openai-server's `with_speech_synthesizer` slot takes an
+# `Arc<dyn>` of. ComposedPiperSynthesizer implements it so the
+# composed piper.static-table.wasm can be dropped in as a TTS
+# backend alongside the native cognition-piper.
+cognition-audio = { path = "../cognition-audio" }
+# Compressed-audio fallthrough for encode_to_format (task #732).
+# Shells out to system `ffmpeg` for the mp3 / opus / flac / aac /
+# ogg encoders — one system dep buys the whole codec matrix.  Piper
+# stays MIT because we don't link libav*.
+cognition-ffmpeg-encoder = { path = "../cognition-ffmpeg-encoder" }
+cognition-llm = { path = "../cognition-llm" }
+
+[dev-dependencies]
+tempfile = "3"

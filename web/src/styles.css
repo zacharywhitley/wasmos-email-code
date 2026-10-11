@@ -1,0 +1,379 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.app {
+  max-width: 42rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+}
+
+.card {
+  border: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+  background: color-mix(in srgb, Canvas 92%, CanvasText 4%);
+}
+
+h1 {
+  margin: 0 0 0.25rem 0;
+  font-size: 1.35rem;
+  line-height: 1.2;
+}
+
+.subtitle {
+  margin: 0 0 1.25rem 0;
+  color: color-mix(in srgb, CanvasText 65%, transparent);
+  font-size: 0.9rem;
+}
+
+.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.row > .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+textarea,
+input[type='text'],
+input[type='number'] {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: inherit;
+  background: Canvas;
+  border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+  border-radius: 0.4rem;
+}
+
+textarea {
+  min-height: 5rem;
+  resize: vertical;
+}
+
+button {
+  padding: 0.5rem 1rem;
+  font: inherit;
+  color: inherit;
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+  border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+  border-radius: 0.4rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover:not(:disabled) {
+  background: color-mix(in srgb, CanvasText 15%, Canvas);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: color-mix(in srgb, AccentColor 90%, Canvas);
+  color: AccentColorText;
+  border-color: AccentColor;
+}
+
+.advanced-toggle {
+  margin-top: 1rem;
+  padding: 0;
+  background: none;
+  border: none;
+  color: color-mix(in srgb, CanvasText 70%, transparent);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.advanced {
+  margin-top: 0.75rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 6rem 1fr auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.field label {
+  font-size: 0.9rem;
+}
+
+.field .readout {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+  min-width: 3.5rem;
+  text-align: right;
+  color: color-mix(in srgb, CanvasText 70%, transparent);
+}
+
+input[type='range'] {
+  width: 100%;
+}
+
+.status {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+  min-height: 1.25rem;
+}
+
+.status.error {
+  color: #c1362c;
+}
+
+audio {
+  width: 100%;
+  margin-top: 1rem;
+}
+
+.hidden {
+  display: none;
+}
+
+.footer {
+  margin-top: 1.25rem;
+  font-size: 0.8rem;
+  color: color-mix(in srgb, CanvasText 55%, transparent);
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  padding: 0 0.25rem;
+  background: color-mix(in srgb, CanvasText 8%, transparent);
+  border-radius: 3px;
+}
+
+/* ── Tab bar (App.jsx) ─────────────────────────────────────────────── */
+
+.tabbar {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0.5rem 0 1rem 0;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+}
+
+.tab {
+  padding: 0.4rem 0.9rem;
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 0.4rem 0.4rem 0 0;
+  color: color-mix(in srgb, CanvasText 65%, transparent);
+  cursor: pointer;
+  font-size: 0.9rem;
+  margin-bottom: -1px;
+}
+
+.tab.active {
+  color: CanvasText;
+  border-color: color-mix(in srgb, CanvasText 20%, transparent);
+  border-bottom: 1px solid Canvas;
+  background: Canvas;
+}
+
+.tab:hover:not(.active) {
+  color: CanvasText;
+  background: color-mix(in srgb, CanvasText 6%, transparent);
+}
+
+/* ── Embed panel (EmbedPanel.jsx) ──────────────────────────────────── */
+
+.model-provision {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  border: 1px dashed color-mix(in srgb, CanvasText 20%, transparent);
+  border-radius: 0.5rem;
+}
+
+.model-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.upload-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  font: inherit;
+  color: inherit;
+  background: color-mix(in srgb, CanvasText 8%, Canvas);
+  border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+
+.upload-btn:hover {
+  background: color-mix(in srgb, CanvasText 15%, Canvas);
+}
+
+.upload-btn input[type='file'] {
+  display: none;
+}
+
+.progress {
+  position: relative;
+  margin-top: 0.5rem;
+  height: 1.25rem;
+  background: color-mix(in srgb, CanvasText 10%, Canvas);
+  border-radius: 0.25rem;
+  overflow: hidden;
+}
+
+.progress-bar {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, AccentColor 60%, Canvas);
+  transition: width 0.15s linear;
+}
+
+.progress-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: CanvasText;
+  pointer-events: none;
+}
+
+select {
+  padding: 0.4rem 0.75rem;
+  font: inherit;
+  color: inherit;
+  background: Canvas;
+  border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+  border-radius: 0.4rem;
+}
+
+.embed-result {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  background: color-mix(in srgb, CanvasText 4%, Canvas);
+  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  border-radius: 0.5rem;
+}
+
+.embed-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.embed-summary .cosine {
+  font-size: 0.85rem;
+  color: color-mix(in srgb, CanvasText 75%, transparent);
+}
+
+.embed-preview {
+  margin-top: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  color: color-mix(in srgb, CanvasText 80%, transparent);
+  word-break: break-all;
+  cursor: help;
+}
+
+.embed-preview .hint {
+  margin-top: 0.35rem;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: color-mix(in srgb, CanvasText 55%, transparent);
+}
+
+/* ── Adopt-lane WebGPU panels (llama-webgpu, vlm-webgpu) ── */
+
+.runtime-panel .panel-blurb {
+  color: color-mix(in srgb, CanvasText 75%, transparent);
+  font-size: 0.9rem;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.runtime-panel label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.runtime-panel label > select,
+.runtime-panel label > input[type="file"],
+.runtime-panel label > input[type="number"],
+.runtime-panel label > textarea {
+  font: inherit;
+}
+
+.runtime-panel label > textarea {
+  flex: 1 1 20rem;
+  min-height: 3.5rem;
+}
+
+.runtime-panel .panel-model-controls,
+.runtime-panel .panel-generate-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem 0.35rem;
+}
+
+.runtime-panel .panel-status {
+  margin-block: 0.35rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, CanvasText 4%, transparent);
+  border: 1px solid color-mix(in srgb, CanvasText 10%, transparent);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.runtime-panel .panel-status.panel-error {
+  background: color-mix(in srgb, #d33 12%, transparent);
+  border-color: color-mix(in srgb, #d33 40%, transparent);
+}
+
+.runtime-panel .panel-status strong {
+  margin-right: 0.25rem;
+}
+
+.runtime-panel pre {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  background: color-mix(in srgb, CanvasText 5%, transparent);
+  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  border-radius: 0.5rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  max-height: 24rem;
+  overflow-y: auto;
+}

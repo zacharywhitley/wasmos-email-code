@@ -1,0 +1,51 @@
+package tegmentum:ai;
+
+/// CLIP zero-shot image classification (new-capabilities S3).
+///
+/// Takes an image + a list of candidate labels; returns per-label
+/// cosine-similarity scores (softmax-normalized across the label
+/// set).  No pre-trained class vocabulary — the caller supplies the
+/// label set at inference time, which is the headline affordance of
+/// CLIP-family contrastive models.
+///
+/// Family target: openai/clip-vit-base-patch32,
+/// laion/CLIP-ViT-B-32-laion2B-s34B-b79K.  Both export separate
+/// `vision_model.onnx` and `text_model.onnx` graphs; the guest runs
+/// both inside one component and reduces to cosine similarity +
+/// softmax.
+interface zero-shot-image-classify {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record scored-label {
+        label: string,
+        score: f32,
+    }
+
+    record classify-options {
+        /// Softmax temperature.  CLIP's own temperature is 100.0;
+        /// lower values spread the distribution.  Defaults to the
+        /// model's trained temperature when `none`.
+        temperature: option<f32>,
+    }
+
+    variant classify-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    classify: func(
+        image: image,
+        labels: list<string>,
+        options: option<classify-options>
+    ) -> result<list<scored-label>, classify-error>;
+}

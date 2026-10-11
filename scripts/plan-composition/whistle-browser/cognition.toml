@@ -1,0 +1,28 @@
+# Plan-v1 composition source for the Whistle browser lane.
+# Composes the semantic bridge whistle-component with the in-tree
+# cactus-engine-runtime-component (satisfies host:cactus-engine@0.1.0).
+# See docs/cactus-engine-port-plan-2026-10-09.md §W7.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "whistle-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "whistle (Cactus Compute ASR) + wasi-browser-* — composed via plan-v1 for the browser."
+
+[[capability]]
+interface = "tegmentum:ai/whistle@0.1.0"
+implementation = "pipeline:composed"
+
+[[capability]]
+interface = "tegmentum:ai/transcribe@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/whistle_component.wasm"
+"local:cactus-satisfier" = "components/cactus_engine_runtime_component.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — OCR pipeline</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>OCR pipeline</h1>
+    <p class="lede">CRAFT + TrOCR OCR pipeline (substrate present; runtime wrapper pending).</p>
+
+    <cognition-ocr></cognition-ocr>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>// Once web/src/runtime/ocr.js is authored:
+import { getOcrService, provideModelBytes } from "@cognition/runtime/ocr.js";
+
+await provideModelBytes({ craftBytes, trocrEncoderBytes, trocrDecoderBytes });
+const svc = await getOcrService();
+
+const lines = await svc.recognize(imageRgb, imageWidth, imageHeight);
+// lines → [{ text, score, box: { x, y, w, h } }, …]</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

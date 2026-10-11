@@ -1,0 +1,42 @@
+[package]
+name = "cognition-capability-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Phase 1 of `docs/spec/cognition-capability-api.md` — semantic type
+system + descriptors + generic invoke() escape hatch.
+
+Locks in the 11-op vocabulary (CLASSIFY, EMBED, DETECT, SEGMENT,
+ESTIMATE, GENERATE, TRANSFORM, RANK, RETRIEVE, EXTRACT, TRACK), the
+10-modality vocabulary (TEXT, IMAGE, VIDEO, AUDIO, DOCUMENT, TABLE,
+TENSOR, VOLUME, POINT_CLOUD, STRUCTURED), and the semantic result
+types (Classification, Detection, Segmentation, Estimate,
+Embedding).  Above this crate live the capability verb surfaces
+(`classify`, `embed`, ... in the `cognition` crate); below it live
+the runtime engines + model artifacts.
+
+No model registry / resolver / catalog logic yet — those land in
+later phases (§31 of the spec).
+"""
+
+[lib]
+name = "cognition_capability_api"
+path = "src/lib.rs"
+
+[dependencies]
+# Owned Bytes for buffer views — same version pin the rest of the
+# workspace uses via wasmtime + reqwest deps.  `serde` feature
+# turned on so Buffer::Host(Bytes) round-trips through descriptor
+# serialization.
+bytes = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+# `serde_json::Map` + `serde_json::Value` show up as descriptor
+# metadata carriers (parameter schemas, semantic annotations,
+# free-form requirements).  Using JSON here rather than
+# per-parameter Rust types keeps the descriptor surface stable as
+# individual capabilities grow their parameter sets.
+serde_json = "1"
+thiserror = "1"

@@ -1,0 +1,21 @@
+# Plan-v1 composition source for the zero-shot-detect browser lane.
+# Third-batch new capability shipped under docs/third-batch-capabilities-plan-2026-10-04.md.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "zero-shot-detect-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "zero-shot-detect composed artifact + wasi-browser-* — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/zero-shot-detect@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/zero_shot_detector_composed.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

@@ -1,0 +1,30 @@
+[package]
+name = "cognition-stringcheese-tokenizer"
+version = "0.1.0"
+edition = "2021"
+description = "Bridges stringcheese tokenizer crates into cognition_llm::Tokenizer — the §15 external tokenizer contract per docs/spec/cognition-llm-runtime.md AD-9."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+
+# Sibling repo pattern — same shape cognition-litert-adapter uses for
+# xet-wasm cross-references. stringcheese is a MIT OR Apache-2.0 workspace
+# at ~/git/stringcheese/.
+stringcheese-tokenizer = { path = "../../../stringcheese/crates/stringcheese-tokenizer" }
+stringcheese-tokenizer-hf = { path = "../../../stringcheese/crates/stringcheese-tokenizer-hf" }
+
+thiserror = "1"
+
+[features]
+default = []
+
+# Enable the `tokenizer.json` (Hugging Face format) loader
+# convenience — BpeTokenizerAdapter::from_hf_json + from_hf_json_file.
+# Turns on stringcheese-tokenizer-hf's `hf-tokenizer` feature, which
+# pulls in serde + serde_json + unicode-normalization. Opt-in so
+# callers who only need to wrap a hand-built BpeTokenizer don't pay
+# the JSON parser weight.
+hf-loader = ["stringcheese-tokenizer-hf/hf-tokenizer"]
+
+[dev-dependencies]

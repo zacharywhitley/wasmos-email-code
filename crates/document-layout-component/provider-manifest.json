@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "document-layout-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/document-layout"],
+  "priority": 100,
+  "note": "LayoutLMv3 document layout. Per-token classification into structural kinds (title/paragraph/table/figure)."
+}

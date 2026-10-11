@@ -1,0 +1,24 @@
+[package]
+name = "cognition-vit-component-wasi-nn"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Guest-inference sibling of cognition-vit-component-ort. Same tegmentum:ai/image-classification export, but dispatches through wasi:nn instead of host:onnx-runtime — any wasi-nn backend (host-satisfied ORT/OpenVINO/PyTorch, or component-satisfied LiteRT-wasm/TVM-wasm) can serve the classify call."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses.
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "4-wasi-nn"
+description = "wasi:nn-satisfied ViT classifier. Portable across every wasi-nn backend: cognition-wasi-nn-native-host serves it via ORT / OpenVINO / PyTorch on wasmtime; wasi-nn-ort-component + wac plug serves it through the composed provider stack; wasi-nn-litert-component-static serves it entirely inside wasm. One guest, many backends."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

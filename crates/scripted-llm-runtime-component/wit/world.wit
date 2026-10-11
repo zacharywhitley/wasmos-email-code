@@ -1,0 +1,28 @@
+package tegmentum:scripted-llm-runtime-component;
+
+/// Second runtime satisfier for the LLM engine SPI.
+/// Exports `tegmentum:cognition-llm-engine/llm-engine@0.1.0`
+/// with a deterministic scripted-response backend — every
+/// generate() call emits the space-tokenized words of a
+/// fixed response, regardless of the prompt.
+///
+/// The response text comes from the SCRIPTED_LLM_RESPONSE
+/// environment variable if set; otherwise a compiled-in
+/// default.  Same shape as the mock (pure-wasm, no wasi:nn,
+/// no wasi:filesystem), but with different observable
+/// behavior — proves the LLM-engine slot's substitutability.
+///
+/// # Environment variable
+///
+/// The component reads `SCRIPTED_LLM_RESPONSE` via
+/// `wasi:cli/environment.get-environment()` on every `load()`
+/// call.  Callers wiring this in a wasmtime host set the
+/// env var on the `WasiCtxBuilder` before instantiating the
+/// composed guest.
+
+world scripted-llm-runtime-component {
+    import wasi:cli/environment@0.2.12;
+
+    export tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    export tegmentum:cognition-llm-engine/types@0.1.0;
+}

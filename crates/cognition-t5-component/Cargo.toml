@@ -1,0 +1,32 @@
+[package]
+name = "cognition-t5-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "WIT-facing wrap of cognition-t5's T5Backend. Slice 3 of the T5 semantic-model roadmap. Ships the standard tegmentum:ai/text-generation surface backed by MockT5Backend today; a follow-on wires OrtT5Backend behind host:onnx-runtime for the real encoder+decoder loop."
+
+# Slice 3: ships both rlib (for cargo test on any host) +
+# cdylib (for cargo-component build → wasi-p2 component wasm).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The Rust-side trait + MockT5Backend the Guest impl wraps.
+# rlib-only dep — cognition-t5 doesn't ship a cdylib.
+cognition-t5 = { path = "../cognition-t5" }
+thiserror = "1"
+
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses (see workspace root's [patch.crates-io]
+# for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "3"
+description = "WIT + Guest impl wrapping MockT5Backend + wasi-p2 component build via scripts/build-text-generation-t5-component.sh (dist/text-generation.t5.mock.wasm). Slice 4 (planned) swaps MockT5Backend for OrtT5Backend behind host:onnx-runtime."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

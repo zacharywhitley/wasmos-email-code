@@ -1,0 +1,3 @@
+[submodule "crates/tvm-runtime-component/vendor/tvm-rt-wasm"]
+	path = crates/tvm-runtime-component/vendor/tvm-rt-wasm
+	url = https://github.com/tegmentum/tvm-rt-wasm.git

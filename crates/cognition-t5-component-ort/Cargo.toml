@@ -1,0 +1,27 @@
+[package]
+name = "cognition-t5-component-ort"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Slice 4 of the T5 roadmap — the real-ORT sibling of cognition-t5-component. Same tegmentum:ai/text-generation export, but the guest dispatches through host:onnx-runtime@0.1.0 (encoder + decoder sessions) and tegmentum:tokenizer@0.1.0 (component-plug tokenizer from stringcheese)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+thiserror = "1"
+
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses (see workspace root's [patch.crates-io]
+# for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "4"
+description = "Real-ORT T5 encoder+decoder via host:onnx-runtime@0.1.0 + tegmentum:tokenizer@0.1.0 (stringcheese-provided). Loads encoder_model.onnx + decoder_model.onnx from a wasi filesystem preopen; per-graph sessions cached across calls. Tokenizer is baked into the plugged-in stringcheese pack component (composed via wasmos-compose plan-v1)."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

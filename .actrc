@@ -1,0 +1,27 @@
+# nektos/act — local runner defaults for the cognition workspace.
+#
+# See docs/ci-local.md for the full walkthrough; TL;DR:
+#
+#     brew install act        # once, if not already installed
+#     bash scripts/ci-local.sh test
+#
+# Container image pinned to `catthehacker/ubuntu:act-latest` because the
+# default `node:16-buster-slim` micro image is missing enough of what
+# ubuntu-latest ships (git-lfs, python, curl variants, cmake) that most
+# jobs in ci.yml fail on step 1.  The catthehacker image tracks GitHub's
+# ubuntu-latest closely enough that jobs which pass under GitHub also
+# pass under act, modulo the platform-specific SKIP paths.
+--platform ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Apple Silicon runs a native arm64 Docker daemon by default, but the
+# GitHub-hosted runner images are x86_64 only.  Force amd64 so
+# glibc-linked release binaries in the containers actually execute
+# (native arm64 Docker can run amd64 via qemu but not without this
+# flag).
+--container-architecture linux/amd64
+
+# Reuse the container across `act` invocations so incremental
+# workflow-editing loops don't repeatedly pull + spin up a fresh
+# ubuntu-latest.  Use `--rm` in ci-local.sh when you want a clean
+# slate.
+--reuse

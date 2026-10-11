@@ -1,0 +1,48 @@
+{
+  "$comment": [
+    "Sidecar metadata for `vits-reference-waveform.f32` — the captured",
+    "reference waveform the wasi-nn-tvm-webgpu-hybrid bench harness",
+    "compares each iteration's decoder output against.",
+    "",
+    "Reference is one of TWO stable outcomes of the Dawn/Metal",
+    "ConvTranspose reduction race documented at",
+    "docs/tvm-webgpu-tail-nondeterminism-investigation.md. Each iteration",
+    "flips (72 / 28 empirical split across 25 back-to-back runs) between",
+    "MD5 `a01edbe913e6486a75134ebe6998ff5f` (majority — captured here)",
+    "and MD5 `d8e3a20ecc462fded21429e294eb33f9`. The two branches differ",
+    "in exactly ONE sample out of 262 144 (index 262143), delta 5.03e-3,",
+    "cosine similarity 0.9999995, SNR 59.77 dB — perceptually inaudible.",
+    "",
+    "Tolerance-based comparison (cosine + max_abs_delta + SNR) admits",
+    "either branch and any future driver update that stays within the",
+    "tolerance band, while still catching real kernel regressions that",
+    "shift more than a handful of samples."
+  ],
+  "shape": [262144],
+  "dtype": "float32-le",
+  "byte_length": 1048576,
+  "reference_md5": "a01edbe913e6486a75134ebe6998ff5f",
+  "known_stable_alternate_md5": "d8e3a20ecc462fded21429e294eb33f9",
+  "generated_from": {
+    "git_sha": "acf994f9b6857c32d7ede238217ffaf739221592",
+    "model_variant": "wasi-nn-tvm-webgpu-hybrid + inflect-nano (decoder.so on WebGPU, encoder.so on CPU)",
+    "model_dir": "$INFLECT_TTS_ROOT/inference-nodejs/models/nano-tvm/",
+    "smoke_consumer": "crates/wasi-nn-vits-smoke (deterministic sine z_p + all-ones y_mask)",
+    "smoke_input_shape": {
+      "z_p": [1, 128, 1024],
+      "y_mask": [1, 1, 1024]
+    },
+    "captured_from": "docs/tvm-webgpu-tail-nondeterminism-investigation.md — one of 18/25 majority-hash runs",
+    "date": "2026-08-10"
+  },
+  "tolerance": {
+    "cosine": 0.9999,
+    "max_abs_delta": 1.0e-2,
+    "snr_db": 40.0
+  },
+  "tolerance_rationale": {
+    "cosine": "Looser than the observed 0.9999995 between the two flake branches — allows ~10x the tail-flake magnitude before failing while still catching kernel regressions that affect more than a handful of samples.",
+    "max_abs_delta": "The observed flake magnitude is 5.03e-3 (docs/tvm-webgpu-tail-nondeterminism-investigation.md); 1e-2 is ~2x that — enough headroom to admit both stable branches plus any minor driver-noise drift without loosening beyond the M14.6e decoder-test 2e-3 tolerance's spirit. GPU-vs-GPU worst-case-pair can be 2x a single-branch delta vs a CPU oracle; 1e-2 covers that. Still ~100x below any perceptually-audible single-sample impulse on a normalized speech waveform.",
+    "snr_db": "40 dB is well below CD-quality (~96 dB) and well above any perceptually-detectable single-sample impulse threshold on speech-scale signals."
+  }
+}

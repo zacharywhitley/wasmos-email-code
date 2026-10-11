@@ -1,0 +1,70 @@
+[package]
+name = "cognition-capability-adapter-detect-open-vocab"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Initial slice of the open-vocabulary detect adapter — a fourth
+in-tree implementer of `cognition_capability_api::Cognition::detect`,
+covering YOLO-World-style text-conditioned object detection.
+
+Same pluggable-backend + adapter-shell pattern as the sibling
+`cognition-capability-adapter-detect-composed`.  Difference: the
+caller passes a text prompt of class strings through
+`options.parameters["labels"]` (spec §6 already reserves this key
+for zero-shot / open-vocab detectors — see
+`cognition-capability-api::request::DetectRequest`); the adapter
+requires the list to be non-empty, forwards it to the backend, and
+tags each returned `DetectedObject` with the exact prompt string
+(`.label`) plus a stringified prompt-class-index (`.id`) so
+downstream code can pair a detection with its slot in the caller's
+prompt list.
+
+Real inference target: `Xenova/yolo-world-s` ONNX bundle.  The
+`yolo-world` backend feature is intentionally a stub in this slice
+— shape-only tests run unconditionally; end-to-end smoke is gated
+behind `YOLO_WORLD_BUNDLE_DIR` at the integration layer.
+"""
+
+[lib]
+name = "cognition_capability_adapter_detect_open_vocab"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+
+serde_json = "1"
+thiserror = "1"
+
+# Real ORT-backed YOLO-World runner — only pulled under the
+# `ort-native` feature.  Same version pin every other ORT
+# consumer in the workspace uses, so all crates load the SAME
+# ONNX Runtime dylib.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+], optional = true }
+ndarray = { version = "0.16", optional = true }
+
+[features]
+default = []
+# Ship the real `YoloWorldOnnxBackend` — loads a YOLO-World-shaped
+# ONNX bundle (Ultralytics `.set_classes(...)`-fused export) via
+# native ONNX Runtime and decodes the standard
+# `[1, 4+N_classes, N_anchors]` YOLO-family head.  Loads the ORT
+# dylib at build.  Off by default so the plain adapter check
+# (`cargo check -p cognition-capability-adapter-detect-open-vocab`)
+# stays lean — same posture as `cognition-ort-llm-adapter`'s
+# `ort-rt` feature.
+#
+# Legacy alias: the earlier slice named this feature `yolo-world`;
+# `yolo-world` is retained as an alias that turns on `ort-native`
+# so any downstream `--features yolo-world` invocation keeps
+# working.
+ort-native = ["dep:ort", "dep:ndarray"]
+yolo-world = ["ort-native"]

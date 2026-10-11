@@ -1,0 +1,19 @@
+[package]
+name = "warm-classify-openvino-actor"
+version = "0.1.0"
+edition = "2021"
+description = "wasi-nn warmup pool Phase 2 slice 3 — OpenVINO lane Warm-Classify guest wasm actor. Sibling of the ORT/LiteRT/ExecuTorch classify actors."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

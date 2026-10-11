@@ -1,0 +1,28 @@
+package cognition:needle-text-browser@0.1.0;
+
+let io = new local:io { ... };
+let cli = new local:cli { ... };
+let clocks = new local:clocks { ... };
+let fs = new local:fs { ...io, ... };
+
+// Cactus's shipped needle.component.wasm — satisfies
+// cactus:needle/engine@3.0.0 and in turn imports wasi:* which we
+// satisfy below.
+let needle = new local:cactus-needle {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+let app = new local:app {
+    ...needle,
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;

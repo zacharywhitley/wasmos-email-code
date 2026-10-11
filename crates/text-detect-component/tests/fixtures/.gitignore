@@ -1,0 +1,13 @@
+# Real-bundle numerics fixtures (produced by
+# `scripts/compute_reference.py --model <local-snapshot>`) are
+# operator-generated one-shot artifacts.  Each is ~10-50 MB per
+# committed CRAFT bundle — too large for the source tree.
+#
+# The soft-gate in `tests/reference_numerics.rs` iterates every
+# subdirectory here; ignore everything by default so a regenerated
+# fixture activates the harness locally without accidentally
+# growing the repo.  Explicitly re-include the docs + a synthetic
+# fixture once one lands (mirrors trocr's discipline).
+*
+!.gitignore
+!README.md

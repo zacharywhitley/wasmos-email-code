@@ -1,0 +1,56 @@
+[package]
+name = "cognition-webgpu-c-shim"
+version = "0.1.0"
+edition = "2021"
+description = "webgpu.h C API → browser:webgpu@0.9.0 WIT shim for wasi-sdk-compiled C++ code (ggml-webgpu, etc.). Sync-shaped C entry points route through wit-js-bindgen imports; async operations (adapter/device request, buffer map, submitted-work-done, pipeline-async) use JSPI to transparently suspend the wasm stack. Phase 2 Path D. See docs/llm-runtime-phase-2-webgpu-design.md §2.5, §7b."
+license = "MIT OR Apache-2.0"
+# build.rs emits `cargo:include=<crate>/include` so downstream
+# C/C++ builds pick the `<webgpu/webgpu.h>` header set up via
+# `DEP_COGNITION_WEBGPU_C_SHIM_INCLUDE`.
+build = "build.rs"
+# Ship both the Rust sources and the vendored C headers so
+# `crates-io`-style consumers see the header set alongside the
+# crate.
+include = ["src/**/*", "include/**/*", "build.rs", "Cargo.toml", "README*", "LICENSE*"]
+
+[dependencies]
+# wit-bindgen generates canonical-ABI Rust bindings for the
+# shim's WIT world.  Compiled in only for wasm32-wasip2 —
+# native builds have no browser side and the `host_stubs`
+# module handles their panic-on-invoke fallback.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.62"
+# libc — needed for the hand-rolled `cabi_realloc` export that
+# routes through wasi-sdk libc malloc / realloc / free (the
+# component-model canonical ABI's memory hook).  `default-features
+# = false` drops the std shim so we only pull the C bindings.
+libc = { version = "0.2", default-features = false }
+
+[lib]
+# The C shim is exposed both as a cdylib (final wasm32-wasip2
+# module the browser side loads) AND as a staticlib.  The
+# staticlib form is what wasi-sdk-linked callers (llama.cpp's
+# ggml-webgpu C++ code, compiled with GGML_WEBGPU_HEADER_ONLY)
+# link against with wasm-ld to resolve their `wgpu*` symbols
+# at Spike D1 assembly time.  The rlib form stays for Rust
+# callers.
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[features]
+default = []
+# Actual JSPI + WIT wiring; opt-in until the wit-bindgen
+# 0.44 JSPI pin lands cleanly + Layer 5 unblocks a
+# `cargo build --target wasm32-wasip2` for the full
+# llama-cpp-sys-2 stack. See design doc §7b.
+wit-bindings = []
+# Enables the `cognition:webgpu-shim/backend@0.1.0#register`
+# WIT export trampoline in src/lib.rs.  The trampoline calls
+# `extern "C" ggml_backend_webgpu_reg()`, which is undefined
+# in the standalone shim cdylib — that symbol comes from the
+# linked ggml build in `scripts/spike-d1-full.sh`.  Gate the
+# trampoline behind this feature so the standalone
+# `cargo build --target wasm32-wasip2 -p cognition-webgpu-c-shim`
+# stays cdylib-linkable; the D1-full script builds with
+# --features ggml-backend-export so the trampoline appears in
+# the staticlib archive that ships alongside libggml*.a.
+ggml-backend-export = []

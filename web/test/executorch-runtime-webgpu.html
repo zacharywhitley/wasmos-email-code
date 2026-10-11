@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>cognition — ExecuTorch WebGPU browser-tab smoke</title>
+    <meta
+      name="description"
+      content="Item 2 of the ExecuTorch browser-deployment fan-out (docs/executorch-browser-deployment-fanout-2026-08-14.md): wire the ExecuTorch WebGPU smoke component through wasmos to a real browser tab."
+    />
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+      h1 { font-size: 1.2rem; margin-top: 0; }
+      h2 { font-size: 1rem; margin-top: 1.5rem; }
+      pre { background: #f4f4f4; padding: 0.75rem; overflow-x: auto; border-radius: 4px; font-size: 0.85rem; line-height: 1.4; }
+      .stage { border-left: 3px solid #ccc; padding-left: 0.75rem; margin: 0.25rem 0; font-size: 0.9rem; }
+      .stage.ok { border-left-color: #2a7; }
+      .stage.err { border-left-color: #d33; }
+      .stage.info { border-left-color: #479; }
+      .verdict { font-weight: 600; padding: 0.5rem 0.75rem; border-radius: 4px; margin: 1rem 0; }
+      .verdict.pass { background: #e9f7ef; color: #1a5c33; border: 1px solid #a4d9b6; }
+      .verdict.fail { background: #fbeaea; color: #7a1e1e; border: 1px solid #e8b0b0; }
+      .verdict.pending { background: #eef; color: #345; border: 1px solid #bcd; }
+      button { padding: 0.5rem 1rem; font-size: 1rem; cursor: pointer; }
+      code { background: #eef; padding: 0.05rem 0.3rem; border-radius: 2px; }
+    </style>
+  </head>
+  <body>
+    <h1>ExecuTorch WebGPU browser-tab smoke</h1>
+    <p>
+      Wires <code>~/git/executorch-wasm/examples/smoke-wasi-sdk-webgpu/build/smoke.component.wasm</code>
+      through the cognition adopt pipeline (wasmos runtime-guest + WIT-satisfier
+      routers) into a real browser tab. Runs the 3-op fp32 smoke
+      <code>((a+b)*a)+b</code> on WebGPU and asserts the four output floats match
+      torch reference <code>[21, 64, 129, 216]</code>.
+    </p>
+    <p>
+      Prereqs: Chrome 113+ with WebGPU stable (default on macOS), or
+      Safari Technology Preview with Feature Flag &rarr; Develop &rarr;
+      WebGPU enabled. Firefox is still <code>about:config</code>-gated
+      as of writing.
+    </p>
+    <p>
+      <b>Known blocker (2026-08-16):</b> the guest reads the .pte for
+      1200 bytes then returns
+      <code>executorch::Error 0x23 (InvalidProgram)</code>. Root cause
+      is that <code>wasi-p2-filesystem-cm</code> only supports
+      offset=0 stream creation (non-zero offset returns
+      <code>ErrorCode::Invalid</code>; positional
+      <code>read</code> panics <code>unimplemented!()</code>).
+      ExecuTorch's MmapDataLoader needs random-access .pte reads to
+      load the flatbuffer in full. Fixing this requires adding an
+      <code>fs-pread</code> primitive on
+      <code>wasip2:host/primitives</code> (already declared in
+      wasi-rs/wit/host-primitives.wit) and wiring
+      wasi-p2-filesystem-cm to route non-zero offsets through it.
+      This test page proves the entire cognition-side wiring is
+      correct up to the point where the guest first touches the .pte.
+      See <code>docs/executorch-browser-tab-proof.md</code>.
+    </p>
+    <button id="run">Run smoke</button>
+
+    <div id="verdict" class="verdict pending">Click <b>Run smoke</b> to load the composed component + dispatch on WebGPU.</div>
+
+    <h2>Stages</h2>
+    <div id="stages"></div>
+
+    <h2>Console output (from the guest via wasi:cli/stdout)</h2>
+    <pre id="stdout"></pre>
+
+    <h2>Diagnostics</h2>
+    <pre id="diag"></pre>
+
+    <script type="module">
+      // ═════════════════════════════════════════════════════════════════
+      // Item 2 (browser-tab execution wiring) — inline driver.
+      //
+      // Parked scope from docs/executorch-browser-deployment-fanout-2026-08-14.md:
+      //   * Compose smoke.component.wasm with wasi + browser:webgpu@0.8.0
+      //     satisfier bindings (done by scripts/compose-executorch-webgpu-smoke.sh
+      //     — produces web/public/runtime/smoke-executorch.runtime.wasm).
+      //   * Wire a minimal test page loading via wasmos + webgpu-host-impl.js
+      //     (this file).
+      //   * Run the 3-op smoke ((a+b)*a)+b; assert output == torch reference.
+      //   * Doc: docs/executorch-browser-tab-proof.md.
+      //
+      // The composed artifact's outer surface (verified by wasm-tools):
+      //   imports: browser:webgpu/types@0.8.0 + browser:webgpu/gpu@0.8.0
+      //            + wasip2:host/primitives@0.1.0
+      //   exports: wasi:cli/run@0.2.0
+      //
+      // The guest reads its .pte from a WASI preopen. Peer's runner.cpp
+      // (~/git/executorch-wasm/examples/smoke-wasi-sdk-webgpu/runner.cpp)
+      // uses `argv[1] || "webgpu_smoke.pte"` so we set argv=[smoke,
+      // "/models/webgpu_smoke.pte"] and mount fixture at /models via the
+      // fetch-backed fs provider (see wasi-fs-impl.js::createFetchFsProvider).
+      //
+      // Wire-order note: the ExecuTorch smoke has a THIRD live browser:webgpu
+      // wire ordering (26 slots, distinct from TVM-batched's 23 + ORT's 24).
+      // Added as WEBGPU_NAMES_EXECUTORCH in web/src/runtime/speech.js.
+
+      import { bootRuntimePipeline, configureRuntimePipeline }
+        from '/src/runtime/speech.js';
+      import { createWebGpuHostImpl }
+        from '/src/runtime/webgpu-host-impl.js';
+      import { createFetchFsProvider }
+        from '/src/runtime/wasi-fs-impl.js';
+
+      const stagesEl = document.getElementById('stages');
+      const stdoutEl = document.getElementById('stdout');
+      const diagEl = document.getElementById('diag');
+      const verdictEl = document.getElementById('verdict');
+      const runBtn = document.getElementById('run');
+
+      function addStage(msg, cls = 'info') {
+        const div = document.createElement('div');
+        div.className = `stage ${cls}`;
+        div.textContent = msg;
+        stagesEl.appendChild(div);
+        // eslint-disable-next-line no-console
+        console.log(`[stage:${cls}] ${msg}`);
+      }
+      function setVerdict(msg, cls = 'pending') {
+        verdictEl.className = `verdict ${cls}`;
+        verdictEl.textContent = msg;
+      }
+      function appendStdout(line) {
+        stdoutEl.textContent += line;
+        if (!line.endsWith('\n')) stdoutEl.textContent += '\n';
+      }
+      function appendDiag(obj) {
+        diagEl.textContent += (typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2)) + '\n';
+      }
+
+      // Intercept the primitives router's stdout/stderr writes. The
+      // wasi-rs cli shim routes wasi:cli/stdout.write into the JS-side
+      // primitives router's `stream-stdout-write` handler, which calls
+      // console.log('[adopt stdout]', s). Hook console.log to also
+      // capture into the tab's #stdout pre.
+      const origLog = console.log;
+      const origWarn = console.warn;
+      console.log = (...args) => {
+        origLog.apply(console, args);
+        if (args[0] === '[adopt stdout]' && typeof args[1] === 'string') {
+          appendStdout(args[1]);
+        }
+      };
+      console.warn = (...args) => {
+        origWarn.apply(console, args);
+        if (args[0] === '[adopt stderr]' && typeof args[1] === 'string') {
+          appendStdout(args[1]);
+        }
+      };
+
+      const EXPECTED = [21, 64, 129, 216];
+
+      function parseSmokeLine(text) {
+        // Peer's runner.cpp writes exactly one line on success:
+        //   SMOKE OK: webgpu forward output = 21.00 64.00 129.00 216.00
+        const m = text.match(/SMOKE OK: webgpu forward output = ([-.\d ]+)/);
+        if (!m) return null;
+        return m[1].trim().split(/\s+/).map(Number);
+      }
+
+      async function checkWebGpu() {
+        if (typeof navigator === 'undefined' || !navigator.gpu) {
+          throw new Error('navigator.gpu unavailable — WebGPU not enabled in this browser');
+        }
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        if (!adapter) throw new Error('navigator.gpu.requestAdapter returned null');
+        const info = adapter.info ?? {};
+        appendDiag({
+          adapter: {
+            vendor: info.vendor ?? '',
+            architecture: info.architecture ?? '',
+            device: info.device ?? '',
+            description: info.description ?? '',
+            featureCount: adapter.features ? adapter.features.size : undefined,
+            maxComputeInvocationsPerWorkgroup: adapter.limits?.maxComputeInvocationsPerWorkgroup,
+          },
+          userAgent: navigator.userAgent,
+        });
+        return adapter;
+      }
+
+      async function runSmoke() {
+        runBtn.disabled = true;
+        stagesEl.textContent = '';
+        stdoutEl.textContent = '';
+        diagEl.textContent = '';
+        setVerdict('Running...', 'pending');
+
+        let layer = 'preflight';
+        try {
+          addStage('probe WebGPU adapter');
+          layer = 'webgpu-adapter';
+          await checkWebGpu();
+          addStage('WebGPU adapter detected', 'ok');
+
+          addStage('build WebGPU host satisfier');
+          layer = 'webgpu-host';
+          const webgpuProvider = await createWebGpuHostImpl();
+          addStage('WebGPU satisfier constructed', 'ok');
+
+          addStage('build fetch-backed fs provider (mount /models -> /executorch)');
+          layer = 'fs-provider';
+          const fsProvider = await createFetchFsProvider([
+            {
+              virtualPath: '/models',
+              baseUrl: '/executorch',
+              files: ['webgpu_smoke.pte'],
+            },
+          ]);
+          addStage('fs provider ready (1 preopen, 1 fixture)', 'ok');
+
+          addStage('configure adopt pipeline (executorch variant + argv passthrough)');
+          layer = 'configure';
+          configureRuntimePipeline({
+            composedUrl: '/runtime/smoke-executorch.runtime.wasm',
+            fsProvider,
+            webgpuProvider,
+            webgpuVariant: 'executorch',
+            // wasi-rs `0b84d72` (feat/fs-pread-positional-read) grew
+            // wasip2:host/primitives with fs-pread + fs-pwrite; the
+            // composed executorch smoke declares 21 primitives in
+            // outer-type order. See wasi-fs-impl.js FsProvider typedef.
+            primitivesVariant: 'v2',
+            // Peer's runner.cpp reads argv[1] as the .pte path.
+            args: ['smoke', '/models/webgpu_smoke.pte'],
+            // These imports live in speech.js's built-in spec but aren't
+            // referenced by smoke-executorch.runtime.wasm's outer imports.
+            // Skip so registerHostProvider doesn't mint orphan providers.
+            skipInterfaces: [
+              'host:onnx-runtime/runtime@0.1.0',
+              'wasi:cli/terminal-input@0.2.3',
+              'wasi:cli/terminal-output@0.2.3',
+              'wasi:cli/terminal-stdin@0.2.3',
+              'wasi:cli/terminal-stdout@0.2.3',
+              'wasi:cli/terminal-stderr@0.2.3',
+            ],
+          });
+          addStage('adopt pipeline configured', 'ok');
+
+          addStage('boot wasmos runtime-guest + parse + register imports');
+          layer = 'boot';
+          const { boot, instanceHandle } = await bootRuntimePipeline((label) => {
+            addStage(`  ${label}`, 'info');
+          });
+          addStage('runtime-guest booted + composed component instantiated', 'ok');
+
+          addStage('dispatch wasi:cli/run@0.2.0#run (this drives WebGPU compile + dispatch)');
+          layer = 'dispatch';
+          const t0 = performance.now();
+          // wasi:cli/run.run() takes no args and returns
+          // `result<_, _>` — success = ok(_) / failure = err(_).
+          //
+          // The C runtime's `_start` may call `exit(0)` on clean shutdown,
+          // which routes through wasi:cli/exit.exit → primitives.proc-exit
+          // → the primitives router throws (see speech.js's proc-exit
+          // handler). That throw is not a failure — it's the guest saying
+          // "I finished, please tear me down". Distinguish by looking at
+          // stdout for the SMOKE OK line whether callExport returned or
+          // trapped.
+          const emptyFrame = new Uint8Array(0);
+          let resultFrame = null;
+          let dispatchErr = null;
+          try {
+            resultFrame = await boot.driver.callExport(
+              instanceHandle,
+              'wasi:cli/run@0.2.0#run',
+              emptyFrame,
+            );
+          } catch (e) {
+            dispatchErr = e;
+          }
+          const elapsedMs = performance.now() - t0;
+          if (dispatchErr) {
+            const emsg = dispatchErr && dispatchErr.message ? dispatchErr.message : String(dispatchErr);
+            const cleanExit = /proc-exit called with status 0/.test(emsg);
+            if (cleanExit) {
+              addStage(`dispatch trapped on proc-exit(0) after ${elapsedMs.toFixed(1)} ms — treating as clean shutdown`, 'ok');
+            } else {
+              // Still surface stdout below in case the SMOKE line landed
+              // before the trap. But if not, treat this as a real failure.
+              addStage(`dispatch threw after ${elapsedMs.toFixed(1)} ms: ${emsg}`, 'err');
+            }
+          } else {
+            addStage(`dispatch returned after ${elapsedMs.toFixed(1)} ms (frame=${resultFrame ? resultFrame.length : 0} B)`, 'ok');
+          }
+
+          // The runner emits the SMOKE OK line via wasi:cli/stdout, which
+          // routes through the primitives router's stream-stdout-write
+          // handler and lands in stdoutEl via the console.log hook above.
+          addStage('parse SMOKE OK line from guest stdout');
+          layer = 'parse-output';
+          const smokeText = stdoutEl.textContent;
+          const outputs = parseSmokeLine(smokeText);
+          if (!outputs) {
+            throw new Error(
+              `guest stdout did not contain a SMOKE OK line. Full stdout:\n${smokeText || '(empty)'}`,
+            );
+          }
+          if (outputs.length !== EXPECTED.length) {
+            throw new Error(
+              `expected ${EXPECTED.length} output floats, got ${outputs.length}: ${outputs.join(', ')}`,
+            );
+          }
+          const match = outputs.every((v, i) => v === EXPECTED[i]);
+          appendDiag({
+            expected: EXPECTED,
+            got: outputs,
+            match,
+            elapsedMs: Number(elapsedMs.toFixed(2)),
+          });
+          if (!match) {
+            throw new Error(
+              `output [${outputs.join(', ')}] does not match torch reference [${EXPECTED.join(', ')}]`,
+            );
+          }
+          addStage(`output matches torch reference ${JSON.stringify(EXPECTED)}`, 'ok');
+
+          setVerdict(
+            `PASS — ExecuTorch WebGPU smoke ran end-to-end in this browser tab (${elapsedMs.toFixed(1)} ms).`,
+            'pass',
+          );
+        } catch (e) {
+          const msg = e && e.stack ? e.stack : String(e);
+          addStage(`FAILED at layer [${layer}]: ${e && e.message ? e.message : e}`, 'err');
+          appendDiag({ failLayer: layer, error: String(e && e.message ? e.message : e), stack: e && e.stack ? e.stack : null });
+          setVerdict(
+            `FAIL at [${layer}] — see Diagnostics + browser console. ${e && e.message ? e.message : e}`,
+            'fail',
+          );
+          // eslint-disable-next-line no-console
+          console.error(msg);
+        } finally {
+          runBtn.disabled = false;
+        }
+      }
+
+      runBtn.addEventListener('click', runSmoke);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "zero-shot-detect-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/zero-shot-detect"],
+  "priority": 100,
+  "note": "OWLv2 zero-shot object detector. Text-conditioned region proposer; detects objects named by caller."
+}

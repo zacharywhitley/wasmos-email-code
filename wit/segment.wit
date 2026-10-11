@@ -1,0 +1,175 @@
+package tegmentum:ai;
+
+/// Semantic segment interface — capability-API §7.
+///
+/// Application-facing seam for segmentation-shaped operations:
+/// an encoded image (plus optional prompts) in, a list of
+/// labeled masks out.  Applications never see tensors, sigmoid
+/// thresholds, resize/normalize pipelines, or which network
+/// (SAM / SAM-2 / Mask2Former / DeepLabV3+) runs behind the
+/// interface.
+///
+/// Design mirrors `tegmentum:ai/vision.wit`: image bytes plus a
+/// format hint arrive at the seam; decoding lives inside the
+/// semantic component.  Adds a prompt encoder — SAM-family
+/// models take point / box / grid conditioning — and a
+/// mask-format selector that lets callers pick between dense
+/// bitmaps, COCO-RLE, vector polygons, or raw score tensors.
+///
+/// Referenced by `cognition-capability-adapter-segment-composed`.
+interface segment {
+    /// Container encoding of an incoming image (mirrors
+    /// `vision.image-format` verbatim).
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+
+    /// Encoded image bytes plus the format hint used to decode
+    /// them.  Same shape as `tegmentum:ai/vision.image`.
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    /// One prompt handed to the segmenter's prompt encoder.
+    /// SAM-family models consume these; semantic-seg models
+    /// ignore them (automatic-mask mode).
+    variant prompt {
+        /// Positive or negative click at (x, y) — pixel-space
+        /// coordinates.
+        point(point-prompt),
+        /// Bounding-box prompt in pixel space.
+        %box(box-prompt),
+        /// Automatic point grid.  Density N means an NxN grid of
+        /// positive-click prompts.  SAM's "everything mode".
+        grid(u32),
+    }
+
+    /// Point click prompt.
+    record point-prompt {
+        x: f32,
+        y: f32,
+        /// True for positive click (include this region), false
+        /// for negative (exclude).  Matches SAM's binary label
+        /// channel.
+        positive: bool,
+    }
+
+    /// Box prompt.
+    record box-prompt {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    /// Mask emission format the caller wants.  The semantic
+    /// component converts from its native output shape to the
+    /// requested form on the way out.
+    enum mask-format {
+        /// Dense binary bitmap, one byte per pixel.
+        bitmap,
+        /// Run-length encoded bytes.  Encoding tag lives on the
+        /// mask record.
+        rle,
+        /// Vector polygon rings.
+        polygon,
+        /// Raw f32 score map (pre-threshold).
+        tensor,
+    }
+
+    /// Knobs on an individual segment request.  Every field is
+    /// optional; implementations document defaults.
+    record segment-options {
+        /// The prompts to hand the prompt encoder.  Empty list =
+        /// automatic-mask mode.
+        prompts: list<prompt>,
+
+        /// Requested mask emission format.  Default: bitmap.
+        mask-format: option<mask-format>,
+
+        /// Score threshold on the emitted masks.  Masks below
+        /// this are dropped.  Range [0.0, 1.0].  Default:
+        /// 0.5.  Only meaningful for models that emit
+        /// per-mask scores.
+        score-threshold: option<f32>,
+    }
+
+    /// One emitted mask.  Payload variant chosen per
+    /// `segment-options.mask-format`.
+    variant mask {
+        /// Dense binary bitmap.  `data` is `width * height`
+        /// bytes, row-major, non-zero = mask member.
+        bitmap(bitmap-mask),
+        /// Run-length encoding.
+        rle(rle-mask),
+        /// Vector polygon rings.  Outer ring first; subsequent
+        /// rings are holes.  Coordinates are pixel-space
+        /// (fractions of the source image's dimensions), NOT
+        /// normalized — matches capability-API §7 Box2D
+        /// convention.
+        polygon(list<list<point-coord>>),
+        /// Raw f32 score map, row-major.
+        tensor(tensor-mask),
+    }
+
+    record bitmap-mask {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    record rle-mask {
+        data: list<u8>,
+        /// Encoding wire name (e.g. `"run-length-u32"`, `"coco-rle"`).
+        encoding: string,
+        width: u32,
+        height: u32,
+    }
+
+    record tensor-mask {
+        /// Row-major f32 bytes.  `data.length = width * height *
+        /// 4`.
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    record point-coord {
+        x: f32,
+        y: f32,
+    }
+
+    /// One labeled segment.
+    record segment-result {
+        /// Optional class label.  Present for semantic
+        /// segmenters (Mask2Former, DeepLabV3+); absent for
+        /// prompt-driven SAM-family models.
+        label: option<string>,
+        /// Optional confidence score in [0.0, 1.0].
+        score: option<f32>,
+        /// The mask itself.
+        mask: mask,
+    }
+
+    /// Failure modes — deliberately coarse, matches
+    /// `vision-error` shape.
+    variant segment-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    /// Segment the given image.  Returns a list of masks — one
+    /// per prompt for SAM-family models; one per detected
+    /// instance for MaskRCNN-family; one per class label for
+    /// semantic segmenters.  Empty list = nothing above the
+    /// score threshold.
+    segment: func(
+        image: image,
+        options: option<segment-options>
+    ) -> result<list<segment-result>, segment-error>;
+}

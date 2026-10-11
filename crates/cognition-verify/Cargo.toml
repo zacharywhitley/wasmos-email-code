@@ -1,0 +1,31 @@
+[package]
+name = "cognition-verify"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Test-vector runner for .cognition archives. Reads a CMP's [[vector]] entries and executes each against the composed wasm. Slice 8b of the Semantic Model Framework — schema + validator ship in cognition-manifest / cognitionc; this crate is the runtime."
+
+[dependencies]
+# Same versions cognitionc uses so archive round-tripping stays
+# byte-identical when both crates parse the same CMP.
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+zip = { version = "5", default-features = false }
+thiserror = "1"
+
+# wasmtime for actual composed-wasm instantiation. Same version
+# piper-tts-composed-host + other cognition wasmtime hosts pin.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "cranelift",
+    "component-model",
+    "runtime",
+    "std",
+] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,41 @@
+# Plan-v1 composition source for the full OCR pipeline
+# (`cognition:ocr-pipeline-ort@0.1.0`) — text-detect (CRAFT) +
+# text-recognize (TrOCR) plugged into the ocr-pipeline-component
+# wrapper, wired to a shared inference-provider-ort and the
+# stringcheese tokenizer-source satisfier.
+#
+# Built by scripts/compose-ocr-pipeline-ort.sh; consumed by
+# crates/ocr-pipeline-composed-host at
+# dist/ocr-pipeline-ort.wasm.
+#
+# Wiring rationale — see pipeline.wac.  This recipe needs hand-
+# wired composition (not plan_compose_pair's spread-only shape)
+# because text-detect and trocr-recognize both export
+# tegmentum:ai/vision under different roles.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "ocr-pipeline-ort"
+namespace = "cognition"
+version = "0.1.0"
+description = "text-detect (CRAFT) + text-recognize (TrOCR) + inference-provider-ort + stringcheese tokenizer — composed via plan-v1 into a single tegmentum:ai/vision.detect export."
+
+[[capability]]
+# The composed artifact exports tegmentum:ai/vision (unified
+# detection surface — OCR is object detection where Detection.label
+# is the recognized text).  Advisory only; the wasmos-linked runner
+# at crates/ocr-pipeline-composed-host/ dispatches through the
+# component directly.
+interface = "tegmentum:ai/vision@0.1.0"
+implementation = "pipeline:composed"
+
+# [components] maps wac package name → path to .wasm bytes.
+# scripts/compose-ocr-pipeline-ort.sh stages each source .wasm
+# under components/ at the exact filenames referenced below.
+[components]
+"local:ocr-pipeline" = "components/ocr_pipeline_component.wasm"
+"local:text-detect" = "components/text_detect_component.wasm"
+"local:trocr-recognize" = "components/trocr_recognize_component.wasm"
+"local:inference-provider" = "components/inference_provider_ort.wasm"
+"local:tokenizer" = "components/stringcheese_tokenizer_component_hf_source.wasm"

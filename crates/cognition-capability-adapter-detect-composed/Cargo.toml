@@ -1,0 +1,64 @@
+[package]
+name = "cognition-capability-adapter-detect-composed"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Third in-tree implementer of `cognition_capability_api::Cognition`
+— covers the `detect` operation via the composed-wasm object-
+detection pipeline (`detect-component-wasmos-linked::run_detect`)
+that dispatches through ORT under wasmos-runtime-select.
+
+Same shape as the two embed adapter siblings: pluggable
+`DetectBackend` trait + adapter shell that validates input
+modality, pulls per-op knobs (threshold, iou-threshold,
+max-detections) from `InvocationOptions.parameters`, dispatches
+to the concrete substrate, and converts the runner's normalized
+[0.0, 1.0] xywh outputs to Cognition's pixel-space `Box2D` +
+`Region::Box2D` before returning a `Detection`.
+
+Extends the pattern to a second operation: same input-mismatch
+guard, same JSON-parameter parsing, plus image-specific
+work — a Value::Image (raw pixel buffer) is PNG-encoded on the
+fly via the `image` crate, spilled to a NamedTempFile the runner
+can open, then deleted when the request completes.  Cognition's
+Region::Box2D is in source-image pixel coordinates (spec §6);
+the runner returns normalized xywh + supplies pixel-space
+equivalents from its own image-header parse, so the adapter uses
+the pixel-space fields directly.
+"""
+
+[lib]
+name = "cognition_capability_adapter_detect_composed"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+# Optional: the composed-wasm detect runner + native ORT chain.
+detect-component-wasmos-linked = { path = "../detect-component-wasmos-linked", optional = true }
+# Raw-pixel → PNG encoding.  Optional so `--no-default-features`
+# builds skip the encoder chain when a caller plugs their own
+# DetectBackend.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# Temp file for spilling encoded image bytes to a path the runner
+# opens.
+tempfile = { version = "3", optional = true }
+
+bytes = { version = "1", features = ["serde"] }
+serde_json = "1"
+thiserror = "1"
+
+[features]
+default = ["composed-wasm"]
+# Ships [`ComposedDetectBackend`] — pulls the composed-wasm
+# runner (+ its ORT + wasmtime dep chain) and the image encoder.
+# Turn off to build just the adapter shell + tests against a
+# custom [`DetectBackend`].
+composed-wasm = [
+    "dep:detect-component-wasmos-linked",
+    "dep:image",
+    "dep:tempfile",
+]

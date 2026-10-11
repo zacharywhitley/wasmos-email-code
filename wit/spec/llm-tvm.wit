@@ -1,0 +1,12 @@
+// tegmentum:cognition-tvm@0.1.0 — TVM engine-family identity.
+// See llm-engine-family.wit for the rationale.
+
+package tegmentum:cognition-tvm@0.1.0;
+
+interface identity {
+    runtime-requirement: func() -> string;
+}
+
+world tvm-world {
+    export identity;
+}

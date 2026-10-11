@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "webrtc-vad-component",
+  "requires": ["wasm:mvp"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/voice-activity"],
+  "priority": 100,
+  "note": "Real WebRTC VAD backed by libfvad (Chromium's VAD C source), sibling to mock-vad-component. Same discipline as cognition-webrtc-vad (native): 8/16/32/48 kHz native + decimation to 16 kHz for other rates, 20 ms frames, aggressiveness derived from threshold. State is per-detector-instance."
+}

@@ -1,0 +1,52 @@
+{
+  "runs": 1,
+  "schema": "detect-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "workload": {
+    "dataset": "MS-COCO val2017",
+    "images_scored": 50,
+    "images_full": 5000,
+    "slice_note": "Same first-50-by-filename slice used for the YOLOv8n sibling snapshot; enables direct within-slice comparison between the two families.",
+    "model_tag": "rtdetr-r50vd-coco-o365-onnx",
+    "model_repo": "onnx-community/rtdetr_r50vd_coco_o365",
+    "model_dir": "/Users/zacharywhitley/.claude/jobs/6fa1b494/tmp/rtdetr-model-dir",
+    "model_size_bytes": 175421119,
+    "runner": "target/release/detect-component-wasmos-linked",
+    "component": "target/wasm32-wasip1/release/detect.composed.wasm",
+    "confidence_threshold": 0.25,
+    "iou_threshold": null,
+    "max_detections": 300,
+    "input_shape": "1x3x640x640 (direct-resize, no letterbox)",
+    "output_shapes": "logits [1, 300, 80] + pred_boxes [1, 300, 4]"
+  },
+  "results": {
+    "mAP_50_95": 0.622,
+    "mAP_50": 0.796,
+    "mAP_75": 0.651,
+    "mAP_small": 0.379,
+    "mAP_medium": 0.725,
+    "mAP_large": 0.799,
+    "AR_1": 0.484,
+    "AR_10": 0.682,
+    "AR_100": 0.689,
+    "detections_total": 753,
+    "wall_seconds_total": null,
+    "inference_seconds_total": 1037.98,
+    "inference_seconds_per_image": 20.760
+  },
+  "notes": [
+    "First substrate-side capability datapoint through the AGPL-clean RT-DETR (Apache-2.0) lane, unblocking public redistribution.",
+    "Direct comparison to the 2026-09-28 YOLOv8n snapshot on the same 50-image val2017 slice:",
+    "  mAP@[0.5:0.95]  YOLOv8n=0.332  vs  RT-DETR=0.622  (+87%)",
+    "  mAP@0.5         YOLOv8n=0.415  vs  RT-DETR=0.796  (+92%)",
+    "  mAP-small       YOLOv8n=0.142  vs  RT-DETR=0.379  (+167%)",
+    "  mAP-large       YOLOv8n=0.596  vs  RT-DETR=0.799  (+34%)",
+    "The small-object improvement is the most striking — RT-DETR's set-based 300-query decoder doesn't suffer YOLOv8n's anchor-density bottleneck on small objects.",
+    "RT-DETR's published full-val (5000-image) mAP@[0.5:0.95] for r50vd is 0.531; the r50vd_coco_o365 variant (this checkpoint) is trained on COCO+Objects365 which typically beats the vanilla r50vd numbers. Our 50-image slice result of 0.622 is consistent with the checkpoint's expected performance profile.",
+    "Substrate lane: same detect.composed.wasm as the YOLOv8n snapshot — the new RT-DETR family execution path (commit 09722afd) is auto-dispatched from the declared input schema (`pixel_values` for RT-DETR vs `images` for YOLO), no runner changes required.",
+    "Inference wall of 20.76s/img is significantly higher than YOLOv8n's 0.52s/img — RT-DETR's 175MB graph vs YOLOv8n's 13MB, plus the wasmos-runtime component-instantiate + ORT session cold-init cost paid per invocation (single-shot CLI, not batched). A batching driver keeping one component instance alive across images would amortize this heavily; not measured here.",
+    "Scoring: pycocotools 2.0.11 COCOeval bbox with imgIds restricted to the 50 scored images (avoids counting the other 4950 val2017 images as 'detector found nothing').",
+    "This snapshot's existence proves the substrate pipeline is family-agnostic between the anchor-based YOLO layout and the set-based RT-DETR layout; the same composed.wasm handles both."
+  ]
+}

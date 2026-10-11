@@ -1,0 +1,332 @@
+package tegmentum:piper-actor@0.1.0;
+
+/// Piper-on-Girder Phase 2 — five-actor pipeline WIT.
+///
+/// See `docs/spec/piper-on-girder.md` §9. Phase 1 shipped a
+/// single Warm-Session actor + folded seven of eight stages
+/// into the driver; Phase 2 fans that out into five
+/// specialised actors so per-sentence parallelism becomes
+/// natural + so the driver stops carrying phonemization +
+/// id-build state.
+///
+/// # Actor graph
+///
+///                     ┌────────── phonemize ───────────┐
+///                     │                                │
+///     driver ──text──►│  phonemize → id-build → warm-  │──audio-chunks──► driver
+///                     │              (fan-out N sess.)  │
+///                     └───────────────────  │  ─────────┘
+///                                           ▼
+///                                       stitcher (order + concat)
+///
+/// # Payload wire format
+///
+/// Girder's mailbox carries `message.payload: list<u8>`.
+/// Every actor here interprets those bytes as
+/// length-prefixed CBOR of the `request` / `reply` variant
+/// its interface declares. `ciborium` is already in the
+/// tree; if the round-trip cost shows up in the 200 ms
+/// budget we drop to bincode. Same wire the Phase 1
+/// Warm-Session actor uses.
+///
+/// # Session split
+///
+/// SIR (Shared Immutable Region) handles carry the audio
+/// hand-off between warm-session actors and the stitcher —
+/// per §9 + Girder ADR-19.2 two-plane pattern (control =
+/// mailbox, bulk = SIR). PCM audio doesn't ride the mailbox.
+
+/// Phonemize actor — text → IPA phoneme sequence. One per
+/// language; today the espeak-ng-bundled phonemizer covers
+/// the workload. Turn-actor: single input, single output,
+/// no state to carry across messages.
+interface phonemize-messages {
+    /// Init payload the driver hands per SpawnSpec.
+    record init {
+        /// BCP-47 tag — `"en-us"`, `"de-de"`, ...
+        language: string,
+        /// `"espeak-ng"` today; `"piper"` / `"g2p"` reserved
+        /// for future phonemizer backends.
+        backend: string,
+    }
+
+    variant request {
+        /// Text-in, phonemes-out. `sentence-id` lets the
+        /// stitcher reassemble in order once the pipeline
+        /// fan-outs downstream.
+        phonemize(phonemize-request),
+        /// Voluntary teardown; the supervisor also gets one
+        /// on stop.
+        release,
+    }
+
+    record phonemize-request {
+        sentence-id: u32,
+        text: string,
+    }
+
+    variant reply {
+        phonemized(phonemize-reply),
+        released,
+        error(string),
+    }
+
+    record phonemize-reply {
+        sentence-id: u32,
+        /// IPA phonemes as a single string, matching what
+        /// piper-tts-component's static-table lookup expects.
+        phonemes: string,
+    }
+}
+
+/// Id-build actor — phoneme string → input-ids for the VITS
+/// vocoder. Uses the static-table phonemizer lookup shipped
+/// in `crates/tokenizer-component/reference/`. Turn-actor;
+/// no state.
+interface id-build-messages {
+    /// Init payload — the phoneme table the actor consults.
+    record init {
+        /// Voice identifier — matches the piper voice bundle
+        /// name (`en_US-lessac-medium`, etc). The actor uses
+        /// this to select the right static-table.
+        voice-name: string,
+    }
+
+    variant request {
+        /// Phoneme string → input-ids + input-lengths +
+        /// scales tensors. Shape matches what
+        /// piper-tts-component's `ph::phonemize` step
+        /// produces today.
+        build(build-request),
+        release,
+    }
+
+    record build-request {
+        sentence-id: u32,
+        phonemes: string,
+    }
+
+    variant reply {
+        built(build-reply),
+        released,
+        error(string),
+    }
+
+    record build-reply {
+        sentence-id: u32,
+        /// The three tensors the Warm-Session actor feeds
+        /// to ORT — inline in the mailbox because they're
+        /// small (hundreds of ints).
+        input-ids: list<s64>,
+        input-lengths: list<s64>,
+        scales: list<f32>,
+    }
+}
+
+/// Warm-Session actor — the one that owns the warm ORT
+/// `Session`. Same shape as Phase 1's `crates/warm-session
+/// -actor/`, but per §9 there's a POOL of these (one per
+/// voice or one per concurrent request) instead of Phase 1's
+/// singleton. Turn-actor; state = the loaded ORT session.
+interface warm-session-messages {
+    record init {
+        voice-name: string,
+        model-dir: string,
+    }
+
+    variant request {
+        /// Idempotent — no-op if session is already warm.
+        warm,
+        /// Phonemes-to-audio round trip. Input tensors come
+        /// from the Id-build actor + are small enough to
+        /// inline in the mailbox. Audio comes back as a SIR
+        /// region id (bulk-plane) so cross-actor hand-off is
+        /// zero-copy.
+        synthesize(synthesize-request),
+        release,
+    }
+
+    record synthesize-request {
+        sentence-id: u32,
+        input-ids: list<s64>,
+        input-lengths: list<s64>,
+        scales: list<f32>,
+    }
+
+    variant reply {
+        warmed,
+        /// `audio-region` is a SIR handle id — the stitcher
+        /// reads bulk audio from that region. Inline-small
+        /// case is kept as an escape hatch for tiny sentences.
+        synthesized(synthesize-reply),
+        released,
+        error(string),
+    }
+
+    record synthesize-reply {
+        sentence-id: u32,
+        /// SIR region id carrying the PCM audio, or none
+        /// when `audio-inline` is populated instead.
+        audio-region: option<u32>,
+        /// Small-audio fallback — floats inline in the
+        /// mailbox. Empty when `audio-region` is populated.
+        audio-inline: list<f32>,
+        /// Sample rate the PCM was decoded at (22050 for
+        /// canonical Piper voices, 16000 for some VITS
+        /// variants).
+        sample-rate: u32,
+    }
+}
+
+/// Stitcher actor — collects per-sentence audio chunks from
+/// N Warm-Session actors + emits them in sentence-id order.
+/// Loop-actor (per §9): stays resident for the duration of
+/// a synthesize request, receiving chunks as they arrive.
+interface stitcher-messages {
+    record init {
+        /// How many sentences the stitcher expects for this
+        /// request — the driver hands this on init so the
+        /// stitcher knows when the stream is complete.
+        expected-sentences: u32,
+    }
+
+    variant request {
+        /// Chunk arriving from a Warm-Session actor.
+        chunk(chunk-notice),
+        /// Downstream driver cancelled — flush + drop
+        /// remaining state.
+        abort,
+    }
+
+    record chunk-notice {
+        sentence-id: u32,
+        /// SIR region id carrying the PCM audio; the
+        /// stitcher reads it, appends, then releases the
+        /// upstream region. Empty when the chunk was inlined
+        /// on the sender's reply.
+        audio-region: option<u32>,
+        audio-inline: list<f32>,
+        sample-rate: u32,
+    }
+
+    variant reply {
+        /// Ordered audio chunk ready for the driver.
+        stitched(stitched-chunk),
+        /// Signals the full request is complete; no more
+        /// chunks will follow.
+        completed,
+        aborted,
+        error(string),
+    }
+
+    record stitched-chunk {
+        /// Which sentence this chunk covers.
+        sentence-id: u32,
+        /// PCM audio as a SIR region (bulk-plane) — the
+        /// driver reads from here + emits downstream.
+        audio-region: option<u32>,
+        audio-inline: list<f32>,
+        sample-rate: u32,
+    }
+}
+
+/// Driver actor — orchestrates the pipeline. Loop-actor:
+/// spawns the phonemize / id-build / warm-session pool /
+/// stitcher on startup, then loops sending sentences down
+/// the pipeline + emitting audio chunks back to the client
+/// as they arrive from the stitcher.
+///
+/// The driver's public surface (this interface's variants)
+/// is what a client — the native `speak_bench` binary or a
+/// wasmos-browser JS caller — talks to.
+interface driver-messages {
+    record init {
+        voice-name: string,
+        model-dir: string,
+        /// How many Warm-Session actors to spawn in the pool.
+        /// 1 = strict serial (Phase 1 behaviour); ≥2 gives
+        /// per-sentence parallelism when the client submits
+        /// multiple sentences in flight.
+        warm-session-pool-size: u32,
+        /// BCP-47 language tag for the phonemize actor.
+        language: string,
+    }
+
+    variant request {
+        /// Synthesize a piece of text end-to-end. The driver
+        /// splits it into sentences internally + fans out to
+        /// the actor graph. Audio chunks stream back as
+        /// `audio-chunk` replies.
+        synthesize(synthesize-request),
+        /// Cooperative barge-in — cancel the in-flight
+        /// request. The driver forwards to the stitcher +
+        /// warm-session pool.
+        abort,
+        release,
+    }
+
+    record synthesize-request {
+        text: string,
+    }
+
+    variant reply {
+        /// One audio chunk ready for playback. Emitted in
+        /// sentence-order as the stitcher produces them.
+        audio-chunk(audio-chunk-reply),
+        /// End-of-stream marker — no more chunks for this
+        /// request.
+        completed,
+        aborted,
+        released,
+        error(string),
+    }
+
+    record audio-chunk-reply {
+        sentence-id: u32,
+        audio-region: option<u32>,
+        audio-inline: list<f32>,
+        sample-rate: u32,
+    }
+}
+
+/// Composition world for the driver actor. Consumers wire
+/// this as the top-level guest — the driver imports the
+/// four sibling actors' payload types (so it can encode
+/// their init records + decode their replies) + Girder's
+/// standard actor lifecycle.
+world driver {
+    import phonemize-messages;
+    import id-build-messages;
+    import warm-session-messages;
+    import stitcher-messages;
+    export driver-messages;
+}
+
+/// Composition world for a Warm-Session actor. One per
+/// pool slot; the driver spawns as many as
+/// `warm-session-pool-size`. Backed by the existing
+/// crates/warm-session-actor/ Rust code path with the
+/// message shape wired to `warm-session-messages`.
+///
+/// Consumers add `import host:onnx-runtime/runtime@0.1.0;`
+/// alongside this world at their build root — this file
+/// stays package-self-contained so `wasm-tools component wit`
+/// resolves it without cross-package deps.
+world warm-session {
+    export warm-session-messages;
+}
+
+/// Composition world for the Phonemize actor.
+world phonemize {
+    export phonemize-messages;
+}
+
+/// Composition world for the Id-build actor.
+world id-build {
+    export id-build-messages;
+}
+
+/// Composition world for the Stitcher actor.
+world stitcher {
+    export stitcher-messages;
+}

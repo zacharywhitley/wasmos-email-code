@@ -1,0 +1,82 @@
+[package]
+name = "cognition-decision-guest"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Phase 4 landing for docs/spec/cognition-decision.md.
+
+Guest wasm component exporting
+`tegmentum:cognition-decision@0.1.0#decision`.  Wraps a
+`DecisionModel` implementer from the semantic-core crate
+(`cognition-decision`) and reflects its behavior through
+the WIT interface.
+
+The default in-guest backend is `MockDecisionModel::uniform()`
+so the component composes and runs without a real inference
+engine.  A composed pipeline that plugs in a real satisfier
+(candidate-logits over ggml-webgpu, native head, remote
+Jev endpoint) replaces the backend at build time.
+"""
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Default lane: mock backend, no host imports.  Composes and
+# runs anywhere the wasip2 adapter runs.
+default = []
+
+# Real-backend lane: imports host:llama-runtime/runtime@0.1.0
+# and drives Phase-2's candidate-logits strategy through the
+# host's `session.candidate-logprob` verb.  Requires a
+# wasmtime consumer that wires `cognition-llama-runtime-host`
+# into its linker.
+real-backend = []
+
+# Native-head lane (Phase 3+6): plugs `open_jev::MockNativeHead`
+# into the guest's `current_model()` — a Phase-3 reference
+# scorer with no host imports beyond wasi.  Composes and runs
+# anywhere the mock lane runs (same `decision-guest` WIT world);
+# distinguishing capability: `NativeHeadStrategy` advertises
+# `Calibration::ModelNative`, so a downstream harness sees the
+# lane through the WIT `describe()` shape without knowing the
+# strategy behind it.  Follow-on drop wires the real Qwen +
+# LoRA + head weights while keeping the same feature name.
+native-head = ["dep:open-jev"]
+
+[dependencies]
+# Semantic core — the types, invariants, projections, and
+# mock backend the guest reflects through WIT.
+cognition-decision = { path = "../cognition-decision" }
+
+# Reference native-decision-head impl.  Optional; only pulled
+# in under `--features native-head`.  Same crate the sibling
+# Phase-3 tests exercise, so the shape matches what
+# NativeHeadStrategy expects.
+open-jev = { path = "../open-jev", optional = true }
+
+# wit-bindgen driver for the wasm target — same 0.44 pin the
+# rest of the workspace uses (see workspace Cargo.toml
+# [patch.crates-io] for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# Poll-once executor for driving async DecisionModel calls
+# on the single-threaded guest.  A minimal spin loop suffices
+# for the mock backend; a real async LogitsSource /
+# NativeHeadSource strategy that yields to wasi would use
+# wit-bindgen-rt's async_support instead.
+pollster = "0.4"
+
+[build-dependencies]
+# Adapter artefacts land in cargo cache via this build-dep,
+# consumed by the wasm-tools component adapt step.  Pinning
+# to the version emitting @0.2.12 imports (see memory:
+# cargo-component-migration-recipe).
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+[package.metadata.cognition-slice]
+slice = "decision-phase-4"
+description = "Guest wasi-p2 component exporting tegmentum:cognition-decision@0.1.0#decision, wrapping a semantic-core DecisionModel."

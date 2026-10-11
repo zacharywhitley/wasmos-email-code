@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Pipeline graph</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Pipeline graph</h1>
+    <p class="lede">Read-only viewer for a wac→xyflow composition emit.</p>
+
+    <cognition-pipeline-graph src="/wasi-stack.xyflow.json"></cognition-pipeline-graph>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { defineVelaFlow } from "@xyflow/vela";
+
+defineVelaFlow();
+const flow = document.createElement("vela-flow");
+flow.nodes = laidOutNodes;
+flow.edges = edges;
+flow.fitViewOnInit = true;
+document.body.appendChild(flow);</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

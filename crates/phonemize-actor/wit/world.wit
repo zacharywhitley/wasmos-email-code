@@ -1,0 +1,33 @@
+package tegmentum:phonemize-actor@0.1.0;
+
+/// Piper-on-Girder Phase 2 — the Phonemize actor world.
+/// See `docs/spec/piper-on-girder.md` §9 + the payload types
+/// at `wit-packages/tegmentum-piper-actor/wit/piper-
+/// pipeline.wit` (`interface phonemize-messages`).
+///
+/// # Wire
+///
+/// Same turn-actor lifecycle warm-session-actor uses —
+/// `init(args)` runs once with the phonemizer config bytes;
+/// `handle(msg)` runs many times, dispatching on
+/// `msg.message_type`:
+///
+///   * `"phonemize"` — hand-framed payload `sentence-id: u32,
+///     text-utf8-len: u32, text-utf8-bytes`; reply is
+///     `sentence-id: u32, phonemes-utf8-len: u32,
+///     phonemes-utf8-bytes`.
+///   * `"release"` — empty payload both ways.
+///
+/// # State
+///
+/// Turn-actor, essentially stateless — the phonemizer is
+/// deterministic + doesn't need to persist anything between
+/// turns. Init carries the language + backend config so
+/// future variants (real espeak-ng, real piper phonemizer)
+/// have a place to plumb config. Phase 2 skeleton returns
+/// input text verbatim as its "phonemes" (identity stub);
+/// a follow-on wires real IPA output.
+world phonemize-actor {
+    import girder:actor/host@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

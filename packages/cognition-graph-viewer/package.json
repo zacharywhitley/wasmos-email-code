@@ -1,0 +1,28 @@
+{
+  "name": "@tegmentum/cognition-graph-viewer",
+  "version": "0.1.0-alpha.1",
+  "description": "React component + parser for cognitionc graph --format xyflow JSON output. Renders a wac composition graph as a xyFlow / ReactFlow visualization with dagre auto-layout.",
+  "keywords": ["cognition", "cmp", "wac", "graph", "xyflow", "reactflow", "visualization"],
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./parse": "./src/parse.mjs",
+    "./layout": "./src/layout.mjs"
+  },
+  "files": ["src/", "README.md", "LICENSE"],
+  "engines": {"node": ">=20"},
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "@xyflow/react": ">=12"
+  },
+  "peerDependenciesMeta": {
+    "react": {"optional": true},
+    "@xyflow/react": {"optional": true}
+  },
+  "publishConfig": {"access": "public"}
+}

@@ -1,0 +1,27 @@
+[package]
+name = "cognition-executorch-inference-engine"
+version = "0.1.0"
+edition = "2021"
+description = "ExecuTorch (.pte) adapter for the boring inference-engine SPI (wit/spec/inference-engine.wit). Sibling of cognition-litert/ort-inference-engine. Wraps executorch-runtime-native::ExecutorchSession (the low-level primitive that also underlies cognition-executorch-adapter) to expose load / inspect / capabilities / run over the shared trait surface. Supports the ExecuTorch delegates the underlying runtime carries — XNNPACK on every host, CoreML / Metal / MPS on macOS-arm64, Vulkan where the ExecuTorch build enabled it — via the boring SPI's `delegate` capability key."
+license = "MIT OR Apache-2.0"
+
+[features]
+# Default: trait-only binding, no ExecuTorch native dep. Works
+# anywhere the workspace builds. `load` returns Unsupported.
+default = []
+
+# Opt-in: pull executorch-runtime-native + wire the real session.
+# Requires EXECUTORCH_RS_EXECUTORCH_LIB_DIR to be set at build
+# time (same discipline as cognition-executorch-adapter's `linked`
+# feature). Behind a feature so the default workspace build isn't
+# blocked when the native lib isn't installed.
+linked = ["dep:executorch-runtime-native"]
+
+[dependencies]
+# executorch-runtime-native supplies ExecutorchSession (open /
+# open_from_path / run) against the ExecuTorch C++ 1.4.0 runtime.
+# Optional so the default build stays lightweight — same shape as
+# cognition-executorch-adapter's `linked` feature (see that
+# crate's Cargo.toml for the discipline notes).
+executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+thiserror = "1"

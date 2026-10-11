@@ -1,0 +1,77 @@
+// ggml-webgpu-consumer — the downstream component that plugs
+// the Path D `ggml-webgpu.component.wasm` (from
+// crates/cognition-webgpu-c-shim/scripts/spike-d1-full.sh) into
+// its own ggml instance and exports the tegmentum:cognition-llm-
+// engine SPI so cognition's LLM runtime can drive inference
+// through it.
+//
+// Roadmap §2 Phase A + B — see
+// docs/multi-session-roadmap-2026-09-22.md §2 for the full plan
+// and DESIGN.md in this crate for the phase decomposition.
+//
+// Composition shape:
+//
+//     ggml-webgpu.component.wasm
+//         (exports cognition:webgpu-shim/backend@0.1.0)
+//                       │
+//                       ▼ satisfies
+//     ggml-webgpu-consumer.component.wasm
+//         (imports cognition:webgpu-shim/backend@0.1.0
+//          exports tegmentum:cognition-llm-engine/llm-engine@0.1.0)
+//                       │
+//                       ▼ satisfies
+//     cognition-openai-server (or any llm-engine consumer)
+//         imports tegmentum:cognition-llm-engine/llm-engine@0.1.0
+//
+// wasmos-compose ties layers 1+2 into one static-composed
+// component that layer 3 loads via cognition-runtime.
+
+package cognition:ggml-webgpu-consumer@0.1.0;
+
+/// Local mirror of the `backend` interface the sibling
+/// crate `cognition-webgpu-c-shim/wit/world.wit` also declares.
+/// Structural mirror; wit-bindgen matches by (package, iface,
+/// name) so as long as the shape (`register: func() -> bool`)
+/// stays byte-identical, wasmos-compose will connect the two.
+///
+/// Kept local rather than symlinked from the shim's wit/ so
+/// wit-bindgen doesn't have to walk the shim's transitive
+/// browser:webgpu-ext dep tree when building this consumer —
+/// that tree is only relevant when the shim itself compiles,
+/// not when consumers just want the backend export handle.
+interface backend {
+    /// Register the WebGPU backend with the ggml core inside
+    /// this component's ggml instance.  Idempotent — repeated
+    /// calls after the first are safe.  Returns `true` on
+    /// successful registration; `false` on unexpected failure.
+    register: func() -> bool;
+}
+
+/// Same interface, aliased under the shim's package name so
+/// wasmos-compose's binding step (which matches by full
+/// `pkg:iface@ver` path) can resolve consumer imports against
+/// shim exports without a rename directive in the plan.
+world consumer {
+    /// The WebGPU backend registration entry point exported by
+    /// the Path D composed ggml module.  wasmos-compose links
+    /// this to the shim's export at composition time.
+    import backend;
+
+    /// wasi:filesystem — the consumer stages GGUF artifact
+    /// bytes to a preopened directory then calls
+    /// llama_model_load_from_file with the path (upstream
+    /// llama.cpp b3910 has no load_from_buffer variant).
+    /// Harness must provide a writable preopen.
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    /// The public LLM engine SPI cognition's runtime consumes.
+    /// Both `llm-engine` and its supporting `types` interface
+    /// (which declares the `engine-model`/`session`/`generation`
+    /// resources) must be exported per wit-bindgen 0.44's
+    /// requirement that resource types live in whatever
+    /// interface hosts them.  Matches the export pattern
+    /// scripted-llm-runtime-component uses.
+    export tegmentum:cognition-llm-engine/llm-engine@0.1.0;
+    export tegmentum:cognition-llm-engine/types@0.1.0;
+}

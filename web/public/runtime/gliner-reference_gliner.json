@@ -1,0 +1,37 @@
+{
+  "model_id": "urchade/gliner_medium-v2.1",
+  "text": "Bill Gates founded Microsoft in Albuquerque in 1975.",
+  "labels": [
+    "person",
+    "organization",
+    "location",
+    "date"
+  ],
+  "threshold": 0.5,
+  "spans": [
+    {
+      "start": 0,
+      "end": 10,
+      "label": "person",
+      "score": 0.9921945333480835
+    },
+    {
+      "start": 19,
+      "end": 28,
+      "label": "organization",
+      "score": 0.9673691987991333
+    },
+    {
+      "start": 32,
+      "end": 43,
+      "label": "location",
+      "score": 0.9713959097862244
+    },
+    {
+      "start": 47,
+      "end": 51,
+      "label": "date",
+      "score": 0.9639957547187805
+    }
+  ]
+}

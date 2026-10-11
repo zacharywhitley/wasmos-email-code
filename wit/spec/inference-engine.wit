@@ -1,0 +1,269 @@
+// tegmentum:cognition-inference-engine@0.1.0 — the "boring engine" SPI.
+//
+// Cognition's value proposition is making ORT / TVM / LiteRT /
+// ExecuTorch / OpenVINO / ... all look the same. This WIT is the
+// INTERSECTION of what inference means to a caller — never the union
+// of each engine's historical baggage (session, execution-provider,
+// delegate, interpreter, packed function, arena config, thread-pool
+// config).
+//
+// Design memo: [[boring_engine_api_direction]] (2026-09-11).
+// Task tracking: cognition task #1165.
+//
+// AD-1 — engine-specific concepts either resolve inside the adapter
+// (private) or surface as optional capability probes (`.get("fp16")`,
+// `.get("dynamic-shapes")`). Never unionize — that preserves each
+// engine's mess as public API.
+//
+// AD-2 — `capability-set` is SYMMETRIC. Caller passes it on `load()`
+// as a REQUEST; the adapter returns an executable whose
+// `.capabilities()` reports what was actually DELIVERED. This is the
+// only mechanism a caller has for detecting silent degradation —
+// e.g. a WebGPU delegate that claimed zero nodes and fell back to
+// CPU (see 2026-09-11 litert-webgpu-plugin dip: row looked green,
+// delegate was a lie). A fair bench harness written against this
+// WIT alone cannot accidentally miss a GPU→CPU fallback.
+//
+// AD-3 — `run()` is the primitive. Batched-run, warm-loop-run,
+// stream-run, async-run — all lifted BY THE CALLER on top of
+// `run()`. The adapter is not in the batching business.
+//
+// AD-4 — model references cross the ABI as `model-ref`, not raw
+// bytes. Bytes are a Layer-1 artifact concern; the engine adapter
+// consumes references and lets the artifact layer own paging /
+// content-addressing / streaming.
+//
+// AD-5 — cognition-llm-engine (docs/spec/cognition-llm-runtime.md +
+// wit/spec/llm-engine.wit) is a peer, NOT a subset. LLM inference
+// has chat / tool / tokenizer / KV-cache semantics that don't fit
+// into a boring tensor-in tensor-out shape. This WIT is for
+// classify / embed / detect / segment / OCR-primitive shapes.
+
+package tegmentum:cognition-inference-engine@0.1.0;
+
+interface types {
+    // ── Model reference (AD-4) ─────────────────────────────────
+
+    // A logical model reference. Same TRI shape used everywhere
+    // in cognition (docs/spec/cognition-tri.md). The artifact
+    // layer resolves it to bytes; the engine adapter never sees
+    // the bytes directly on this API.
+    record model-ref {
+        tri: string,
+    }
+
+    // ── Tensor (AD-3) ───────────────────────────────────────────
+
+    // Element type + payload for one tensor. Byte-identical to
+    // host:onnx-runtime/runtime.tensor-data — the adapter
+    // translates by copy at the ABI boundary. Deliberately not
+    // `use`'d from any Layer-1 primitive so this WIT is
+    // self-contained per package-composition-hygiene.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    // A tensor: shape + typed payload. Shape is batch-major
+    // little-endian, matching ONNX / NumPy convention. A scalar
+    // has `shape: []` and a single-element `data` list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    // A named input or output. Named tensors are the wire form
+    // because most engines address inputs by name (ONNX, TFLite,
+    // TVM Relax) — positional is a caller convenience layered
+    // over this.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    // ── Signature (inspect surface) ─────────────────────────────
+
+    // A tensor slot the executable exposes at its inputs or
+    // outputs. `dim` uses -1 to signal a dynamic dimension —
+    // a caller that wants to reject dynamic shapes at load
+    // time checks `dimensions` for any -1 entries.
+    record tensor-slot {
+        name: string,
+        element-type: element-type,
+        dimensions: list<s32>,
+    }
+
+    enum element-type {
+        float32,
+        float16,
+        bfloat16,
+        int32,
+        int64,
+        uint8,
+        int8,
+        boolean,
+    }
+
+    // The executable's static shape — what a caller needs to
+    // know before calling `run()`. `dynamic` is a hint for
+    // shape-polymorphic engines (TVM Relax, ORT with dynamic
+    // axes); a caller that must pin shapes reads `inputs[i].
+    // dimensions` and rejects anything with -1 entries when
+    // `dynamic` is true.
+    record signature {
+        inputs: list<tensor-slot>,
+        outputs: list<tensor-slot>,
+        dynamic: bool,
+    }
+
+    // ── Capability set (AD-2) ───────────────────────────────────
+
+    // A capability set is a bag of typed probes. The caller
+    // passes it on `load()` to REQUEST a shape (device, precision,
+    // determinism, batch size...); the adapter returns an
+    // executable whose `.capabilities()` reports what was
+    // DELIVERED. The two are the same shape so a bench harness
+    // can diff-check request vs delivery.
+    //
+    // `values` is a name→value map (list<tuple> for WIT).
+    // Well-known keys — extending this list is additive-semver
+    // per [[wit_extension_preference]]:
+    //
+    //   "device"         : "cpu" | "gpu" | "npu" | "webgpu" | "auto"
+    //   "precision"      : "fp32" | "fp16" | "bf16" | "int8" | "mixed"
+    //   "deterministic"  : "true" | "false"
+    //   "delegate"       : engine-specific string
+    //                      (e.g. "webgpu", "xnnpack", "coreml", "nnapi")
+    //   "delegate-nodes" : integer count of nodes the delegate
+    //                      claimed (0 = full fallback — the classic
+    //                      silent-degradation signal)
+    //   "thread-count"   : integer, engine-specific meaning
+    //   "batch-size"     : integer
+    //
+    // A caller that wants to reject silent fallback compares:
+    //   requested.get("delegate")   == resolved.get("delegate")
+    //   resolved.get("delegate-nodes") != Some("0")
+    //
+    // Unknown keys are legal on request (adapter ignores what it
+    // doesn't understand) and legal on resolved (adapter may
+    // report engine-specific facts). This is the additive-semver
+    // extension seam.
+    record capability-set {
+        values: list<tuple<string, string>>,
+    }
+
+    // ── Engine metadata (parity with llm-engine.engine-info) ────
+
+    record engine-info {
+        id: string,
+        version: string,
+        // Artifact media types this engine consumes
+        // ("application/onnx", "application/vnd.tegmentum.tflite",
+        //  "application/vnd.tegmentum.tvm-model", ...).
+        formats: list<string>,
+        // Well-known capability keys this engine promises to
+        // honor as requests (device, precision, delegate, ...).
+        // A caller inspects this before load() to know which
+        // knobs the engine actually reads.
+        supported-capabilities: list<string>,
+    }
+
+    // ── Errors ──────────────────────────────────────────────────
+
+    // Normalized error surface. Engine-specific detail is a
+    // trailing string (AD-1) so callers don't parse engine
+    // strings.
+    variant engine-error {
+        // Model bytes could not be parsed / rejected by the engine.
+        invalid-model(string),
+        // Shape / dtype / name mismatch on a run() input.
+        invalid-input(string),
+        // Graph parsed and loaded but the engine raised an error
+        // during run().
+        execution-failed(string),
+        // Caller asked for something the engine doesn't support
+        // (element type, device, delegate not compiled in).
+        unsupported(string),
+        // Requested capability set is a shape the engine can't
+        // deliver (e.g. request "device=npu" on a wasm build).
+        // Separate from `unsupported` so the planner can retry
+        // with a relaxed request rather than fail hard.
+        unsatisfiable-capability(string),
+        // Host-side failure: I/O, alloc, unexpected state.
+        // Retry unlikely to help.
+        internal-error(string),
+    }
+}
+
+// The boring engine SPI proper. Engine adapters export this world;
+// the pipeline (or a bench harness) imports it via a runtime binding.
+//
+// Concrete adapter targets (in-tree today):
+//   * cognition-ort-adapter        — ORT ep + optional wasi-nn
+//   * cognition-tvm-adapter        — Apache TVM Relax VM
+//   * cognition-litert-adapter     — LiteRT (TFLite) interpreter
+//   * cognition-executorch-adapter — ExecuTorch runtime
+//   * cognition-openvino-adapter   — OpenVINO 2026.x
+//
+// Each adapter's own package still exposes its native surface
+// (`host:onnx-runtime`, `host:tvm-runtime`, ...); this WIT is the
+// portable overlay that "boring" callers (bench harnesses, the
+// pipeline planner, wac-composed inference recipes) target.
+interface inference-engine {
+    use types.{
+        engine-info, model-ref, capability-set,
+        signature, named-tensor,
+        engine-error,
+    };
+
+    // Static engine metadata. Cheap; no side effects. Called by
+    // the planner to enumerate what an adapter can consume.
+    inspect: func() -> engine-info;
+
+    // Load a model and return an executable pinned to the
+    // capabilities the engine could actually deliver. `request`
+    // is the caller's ASK — device / precision / delegate hints.
+    // The returned `executable.capabilities()` is the DELIVERED
+    // reality (AD-2).
+    //
+    // `unload` is implicit: dropping the executable resource
+    // releases the adapter-side model, weights, delegate, thread
+    // pool, etc. Adapters that batch loads for reuse do so
+    // internally — this WIT never surfaces a "session" concept.
+    load: func(
+        model: model-ref,
+        request: capability-set
+    ) -> result<executable, engine-error>;
+
+    // A loaded, ready-to-run model.
+    resource executable {
+        // The tensor slots this executable exposes.
+        inspect: func() -> signature;
+
+        // The capabilities the adapter actually delivered for
+        // this load. Compared against the caller's `request` on
+        // load() to detect silent degradation (AD-2). The
+        // classic case: request "delegate=webgpu", check
+        // resolved["delegate-nodes"] != "0".
+        capabilities: func() -> capability-set;
+
+        // Execute one forward pass. Order in `inputs` is not
+        // significant; outputs are returned in the graph's
+        // declared output order (see `signature.outputs`).
+        //
+        // Batched-run / warm-loop / async-run are caller-side
+        // patterns lifted on top of this — the adapter never
+        // grows a `run-batch()` or `warmup()` verb (AD-3).
+        run: func(
+            inputs: list<named-tensor>
+        ) -> result<list<named-tensor>, engine-error>;
+    }
+}
+
+world inference-engine-world {
+    export inference-engine;
+}

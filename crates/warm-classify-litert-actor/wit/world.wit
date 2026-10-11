@@ -1,0 +1,10 @@
+package tegmentum:warm-classify-litert-actor@0.1.0;
+
+/// wasi-nn warmup pool Phase 2 slice 1 — LiteRT lane Warm-Classify
+/// actor world.  Sibling to tegmentum:warm-classify-actor (ORT
+/// lane); imports the LiteRT primitive instead of onnx-runtime.
+world warm-classify-litert-actor {
+    import girder:actor/host@0.1.0;
+    import host:litert-runtime/runtime@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

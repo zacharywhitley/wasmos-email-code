@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AckReport",
+  "description": "The JSON shape both `cognition-continuity handoff` and `cognition-continuity serve` print. Externally-tagged on the `ack` field so the two shapes discriminate cleanly without an enum wrapper on the wire.",
+  "oneOf": [
+    {
+      "description": "Destination accepted the envelope. `activated_generation` is the successor `wasm_continuity::Generation` value.",
+      "type": "object",
+      "required": [
+        "ack",
+        "activated_generation"
+      ],
+      "properties": {
+        "ack": {
+          "type": "string",
+          "enum": [
+            "activated"
+          ]
+        },
+        "activated_generation": {
+          "description": "u64. The generation the destination advanced to.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    {
+      "description": "Destination rejected the envelope. `reason` is free-text diagnostic — consumers show it to operators but must NOT branch on its content (the string is not stable across releases).",
+      "type": "object",
+      "required": [
+        "ack",
+        "reason"
+      ],
+      "properties": {
+        "ack": {
+          "type": "string",
+          "enum": [
+            "rejected"
+          ]
+        },
+        "reason": {
+          "description": "Free-text diagnostic from the destination.",
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

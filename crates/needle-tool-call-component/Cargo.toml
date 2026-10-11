@@ -1,0 +1,23 @@
+[package]
+name = "needle-tool-call-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Needle tool-calling semantic guest — text or audio input → structured
+# function_calls JSON.  Cactus's headline feature.  Imports
+# host:cactus-engine (Layer-1 primitive) and exports
+# tegmentum:ai/tool-call.
+#
+# Lights up when the kernel port at ~/git/cactus-wasm/wasip2-port
+# completes.  See docs/cactus-engine-port-plan-2026-10-09.md §W7.d.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

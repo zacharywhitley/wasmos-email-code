@@ -1,0 +1,30 @@
+[package]
+name = "cognition-ort-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete cognition_runtime::Engine adapter for ONNX Runtime via the `ort` crate. First reference impl of the SyncAdapter pattern from cognition-engine-adapters — the shape TVM / ExecuTorch / LiteRT adapters mirror."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# xet-wasm crates via path — matches wasi-nn-native-host's pattern
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-runtime = { path = "../../../xet-wasm/crates/cognition-runtime" }
+
+# ORT — same version wasmos-host-primitives-w48 uses. `download-binaries`
+# pulls the ONNX Runtime dylib at build; `copy-dylibs` staggers them
+# next to the built artifact.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+bytemuck = "1"
+thiserror = "1"
+
+[dev-dependencies]
+# For the integration smoke test — needs a real .onnx fixture.
+# Test uses env var `COGNITION_ORT_ADAPTER_TEST_ONNX` to point at
+# one; runs `--ignored` in normal CI.
+cognition-distribution = { path = "../../../xet-wasm/crates/cognition-distribution" }
+cognition-resolver = { path = "../../../xet-wasm/crates/cognition-resolver" }

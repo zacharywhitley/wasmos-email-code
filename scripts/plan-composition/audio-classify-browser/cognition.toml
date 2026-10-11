@@ -1,0 +1,21 @@
+# Plan-v1 composition source for the audio-classify browser lane.
+# New capability shipped under docs/second-batch-capabilities-plan-2026-10-04.md.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "audio-classify-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "audio-classify composed artifact + wasi-browser-* — composed via plan-v1 for the browser lane."
+
+[[capability]]
+interface = "tegmentum:ai/audio-classify@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/audio_classifier_composed.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

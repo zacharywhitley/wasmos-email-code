@@ -1,0 +1,45 @@
+[package]
+name = "llama-cpp-llm-runtime-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Fourth runtime satisfier for the LLM-engine WIT slot — the
+first LOCAL real-inference one.  Exports
+`tegmentum:cognition-llm-engine/llm-engine@0.1.0` and
+delegates every generate() call to `host:llama-runtime@0.1.0`
+(a native binding backed by
+`cognition-ggml-adapter::LlamaCppBackend` via
+`cognition-llama-runtime-host::add_llama_runtime_to_linker`).
+
+Comparison with the other three satisfiers in the family:
+
+  mock-llm-runtime-component        — pure-wasm, echoes user turn
+  scripted-llm-runtime-component    — pure-wasm, fixed script
+  openai-remote-llm-runtime-component — wasi:http, remote OpenAI-compat
+  **llama-cpp-llm-runtime-component (this crate)** — host:llama-runtime,
+                                       local GGUF inference
+
+Composed with `text-generation-llm-adapter` via
+`wasmos_compose::compose` this becomes a self-contained wasm
+binary whose remaining imports are `host:llama-runtime` +
+`wasi:*`.  A wasmtime host that registers
+`add_llama_runtime_to_linker` + wasi:preview2 can host it
+end-to-end.
+
+The `text-generation-runner::host::ComposedGuestHost` needs a
+follow-on to wire the host-side llama-runtime linker
+addition; today's mock + scripted composed guests don't
+need it so the host module doesn't register it yet.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

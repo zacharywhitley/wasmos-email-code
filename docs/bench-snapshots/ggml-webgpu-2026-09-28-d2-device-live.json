@@ -1,0 +1,35 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 CLOSED — WebGPU backend fully installed with a live device handle after threading pipeline override-constants through the WIT + shim + host wire.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm"
+  },
+  "results": {
+    "output": [
+      "ggml_webgpu: adapter_info: vendor_id: 0 | vendor:  | architecture:  | device_id: 0 | name:  | device_desc: ",
+      "backend.register returned true",
+      "backend.probe-registry: reg_count=2 webgpu_dev_count=1"
+    ],
+    "webgpu_dev_count": 1,
+    "webgpu_dev_count_previous": 0,
+    "device_creation": "success",
+    "memset_pipeline_compile": "success"
+  },
+  "notes": [
+    "webgpu_dev_count = 1 (up from 0 in the previous session) confirms the WebGPU backend is fully installed AND advertises one live device handle.  The memset-pipeline compile that previously failed with `MSL: MissingValue(\"wg_size\")` now specialises the override constants and completes; register_backend's reg_dev_get(0) call chain runs to completion.",
+    "The `ggml_webgpu: adapter_info:` line shows empty strings for vendor/architecture/name/desc — that's because adapter-info-decomposed's has-info verb is still a no-op stub in browser-webgpu-host (write-through-guest-memory requires Caller access this bindgen doesn't expose).  Compute path doesn't need those strings; they're log-only.",
+    "Full 3-part landing this session:",
+    "  1. WIT: `record compute-state` gained `constants: list<constant-entry>` field.  Three canonical WIT copies updated (wit-packages/browser-webgpu, browser-wit/webgpu.wit, cognition-webgpu-c-shim/wit/deps/browser-webgpu symlinked to wit-packages).",
+    "  2. Shim wire: new WireConstantEntry struct carries `(key_ptr, key_len, value)`.  wit_impl::device_create_compute_pipeline (+ _async) widened.  wgpuDeviceCreateComputePipeline (+ _async) at the C entry serialises WGPUConstantEntry[] into WireConstantEntry[].  host_stub! for both variants widened.",
+    "  3. Host impl: browser-webgpu-host's create_compute_pipeline materialises the ConstantEntry list into &[(&str, f64)] and threads it through wgpu::PipelineCompilationOptions::constants.",
+    "Session commits (cognition-side origin/main):",
+    "  * 1ab97bf2 — shim wire + WIT bump",
+    "Session commits (browser-wit, local only, remote archived):",
+    "  * dd1249b — host constants threading + WIT bump",
+    "Full §3.4 D2 arc complete.  From this session start (`backend.register returned true, webgpu_dev_count=0` after ~4-6h of tracing) to now (`webgpu_dev_count=1` device live).  Downstream ggml compute (matmul, activation, elementwise) can now dispatch through this backend via ggml's standard graph-execution path.  That downstream compute demo is a separate follow-on arc — the substrate infrastructure is closed."
+  ]
+}

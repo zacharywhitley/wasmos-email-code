@@ -1,0 +1,74 @@
+// cognition:recognize@1.0.0 — §19 of docs/spec/cognition-tri.md.
+//
+// Capability TRI: teg:capability/cognition/recognize-text
+//   (stable per §16 / §C amendment.)
+//
+// OCR — extract text from an image with optional structured
+// regions. The interface supports Tesseract, EasyOCR, transformer-
+// based OCR (Donut, TrOCR), etc. §57: model-specific decoding
+// parameters go on extension interfaces.
+
+package cognition:recognize@1.0.0;
+
+interface recognize {
+    // Normalized image-space point. Both fields in [0.0, 1.0]
+    // of the ORIGINAL image (§H amendment: postprocessor un-maps
+    // any letterbox / resize).
+    record point {
+        x: f32,
+        y: f32,
+    }
+
+    // Polygon defined by an ordered list of vertices. OCR
+    // regions are often quadrilaterals (4 points) but the type
+    // stays open for irregular shapes.
+    record polygon {
+        vertices: list<point>,
+    }
+
+    record text-region {
+        text: string,
+        region: polygon,
+        confidence: option<f32>,
+    }
+
+    // Complete OCR result. `text` is the concatenated recognized
+    // text; `regions` gives spatial + per-region confidence detail.
+    // The ordering of `regions` follows the model's reading order.
+    record recognized-text {
+        text: string,
+        regions: list<text-region>,
+    }
+
+    // Image payload. Byte-length invariant:
+    //   pixels.len() == width * height * bytes-per-pixel(pixel-format)
+    // Callers SHOULD prefer a channel-order that matches the
+    // model's expected input; the postprocessor is free to
+    // reformat as needed.
+    record image {
+        width: u32,
+        height: u32,
+        pixel-format: pixel-format,
+        pixels: list<u8>,
+    }
+
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        bgr8,
+        bgra8,
+        gray8,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        unsupported-pixel-format(string),
+    }
+
+    recognize: func(input: image) -> result<recognized-text, error>;
+}
+
+world recognize-world {
+    export recognize;
+}

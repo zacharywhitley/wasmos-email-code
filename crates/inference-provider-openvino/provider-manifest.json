@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "inference-provider-openvino",
+  "requires": [
+    "wasm:mvp",
+    "host:openvino-runtime",
+    "wasi:filesystem?"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/inference"
+  ],
+  "priority": 100
+}

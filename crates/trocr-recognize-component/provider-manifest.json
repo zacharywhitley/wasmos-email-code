@@ -1,0 +1,19 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "trocr-recognize-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:ai/cancel",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/vision"
+  ],
+  "priority": 100,
+  "note": "TrOCR / Donut / Nougat VED-transformer recognize.  Full pipeline live (preprocess → encoder → greedy decode → detokenize), numerics-validated against microsoft/trocr-small-printed 2026-09-24.  Under the unified detection model, returns one Detection per call whose bbox covers the whole input image and whose label is the recognized text — TrOCR receives a pre-cropped text region, so per-region fanout is a pipeline-component concern.  Deprecated `tegmentum:ai/ocr` + `tegmentum:ai/read` exports retired 2026-09-24.  Analog of whisper-transcribe-component."
+}

@@ -1,0 +1,39 @@
+[package]
+name = "cognition-capability-adapter-segment-from-detect"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Placeholder Cognition trait implementer for the `segment`
+operation.  Wraps any detect-capable Cognition adapter and
+projects each detected Box2D into a rectangular polygon mask.
+
+RETIRED as of 2026-09-27 — the real substrate lives in
+`cognition-capability-adapter-segment-composed` (SegFormer /
+DeepLabV3+ / Mask2Former / SAM-2 via a SegmentBackend trait,
+paired with a composed guest wasm).  Callers migrating hand
+their AdapterRegistry a `ComposedSegmentAdapter` in place of a
+`SegmentFromDetectAdapter`; every downstream trait method
+signature is identical.
+
+Kept in-tree as a scaffold / fallback for callers who:
+* Want a rectangular polygon-per-detect shape without staging a
+  segmentation model bundle.
+* Are prototyping `segment → X` pipelines before wiring a real
+  segmenter — the shape stays the same when a real runner lands.
+* Run in a deployment target (mobile / browser / air-gapped)
+  where a real segmenter isn't available.
+"""
+
+[lib]
+name = "cognition_capability_adapter_segment_from_detect"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+
+[dev-dependencies]
+serde_json = "1"

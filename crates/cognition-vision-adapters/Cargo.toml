@@ -1,0 +1,15 @@
+[package]
+name = "cognition-vision-adapters"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Curated adapter starter set for cognition:vision — a `preloaded_vision()` factory producing an AdapterRegistry populated with the standard vision-domain adapters (detection ↔ bounding-box, landmark-list → bounding-box, classification ↔ classification-list).  First real data content in the adapter graph; downstream pipelines get a working adapter set without hand-authoring the registry."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-adapter-registry = { path = "../cognition-adapter-registry" }
+cognition-vision = { path = "../cognition-vision", features = ["pipeline-types"] }

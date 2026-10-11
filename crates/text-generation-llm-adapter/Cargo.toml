@@ -1,0 +1,35 @@
+[package]
+name = "text-generation-llm-adapter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Bridge component between the capability-shaped
+`tegmentum:ai/text-generation` surface (what apps consume)
+and the engine-shaped
+`tegmentum:cognition-llm-engine/llm-engine@0.1.0` SPI (the
+LLM analogue of wasi:nn — see wit/spec/llm-engine.wit).
+
+Exports `tegmentum:ai/text-generation`, imports `llm-engine`.
+Composes with any llm-engine satisfier via
+`wasmos_compose::compose` (see `text-generation-runner`) —
+the mock satisfier (`mock-llm-runtime-component`), or a real
+one (`llama-cpp-llm-runtime-component`, etc. when they land).
+
+This is the LLM analogue of the vision components pattern:
+palm-detect-component exports `cognition:vision/detect` and
+imports `wasi:nn`; the wasi:nn satisfier is wac-plugged at
+compose time.  Same pattern here — the adapter is the
+consumer of the LLM SPI slot, the mock/real satisfier fills it.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

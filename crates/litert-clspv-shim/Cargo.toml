@@ -1,0 +1,14 @@
+[package]
+name = "litert-clspv-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Path D — subprocess bridge from OpenCL C to WGSL via clspv + spirv-cross. See docs/litert-clspv-spike.md for why this is inferior to Path E (litert-wgsl-codegen); shipped so a caller who genuinely wants the clspv pipeline (non-DSL OpenCL sources, e.g.) can still reach for it."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# thiserror for the toolchain-missing / subprocess-failure error
+# taxonomy.  Same pin as other cognition crates.
+thiserror = "1"
+# tempfile: intermediate .cl / .spv files across clspv → spirv-cross.
+# Same pin as sibling crates.
+tempfile = "3"

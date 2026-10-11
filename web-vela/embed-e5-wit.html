@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition &mdash; e5-small-v2 embed (WIT path)</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">&larr; All panels</a></nav>
+    <h1>e5-small-v2 embed (WIT-components path)</h1>
+    <p class="lede">
+        Multilingual sentence-transformer (intfloat/e5-small-v2)
+        through the native-shape <code>.composed.wasm</code> +
+        <code>wasi-browser-*</code> implementors path.  Enabled by
+        migrating the stringcheese tokenizer sibling off
+        <code>cargo-component</code> so its wasi:* imports moved
+        from @0.2.3 to @0.2.12.  Full inference lands with Phase
+        3.2 ORT + OPFS wiring.
+    </p>
+
+    <cognition-embed-e5-wit></cognition-embed-e5-wit>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

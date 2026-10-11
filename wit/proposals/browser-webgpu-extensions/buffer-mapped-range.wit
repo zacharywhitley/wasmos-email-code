@@ -1,0 +1,96 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 8 of 8 — Buffer mapped-range host bridge.
+///
+/// Adds a small verb triplet that lets the guest allocate a
+/// scratch region for a buffer's mapped range, flush guest
+/// writes back to the JS-side `ArrayBuffer` on unmap, and (for
+/// `map-read`-mode maps) hydrate the guest region from the
+/// JS-side bytes on entry. All three operate on a
+/// `mapped-range` record — an `(offset, len)` pair naming the
+/// slice inside the host-side `GPUBuffer` — without ever
+/// exposing a raw `*mut u8` pointer to the WIT surface.
+///
+/// Shim entry points unblocked:
+///   * `wgpuBufferGetMappedRange`      — cognition-webgpu-c-shim/
+///     src/lib.rs line 1821 (returns a caller-visible `*mut c_void`
+///     backed by a shim-owned scratch `Vec<u8>`; the WIT verb only
+///     records the mapping's offset/length on the JS side)
+///   * `wgpuBufferGetConstMappedRange` — same file, thin wrapper
+///     around `wgpuBufferGetMappedRange`
+///   * `wgpuBufferUnmap`               — same file, adds the
+///     `write-mapped-range` follow-up so guest writes into scratch
+///     are flushed back to the JS `GPUBuffer` before the actual
+///     `buffer.unmap` fires
+///
+/// Rationale: `wgpuBufferGetMappedRange` in Dawn returns a raw
+/// pointer into GPU-visible CPU memory. WIT has no return type
+/// for a raw pointer, and even a `list<u8>` return would incur a
+/// full copy on every access — unusable for buffers that
+/// legitimately reach tens of MiB in the ggml-webgpu compute
+/// path. This proposal takes the middle road: the shim owns a
+/// scratch `Vec<u8>` on its side of the boundary, returns a
+/// pointer into it to C callers, and uses `write-mapped-range` /
+/// `read-mapped-range` to reconcile with the JS `GPUBuffer` at
+/// map / unmap time. A future wit-bindgen preview3-async ABI
+/// that carries `borrow<shared-memory-slice>` returns can retire
+/// the scratch copy — the C-side signature stays put across that
+/// migration.
+///
+/// Async model: all three verbs are synchronous. `map-async`
+/// (mainline `[method]buffer.map-async`) is where the actual
+/// promise-await happens; the three additions here execute
+/// against an already-resolved mapping.
+///
+/// Upstream adoption: the three free functions fold into
+/// `[method]buffer.{get-mapped-range,read-mapped-range,write-
+/// mapped-range}` on `resource buffer`, and the `mapped-range`
+/// record lifts into the `types` interface. The migration is
+/// mechanical at the caller.
+interface buffer-mapped-range {
+    use browser:webgpu/gpu@0.9.0.{buffer};
+
+    /// `(offset, len)` pair naming a slice inside a `buffer`'s
+    /// currently-mapped range. Both are in bytes and refer to
+    /// the JS-side `GPUBuffer`, NOT to any scratch buffer the
+    /// guest may allocate around it.
+    record mapped-range {
+        offset: u64,
+        len: u64,
+    }
+
+    /// `buffer.getMappedRange(offset, size)`. Reserves an
+    /// `(offset, size)` slice of the buffer's mapped range for
+    /// exclusive guest access until the matching `unmap`. Fails
+    /// with `false` if the buffer is not currently in state
+    /// `mapped`, if the range straddles the mapping's extent,
+    /// or if the size is zero. The returned record's fields
+    /// re-report the (offset, size) pair the guest asked for —
+    /// useful because `wgpuBufferGetMappedRange` in webgpu.h
+    /// accepts `WGPU_WHOLE_MAP_SIZE` (all-ones) as a shorthand
+    /// for "everything mapped from `offset` onward", which the
+    /// host resolves against the real mapping bounds.
+    get-mapped-range: func(
+        buf: borrow<buffer>, offset: u64, size: u64,
+    ) -> result<mapped-range, bool>;
+
+    /// `buffer.mapped-range.set(range, bytes)`. Copies `bytes`
+    /// into the JS-side `GPUBuffer` at `range.offset .. range
+    /// .offset + range.len`. `bytes.len` must equal `range.len`.
+    /// Called by `wgpuBufferUnmap` to flush the shim's scratch
+    /// `Vec<u8>` back to the mapped `ArrayBuffer` before the
+    /// actual `buffer.unmap` fires.
+    write-mapped-range: func(
+        buf: borrow<buffer>, range: mapped-range, bytes: list<u8>,
+    );
+
+    /// `buffer.mapped-range.get(range)`. Reads `range.len`
+    /// bytes from the JS-side `GPUBuffer` at `range.offset`
+    /// back to the guest. Called by `wgpuBufferGetMappedRange`
+    /// for buffers mapped in `MAP_READ` mode so guest reads
+    /// see the current mapping contents. The `list<u8>` return
+    /// carries `range.len` bytes exactly.
+    read-mapped-range: func(
+        buf: borrow<buffer>, range: mapped-range,
+    ) -> list<u8>;
+}

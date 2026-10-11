@@ -1,0 +1,167 @@
+package host:cactus-engine@0.1.0;
+
+/// The native Cactus engine capability.  Wasm providers that need
+/// to execute Cactus's `.cact` bundles — Whistle (ASR), Needle 3
+/// (text completion + tool calling), Needle VLM (image → text), and
+/// any future `.cact`-shipped model — import this interface; the
+/// host implements it against a linked `libcactus_wasm.a` built
+/// from the tegmentum fork of `cactus-compute/cactus` with
+/// wasm32-wasip2 kernel ports.
+///
+/// Positioning: ADR-0004 Layer-1 primitive, sibling of
+/// `host:onnx-runtime`, `host:litert-runtime`,
+/// `host:tvm-runtime`, `host:executorch-runtime`,
+/// `host:openvino-runtime`, `host:llama-runtime`.  Supersedes the
+/// provisional `host:needle-runtime` which was scoped to Whistle
+/// audio only — this interface widens to cover Cactus's full
+/// public C API (`cactus_init`, `cactus_complete`, `cactus_transcribe`,
+/// `cactus_embed`, etc.).  See
+/// `docs/cactus-engine-port-plan-2026-10-09.md`.
+interface runtime {
+    /// Loaded `.cact` bundle handle.  Cactus's engine is
+    /// "process-global, non-thread-safe" per their C header, but
+    /// multiple `.cact` bundles can be loaded on the same engine
+    /// (e.g. Whistle + Needle text together).  The `kinds-loaded`
+    /// bitmask reports which model families are currently resident.
+    resource model {
+        /// Load a `.cact` bundle from a byte buffer.
+        load: static func(bytes: list<u8>) -> result<model, failure>;
+
+        /// Load from the host's filesystem by path.
+        load-from-path: static func(path: string) -> result<model, failure>;
+
+        /// Reset decoder state between unrelated prompts.
+        reset: func();
+
+        /// Which kinds are resident.  Bitmask: TEXT=1, SPEECH=2.
+        /// Both can be set when two `.cact` files are loaded on the
+        /// same engine (Cactus's headline voice-tool-call feature).
+        kinds-loaded: func() -> u32;
+
+        // ---------- Text + tool-calling (Needle) ----------
+        complete-text: func(
+            input: string,
+            options: complete-options,
+        ) -> result<completion, failure>;
+
+        // ---------- Audio-to-text-to-tools (Whistle + Needle) ----------
+        /// Multi-model composed call: Whistle `.cact` + Needle `.cact`
+        /// both loaded.  Audio in, structured tool calls out.  This
+        /// is Cactus's headline voice-tool-call feature; equivalent
+        /// to the C API's `cactus_complete(input=NULL, pcm=...)` form.
+        complete-audio: func(
+            pcm: list<f32>,
+            options: complete-options,
+        ) -> result<completion, failure>;
+
+        // ---------- Audio transcribe (Whistle, no text-gen) ----------
+        transcribe: func(
+            pcm: list<f32>,
+            options: transcribe-options,
+        ) -> result<transcription, failure>;
+
+        // ---------- Embeddings ----------
+        embed-text:  func(input: string) -> result<list<f32>, failure>;
+        embed-audio: func(pcm: list<f32>) -> result<list<f32>, failure>;
+
+        // ---------- Streaming transcribe (W8) ----------
+        /// Begin a streaming transcription session.  The caller pushes
+        /// PCM chunks via `stream-push` and the engine commits words
+        /// two passes agree on.  Mirrors `cactus_stream_transcribe_*`
+        /// from the C header.  Returns a session id that
+        /// `stream-push` / `stream-stop` must thread through.
+        stream-begin: func(options: transcribe-options) -> result<u32, failure>;
+
+        /// Push ~1 second of 16 kHz mono f32 PCM.  Returns committed
+        /// words + an unconfirmed tail.
+        stream-push: func(session-id: u32, pcm: list<f32>)
+            -> result<stream-chunk, failure>;
+
+        /// End the stream.  Returns the final committed transcription
+        /// including the tail that was previously unconfirmed.
+        stream-stop: func(session-id: u32) -> result<transcription, failure>;
+    }
+
+    record stream-chunk {
+        /// Words this call just committed (two consecutive passes agreed).
+        committed-words: list<word>,
+        /// Unconfirmed tail — may or may not survive the next push.
+        pending: string,
+        /// Language detected / confirmed so far.
+        language: string,
+        /// Total seconds of audio received since stream-begin.
+        received-seconds: f32,
+        /// Wall-clock ms the engine spent on this pass.
+        pass-ms: f32,
+    }
+
+    /// Options for text completion.  Mirrors Cactus's
+    /// `needle_init` + `needle_complete` combined — the engine
+    /// re-initializes on each call when `system-prompt` /
+    /// `tools-json` / `tool-index-path` change.
+    record complete-options {
+        max-new-tokens: u32,
+        /// Chat-template system prompt.  Empty = no system prompt.
+        system-prompt: string,
+        /// JSON-schema array describing available tools.  Empty =
+        /// no tool calling.  When set, the completion's `json` field
+        /// contains `function_calls` + `reasoning` + `confidence`.
+        tools-json: string,
+        /// Path to a persistent tool-index on disk; empty = disabled.
+        tool-index-path: string,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+    }
+
+    /// Cactus returns completion output as a JSON object; we expose
+    /// the raw string so consumers can parse per their schema.
+    /// Fields include `type` ("message"|"function_calls"),
+    /// `function_calls` (array), `reasoning` (string), `confidence`
+    /// (f32), `suppressed_calls` (array), `audio_text` (string, when
+    /// pcm was passed), `audio_language` (string, when pcm was passed).
+    record completion {
+        json: string,
+    }
+
+    /// Options for the Whistle transcribe verb.
+    record transcribe-options {
+        /// Language hint: `""` for auto-detect, or a 2-letter code
+        /// (`"en"`, `"de"`, `"fr"`, `"es"`, `"it"`, `"nl"`, `"pl"`).
+        language: string,
+        /// Keywords for Aho-Corasick biasing.  Empty = no biasing.
+        keywords: list<string>,
+        /// Whether to compute per-word timings via decoder attention.
+        word-timestamps: bool,
+        /// Decoder depth override (1-8); 0 = full depth.
+        audio-depth: u8,
+    }
+
+    record word {
+        text: string,
+        start-ms: u32,
+        end-ms: u32,
+        probability: f32,
+    }
+
+    record transcription {
+        text: string,
+        language: string,
+        words: list<word>,
+        time-to-first-token-ms: u32,
+        decoder-tokens-per-second: f32,
+    }
+
+    variant failure {
+        /// Bundle format is not understood by this engine version.
+        unknown-format(string),
+        /// Model type (`.cact` section header) does not match the
+        /// verb called (e.g. transcribe on a text-only bundle).
+        type-mismatch(string),
+        /// The engine failed during execution.
+        execution-failed(string),
+        /// Input was malformed (wrong sample rate, zero PCM,
+        /// out-of-range depth).
+        invalid-input(string),
+    }
+}

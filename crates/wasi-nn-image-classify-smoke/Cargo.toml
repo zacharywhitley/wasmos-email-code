@@ -1,0 +1,31 @@
+[package]
+name = "wasi-nn-image-classify-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Wasm-side image classifier that ties `wasmos:image` (decode +
+preprocess) to `wasi:nn` (inference). Sibling to
+`wasi-nn-{litert,ort,executorch,tvm}-mobilenet-smoke`, but instead
+of hand-feeding pre-normalized f32 bytes, this crate reads a real
+image file (JPEG / PNG / WebP / BMP / TIFF), routes it through
+wasmos:image for decode + resize + normalize + NHWC/NCHW reshape,
+then hands the resulting tensor to wasi:nn.
+
+The runtime lane (LiteRT / ORT / ExecuTorch / TVM) is chosen at
+compose time by the wasi:nn satisfier component wac-plugged into
+this crate — same seam pattern the sibling smoke crates follow.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

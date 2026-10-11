@@ -1,0 +1,100 @@
+// WIT surface for the vision-domain types shipped by the
+// cognition-vision Rust crate.  Every record + enum here has a
+// 1:1 mirror in src/*.rs; the `wit_parity` test in tests/
+// asserts the crate's PACKAGE / INTERFACE constants match this
+// file's declared package + interface names.
+//
+// Field names on the WIT side are kebab-case (WIT convention);
+// on the Rust side they're snake_case.  The bindgen conversion
+// is mechanical, so keeping both mirrors here is a maintainability
+// exercise more than a correctness one — the parity test guards
+// the invariant.
+//
+// Downstream: pipeline builders consuming these types stamp them
+// on graph edges via `TypeTag { package = "tegmentum:cognition-vision@1.0.0",
+// interface = "types", name = "<record-name>" }` — the
+// `#[cfg(feature = "pipeline-types")]` `type_tag()` associated
+// functions in each src/*.rs module produce exactly that shape.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface types {
+    /// 8-bit channel layout of a decoded image.  Kept as a
+    /// closed enum so a pipeline resolver flags an RGB producer
+    /// feeding a BGR consumer instead of silently swapping.
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        gray8,
+        gray16,
+        bgr8,
+    }
+
+    /// A decoded 2D image.  `data` holds `width * height *
+    /// bytes-per-pixel(format)` bytes in row-major order.
+    record image {
+        width: u32,
+        height: u32,
+        format: pixel-format,
+        data: list<u8>,
+    }
+
+    /// Axis-aligned rectangle with a detection confidence.
+    /// Coordinate space (pixel vs normalized) is a semantic
+    /// attribute carried on the edge's TypeTag, not encoded in
+    /// this structural type.
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        confidence: f32,
+    }
+
+    /// One object-detector hit.  `class-id` is the model-native
+    /// argmax; `label` is the human-readable label from the
+    /// model's label map (empty when the model doesn't ship one).
+    record detection {
+        bbox: bounding-box,
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    /// The standard detector output edge — a vector of
+    /// detections, typically ordered descending by score after
+    /// NMS.
+    record detection-list {
+        detections: list<detection>,
+    }
+
+    /// One keypoint estimate.  `z` is the depth axis for
+    /// 3D-landmark detectors (0 for 2D-only).  `visibility` is
+    /// the detector's per-keypoint confidence in `[0.0, 1.0]`.
+    record landmark {
+        x: f32,
+        y: f32,
+        z: f32,
+        visibility: f32,
+    }
+
+    /// A per-instance landmark set in the model's canonical
+    /// topology order (MediaPipe hand: 21; pose: 33; face
+    /// mesh: 468).
+    record landmark-list {
+        landmarks: list<landmark>,
+    }
+
+    /// One classifier hit.
+    record classification {
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    /// The standard classifier output edge — a top-k list
+    /// typically ordered descending by score.
+    record classification-list {
+        classifications: list<classification>,
+    }
+}

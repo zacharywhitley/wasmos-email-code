@@ -1,0 +1,45 @@
+package tegmentum:wasi-nn-tvm-component;
+
+/// The `wasi-nn-tvm-component` world — cognition's satisfier for the
+/// standard `wasi:nn@0.2.0-rc-2024-10-28` machine-learning inference
+/// interface, backed by the ADR-0004 Layer-1 `host:tvm-runtime`
+/// primitive.
+///
+/// Introduced by [`docs/milestone-16-plan.md`](../../../../docs/milestone-16-plan.md)
+/// as the first *browser-side* `wasi:nn` implementation — every
+/// upstream reference implementation (OpenVINO, ONNX Runtime, PyTorch,
+/// TensorFlow-Lite) lives inside wasmtime as a host-linked native
+/// library. Cognition's satisfier lives inside the wasm graph itself
+/// and rides atop the M14/M15 WebGPU compute path via
+/// `tvm-runtime-component`.
+///
+/// Shape:
+///
+///   * EXPORTS the four `wasi:nn` interfaces (`tensor`, `graph`,
+///     `inference`, `errors`) — spec-defined, byte-for-byte identical
+///     to the vendored WIT at `wit-packages/wasi-nn/`. Sibling worlds
+///     in the spec-repo `import` these; this satisfier flips them to
+///     `export`. That flip is the whole reason the crate exists.
+///
+///   * IMPORTS `host:tvm-runtime/runtime@0.1.0` — the Layer-1 TVM
+///     primitive. `wac plug` at compose time resolves this import onto
+///     the appropriate `tvm-runtime-component` variant (base CPU /
+///     hybrid CPU-encoder+GPU-decoder / full WebGPU). The satisfier
+///     itself is variant-agnostic — no `browser:webgpu` import here,
+///     that's downstream at the `tvm-runtime-component` layer. Per
+///     plan §5.5.c the per-variant selection lives at the compose-
+///     script level, not in the WIT.
+///
+/// Encoding-arm decision (plan §5.1 Option C): the satisfier accepts
+/// `wasi:nn/graph.graph-encoding::autodetect` and dispatches on the
+/// first-byte peek of `list<graph-builder>[0]` — `0x7B` (`{`) picks
+/// the JSON bundle envelope path, POSIX ustar magic at offset 257
+/// picks the raw-tar path, anything else returns `invalid-encoding`.
+/// See `docs/milestone-16-api-mapping.md` §4 for the schema.
+world wasi-nn-tvm-component {
+    import host:tvm-runtime/runtime@0.1.0;
+    export wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    export wasi:nn/graph@0.2.0-rc-2024-10-28;
+    export wasi:nn/inference@0.2.0-rc-2024-10-28;
+    export wasi:nn/errors@0.2.0-rc-2024-10-28;
+}

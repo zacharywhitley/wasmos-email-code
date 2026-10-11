@@ -1,0 +1,76 @@
+package tegmentum:wasi-nn-palm-detect-smoke;
+
+/// §18 palm-detection wasm component.  Sibling of
+/// `wasi-nn-image-classify-smoke` but with a detection
+/// (rather than classification) output shape.
+///
+/// Imports:
+/// - `wasi:nn/*@0.2.0-rc-2024-10-28` — inference.  The
+///   compose-time satisfier picks the runtime lane.
+/// - `wasmos:image/image@0.1.0` — decode + resize +
+///   normalize preprocessing pipeline.
+/// - `wasi:cli/imports@0.2.12` — stdio + fs preopens for
+///   loading the image + model paths.
+///
+/// Exports:
+/// - `tester.detect(image-path, model-path)` — take an image
+///   + model file path, return a detection-list.
+/// - `wasi:cli/run@0.2.12` — standard command entry for native
+///   wasmtime hosting.
+
+interface tester {
+    /// Axis-aligned box + score, byte-identical to
+    /// `tegmentum:cognition-vision@1.0.0/types.bounding-box`.
+    /// Duplicated here so the smoke component stays
+    /// self-contained (no cross-package WIT dependency).
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        confidence: f32,
+    }
+
+    /// One palm-detect hit.  `label` is empty (single-class
+    /// detector).
+    record detection {
+        bbox: bounding-box,
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    /// The detector's output edge.
+    record detection-list {
+        detections: list<detection>,
+    }
+
+    /// Run palm detection over the image at `image-path`
+    /// against the model at `model-path`.  Preprocessing
+    /// (decode → resize to 192×192 → normalize to `[-1, +1]`
+    /// → NHWC) happens on the wasm side via wasmos:image;
+    /// inference goes through wasi:nn.
+    ///
+    /// The returned detection-list is post-decode (raw model
+    /// output → SSD anchors → cognition-shaped boxes).
+    /// Non-max suppression is a downstream stage and does NOT
+    /// run inside this component.
+    detect: func(
+        image-path: string,
+        model-path: string,
+    ) -> result<detection-list, string>;
+}
+
+world wasi-nn-palm-detect-smoke {
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasmos:image/image@0.1.0;
+    import wasi:cli/environment@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+
+    export tester;
+    export wasi:cli/run@0.2.12;
+}

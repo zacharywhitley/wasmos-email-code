@@ -1,0 +1,77 @@
+package tegmentum:ocr-tesseract-adapter;
+
+/// The `ocr-tesseract-adapter` component's world.
+///
+/// Semantic-adapter shape sibling to `crates/detect-component/`,
+/// `crates/embed-component/`, `crates/inflect-component/`: exports
+/// the application-facing seams (`tegmentum:ai/ocr` and
+/// `tegmentum:ai/read`) and imports the provider seams it needs to
+/// satisfy them. Unlike detect / embed / inflect this crate is a
+/// THIN adapter — the recognition work does not live here, it lives
+/// inside the `tesseract:ocr` component imported below. The
+/// adapter's real job is `recognize-options` translation +
+/// `run-result` fanout into the observation `document` + error
+/// mapping.
+///
+/// Imports:
+///
+///   - `tesseract:ocr/run@0.1.0` — the one-shot Tesseract entry
+///     point extended in Phase 1 to return the full observation
+///     tree. Chosen over `tesseract:ocr/session` because the
+///     resource-based `session` interface cannot cross the portable
+///     wasmos:runtime surface today. Composition-time satisfied by
+///     `dist/tesseract.wasm` from the sibling repo, via
+///     `scripts/compose-ocr.sh`.
+///
+///   - `tegmentum:ocr-model-provider/ocr-model-provider@0.1.0` —
+///     the Layer-2 byte-source provider seam. Adapter asks for
+///     traineddata bytes by language name; whichever provider is
+///     plugged decides where the bytes come from (embedded blob,
+///     wasi-filesystem lookup, HTTP fetch, WasmOS artifact-service
+///     handle, ...). Cognition's first reference provider is
+///     `crates/ocr-model-provider-static/`.
+///
+/// Exports:
+///
+///   - `tegmentum:ai/vision@0.1.0` — universal "what's in this
+///     image and where" verb.  OCR is object detection where
+///     `Detection.label` carries the recognized text.  Tesseract's
+///     region tree fans out into one Detection per WORD; each
+///     Detection carries the tesseract-side word confidence
+///     (0..100 → 0.0..1.0) and pixel-space bounding box.  When a
+///     page recognizes no text (or the plugged tesseract build
+///     doesn't emit regions), the detect entry returns one
+///     Detection covering the whole page with the mean-page
+///     confidence.
+///
+/// The deprecated `tegmentum:ai/ocr` + `tegmentum:ai/read` exports
+/// were retired 2026-09-24 alongside the guest's rewrite to
+/// produce Vec<Detection> directly.  Callers who need document-
+/// shaped output (paragraphs + lines + words as a hierarchy)
+/// join Detection labels in reading order and reconstruct the
+/// tree at the caller.
+///
+/// Note on codec imports: the composed artifact
+/// (`dist/ocr.tesseract.wasm` from `scripts/compose-ocr.sh`) also
+/// carries `png:codec/codec@0.1.0`, `jpeg:codec/compress@0.1.0`,
+/// and `tiff:codec/tiff@0.1.0` imports — those come in transitively
+/// from the plugged `tesseract.wasm` base component, NOT from this
+/// world directly. Declaring them here would be a lie: the
+/// adapter's own Rust body never calls a codec. `wac plug` lifts
+/// unresolved imports from every plugged component up to the
+/// composed artifact's world, which is where those codecs surface
+/// until the composition adds the libpng-wasm / libjpeg-turbo-wasm
+/// / libtiff-wasm plugs on top.
+world ocr-tesseract {
+    import tesseract:ocr/run@0.1.0;
+    import tegmentum:ocr-model-provider/ocr-model-provider@0.1.0;
+
+    export tegmentum:ai/vision;
+    /// Same semantics as `vision.detect` under a different name;
+    /// exists so an `ocr-pipeline-component` can import both
+    /// text-detect + text-recognize roles without WIT-side
+    /// ambiguity.  See wit/text-recognize.wit.  Wit-bindgen 0.44
+    /// workaround; collapses to a single `vision.detect` import
+    /// once bindgen supports aliased instance imports.
+    export tegmentum:ai/text-recognize;
+}

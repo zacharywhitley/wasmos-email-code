@@ -1,0 +1,168 @@
+// cognition:pre@1.0.0 — preprocessor capability components (§F amendment).
+//
+// Each preprocessor is its own interface within the `cognition:pre`
+// package. Every preprocessor is a full capability component
+// (§F amendment); the pipeline runtime type-checks stage
+// connections by matching each stage's output to the next stage's
+// input.
+//
+// This package ships the six preprocessors §59 Phase 5 lists as
+// starting-set requirements: image-decode, image-resize,
+// image-normalize, audio-decode, audio-resample, log-mel.
+
+package cognition:pre@1.0.0;
+
+// ── Shared types ──────────────────────────────────────────────
+//
+// Duplicated across pre / post / capability packages by design —
+// WIT cross-package deps would couple release cadences. Rust
+// callers deduplicate via cognition-capability::image::Image etc.
+
+interface types {
+    record image {
+        width: u32,
+        height: u32,
+        pixel-format: pixel-format,
+        pixels: list<u8>,
+    }
+
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        bgr8,
+        bgra8,
+        gray8,
+    }
+
+    record audio {
+        sample-rate-hz: u32,
+        channels: u16,
+        element-type: audio-element-type,
+        samples: list<u8>,
+    }
+
+    enum audio-element-type {
+        %f32,
+        %i16,
+    }
+
+    record tensor-shape {
+        dimensions: list<u64>,
+    }
+
+    record tensor {
+        element-type: tensor-element-type,
+        shape: tensor-shape,
+        data: list<u8>,
+    }
+
+    // Subset of cognition-runtime::ElementType used by the
+    // preprocessor outputs actually declared here. Widen when a
+    // new preprocessor needs another element type.
+    enum tensor-element-type {
+        %f32,
+        %i32,
+        %i64,
+        %u8,
+    }
+
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        unsupported-format(string),
+    }
+}
+
+// ── Image side ────────────────────────────────────────────────
+
+// Decode compressed image bytes (PNG / JPEG / WebP / …) into
+// raw pixel form.
+interface image-decode {
+    use types.{image, error};
+    decode: func(bytes: list<u8>) -> result<image, error>;
+}
+
+// Resize an image. `mode` chooses between letterbox (aspect-ratio
+// preserving) and stretch (fits target exactly). §H amendment:
+// letterbox resizes are un-mapped by the postprocessor before
+// coordinates leave the pipeline.
+interface image-resize {
+    use types.{image, error};
+
+    enum resize-mode {
+        // Aspect-ratio preserving. Pads shorter axis. §H
+        // requires the paired postprocessor to un-map coords
+        // back to the original image space.
+        letterbox,
+        // Non-aspect-preserving. Distorts image.
+        stretch,
+    }
+
+    record resize-config {
+        target-width: u32,
+        target-height: u32,
+        mode: resize-mode,
+    }
+
+    resize: func(input: image, cfg: resize-config) -> result<image, error>;
+}
+
+// Normalize an image into an f32 tensor. `mean` and `std` apply
+// per-channel: `output[c] = (input[c] / 255.0 - mean[c]) / std[c]`.
+// The output shape is `[1, channels, height, width]` (NCHW) —
+// the near-universal convention for image models.
+interface image-normalize {
+    use types.{image, tensor, error};
+
+    record normalize-config {
+        // Per-channel means, in the order of the source
+        // pixel-format's channels.
+        mean: list<f32>,
+        // Per-channel standard deviations, same channel order.
+        std: list<f32>,
+    }
+
+    normalize: func(input: image, cfg: normalize-config) -> result<tensor, error>;
+}
+
+// ── Audio side ────────────────────────────────────────────────
+
+// Decode compressed audio bytes (WAV / FLAC / OGG / …) into raw
+// PCM.
+interface audio-decode {
+    use types.{audio, error};
+    decode: func(bytes: list<u8>) -> result<audio, error>;
+}
+
+// Resample PCM audio to a target sample rate. Whisper wants
+// 16 kHz mono f32; the resampler bridges that from arbitrary
+// input rates.
+interface audio-resample {
+    use types.{audio, audio-element-type, error};
+
+    record resample-config {
+        target-sample-rate-hz: u32,
+        target-channels: u16,
+        // Optionally convert PCM sample type at the same time
+        // (typical: input i16, output f32).
+        target-element-type: audio-element-type,
+    }
+
+    resample: func(input: audio, cfg: resample-config) -> result<audio, error>;
+}
+
+// Log-mel spectrogram — standard Whisper preprocessor.
+// `n-mels` = 80 for Whisper base / small / medium; 128 for
+// large-v3.
+interface log-mel {
+    use types.{audio, tensor, error};
+
+    record log-mel-config {
+        n-mels: u32,
+        n-fft: u32,
+        hop-length: u32,
+    }
+
+    // Output tensor shape: [1, n-mels, num-frames], f32.
+    compute: func(input: audio, cfg: log-mel-config) -> result<tensor, error>;
+}

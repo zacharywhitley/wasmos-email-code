@@ -1,0 +1,28 @@
+[package]
+name = "resize-normalize-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 resize+normalize wasm component.  Exports the shared
+`tegmentum:cognition-vision/resize-normalize@1.0.0` task
+interface so `build_hand_landmark_typed_plan()` composes it
+directly into the reference pipeline's `roi-extract →
+resize-normalize → landmarks-model` chain (roadmap B.3).
+
+Wraps the pure-Rust nearest-neighbor resize + mean/std
+normalize logic from
+`cognition-hand-landmark-runtime::resize_normalize` in a
+wit-bindgen shell.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

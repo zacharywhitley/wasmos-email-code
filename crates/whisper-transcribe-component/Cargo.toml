@@ -1,0 +1,51 @@
+[package]
+name = "whisper-transcribe-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Whisper (whisper-ort) transcribe as a wasi-p2 component. Exports tegmentum:ai/transcribe; imports tegmentum:ai/inference + tegmentum:ai/cancel. Composes with inference-provider-ort via `wac plug` to produce dist/whisper-ort.wasm. Analog of piper-tts-component; ports the iterative greedy-decoder loop from cognition-whisper-ort (task #785)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# Log-mel spectrogram FFT (task #790).  Pure Rust, compiles
+# under wasm32-wasip2 without native deps.  Same version pin
+# as cognition-whisper-ort so a future port validation can
+# byte-compare mel outputs across the two.
+rustfft = { version = "6", default-features = false }
+# preprocessor_config.json / generation_config.json parsing
+# for the whisper model bundle (task #791).  Same pin +
+# feature set as piper-tts-component so the workspace has
+# one story for guest-side JSON parsing.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+# Shared iterative greedy-decoder loop (extracted 2026-09-24
+# after trocr-recognize-component needed the same shape at
+# slice 2 of the Recognize live-runtime arc).  Was previously
+# an in-crate `src/decoder.rs`; the module was byte-identical
+# to trocr's copy, so it landed as a workspace crate consumed
+# via the `decoder` alias below.
+cognition-greedy-decoder = { path = "../cognition-greedy-decoder" }
+
+[dev-dependencies]
+# WAV → f32 PCM decoding for `tests/reference_numerics.rs` —
+# same crate whisper-composed-host uses for its runner CLI.
+hound = "3"
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "whisper-transcribe-component"
+requires = [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer@0.1.0",
+]
+enhanced-by = ["component-model", "wasi:preview2"]
+provides = ["tegmentum:ai/transcribe"]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

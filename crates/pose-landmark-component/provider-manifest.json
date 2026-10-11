@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "pose-landmark-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/pose-landmark"],
+  "priority": 100,
+  "note": "MediaPipe Pose / MoveNet. Auto-detects single-shot (MoveNet) vs two-stage (BlazePose) by output tensor shape."
+}

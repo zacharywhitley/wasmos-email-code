@@ -1,0 +1,20 @@
+[package]
+name = "cognition-load"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "One-call CMP → wasmtime-ready bundle. Opens a .cognition archive, extracts the composed wasm to a temp file, resolves xet-scheme artifacts against a local Xet store into a preopen dir. Consumers (piper-cognition-demo, PiperSpeechRunner, future TranscribeRunner/EmbedRunner/TextGenerationRunner) get a `LoadedCmp` bundle in one call instead of ~40 lines of boilerplate."
+
+[dependencies]
+anyhow = "1"
+thiserror = "1"
+zip = { version = "5", default-features = false }
+toml = "0.9"
+tempfile = "3"
+
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognition-store = { path = "../../../xet-wasm/crates/cognition-store" }
+cognitionc = { path = "../../../xet-wasm/crates/cognitionc" }

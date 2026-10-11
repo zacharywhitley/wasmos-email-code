@@ -1,0 +1,21 @@
+[package]
+name = "cognition-pipeline-canonical"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Canonical serialization + digest for a PipelineGraph (§33).  Two-pass encoder: serialize to ciborium::Value via serde, walk-and-sort every map's entries per RFC 8949 §4.2.1 canonical CBOR (Length-First key ordering), then emit the definite-length encoding.  SHA-256 the resulting bytes to get the pipeline digest.  Underpins §7 pipeline identity, §36 reproducibility, and any content-addressed pipeline registry."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types", features = ["serde"] }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics", features = ["serde"] }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+ciborium = "0.2"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }

@@ -1,0 +1,12 @@
+package tegmentum:warm-classify-openvino-actor@0.1.0;
+
+/// wasi-nn warmup pool Phase 2 slice 3 (5th lane) — OpenVINO lane
+/// Warm-Classify actor world.  Fourth sibling to ORT / LiteRT /
+/// ExecuTorch classify actors.  Imports host:openvino-runtime
+/// which takes a device string on load (e.g. "CPU", "GPU", "NPU",
+/// "AUTO").
+world warm-classify-openvino-actor {
+    import girder:actor/host@0.1.0;
+    import host:openvino-runtime/runtime@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "gliner-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/ner"
+  ],
+  "priority": 100,
+  "note": "GLiNER-2 zero-shot NER. Milestone 17 (first). Reference model: knowledgator/gliner-multitask-v1.0 (apache-2.0). Ships as INT8-quantized ONNX (~900 MB) — the fp32 export is ~3.64 GB and does not fit browser wasm32 memory alongside session activations. Tokenizer routed to Layer-2 hf:tokenizers/tokenizer-interface provider (same discipline as M11 revised embed-component). Provider-swap to executorch-adopt-webgpu is a v2 milestone via wac plug — no change to this component."
+}

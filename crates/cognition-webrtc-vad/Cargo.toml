@@ -1,0 +1,13 @@
+[package]
+name = "cognition-webrtc-vad"
+version = "0.1.0"
+edition = "2021"
+description = "VadDetectorFactory backed by the WebRTC VAD (via the webrtc-vad crate). Simpler + faster than Silero but coarser. Good pick when you only care about voice-vs-silence detection at low CPU cost."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-audio = { path = "../cognition-audio" }
+# Rust binding around libwebrtcvad. C dep is tiny (~15 KB
+# compiled); no external assets needed.
+webrtc-vad = "0.4"
+thiserror = "1"

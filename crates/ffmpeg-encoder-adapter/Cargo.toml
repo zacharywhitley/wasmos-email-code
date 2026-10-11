@@ -1,0 +1,51 @@
+[package]
+name = "ffmpeg-encoder-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Thin semantic adapter — exports tegmentum:ai/encode-audio, imports ffmpeg:component/ffmpeg. Reduces the semantic encode(pcm, format, bitrate) call to an ffmpeg transcode-job, delegates to the plugged ffmpeg-component.wasm, packs the output bytes + MIME back into the encoded record."
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets
+# `cargo test` build a normal test harness against the same code —
+# same shape as crates/ocr-tesseract-adapter/Cargo.toml.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# Pure Rust adapter — no PCM math, no codec logic, no serde. The
+# heavy lifting happens across the `ffmpeg:component/ffmpeg` import
+# (FFmpeg's C source, wasm32-wasip2, in the sibling
+# `~/git/ffmpeg-wasm/` repo).
+#
+# `wit-bindgen-rt` is the only runtime dep; version pinned to 0.44
+# to match the sibling adapters (ocr-tesseract-adapter etc.). The
+# bitflags feature is needed because `stream-disposition` in
+# ffmpeg:component/types encodes as flags-shaped bools.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# ── WIT dependency wiring ─────────────────────────────────────────────
+# Shared-wit-tree discipline (matches ocr-tesseract-adapter etc.).
+# wit-parser type-checks the whole tree from this crate's wit/, so
+# every package the tree references needs a [target.dependencies]
+# entry with a path — otherwise the check fails with
+# "package foo:bar not found".
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "ffmpeg-encoder-adapter"
+requires = [
+    "wasm:mvp",
+    "ffmpeg:component/ffmpeg",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "tegmentum:ai/encode-audio",
+]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

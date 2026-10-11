@@ -1,0 +1,13 @@
+[package]
+name = "cognition-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Audio trait seams for cognition — SpeechRecognizer / SpeechSynthesizer / VadDetector. Interface-only crate; concrete backends (whisper, piper, silero, remote) ship as separate crates and plug in via these traits."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# CancelSignal for the *_cancellable trait variants. This is
+# the ONLY hard dep — everything else in this crate is plain
+# structs + traits.
+cognition-llm = { path = "../cognition-llm" }
+serde = { version = "1", features = ["derive"] }

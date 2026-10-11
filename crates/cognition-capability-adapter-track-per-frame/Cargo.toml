@@ -1,0 +1,40 @@
+[package]
+name = "cognition-capability-adapter-track-per-frame"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Placeholder Cognition trait implementer for the `track` operation.
+Runs a caller-supplied detect-capable Cognition adapter
+independently on each frame — no temporal association, no stable
+IDs across frames.
+
+RETIRED as of 2026-09-27 — the real substrate lives in
+`cognition-capability-adapter-track-bytetrack` (Kalman +
+Hungarian + two-pass ByteTrack via `cognition-tracking-runtime`)
+for detect-driven tracking, or
+`cognition-capability-adapter-track-sam2-video` for mask-driven
+tracking.  Both carry `DetectedObject.id` with a stable
+monotonic identity across frames.
+
+Kept in-tree as a scaffold / fallback for callers who:
+* Are prototyping tracker → X pipelines before wiring a stateful
+  tracker.
+* Explicitly want per-frame-stateless tracking (many surveillance
+  / analytics pipelines don't need identity).
+* Run in a deployment target where a stateful tracker is out of
+  budget (compute, memory, latency).
+"""
+
+[lib]
+name = "cognition_capability_adapter_track_per_frame"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+
+[dev-dependencies]
+serde_json = "1"

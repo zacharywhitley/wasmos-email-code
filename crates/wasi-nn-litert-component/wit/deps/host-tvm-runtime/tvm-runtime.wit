@@ -1,0 +1,220 @@
+package host:tvm-runtime@0.1.0;
+
+/// The native TVM runtime capability. Wasm providers that need to
+/// execute Relax-VM compiled TVM graphs import this interface; the host
+/// implements it against a linked TVM runtime (via the
+/// `inflect-tvm-kernel` crate on wasmtime-based hosts, which resolves
+/// `libtvm_runtime` + `libtvm_ffi` at runtime via `libloading`). Shaped
+/// after TVM's own runtime surface (compiled-module + positional
+/// inputs), not after any portable abstraction — see
+/// `docs/host-tvm-runtime-plan.md` §1 for why.
+///
+/// Positioning: this is the ADR-0004 Layer-1 primitive, sibling to
+/// `host:onnx-runtime@0.1.0`. Callers do not use it directly for
+/// portability — they call the portable `tegmentum:ai/inference`
+/// interface, which is provided by a wasm component
+/// (`inference-provider-tvm`) that owns model-bundle assembly, session
+/// cache, bundle-shape autodetect, and shape-generality reconciliation
+/// (pad-to-compiled-shape on inputs, y_mask-driven truncation on
+/// outputs). This interface is the C++-edge primitive that provider
+/// imports.
+///
+/// Design decisions recorded in `docs/host-tvm-runtime-plan.md` §1
+/// (Q1–Q3 in the same doc's §5):
+///   - Interface name is TVM-specific (`host:tvm-runtime`, not
+///     `host:tensor-runtime`); the ADR-0004 §Layer-1 rule is
+///     one-primitive-per-runtime, uniform across hosts of the SAME
+///     runtime. Mirrors the `host:onnx-runtime` decision at
+///     `docs/host-onnx-runtime-plan.md` §4.1.1.
+///   - Tensor types are re-declared here (not `use`'d from
+///     `tegmentum:ai/inference` or `host:onnx-runtime`) so this Layer-1
+///     primitive package is self-contained; the wasm provider
+///     translates by copy.
+///   - `session::load` takes bytes only (Q1: temp-file copy for
+///     symmetry with `host:onnx-runtime`). TVM's real loader is
+///     `ffi.Module.load_from_file.so` which takes a path — the host
+///     writes the bytes to a temp file to feed it. No
+///     `load-from-path` variant in v0.1.0 to keep the ADR-0004
+///     "Layer-1 uniform across hosts" rule and match `host:onnx-runtime`.
+///   - `session::run` is positional (Q2: `list<tensor>` in, `list<tensor>`
+///     out), matching TVM's Relax VM `main`'s calling convention. The
+///     wasm provider is authoritative for name↔position mapping via
+///     its own copy of `graph-io.json`; the host stays generic (raw
+///     TVMFFI + DLPack) with no Inflect vocabulary.
+///   - No `input-names` / `output-names` on the session — TVM has no
+///     built-in enumeration on a Module. The wasm provider owns the
+///     sidecar metadata. Narrower surface than `host:onnx-runtime` on
+///     purpose (Q3).
+///   - No global `runtime` resource. Each session is self-contained.
+interface runtime {
+    /// Element-type + payload for one tensor. Byte-identical layout to
+    /// `tegmentum:ai/inference.tensor-data` and
+    /// `host:onnx-runtime.tensor-data`; the wasm provider (which
+    /// bridges to the capability interface) translates by a value-level
+    /// copy. Deliberately not `use`'d across packages so this Layer-1
+    /// primitive doesn't depend on any Layer-2 capability types.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+        /// M14 follow-on. The full-WebGPU encoder tar (fork's
+        /// `test/encoder_webgpu_out/encoder.tar`, compiled post
+        /// `patch_encoder.py` Pass 2) declares `tokens: uint32` because
+        /// TVM's Gather negative-index correction chain forces an int64
+        /// intermediate on signed indices — unsigned skips it. Adding
+        /// the variant here (v0.1 → v0.1 additive; no existing arms
+        /// change ordinal) lets `inference-provider-tvm` coerce the
+        /// caller's INT64 tokens down to UINT32 at the layer-2 → layer-1
+        /// boundary so the DLPack tag the host emits (`code=1 bits=32`)
+        /// matches the tar's declared input dtype.
+        uint32(list<u32>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is batch-major
+    /// little-endian, matching NumPy and DLPack conventions. A scalar
+    /// tensor has `shape: []` and a single-element `data` list.
+    ///
+    /// Not `named-tensor` because TVM's Relax VM takes positional
+    /// inputs — the wasm provider maps names to positions via its own
+    /// copy of `graph-io.json`.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// Failure modes from `session::load` and `session::run`. Five
+    /// cases, close in shape to `host:onnx-runtime.runtime-error` and
+    /// `tegmentum:ai/inference.inference-error`; the wasm provider
+    /// maps between them.
+    variant runtime-error {
+        /// Module bytes could not be parsed as a Relax-VM shared
+        /// library, or the host's TVM runtime rejected them.
+        invalid-model(string),
+        /// An input tensor was structurally wrong (wrong count for the
+        /// positional call, shape mismatch the compiled graph won't
+        /// accept, dtype mismatch).
+        invalid-input(string),
+        /// The graph parsed and ran but the runtime raised an error
+        /// during execution.
+        execution-failed(string),
+        /// The host doesn't support something asked for (e.g. an
+        /// element type this interface declares but the host's TVM
+        /// build wasn't compiled with).
+        unsupported(string),
+        /// Any other host-side failure (I/O writing the temp file,
+        /// allocation, unexpected state). Message-only, no structured
+        /// payload — callers should treat it as "the host is unhappy,
+        /// retry unlikely to help." Kept as a distinct variant from
+        /// `execution-failed` so callers can log/route the two
+        /// differently.
+        internal-error(string),
+    }
+
+    /// A loaded TVM session. Owned by the host. The guest holds a
+    /// handle; dropping it releases the host-side Relax VM module,
+    /// executable, and the temp file backing the loaded `.so`.
+    ///
+    /// Design note: one session = one compiled graph (one `.so` per
+    /// graph), matching TVM's `ffi.Module.load_from_file.so` +
+    /// `vm_load_executable` chain. A wasm provider that composes
+    /// multiple graphs into a "model bundle" (e.g. encoder + decoder
+    /// in Inflect) holds multiple `session` resources — one per `.so`
+    /// file.
+    resource session {
+        /// Load a Relax-VM compiled graph from its raw `.so` bytes.
+        /// The host writes the bytes to a temporary file (TVM's
+        /// loader is inherently filesystem-shaped:
+        /// `ffi.Module.load_from_file.so` takes a path) and returns a
+        /// session ready for `run`. Blocking; may take a fraction of a
+        /// second for large models.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape. Mirrors
+        /// `host:onnx-runtime/runtime.session::load` for symmetry.
+        load: static func(module-bytes: list<u8>) -> result<session, runtime-error>;
+
+        /// Tiered-load variant of `load` (parallel to the primary
+        /// target's `host:executorch-runtime.session::load-by-handle`
+        /// — same shape minus the `delegate` argument, which TVM has
+        /// no equivalent for; a Relax-VM `.so`'s backend is baked in
+        /// at compile time). Reads `len` bytes starting at the
+        /// tvm-wasm region identified by `region-handle`, writes them
+        /// to a temporary file (TVM's loader is filesystem-shaped —
+        /// see the `load` docstring above), and hands the file to
+        /// `ffi.Module.load_from_file.so` + `vm_load_executable`.
+        ///
+        /// The `.so` never crosses the wasm boundary — it lives in
+        /// the tvm-wasm region (native RAM) and gets streamed to
+        /// disk host-side. That's what breaks the wasm32 4 GiB
+        /// linear-memory wall for TVM callers: a >4 GiB Relax VM
+        /// image can't be delivered via the `load(bytes)` path
+        /// because `list<u8>` bytes traverse the wasm heap.
+        ///
+        /// `len` is a `u64` (not `u32`) because a single region ≤ 4
+        /// GiB caps a `u32` offset, but a >4 GiB module composed
+        /// across N regions needs a total length beyond the `u32`
+        /// ceiling; the multi-region variant below takes `list<u64>`
+        /// for that case.
+        ///
+        /// Kept as a plain `u64` handle instead of a WIT type
+        /// dependency on `tvm:memory/types.handle` so this primitive
+        /// interface stays free of a hard tvm-wasm dependency for
+        /// callers that don't use the tiered load path — mirrors
+        /// the `host:executorch-runtime.load-by-handle` u64-vs-typed
+        /// decision. See `docs/tvm-tiered-vm-integration-plan.md`
+        /// §6.3 for the trade-off.
+        ///
+        /// STATUS: **dormant scaffolding** at cognition Phase 6.1.
+        /// The host-side implementation returns
+        /// `runtime-error::internal-error` with a "PHASE 6.1+
+        /// REQUIRED" message; a future pass wires actual handle →
+        /// bytes resolution against `tvm-wasmtime::SharedTvmHost`,
+        /// mirroring the primary target's Phase 3 wire-up.
+        load-by-handle: static func(
+            region-handle: u64,
+            len: u64,
+        ) -> result<session, runtime-error>;
+
+        /// Multi-region composition variant of `load-by-handle` —
+        /// the >4 GiB lift for TVM Relax-VM images, sibling to
+        /// `host:executorch-runtime.session::load-by-handles`. Reads
+        /// bytes out of each `handles[i]` region for `lens[i]` bytes
+        /// (in list order), concatenates them host-side into a
+        /// contiguous `.so` byte stream, and hands the assembled
+        /// bytes to the TVM loader the same way `load` does (temp-
+        /// file spool + `ffi.Module.load_from_file.so`).
+        ///
+        /// `handles.len() == lens.len()` — the two lists are index-
+        /// paired; a mismatch returns `invalid-input`. Both lists
+        /// must be non-empty. A single-region caller
+        /// (`handles.len() == 1`) is semantically equivalent to
+        /// `load-by-handle` and gives byte-identical output — the
+        /// two verbs stay separate so the single-region caller
+        /// doesn't pay for list boxing on the WIT boundary.
+        ///
+        /// Byte-order preservation is load-bearing: element `i`
+        /// contributes bytes to output offset
+        /// `sum(lens[0..i]) .. sum(lens[0..=i])`. The wasm side
+        /// never sees the assembled bytes; composition happens
+        /// entirely in host RAM.
+        ///
+        /// STATUS: same **dormant scaffolding** posture as
+        /// `load-by-handle`.
+        load-by-handles: static func(
+            handles: list<u64>,
+            lens: list<u64>,
+        ) -> result<session, runtime-error>;
+
+        /// Run the session on the given positional inputs. Input order
+        /// is significant — it matches the compiled Relax VM `main`
+        /// function's positional-parameter order. Outputs are returned
+        /// in the graph's declared output order (Relax `main` returns
+        /// a single Tensor or a Tuple of Tensors; the host flattens
+        /// the tuple into positional outputs).
+        run: func(inputs: list<tensor>) -> result<list<tensor>, runtime-error>;
+    }
+}

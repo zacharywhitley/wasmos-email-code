@@ -1,0 +1,29 @@
+{
+  "name": "velaflow-xyflow-spike",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "§69 feasibility spike — prove @xyflow/system drives a graph editor without React or Svelte.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "d3-drag": "^3.0.0",
+    "d3-interpolate": "^3.0.1",
+    "d3-selection": "^3.0.0",
+    "d3-transition": "^3.0.1",
+    "d3-zoom": "^3.0.0"
+  },
+  "devDependencies": {
+    "@types/d3-drag": "^3.0.7",
+    "@types/d3-interpolate": "^3.0.4",
+    "@types/d3-selection": "^3.0.10",
+    "@types/d3-transition": "^3.0.8",
+    "@types/d3-zoom": "^3.0.8",
+    "@types/node": "^26.4.0",
+    "typescript": "^5.4.0",
+    "vite": "^5.2.0"
+  }
+}

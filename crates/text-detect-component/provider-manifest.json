@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "text-detect-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:ai/cancel"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/vision"
+  ],
+  "priority": 100,
+  "note": "Text-region detector guest.  Full CRAFT-shape pipeline live end-to-end: preprocess (ratio resize + VGG normalize + stride-32 pad) → encoder invoke (single ONNX graph, expects `input: [1, 3, H, W]` and `output: [1, H/2, W/2, 2]` with region + affinity heatmaps) → postprocess (union-find connected components with affinity gluing, min-area + confidence filter, scale-back to source coordinates).  Returns Vec<Detection> where each entry's label is empty; a downstream ocr-pipeline-component composes this guest with a text-recognizer to fill in the labels.  Expects a bundle named `craft` with a `preprocessor_config.json` metadata sidecar (or falls back to JaidedAI's CRAFT-DEFAULT knobs)."
+}

@@ -1,0 +1,51 @@
+Add -DTFLITE_MMAP_DISABLED for WASI targets.
+
+`tflite/kernels/internal/optimized/fully_connected_4bit.h` uses
+anonymous mmap (`mmap(NULL, size, PROT_READ|PROT_WRITE,
+MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)`) as scratch memory for the 4-bit
+fully-connected op's pre-packed weight cache. wasi-libc's sys/mman.h
+`#error`s unless `_WASI_EMULATED_MMAN` is defined at compile time, and
+even with the emulation shim linked, the anonymous mmap path returns
+MAP_FAILED under wasi (the shim only supports file-backed maps).
+
+The header already gates the mmap path on `TFLITE_MMAP_DISABLED`,
+switching to `new uint8_t[required_size]` when defined. Windows sets
+this at CMake time (tflite/CMakeLists.txt @L248-L253 branch). Extend
+the same shape to fire for WASI targets.
+
+Alternative rejected: patching the header to add `|| defined(__wasi__)`
+to every `#ifdef TFLITE_MMAP_DISABLED`. Chose the CMake-level widen
+because it keeps the platform-gating decisions in one file (CMakeLists),
+matches the existing Windows-branch shape, and touches no source
+headers — which means it composes with any future header refactor
+without leaving stale `#ifdef` sites.
+
+Related: `TFLITE_ENABLE_MMAP=OFF` (build script) also swaps
+`mmap_allocation.cc` for `mmap_allocation_disabled.cc` — different
+codepath (file-backed model loading, in
+compiler/mlir/lite/mmap_allocation.cc), same underlying mman
+unavailability.
+
+Applied at build time by `scripts/build-wasi-sdk.sh`; reverted on exit.
+
+---
+ tflite/CMakeLists.txt | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/tflite/CMakeLists.txt b/tflite/CMakeLists.txt
+index 39599a2..be389e5 100644
+--- a/tflite/CMakeLists.txt
++++ b/tflite/CMakeLists.txt
+@@ -277,6 +277,12 @@ if(CMAKE_SYSTEM_NAME MATCHES "Windows")
+     list(APPEND TFLITE_TARGET_PRIVATE_OPTIONS "-Wa,-mbig-obj")
+   endif()
+ endif()
++if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++  # wasi-libc's sys/mman.h #errors unless _WASI_EMULATED_MMAN is set,
++  # and anonymous mmap is not supported by the emulation shim. Route
++  # fully_connected_4bit.h through its `new uint8_t[]` fallback.
++  list(APPEND TFLITE_TARGET_PRIVATE_OPTIONS "-DTFLITE_MMAP_DISABLED")
++endif()
+ if(CMAKE_SYSTEM_NAME MATCHES "Android")
+   find_library(ANDROID_LOG_LIB log)
+   list(APPEND TFLITE_TARGET_DEPENDENCIES

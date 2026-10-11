@@ -1,0 +1,35 @@
+package tegmentum:ai;
+
+/// Audio classification / sound-event recognition (second-batch N5).
+///
+/// Family target: YAMNet (google/yamnet.tflite, 521 AudioSet
+/// classes).  Also AST (Audio Spectrogram Transformer) + VGGish.
+/// Input is 16 kHz mono PCM; output is per-class average scores
+/// across the patch loop the model expects.
+interface audio-classify {
+    record scored-label {
+        label: string,
+        score: f32,
+    }
+
+    record classify-options {
+        /// Cap on returned entries (sorted descending).  Default: no
+        /// cap.
+        top-k: option<u32>,
+        /// Threshold below which labels are dropped.  Default 0.0.
+        score-threshold: option<f32>,
+    }
+
+    variant audio-classify-error {
+        invalid-input(string),
+        unsupported-sample-rate(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    classify: func(
+        pcm: list<f32>,
+        sample-rate: u32,
+        options: option<classify-options>
+    ) -> result<list<scored-label>, audio-classify-error>;
+}

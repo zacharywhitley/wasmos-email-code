@@ -1,0 +1,38 @@
+# Plan-v1 composition source for `wasi-stack` — the WASI shim
+# aggregate that downstream cognition components consume.
+#
+# Replaces `wac compose scripts/wasi-stack.wac` in
+# scripts/compose-runtime.sh + scripts/compose-image-classify-litert-plan.sh.
+# Composed via cognitionc plan + submit-plan → wasmos-compose.
+#
+# Cross-wired shape: `wasi_p2_io` supplies `wasi:io/*` and the
+# tegmentum stdio/file-stream factories that `wasi_p2_cli` and
+# `wasi_p2_filesystem` import; the paired pipeline.wac wires those
+# explicitly.
+#
+# The `[components]` entries are populated with concrete paths at
+# stage time (scripts/lib/plan-compose.sh :: plan_compose_wasi_stack
+# rewrites this file into a per-invocation copy before invoking
+# cognitionc).
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "wasi-stack"
+namespace = "cognition"
+version = "0.1.0"
+
+[[capability]]
+# The wasi-stack world isn't a domain capability — it's the WASI
+# aggregate re-exported for downstream wac-plug consumers. Naming
+# the pipeline as its own capability keeps the plan-v1 record shape
+# uniform.
+interface = "tegmentum:wasi-stack@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:io" = "components/wasi_p2_io.wasm"
+"local:cli" = "components/wasi_p2_cli.wasm"
+"local:clocks" = "components/wasi_p2_clocks.wasm"
+"local:random" = "components/wasi_p2_random.wasm"
+"local:filesystem" = "components/wasi_p2_filesystem.wasm"

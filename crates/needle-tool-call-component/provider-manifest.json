@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "needle-tool-call-component",
+  "requires": ["wasm:mvp", "host:cactus-engine/runtime@0.1.0"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/tool-call"],
+  "priority": 100,
+  "note": "Needle structured tool-calling. Text + audio paths. Composes with cactus-engine-runtime-component."
+}

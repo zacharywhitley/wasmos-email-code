@@ -1,0 +1,44 @@
+package tegmentum:ai;
+
+/// Zero-shot object detection (third-batch T2).
+///
+/// Family target: Xenova/owlv2-base-patch16-ensemble.  Combines
+/// CLIP-style text encoding with a DETR-shaped region proposer;
+/// each candidate box scored against each caller-provided text
+/// label.  No pre-trained class vocabulary.
+interface zero-shot-detect {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record scored-box {
+        /// (x0, y0, x1, y1) in source-image pixel coordinates.
+        bbox: list<f32>,
+        label: string,
+        score: f32,
+    }
+
+    record detect-options {
+        score-threshold: option<f32>,
+        nms-threshold: option<f32>,
+    }
+
+    variant detect-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    detect: func(
+        input: image,
+        labels: list<string>,
+        options: option<detect-options>
+    ) -> result<list<scored-box>, detect-error>;
+}

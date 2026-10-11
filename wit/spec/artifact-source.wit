@@ -1,0 +1,92 @@
+// cognition:artifact-source@1.0.0 — §32/§33 of docs/spec/cognition-
+// llm-runtime.md.
+//
+// Engine-facing interface for reading a model artifact's bytes on
+// demand — the "artifact source" abstraction.  Distinct from
+// `cognition:store` (which owns CAS + manifest indirection) and
+// from `host:*-runtime` (which drives inference) — this WIT sits
+// between the two so an engine can pull weight bytes lazily
+// without allocating the full artifact upfront.
+//
+// # Motivation
+//
+// Multi-gigabyte LLM weights blow past wasm32's 4 GiB address
+// space if loaded whole into linear memory.  §32 of the LLM
+// runtime spec calls for tensor-level lazy loading: the engine
+// asks for byte ranges of the artifact as it hydrates each
+// tensor, and the runtime services those reads from the CAS
+// object without ever materializing the whole file.
+//
+// This WIT is the seam.  A concrete implementation reads from
+// the on-disk CAS (native host), from OPFS (browser), or from
+// an HTTP-ranged store (remote).  Engines that don't need lazy
+// loading (small models) call `read-all` once and pretend the
+// resource is a `list<u8>`.
+
+package cognition:artifact-source@1.0.0;
+
+interface types {
+    /// One artifact's byte source.  Resource lifetime is
+    /// engine-scoped: created when the engine starts loading a
+    /// model, dropped when the engine finishes hydrating or
+    /// tears the model down.  Concurrent reads on the same
+    /// resource are host-defined (native hosts typically allow;
+    /// browser hosts may serialize behind an OPFS lock).
+    resource artifact-source {
+        /// Total size in bytes.  Callers use this to decide
+        /// whether to read-all or stream range-by-range.
+        len: func() -> u64;
+
+        /// Read a byte range.  `offset + length` MUST be
+        /// <= `len()`; violation surfaces as `artifact-source-
+        /// error.out-of-range`.
+        read-range: func(offset: u64, length: u64) -> result<list<u8>, artifact-source-error>;
+
+        /// Read the entire artifact into a single buffer.
+        /// Equivalent to `read-range(0, self.len())`; provided
+        /// as a shortcut for small artifacts + eager loaders
+        /// that don't want to compute the range themselves.
+        /// Callers with large artifacts SHOULD prefer
+        /// range-based reads to keep peak memory bounded.
+        read-all: func() -> result<list<u8>, artifact-source-error>;
+
+        /// The artifact's TRI (`teg:artifact/…@sha256:…`) or
+        /// content digest — for diagnostics + verification.
+        /// Callers may compare this against the model manifest's
+        /// declared artifact digest to catch source-swap
+        /// mismatches before hydration begins.
+        identity: func() -> string;
+    }
+
+    /// Errors an artifact-source may raise.
+    variant artifact-source-error {
+        /// Requested range exceeds the artifact's length.
+        /// Detail carries `offset` + `length` + `total`.
+        out-of-range(out-of-range-detail),
+        /// Underlying store is unavailable (network dropped,
+        /// OPFS quota exceeded, disk-read failure).  The
+        /// message is host-defined and safe to display to the
+        /// user.
+        io-error(string),
+        /// Verification failed — the artifact's content digest
+        /// mismatched what the source expected.  Distinct from
+        /// `io-error` so consumers can distinguish "network
+        /// blip" from "wrong bytes served".
+        digest-mismatch(digest-mismatch-detail),
+    }
+
+    record out-of-range-detail {
+        offset: u64,
+        length: u64,
+        total: u64,
+    }
+
+    record digest-mismatch-detail {
+        expected: string,
+        actual: string,
+    }
+}
+
+world artifact-source-provider {
+    export types;
+}

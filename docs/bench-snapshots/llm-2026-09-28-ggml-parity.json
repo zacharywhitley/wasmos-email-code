@@ -1,0 +1,49 @@
+{
+  "runs": 3,
+  "schema": "llm-bench-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "First real ggml-adapter bench numbers with correct completions.  Closes the operator-hands slice of §3.1 by (a) fixing the wsvm PATH leak so cargo's native link succeeds (env-strip block landed at the top of every scripts/bench-llm-*.sh), (b) adding a --no-echo-prompt flag to the chat example so the bench captures the model's generated tokens rather than the echoed rendered prompt, (c) running the ggml leg against three checked-in GGUFs.  Previous state: aggregator silently SKIP'd every ggml run because of cognition-ggml → cognition-ggml-adapter package-name typo (fixed 2026-09-28 c1ae609e).",
+  "workload": {
+    "prompt": "The capital of France is",
+    "max_tokens": 32,
+    "invocation": "bash scripts/bench-llm-ggml.sh (LLM_BENCH_GGUF, LLM_BENCH_MODEL_TAG per row below)"
+  },
+  "results": [
+    {
+      "provider": "cognition-ggml-adapter",
+      "model": "Llama-3.2-1B-Instruct-Q4_K_M",
+      "fixture_path": "fixtures/gguf/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+      "runs": 1,
+      "decode_tokens_per_sec": 2.84,
+      "total_ms": 11250.1,
+      "completion": "The capital of France is Paris.",
+      "note": "ok — warm run; the earlier 0.31 tok/s / 105s number in this snapshot's revision-1 was build-cache-cold (first cargo run in the workspace).  Model returns a correct one-sentence answer."
+    },
+    {
+      "provider": "cognition-ggml-adapter",
+      "model": "SmolLM2-135M-Instruct-Q8_0",
+      "fixture_path": "fixtures/gguf/SmolLM2-135M-Instruct-Q8_0.gguf",
+      "runs": 1,
+      "decode_tokens_per_sec": 15.66,
+      "total_ms": 2043.2,
+      "completion": "The capital of France is Paris.",
+      "note": "ok — 135M-param CPU inference; correct completion."
+    },
+    {
+      "provider": "cognition-ggml-adapter",
+      "model": "Qwen2.5-0.5B-Instruct-Q8_0",
+      "fixture_path": "fixtures/gguf/qwen2.5-0.5b-instruct-q8_0.gguf",
+      "runs": 1,
+      "decode_tokens_per_sec": 15.78,
+      "total_ms": 2028.0,
+      "completion": "Paris",
+      "note": "ok — 500M-param CPU inference; correct one-word completion (Qwen instruct is terser than SmolLM/Llama)."
+    }
+  ],
+  "notes": [
+    "wsvm PATH leak fix landed inline in every scripts/bench-llm-*.sh (ggml, ort, tvm, remote, all-runtimes).  Prior sessions surfaced the issue as `ld: library 'clang_rt.osx' not found` on any native cargo build in a tegmentum-set shell.  Root cause: `wsvm env` prepends `$WASI_SDK_PATH/bin` to PATH so `clang` resolves to wasi-sdk's toolchain (no macOS runtime).  Fix: strip `$WASI_SDK_PATH/bin` from PATH + pin CC/CXX to /usr/bin/clang at the top of each native bench script.",
+    "chat.rs (crates/cognition-ggml-adapter/examples/chat.rs) grew a --no-echo-prompt flag so the bench captures the model's generated tokens rather than the rendered chat-template prompt.  Without the flag the completion started with `<|im_start|>user...` (ChatML) or `<|start_header_id|>user...` (Llama-3), masking the correct 'Paris' output.  The default behavior (echo the rendered prompt) is preserved for the interactive `cargo run --example chat` path.",
+    "ORT/TVM/Remote legs still require operator staging (see 2026-09-27 c1ae609e commit's docs/backlog-trigger-register.md note): ORT wants HuggingFaceTB/SmolLM2-135M-Instruct-ONNX at $LLM_BENCH_ORT_MODEL, TVM wants mlc_llm-compiled shared lib, Remote wants OPENAI_API_KEY.  All three sibling scripts have the wsvm PATH-strip block now so operators don't need to remember to `wsvm off` first."
+  ]
+}

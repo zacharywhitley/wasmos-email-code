@@ -1,0 +1,33 @@
+[package]
+name = "piper-tts-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Piper TTS as a wasi-p2 component. Exports tegmentum:ai/speech; imports tegmentum:ai/phonemize + tegmentum:ai/inference. Composes with any phonemizer + inference-provider via `wac plug`. Ports the native cognition-piper's pipeline (phonemize → phoneme-id lookup → VITS encoder+decoder → audio postprocessing) into the wasm-first architecture."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# For voice.onnx.json parsing — Piper voices ship a JSON
+# sidecar describing sample_rate + phoneme_id_map + optional
+# inference scales. serde defaults work fine in wasm-p2.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "piper-tts-component"
+requires = [
+    "wasm:mvp",
+    "tegmentum:ai/phonemize",
+    "tegmentum:ai/inference",
+]
+enhanced-by = ["component-model", "wasi:preview2"]
+provides = ["tegmentum:ai/speech"]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

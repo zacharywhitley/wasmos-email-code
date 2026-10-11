@@ -1,0 +1,153 @@
+/* Shared panel CSS — every ported panel imports this. */
+
+:root {
+    color-scheme: light dark;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --bg: #fafafa;
+    --border: #d4d4d4;
+    --accent: #2a5db0;
+    --err: #b52020;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --fg: #f0f0f0;
+        --muted: #a0a0a0;
+        --bg: #1a1a1a;
+        --border: #333;
+        --accent: #7fb3ff;
+        --err: #ff9090;
+    }
+}
+body {
+    margin: 0;
+    padding: 2rem 1.5rem;
+    max-width: 44rem;
+    margin-left: auto;
+    margin-right: auto;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, sans-serif;
+    line-height: 1.55;
+}
+nav { margin-bottom: 0.5rem; }
+nav a { color: var(--accent); text-decoration: none; }
+h1 { margin: 0 0 0.25rem 0; font-size: 1.5rem; }
+p.lede { color: var(--muted); margin-top: 0; font-size: 0.95rem; }
+.row {
+    margin-top: 1rem;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--border);
+}
+.row:first-of-type { border-top: none; }
+.row.inline { display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap; }
+.row.inline label { display: inline-flex; gap: 0.35rem; align-items: baseline; }
+.label {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-bottom: 0.25rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+input, select, button, textarea {
+    font: inherit;
+    padding: 0.4rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 0.35rem;
+    background: var(--bg);
+    color: var(--fg);
+}
+textarea { font-family: system-ui; resize: vertical; }
+button {
+    cursor: pointer;
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 500;
+}
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+table { border-collapse: collapse; margin-top: 0.5rem; font-size: 0.9rem; }
+th, td { padding: 0.3rem 0.75rem 0.3rem 0; text-align: left; }
+th { color: var(--muted); font-weight: normal; }
+td.p { font-variant-numeric: tabular-nums; text-align: right; }
+.bar {
+    display: inline-block;
+    height: 0.55rem;
+    background: var(--accent);
+    border-radius: 0.15rem;
+    vertical-align: middle;
+}
+.status {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.85rem;
+    color: var(--muted);
+    min-height: 1.2em;
+    margin-left: 0.5rem;
+}
+.status.error { color: var(--err); }
+.model-progress-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+}
+.model-progress-wrap[hidden] { display: none; }
+progress.model-progress {
+    flex: 1;
+    height: 0.6rem;
+    accent-color: var(--accent);
+}
+.model-progress-label {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 20rem;
+}
+pre.output {
+    font-size: 0.85rem;
+    background: rgba(0,0,0,0.04);
+    padding: 0.6rem 0.8rem;
+    border-radius: 0.35rem;
+    white-space: pre-wrap;
+    max-height: 20rem;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+    pre.output { background: rgba(255,255,255,0.06); }
+}
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+canvas.image-out { max-width: 100%; border: 1px solid var(--border); border-radius: 0.35rem; }
+details.snippet {
+    margin-top: 1rem;
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+details.snippet summary { cursor: pointer; }
+details.snippet pre {
+    margin-top: 0.5rem;
+    padding: 0.6rem 0.8rem;
+    background: rgba(0,0,0,0.04);
+    border-radius: 0.35rem;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--fg);
+}
+@media (prefers-color-scheme: dark) {
+    details.snippet pre { background: rgba(255,255,255,0.06); }
+}
+.demo-run {
+    margin-top: 0.5rem;
+    padding: 0.5rem 0.7rem;
+    background: rgba(42, 93, 176, 0.08);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 0.35rem 0.35rem 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.85rem;
+    color: var(--fg);
+    white-space: pre-wrap;
+    min-height: 1.2em;
+}

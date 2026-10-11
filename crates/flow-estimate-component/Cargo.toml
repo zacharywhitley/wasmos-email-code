@@ -1,0 +1,24 @@
+[package]
+name = "flow-estimate-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Semantic-side guest wasm for optical-flow estimation.  Exports
+# `tegmentum:ai/flow`, imports `tegmentum:ai/inference`.
+#
+# Family target: RAFT-family two-frame flow estimator.  Preproc
+# is bilinear resize to a network-friendly size + [0, 1]
+# normalisation; postproc rescales the (dx, dy) field back to the
+# original frame dimensions.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

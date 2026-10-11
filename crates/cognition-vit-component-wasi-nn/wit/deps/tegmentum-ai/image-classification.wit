@@ -1,0 +1,54 @@
+package tegmentum:ai;
+
+/// Vision image-classification seam. Framework §5 sibling of
+/// tegmentum:ai/text-generation, WIT-facing wrap around
+/// cognition-vit's Rust ViTBackend trait.
+///
+/// The interface is capability-shaped, not backend-shaped: any
+/// classifier (ViT, DeiT, Swin, SwinV2, BEiT, ConvNeXt) whose
+/// runtime wires the composed wasm satisfies the same verbs.
+/// Backend selection is a runtime concern via a plugged
+/// inference-provider (host:onnx-runtime, host:executorch-runtime,
+/// remote HTTP, ...).
+interface image-classification {
+    /// One (label, score) pair from the top-K result.
+    /// `label-id` is the model's raw class index; the
+    /// id2label mapping lives in the model's config.json
+    /// and is out-of-band from this WIT — the interface
+    /// stays generic so a 1000-class ImageNet head + a
+    /// 21841-class ImageNet-21k head share the same shape.
+    record class-score {
+        label-id: u32,
+        score: f32,
+    }
+
+    /// Classifier knobs.
+    record classify-options {
+        /// How many top-scoring classes to return.
+        /// `none` = backend default (typically 5).
+        top-k: option<u32>,
+    }
+
+    /// Errors the backend can surface. `shape` means the
+    /// pixel tensor didn't match the (height * width * 3)
+    /// count the classifier expects; `run` covers any
+    /// substrate-side load / execute failure.
+    variant classify-error {
+        shape(string),
+        run(string),
+    }
+
+    /// Classify a preprocessed pixel tensor. `data` is a
+    /// flat NCHW f32 buffer of length height*width*3 (batch
+    /// implicitly 1). The preprocessor step (image bytes →
+    /// normalized f32) is a separate concern owned by the
+    /// shared `wasmos:image` primitive; this interface takes
+    /// the already-normalized tensor so backend selection
+    /// stays orthogonal to preprocessing.
+    classify: func(
+        data: list<f32>,
+        height: u32,
+        width: u32,
+        options: classify-options,
+    ) -> result<list<class-score>, classify-error>;
+}

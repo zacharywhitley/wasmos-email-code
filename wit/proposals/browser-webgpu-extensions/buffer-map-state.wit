@@ -1,0 +1,53 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 4 of 6 — Buffer map-state query.
+///
+/// Adds `buffer.get-map-state` per the WebGPU spec §
+/// "GPUBuffer.mapState" — a synchronous read of the buffer's
+/// current mapping state without going through the async
+/// `map-async` handshake.
+///
+/// Shim entry point unblocked:
+///   * `wgpuBufferGetMapState` — cognition-webgpu-c-shim/src/lib.rs
+///     line 1228 (currently served from a shim-local
+///     `BufferState.map_state` cache; this proposal moves the
+///     source of truth to the JS `GPUBuffer.mapState` property so
+///     the cache can be retired)
+///
+/// Rationale: today the shim keeps a `map-state` cache in Rust
+/// and updates it around every `map-async` / `unmap` / `destroy`
+/// call. The cache is only correct as long as no other guest
+/// (or the host itself) races on the same JS handle — which
+/// admittedly the current single-guest topology forbids, but
+/// the invariant is fragile and defensive: for example, a
+/// buffer created `mapped-at-creation=true` and never explicitly
+/// `map-async`'d starts in state `Mapped`, and the cache path
+/// happens to preseed correctly only because the shim's
+/// `wgpuDeviceCreateBuffer` reads `mapped-at-creation` before
+/// producing the state box. Moving to a direct WIT query
+/// eliminates the derived-state class of bug entirely. The
+/// addition is one free function + one three-arm enum; upstream
+/// adoption folds them into a `[method]buffer.get-map-state`
+/// on `resource buffer` and lifts `map-state` into the `types`
+/// interface.
+interface buffer-map-state {
+    use browser:webgpu/gpu@0.9.0.{buffer};
+
+    /// `GPUBufferMapState`. Mirrors the spec's three-arm string
+    /// enum 1:1 (kebab-case per WIT). The transitions are:
+    ///   * `unmapped` → `pending`  on `buffer.map-async` call
+    ///   * `pending`  → `mapped`   on `map-async` success
+    ///   * `pending`  → `unmapped` on `map-async` failure
+    ///   * `mapped`   → `unmapped` on `buffer.unmap` / `destroy`
+    ///   * `mapped-at-creation=true` at creation-time short-
+    ///     circuits directly to `mapped`.
+    enum map-state {
+        unmapped,
+        pending,
+        mapped,
+    }
+
+    /// `buffer.mapState`. Cheap read of the JS handle's
+    /// property — no host round-trip beyond one WIT call.
+    get-map-state: func(buf: borrow<buffer>) -> map-state;
+}

@@ -1,0 +1,30 @@
+package cognition:cactus-engine-runtime-component@0.1.0;
+
+/// The wasm-first `host:cactus-engine` satisfier.  Static-links the
+/// forked `libcactus_wasm.a` (from `~/git/cactus-wasm`, branch
+/// `wasip2-port`) and exports the host primitive for every semantic
+/// consumer in the Cactus family: Whistle (ASR), Needle text + tool-
+/// calling, Needle VLM (image → text).
+///
+/// Build modes:
+///   `stub` (default) — compiles clean without libcactus_wasm.a;
+///     every verb returns `execution-failed: libcactus_wasm.a not
+///     linked`.  Keeps workspace green while the kernel port is in
+///     progress.
+///   `cactus` — build.rs looks for libcactus_wasm.a under
+///     $CACTUS_WASM_BUILD_DIR and static-links it + wasi-sdk libc++.
+///
+/// Pattern mirror: `litert-runtime-component`,
+/// `tvm-runtime-component`.  Composition chain:
+///
+///   whistle-component.wasm (imports host:cactus-engine)
+///       ⤒ composed with
+///   cactus-engine-runtime-component.wasm (THIS — exports host:cactus-engine)
+///       ⤒ composed with
+///   wasi-browser-* satisfiers
+///       = whistle.wit-composed.wasm
+///
+/// See docs/cactus-engine-port-plan-2026-10-09.md.
+world cactus-engine-runtime-component {
+    export host:cactus-engine/runtime@0.1.0;
+}

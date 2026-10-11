@@ -1,0 +1,105 @@
+// Cognition Model Store — WebAssembly component boundary.
+//
+// The design (section 30) sketched this interface as illustrative. This is
+// the current authoritative form used by the guest in this crate. Two
+// deliberate departures from the sketch:
+//
+//   - `register-manifest` was added: the guest has no way to import a
+//     manifest otherwise, and a fresh cache is empty until a caller
+//     supplies one. Manifests are CBOR-encoded per `cognition-manifest`.
+//   - `digest` was added on the `artifact` resource so callers can verify
+//     bytes externally without a separate lookup.
+//
+// Streaming reads are intentionally not modeled yet — the design flags this
+// as needing further review. `read(offset, length)` matches the sketch and
+// lets callers window into large artifacts one range at a time.
+
+package tegmentum:cognition-model-store@0.1.0;
+
+interface types {
+    /// Semantic model identity. Serialized textual form is
+    /// `model://<namespace>/<name>[@<revision>]`.
+    record model-ref {
+        namespace: string,
+        name: string,
+        revision: option<string>,
+    }
+
+    /// Constraints on artifact selection. An absent field matches anything.
+    record constraints {
+        runtime: option<string>,
+        precision: option<string>,
+        target: option<string>,
+    }
+
+    variant error {
+        /// No manifest has been registered for this model.
+        unknown-model(string),
+        /// No artifact variant in the manifest satisfies the constraints.
+        no-matching-artifact(string),
+        /// The store cannot serve this artifact locally. Since the
+        /// guest now imports `wasi:http/outgoing-handler`, this only
+        /// fires when the host refused HTTP access or the fetch
+        /// failed for a non-retryable reason.
+        not-materialized(string),
+        /// A read went past the artifact bounds, or hash verification
+        /// failed on read.
+        integrity(string),
+        /// I/O against the host filesystem OR outbound HTTP failed.
+        io(string),
+        /// Manifest encoding is malformed.
+        bad-manifest(string),
+        /// Any other guest-internal failure.
+        internal(string),
+    }
+}
+
+interface store {
+    use types.{model-ref, constraints, error};
+
+    /// Handle to a locally-materialized, hash-verified artifact.
+    ///
+    /// Reads pull from the local CAS. The bytes at any range are guaranteed
+    /// to be a slice of the exact content whose digest matches
+    /// [`Self::digest`] — the store verified the object on ingest.
+    resource artifact {
+        /// Content digest in `algo:hex` form (e.g. `sha256:abcd…`).
+        digest: func() -> string;
+
+        /// Total length of the artifact in bytes.
+        size: func() -> u64;
+
+        /// Read `length` bytes starting at `offset`. Errors on
+        /// out-of-bounds. For very large artifacts, callers should window.
+        read: func(offset: u64, length: u64) -> result<list<u8>, error>;
+    }
+
+    /// Register a CBOR-encoded manifest. Idempotent — later calls with the
+    /// same model overwrite the previous entry.
+    register-manifest: func(cbor: list<u8>) -> result<_, error>;
+
+    /// Resolve `model` under `constraints` to a local artifact handle.
+    /// Fails with `not-materialized` if the bytes aren't already in the
+    /// cache — a Phase 2 component is local-only.
+    resolve: func(model: model-ref, constraints: constraints) -> result<artifact, error>;
+
+    /// Mark a model as pinned so it will not be evicted. Currently a no-op
+    /// beyond bookkeeping — eviction lives in later phases.
+    pin: func(model: model-ref) -> result<_, error>;
+
+    /// Evict a model's bytes from the cache. Currently deletes CAS objects
+    /// referenced only by this model.
+    evict: func(model: model-ref) -> result<_, error>;
+}
+
+/// Component world exported by `cognition-model-component`.
+///
+/// The guest reads and writes the local cache directory it was
+/// instantiated with (see the crate README for wasmtime `--dir`
+/// mapping) AND imports `wasi:http/outgoing-handler` so it can fetch
+/// missing artifacts on `resolve`. Run wasmtime with `-S http` to
+/// grant that capability.
+world model-store {
+    export store;
+    import wasi:http/outgoing-handler@0.2.12;
+}

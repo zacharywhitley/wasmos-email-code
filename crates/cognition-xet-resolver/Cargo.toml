@@ -1,0 +1,31 @@
+[package]
+name = "cognition-xet-resolver"
+version = "0.1.0"
+edition = "2021"
+description = "cognition_llm::Resolver implementation backed by xet-wasm's content-addressed LocalStore — turns a ModelRef (TRI) into artifact bytes via digest lookup (docs/spec/cognition-llm-runtime.md §21)."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+
+# xet-wasm crates via path — same pattern the other adapters
+# (executorch, ort) use to reach into the sibling workspace.
+# The dep surface is narrow: LocalStore for the read path,
+# Digest + DigestParseError for the TRI parsing.
+cognition-store = { path = "../../../xet-wasm/crates/cognition-store" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+# Manifest parsing for multi-file model layouts (§21 follow-on):
+# the top-level TRI's bytes may be a Cognition manifest whose
+# entries point at further per-artifact TRIs the caller then
+# fetches through the same Resolver seam.
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+
+# LocalStore's read_all is async — this crate hosts a private
+# current-thread runtime and block_on's on it, so the sync
+# Resolver::resolve seam stays sync. "rt" + "fs" + "io-util"
+# are what LocalStore's tokio::fs + AsyncRead/Write path needs.
+tokio = { version = "1", features = ["rt", "fs", "io-util"] }
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"

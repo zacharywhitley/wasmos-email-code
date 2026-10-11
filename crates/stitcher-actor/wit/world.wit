@@ -1,0 +1,36 @@
+package tegmentum:stitcher-actor@0.1.0;
+
+/// Piper-on-Girder Phase 2 — the Stitcher actor world.
+/// See `docs/spec/piper-on-girder.md` §9 + the payload types
+/// at `wit-packages/tegmentum-piper-actor/wit/piper-
+/// pipeline.wit` (`interface stitcher-messages`).
+///
+/// # Wire
+///
+/// Turn-actor (though conceptually loop-actor per the spec —
+/// the message-based approach still delivers ordering since
+/// each `chunk` message from a Warm-Session pool arrives via
+/// the driver's dispatch). Dispatch on `msg.message_type`:
+///
+///   * `"chunk"` — hand-framed `sentence-id: u32, pcm-count:
+///     u32, pcm: f32[n], sample-rate: u32`; reply is either
+///     `stitched(sentence-id, pcm, sample-rate)` when the
+///     chunk is the next expected id (or drains buffered
+///     out-of-order chunks up through it), or `pending` when
+///     it doesn't yet unlock a drain.
+///   * `"abort"` — flush + drop remaining state; reply
+///     `aborted`.
+///   * `"release"` — same as abort + fully release.
+///
+/// # State
+///
+/// Loop-shaped state: `expected_sentences` from init, a
+/// running `next_expected_id`, and a min-heap of buffered
+/// out-of-order chunks keyed by sentence-id. Streaming out-
+/// of-order chunks in-order is exactly what a real stitcher
+/// does; the driver waits for the reply variant tag to
+/// forward downstream.
+world stitcher-actor {
+    import girder:actor/host@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

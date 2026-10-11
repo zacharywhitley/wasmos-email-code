@@ -1,0 +1,27 @@
+[package]
+name = "cognition-ocr-tesseract"
+version = "0.1.0"
+edition = "2021"
+description = "Cognition OCR capability implementation backed by Tesseract. Implements cognition_capability::Ocr via libtesseract when built with --features linked; default build is trait-binding-only so the workspace compiles without libtesseract installed."
+license = "MIT OR Apache-2.0"
+
+[features]
+# Default: trait-only binding — `recognize` returns
+# BackendUnavailable. Compiles everywhere.
+default = []
+
+# Opt-in: pull the `tesseract` Rust crate (which itself needs
+# libtesseract + libleptonica available at build time). On this
+# machine `brew install tesseract` provides both.
+linked = ["dep:tesseract"]
+
+[dependencies]
+cognition-id = { path = "../../../xet-wasm/crates/cognition-id" }
+cognition-capability = { path = "../../../xet-wasm/crates/cognition-capability" }
+tesseract = { version = "0.15", optional = true }
+thiserror = "1"
+
+[dev-dependencies]
+# PNG decode for the real-text integration fixture. Test-only —
+# the adapter itself takes raw pixel bytes.
+image = { version = "0.25", default-features = false, features = ["png"] }

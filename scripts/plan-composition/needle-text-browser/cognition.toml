@@ -1,0 +1,26 @@
+# Plan-v1 composition source for the Needle text-generation browser
+# lane.  Composes the semantic bridge needle-text-component with
+# Cactus's shipped needle.component.wasm (4.25 MB, Apache-2.0,
+# vendored to web/public/runtime/needle.component.wasm from HF
+# Cactus-Compute/needle3/wasm-component/).  Follow-up to
+# docs/whistle-integration-plan-2026-10-09.md.
+
+[package]
+format = "cognition-model-package"
+format-version = "1"
+name = "needle-text-browser"
+namespace = "cognition"
+version = "0.1.0"
+description = "needle-text (text completion through Cactus's engine) + wasi-browser-* — composed via plan-v1 for the browser."
+
+[[capability]]
+interface = "tegmentum:ai/text-generation@0.1.0"
+implementation = "pipeline:composed"
+
+[components]
+"local:app" = "components/needle_text_composed.wasm"
+"local:cactus-needle" = "components/needle.component.wasm"
+"local:io" = "components/wasi_browser_io.wasm"
+"local:cli" = "components/wasi_browser_cli.wasm"
+"local:clocks" = "components/wasi_browser_clocks.wasm"
+"local:fs" = "components/wasi_browser_fs.wasm"

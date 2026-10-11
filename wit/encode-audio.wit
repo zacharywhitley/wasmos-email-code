@@ -1,0 +1,94 @@
+package tegmentum:ai;
+
+/// Semantic audio-encoding interface — PCM in, container-encoded bytes
+/// out. The seam any downstream that needs a wire-format encoded audio
+/// (mp3, opus, flac, aac, wav-in-container) plugs against, so a TTS
+/// component's own output stays as pure PCM and the caller decides how
+/// to package it for delivery.
+///
+/// Concretely: the OpenAI `/v1/audio/speech` HTTP endpoint accepts
+/// `response_format ∈ {mp3, opus, aac, flac, wav, pcm}`. Piper
+/// produces PCM. Something has to encode. This seam is where.
+///
+/// Why a component boundary rather than a subprocess or a Rust
+/// wrapper: the Rust prototype at `crates/cognition-ffmpeg-encoder`
+/// shells to a system `ffmpeg` binary — impossible in a wasm sandbox,
+/// implicit trust boundary on the host, non-existent in browser and
+/// wasi-p2 edge deployments. Wrapping `~/git/ffmpeg-wasm/`'s
+/// `ffmpeg-component` behind this seam gives one artifact that runs
+/// native, in-browser, and in restricted edges — and inherits the wasm
+/// sandbox for ffmpeg's demuxer CVE history.
+///
+/// Design lineage: same discipline as the other `tegmentum:ai/*`
+/// semantic seams. Load-bearing choices:
+///
+///   - **Reuses `speech.audio` on input.** Same uncompressed f32 PCM
+///     shape the synthesize/transcribe seams pass around; no
+///     intermediate encode/decode when a TTS component wants to
+///     hand its output straight to an encoder.
+///
+///   - **Output is `encoded` (bytes + content-type).** MIME type
+///     surfaces here rather than being inferred by the caller —
+///     backends know what they produced. Matches the shape
+///     `cognition-audio::EncodedAudio` (bytes, content_type) already
+///     carries in the Rust prototype.
+///
+///   - **Format is a string, not a variant.** The set of supported
+///     containers/codecs is huge (mp3, opus, flac, aac, wav, ogg,
+///     m4a, adts, ...) and provider-specific. A variant would need
+///     to enumerate every combination the ffmpeg component supports.
+///     Backends document their supported set and return
+///     `unsupported-format` for anything else.
+///
+///   - **One-shot encode.** No progressive/chunked encode in v1 — the
+///     TTS pipeline synthesizes per-sentence chunks and calls
+///     `encode` per chunk if it wants progressive delivery. A future
+///     `encoder` resource with `feed-pcm` / `finalize` lands when a
+///     caller actually needs it (mp3 header + interleaved frames,
+///     say).
+interface encode-audio {
+    use speech.{audio};
+
+    /// Failure modes exposed to callers.
+    variant encode-error {
+        /// The input audio was unusable — zero samples, mismatched
+        /// channel count, sample-rate the codec can't accept.
+        invalid-input(string),
+
+        /// The requested format string isn't one this backend can
+        /// produce. Distinct from `invalid-input` because the audio
+        /// itself is fine — the caller just asked for something
+        /// unsupported.
+        unsupported-format(string),
+
+        /// The underlying codec/muxer failed while encoding. Not the
+        /// caller's fault.
+        backend-failed(string),
+    }
+
+    /// Encoded audio bytes plus the MIME type that describes them.
+    /// Callers set `Content-Type` on the HTTP response directly from
+    /// `content-type` — matches the OpenAI `/v1/audio/speech` reply.
+    record encoded {
+        bytes: list<u8>,
+        content-type: string,
+    }
+
+    /// Encode PCM into the named container/codec.
+    ///
+    /// `format` is a lowercase container/codec name — the same
+    /// vocabulary the OpenAI `/v1/audio/speech` `response_format`
+    /// field uses (`"mp3"`, `"opus"`, `"aac"`, `"flac"`, `"wav"`,
+    /// `"pcm"`, `"ogg"`). Backends document their supported set and
+    /// return `unsupported-format` for anything else.
+    ///
+    /// `bitrate-kbps` is a suggestion for lossy codecs (mp3, opus,
+    /// aac). Lossless codecs (flac, wav, pcm) ignore it. Backends
+    /// clamp to their supported range and pick a sensible default
+    /// when `none`.
+    encode: func(
+        pcm: audio,
+        format: string,
+        bitrate-kbps: option<u32>,
+    ) -> result<encoded, encode-error>;
+}

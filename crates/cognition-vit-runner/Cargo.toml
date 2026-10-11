@@ -1,0 +1,92 @@
+[package]
+name = "cognition-vit-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime runner for cognition-vit-component + cognition-vit-component-ort. Wires wasi:filesystem + host:onnx-runtime satisfier, instantiates the guest, and drives one classify() round-trip end-to-end. Proves the slice-3/slice-4 ViT stack works against a real ONNX model."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_vit_runner"
+path = "src/lib.rs"
+
+[dependencies]
+# Same wasmtime 48.0.1 pin every other cognition wasmtime
+# consumer uses so the linker types line up across satisfiers.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"
+
+# The host:onnx-runtime@0.1.0 satisfier — same one wasi-nn-
+# native-host uses. Backed by the ort crate.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+# The wasi:nn satisfier for the guest-inference variant
+# (cognition-vit-component-wasi-nn). Wraps wasmtime-wasi-nn's
+# built-in backends (ORT + OpenVINO by default; both share
+# the same native ORT dylib the host:onnx-runtime satisfier
+# pulls in). Additive to host:onnx-runtime — both linkers
+# coexist on one Runner, and each guest picks whichever
+# interface it declares.
+cognition-wasi-nn-native-host = { path = "../cognition-wasi-nn-native-host" }
+
+anyhow = "1"
+
+# Model-fetch bin — reuses xet-wasm's HuggingfaceOrigin + HTTP
+# client to pull a golden ONNX model from HuggingFace + write
+# it into a target dir. CI calls this before running the
+# ort_guest_classify integration test so a real ORT run
+# exercises on every push. Optional feature to keep the plain
+# lib check lean; only enabled when a caller wants the fetch
+# binary.
+cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet", optional = true }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"], optional = true }
+futures-util = { version = "0.3", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+[[bin]]
+name = "cognition-model-fetch"
+path = "src/bin/fetch_model.rs"
+required-features = ["fetch"]
+
+# Bench-friendly ViT classify driver — mirrors the ocr/whisper
+# runner CLI shape (--component, --model-dir, --image,
+# --execution-provider) and emits `inference:   N.NNNs (top_k=K)`
+# for `scripts/bench-ort-ep-cooled.sh` to grep.  Landed 2026-09-26
+# to unblock ViT quantization benching (§7.10 "tbd" cell).
+[[bin]]
+name = "cognition-vit-classify"
+path = "src/bin/classify.rs"
+
+[dependencies.image]
+# For JPEG/PNG decoding + resize to 224×224 in the classify bin.
+# Same image crate cognition/examples/classify_vit_ort.rs pulls
+# in.  Optional-only dep isn't a good fit — the bin always needs
+# it — but adding it here keeps the library surface unchanged
+# for callers that only pull `cognition_vit_runner::Runner`.
+version = "0.25"
+default-features = false
+features = ["jpeg", "png"]
+
+[features]
+default = []
+# Enables the cognition-model-fetch binary + its xet-wasm deps.
+fetch = [
+    "dep:cognition-xet",
+    "dep:cognition-manifest",
+    "dep:tokio",
+    "dep:futures-util",
+    "dep:tracing-subscriber",
+]
+
+[dev-dependencies]
+# Integration tests build synthetic pixel tensors + read the
+# mock/ORT guest wasms from dist/ so scoped tests only run
+# when the artefacts are present.
+tempfile = "3"

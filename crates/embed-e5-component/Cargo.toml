@@ -1,0 +1,46 @@
+[package]
+name = "embed-e5-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Milestone 12 — second implementation of the M11 tegmentum:ai/embed
+# seam, backed by intfloat/e5-small-v2 (33M params, 384-dim, MIT). The
+# whole point of this crate is to keep wit/embed.wit unchanged (WIT diff
+# = 0) while adding a workload with a different task-prefix vocabulary
+# and a different dim than nomic-embed-text-v1.5. See
+# docs/milestone-12-plan.md.
+#
+# Mirrors crates/embed-component/Cargo.toml with three deliberate
+# differences:
+#   1. Different world binding (`embedder-e5` vs `embedder`).
+#   2. Different model + tokenizer (bundled in the shared native
+#      kernel via LoadedModel::load_bert_from_dir — the same
+#      constructor nomic uses, since e5's ONNX I/O contract is
+#      BERT-shaped and identical: {input_ids, attention_mask,
+#      token_type_ids} in; last_hidden_state out).
+#   3. No matryoshka path — e5-small-v2 is fixed 384-dim.
+
+[lib]
+# rlib alongside cdylib so `cargo test` builds a normal test harness
+# against the same code. Mirrors crates/embed-component/Cargo.toml.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# NOTE: like embed-component, this crate does NOT bundle the
+# `tokenizers` crate; tokenization happens across the
+# `tegmentum:tokenizer/tokenizer-source@0.1.0` WIT import, plugged
+# in at composition time by
+# stringcheese-tokenizer-component-hf-source.wasm.
+
+# cargo-component metadata. WIT at the repo root (../../wit) is the
+# single source of truth for the semantic API.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

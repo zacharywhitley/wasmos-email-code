@@ -1,0 +1,24 @@
+package cognition:generate-via-ggml-webgpu-browser@0.1.0;
+
+// Browser-side composition of the ggml-webgpu text-generation lane.
+// Spread wasi-browser-* satisfiers through the composed app so the
+// outer world imports only wasmos:browser/* + the backend seam
+// cognition:ggml-webgpu-consumer/backend@0.1.0 (satisfied JS-side
+// at runtime via web/src/runtime/ggml-webgpu-lane.js).
+
+let io     = new local:io { ... };
+let cli    = new local:cli { ... };
+let clocks = new local:clocks { ... };
+let fs     = new local:fs { ...io, ... };
+let random = new local:random { ... };
+
+let app = new local:app {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...random,
+    ...
+};
+
+export app...;

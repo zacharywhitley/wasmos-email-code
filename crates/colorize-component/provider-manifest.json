@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "colorize-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/colorize"],
+  "priority": 100,
+  "note": "DDColor family image colorization. L-channel input, AB chroma output; Lab→RGB recompose at source resolution."
+}

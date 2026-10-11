@@ -1,0 +1,20 @@
+[package]
+name = "colorize-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Image colorization semantic guest (third-batch T1).  Exports
+# `tegmentum:ai/colorize`.  DDColor family: grayscale → AB chroma
+# regression → Lab-to-RGB recomposition.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

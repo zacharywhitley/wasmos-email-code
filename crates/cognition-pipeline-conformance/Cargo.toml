@@ -1,0 +1,17 @@
+[package]
+name = "cognition-pipeline-conformance"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§64 component conformance suites.  Defines the test-case + oracle shape: a suite lists ConformanceCase { input, expected, tolerance }; a caller-supplied runner produces an actual output; an Oracle compares actual vs expected.  Any implementation of a shared interface (Rust CPU, OpenCV, WebGPU, vendor) passing the same suite is substitutable — §64's makes-substitution-safe guarantee."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]

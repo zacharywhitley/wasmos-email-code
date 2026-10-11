@@ -1,0 +1,161 @@
+[package]
+name = "executorch-runtime-native"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Native `host:executorch-runtime/runtime@0.1.0` implementation, wasmtime
+# 47 flavour. Third sibling to cognition's `wasmos-host-primitives`
+# `onnx` (via `ort`) and `tvm` (via `inflect-tvm-kernel::HostSession`)
+# modules; adds the `.pte` / ExecuTorch Method-API surface. Structurally
+# a merge of the two shapes — named tensors like ORT, but with a
+# `delegate` selector on `load` because ExecuTorch's defining feature is
+# partitioned delegation.
+#
+# Bound to be relocated. Two candidate final homes:
+#
+#   1. Cognition, as a third `.rs` module inside
+#      `wasmos-host-primitives` (feature-gated so the executorch
+#      C++ link isn't imposed on ort/tvm consumers). This is the shape
+#      the sibling primitives already live in and is the simplest cognition
+#      diff — see `docs/native-embedder-design.md` for the merge sketch.
+#
+#   2. Standalone cognition crate `wasmos-host-primitives-executorch-w47`
+#      that pins to the same wasmtime major as the sibling primitives.
+#      Cleaner isolation of the C++ build story; three-crate cognition
+#      layer instead of one.
+#
+# Kept here as a scaffold (approach A on the executorch crate) so
+# cognition can adopt the ExecuTorch Layer-1 wiring in whichever shape
+# fits when the time comes; deliberately not published.
+
+[lib]
+name = "executorch_runtime_native"
+path = "src/lib.rs"
+
+# ── Wasm target: no dependencies, empty crate ────────────────────────
+# executorch-sys links a C++ library that does not build for
+# wasm32-wasip1. Rather than fail at link time (the discipline in
+# cognition's `inflect-ort-kernel` — deliberate loud failure), this
+# crate stays quiet on the wasm target so a workspace-wide
+# `cargo build --target wasm32-wasip1 --workspace` from the wasi-nn
+# component justfile still succeeds. The crate body is
+# `#[cfg(not(target_family = "wasm"))]`-gated so on wasm it compiles as
+# an empty rlib.
+
+# ── Native target: real deps ─────────────────────────────────────────
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# wasmtime pinned to 48.0.1 — matches the version wasmos-runtime uses
+# and the pin cognition's `wasmos-host-primitives` tracks. Mismatch
+# would give two distinct `wasmtime::component::Linker` types that don't
+# interoperate.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+] }
+
+# The ExecuTorch Rust bindings. Version 0.12.0 is the current head
+# (2026-08-10), wraps ExecuTorch C++ 1.4.0, Apache-2.0 licensed.
+# Features chosen:
+#   - std     (default; std collections / File loader)
+#   - module  (high-level Module API — the equivalent of ORT's `Session`
+#             or TVM's Relax VM handle; without it we'd be down at the
+#             Program + HierarchicalAllocator level)
+#   - ndarray (default; needed for `TensorPtr::from_array` with runtime
+#             shapes — `from_vec` only produces 1-D tensors, and we need
+#             arbitrary rank on the WIT boundary)
+# NOT enabled:
+#   - data-loader (only needed if we called BufferDataLoader directly;
+#                  v0.1 goes through a temp file — see notes in
+#                  src/lib.rs::load_session and
+#                  `docs/native-embedder-design.md` §5)
+#   - tensor-ptr  (implied by `module`; would need to enable explicitly
+#                  if we dropped the `module` feature)
+#   - etdump      (profiling; add when we want per-op timings)
+#   - flat-tensor (external .ptd sidecar data files; not v0.1 scope)
+executorch = { version = "0.12", default-features = false, features = [
+    "std",
+    "module",
+    "ndarray",
+    # `module` does NOT transitively enable `tensor-ptr` (verified
+    # against the 0.12 crates.io features map); we need it for
+    # `TensorPtr::from_array` on the input path.
+    "tensor-ptr",
+    # `half` re-exports `half::f16` / `half::bf16` as
+    # `executorch::scalar::{f16, bf16}` (the `Scalar` impls that key
+    # `ScalarType::Half` / `ScalarType::BFloat16` are unconditional; the
+    # feature only chooses whether the type is a fully-arithmetic
+    # `half::f16` or a bit-transparent `u16` wrapper). We enable it so
+    # `TensorPtr::from_array::<half::f16>(_)` compiles against a type
+    # whose bits are IEEE-754 binary16 — exactly the u16 payload the WIT
+    # `float16(list<u16>)` arm carries.
+    "half",
+] }
+
+# `half::f16` for the u16 ↔ f16 bit-cast on the WIT boundary
+# (`float16(list<u16>)` in `wit/inference.wit` carries the IEEE-754
+# binary16 bit pattern). Also re-exported by the `executorch` crate as
+# `executorch::scalar::f16` when the `half` feature is enabled — using
+# `half::f16` directly here keeps the conversion helpers legible without
+# obscuring what type they operate on.
+half = "2"
+
+# NOTE: we don't add `ndarray` as a direct dep. `executorch` re-exports
+# it as `executorch::ndarray`; use that to guarantee the pin lines up
+# with what `TensorPtr::from_array` expects (a mismatched ndarray gives
+# an `ArrayBase<S, D>` vs `ArrayBase<S, D, A>` shape error even at the
+# same version if features differ).
+
+# TVM's kernel uses tempfile for its ffi.Module.load_from_file.so
+# constraint; ExecuTorch's high-level `Module::new` also takes a path.
+# The Layer-1 WIT is bytes-in, so v0.1 lands them via a NamedTempFile
+# kept alive on the session. Documented workaround; v0.2 switches to
+# `BufferDataLoader` + `Program::load` (needs `data-loader` feature +
+# rewriting the load path against the lower-level Program API).
+tempfile = "3"
+
+anyhow = "1"
+
+# blake3 — content-hash key for the v0.3 `SessionCache` (see
+# src/session_cache.rs). Chosen over sha2 because on Apple Silicon
+# / modern ARM64 blake3 hashes at ~5 GB/s vs sha2's ~1 GB/s, so a
+# 14 MB MobileNetV2 `.pte` hashes in ~3 ms rather than ~14 ms —
+# meaningfully below the adopt-lane's per-iteration budget. Cache
+# collision safety is preserved (blake3's 256-bit output has the
+# same collision-resistance ceiling as sha2-256 for a content-hash
+# key). See docs/executorch-adopt-v03-graph-retention.md §"Cache
+# key choice" for the rationale in full.
+blake3 = "1"
+
+# ── Tiered VM (tvm-wasm) dependencies ─────────────────────────────────
+# Naming discipline (per docs/tvm-tiered-vm-integration-plan.md "Naming
+# — read this first"): the "TVM" in `tvm-core` / `tvm-wasmtime` here
+# refers to *Tiered Virtual Memory* (~/git/tvm-wasm), NOT Apache TVM
+# (the ML compiler at ~/git/tegmentum/tvm-rt-wasm — cognition's VITS
+# decoder lane). Different substrate, colliding TLA, load-bearing
+# distinction.
+#
+# Used by the `session::load-by-handle` verb to unpack a caller-supplied
+# u64 into a Tiered-VM handle and read the `.pte` bytes out of the
+# host-side region. Wired via `add_executorch_runtime_to_linker_with_tvm`
+# — callers that don't need the Tiered VM path stay on
+# `add_executorch_runtime_to_linker` and pay no runtime cost for the
+# extra shared-lock take (the wrapper carries `Option<&SharedTvmHost>`).
+#
+# Both are path-deps against a sibling checkout for the same reason
+# every wasm-cm / wit-bindgen dep in this workspace is: pinning to a
+# workspace-local revision instead of a crates.io publish keeps the
+# runtime + linker types byte-identical between the ExecuTorch host
+# side (this crate) and any future cognition-side consumer that also
+# takes tvm-wasm as a workspace path.
+tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+# ── Wasm target: nothing — this crate is a no-op on wasm ─────────────
+[target.'cfg(target_family = "wasm")'.dependencies]
+
+[dev-dependencies]
+tempfile = "3"

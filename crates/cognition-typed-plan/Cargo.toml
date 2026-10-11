@@ -1,0 +1,30 @@
+[package]
+name = "cognition-typed-plan"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "TypedPlan — cognition's typed-metadata wrapper over wasmos_compose::PlanV1.  One underlying composition data model (Plan) plus per-edge/per-node metadata side-tables (TypeTag, EdgeMode, QueueConfig, NodeLifecycle, ExecutionHint, TrustTier, per-node determinism overrides, execution-mode).  Consumed by every cognition crate that previously operated on PipelineGraph; retired that record in the B.0 sweep."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+sha2 = "0.10"
+ciborium = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
+
+[dev-dependencies]
+
+[features]
+default = ["serde"]
+# Serde derives on TypedPlan, BindingRef, etc.  When enabled,
+# cognition-pipeline-types also gets its serde feature so the
+# metadata enums (TypeTag, EdgeMode, etc.) serialize.  Also
+# enables full canonical CBOR encoding of the side-tables
+# (via ciborium) — without serde, `canonical_bytes` emits
+# the plan bytes + empty side-table blob framing.
+serde = ["dep:serde", "dep:ciborium", "cognition-pipeline-types/serde"]

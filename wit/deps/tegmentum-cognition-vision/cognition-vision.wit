@@ -1,0 +1,140 @@
+// Consolidated tegmentum:cognition-vision@1.0.0 package for
+// consumption from wit/deps/.  Every interface below is a
+// verbatim mirror of a file in
+// `crates/cognition-vision/wit/*.wit`; the source-of-truth
+// lives there and the multi-file per-interface layout is
+// preserved for readability.  This deps copy is consolidated
+// into one file so wit-parser's "doc comments on multiple
+// 'package' items" rule doesn't reject the cross-file
+// preamble comments.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface types {
+    enum pixel-format {
+        rgb8,
+        rgba8,
+        gray8,
+        gray16,
+        bgr8,
+    }
+
+    record image {
+        width: u32,
+        height: u32,
+        format: pixel-format,
+        data: list<u8>,
+    }
+
+    record bounding-box {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        confidence: f32,
+    }
+
+    record detection {
+        bbox: bounding-box,
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    record detection-list {
+        detections: list<detection>,
+    }
+
+    record landmark {
+        x: f32,
+        y: f32,
+        z: f32,
+        visibility: f32,
+    }
+
+    record landmark-list {
+        landmarks: list<landmark>,
+    }
+
+    record classification {
+        %class-id: u32,
+        label: string,
+        score: f32,
+    }
+
+    record classification-list {
+        classifications: list<classification>,
+    }
+}
+
+interface classify {
+    use types.{image, classification-list};
+
+    classify: func(input: image, top-k: u32) -> classification-list;
+}
+
+interface detect {
+    use types.{image, detection-list};
+
+    detect: func(input: image) -> detection-list;
+}
+
+interface landmarks {
+    use types.{image, landmark-list};
+
+    landmarks: func(input: image) -> landmark-list;
+}
+
+interface nms {
+    use types.{detection-list};
+
+    run: func(input: detection-list, iou-threshold: f32) -> detection-list;
+}
+
+interface roi-extract {
+    use types.{image, detection-list};
+
+    run: func(source: image, boxes: detection-list, padding-ratio: f32) -> image;
+}
+
+interface resize-normalize {
+    use types.{image};
+
+    run: func(
+        input: image,
+        target-width: u32,
+        target-height: u32,
+        mean: list<f32>,
+        std: list<f32>,
+    ) -> image;
+}
+
+interface landmarks-decode {
+    use types.{landmark-list};
+
+    run: func(input: landmark-list, z-scale: f32) -> landmark-list;
+}
+
+interface coord-map {
+    use types.{landmark-list, bounding-box};
+
+    run: func(input: landmark-list, anchor: bounding-box) -> landmark-list;
+}
+
+interface tracker {
+    use types.{landmark-list};
+
+    run: func(input: landmark-list, smoothing-factor: f32) -> landmark-list;
+}
+
+interface pose {
+    use types.{image, landmark-list};
+
+    estimate: func(input: image) -> landmark-list;
+}
+
+interface segment {
+    use types.{image};
+
+    segment: func(input: image) -> image;
+}

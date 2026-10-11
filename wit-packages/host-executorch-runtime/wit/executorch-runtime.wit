@@ -1,0 +1,395 @@
+package host:executorch-runtime@0.1.0;
+
+/// The native ExecuTorch runtime capability. Wasm providers that need
+/// to execute ExecuTorch `.pte` (PyTorch Edge) programs import this
+/// interface; the host implements it against a linked ExecuTorch C++
+/// runtime (via a Rust FFI shim on wasmtime-based hosts — analog of
+/// cognition's `inflect-ort-kernel` / `inflect-tvm-kernel` for the
+/// ORT / TVM primitives). Shaped after ExecuTorch's own Module / Method
+/// API (a loaded program has one or more named methods; `forward` is
+/// conventional), not after any portable abstraction — see the
+/// three-interface-family rationale below.
+///
+/// Positioning: this is the ADR-0004 Layer-1 primitive, third sibling
+/// to `host:onnx-runtime@0.1.0` and `host:tvm-runtime@0.1.0`. Callers
+/// do not use it directly for portability — they call either:
+///
+///   * The standard `wasi:nn@0.2.0-rc-2024-10-28` interface, satisfied
+///     by the `wasi-nn-executorch-component` wasm component (mirror of
+///     cognition's `wasi-nn-ort-component` / `wasi-nn-tvm-component`),
+///     or
+///   * cognition's portable `tegmentum:ai/inference` interface,
+///     satisfied by a future `inference-provider-executorch` crate
+///     (mirror of `inference-provider-ort` / `-tvm`).
+///
+/// Both satisfiers import THIS primitive; each does its own
+/// name↔position mapping, error-arm translation, and session cache. This
+/// interface is the C++-edge primitive those providers import.
+///
+/// Design decisions — kept in structural lock-step with the sibling ORT
+/// and TVM primitives so a caller that ports off one is not surprised
+/// by another:
+///
+///   - Interface name is ExecuTorch-specific (`host:executorch-runtime`,
+///     not `host:tensor-runtime`); the ADR-0004 Layer-1 rule is
+///     one-primitive-per-runtime, uniform across hosts of the SAME
+///     runtime. Mirrors both `host:onnx-runtime` and `host:tvm-runtime`
+///     on this point.
+///
+///   - `tensor-data` variant is BYTE-IDENTICAL to the ORT and TVM
+///     Layer-1 primitives (same six arms, same order). Deliberately
+///     re-declared, not `use`'d across packages, so this Layer-1
+///     primitive package is self-contained; the wasm provider
+///     translates by copy. Same discipline as the sibling primitives.
+///
+///   - `session::load` takes bytes only. No `load-from-path` variant in
+///     v0.1.0 (path-based flavor deferred as an optimization). Matches
+///     the ORT / TVM sibling decisions.
+///
+///   - `runtime-error` is the SAME 5-arm variant as the siblings
+///     (invalid-model / invalid-input / execution-failed / unsupported /
+///     internal-error). Adding a case here means adding it to the ORT
+///     and TVM primitives at the same time — the three variants are a
+///     joint contract.
+///
+///   - `session::run` is NAMED (`list<named-tensor>` in, `list<named-tensor>`
+///     out), matching ORT's convention. ExecuTorch's Method API is
+///     positional at the C++ layer but a loaded .pte program declares
+///     input/output tensor names via its EValue signature; the host
+///     translates. Same shape as ORT; diverges from TVM's positional
+///     API because ExecuTorch does carry named metadata inside the .pte
+///     bundle.
+///
+///   - No global `runtime` resource. Each session is self-contained.
+///     Matches ORT / TVM.
+///
+///   - ExecuTorch-specific delta: `delegate` selector on `load`. This
+///     is the ONE arm the sibling primitives don't have — ExecuTorch's
+///     defining feature is partitioned delegation (XNNPACK, CoreML,
+///     Vulkan, Metal, MPS, ...), and the caller frequently wants to
+///     nudge the host toward a specific backend rather than letting the
+///     .pte's compile-time partitioning decide. The parameter is
+///     optional — `none` means "honor the .pte's own partitioning."
+///
+/// Threading and blocking: `session::load` and `session::run` are both
+/// synchronous and may block for hundreds of milliseconds. Callers that
+/// need cancellation or async progress use the ambient `wasi:*`
+/// scheduling — this interface intentionally exposes no such surface, in
+/// line with the ORT / TVM sibling decisions.
+interface runtime {
+    /// Element-type + payload for one tensor. Byte-identical layout to
+    /// `host:onnx-runtime.tensor-data`, `host:tvm-runtime.tensor-data`,
+    /// and `tegmentum:ai/inference.tensor-data`; the wasm provider (which
+    /// bridges the layers) translates by a value-level copy.
+    /// Deliberately not `use`'d across packages so this Layer-1 primitive
+    /// doesn't depend on any Layer-2 capability types — same rule the
+    /// sibling primitives follow.
+    ///
+    /// The six arms are ExecuTorch's most common tensor scalar-types
+    /// (`ScalarType::{Float, Half, Int, Long, Byte, Char}`). Missing:
+    /// `bfloat16`, complex types, quantized types, and `bool`. Callers
+    /// needing those receive `runtime-error::unsupported`. Growth here is
+    /// coordinated across ORT / TVM / ExecuTorch — never one-off.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is batch-major
+    /// little-endian, matching PyTorch, ONNX, and NumPy conventions. A
+    /// scalar tensor has `shape: []` and a single-element `data` list.
+    ///
+    /// Same shape as the ORT sibling. TVM uses a plain `tensor` (not
+    /// named-tensor) because TVM's Relax VM is positional — ExecuTorch
+    /// keeps names on both sides because .pte programs carry them.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `run`. Names come from the .pte
+    /// program's EValue signature — for the conventional `forward`
+    /// method these are the parameter names of the exported PyTorch
+    /// module's `forward()`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// One entry in `tensor-schema.shape`: either a fixed dim or a
+    /// symbolic/dynamic dim the graph left unresolved.  Same
+    /// 2-variant shape the ORT / OpenVINO / LiteRT / TVM primitives
+    /// use so the L2 provider can map by-name across engines.
+    variant dim {
+        fixed(u32),
+        symbolic,
+    }
+
+    /// Element-type companion to `tensor-data`.  Same six variants
+    /// in the same order — a schema describes the type without any
+    /// payload allocation.  EValue signature types outside this set
+    /// (bfloat16, complex, quantized asymmetric) drop out of the
+    /// schema list; guests treat a partial list the same as an
+    /// empty list.
+    enum element-type {
+        float32,
+        float16,
+        int32,
+        int64,
+        uint8,
+        int8,
+    }
+
+    /// Declared shape + dtype for one method input or output.
+    /// Extracted from the .pte program's EValue signature; additive
+    /// to the pre-existing `input-names` / `output-names` methods.
+    record tensor-schema {
+        name: string,
+        dtype: element-type,
+        shape: list<dim>,
+    }
+
+    /// ExecuTorch backend/delegate selector. Optional on `session::load`
+    /// — `none` means "honor the partitioning baked into the .pte program
+    /// at export time." Present values are a HINT: the host may fall
+    /// back if the requested delegate is not linked, and the .pte's own
+    /// partitioning still governs which subgraphs the delegate actually
+    /// runs.
+    ///
+    /// Delegate coverage decisions:
+    ///
+    ///   - `xnnpack`    — CPU-side quantized/fp kernels (arm64 + x86).
+    ///                    ExecuTorch's default portable CPU backend.
+    ///   - `coreml`     — Apple Neural Engine + GPU on macOS/iOS.
+    ///   - `metal`      — macOS/iOS GPU (Metal Performance Shaders).
+    ///   - `mps`        — PyTorch's macOS/iOS Metal delegate.
+    ///                    (Distinct from `metal`: `mps` runs the
+    ///                    PyTorch MPS graph interpreter; `metal` uses
+    ///                    ExecuTorch's dedicated Metal backend.)
+    ///   - `vulkan`     — cross-platform GPU. This is the arm a WebGPU-
+    ///                    capable native embedder wires against
+    ///                    `browser:webgpu` (via wgpu-based interop) —
+    ///                    the wasm side never sees `browser:webgpu`
+    ///                    directly; the native embedder does.
+    ///   - `gpu-auto`   — "any available GPU delegate — you pick."
+    ///                    Wasi:nn's `execution-target::gpu` maps here.
+    ///                    Native embedders MAY pick `vulkan`, `metal`,
+    ///                    `coreml`, or `mps` based on platform + linked
+    ///                    backends.
+    ///   - `cpu`        — force CPU execution, ignoring GPU-partitioned
+    ///                    subgraphs (the host raises
+    ///                    `execution-failed` if the .pte requires a GPU
+    ///                    delegate that cannot be replaced by portable
+    ///                    kernels).
+    ///
+    /// Explicitly deferred: `qnn` (Qualcomm), `htp` (Hexagon), `openvino`
+    /// — none are widely enough deployed to earn a v0.1 arm. Add on
+    /// evidence of a real caller.
+    enum delegate {
+        xnnpack,
+        coreml,
+        metal,
+        mps,
+        vulkan,
+        gpu-auto,
+        cpu,
+    }
+
+    /// Failure modes from `session::load` and `session::run`. Five arms
+    /// — SAME as `host:onnx-runtime.runtime-error` and
+    /// `host:tvm-runtime.runtime-error`. Growing this variant means
+    /// growing the sibling variants at the same time; the three are a
+    /// joint contract.
+    variant runtime-error {
+        /// Model bytes could not be parsed as an ExecuTorch `.pte`
+        /// program, or the host's ExecuTorch runtime rejected them.
+        /// Includes signature-mismatch and version-mismatch failures.
+        invalid-model(string),
+        /// An input tensor was structurally wrong — unknown name for
+        /// the invoked method, shape mismatch against the method's
+        /// declared input signature, dtype mismatch, missing required
+        /// input, or a delegate-side placement failure (e.g. the input
+        /// dtype is not supported by the chosen delegate).
+        invalid-input(string),
+        /// The program parsed and ran but the runtime raised an error
+        /// during execution — a delegated subgraph failed, an operator
+        /// implementation returned a status code, a bounds check
+        /// tripped inside a kernel.
+        execution-failed(string),
+        /// The host doesn't support something asked for — an element
+        /// type this interface declares but the host's ExecuTorch build
+        /// wasn't compiled with, a `delegate` arm the host has no
+        /// backing library for, or a method whose EValue signature uses
+        /// types outside the six `tensor-data` arms.
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, delegate init
+        /// failure that predates any input processing, unexpected
+        /// state). Message-only, no structured payload — callers should
+        /// treat it as "the host is unhappy, retry unlikely to help."
+        /// Kept as a distinct variant from `execution-failed` so callers
+        /// can log/route the two differently.
+        internal-error(string),
+    }
+
+    /// A loaded ExecuTorch program. Owned by the host. The guest holds
+    /// a handle; dropping it releases the host-side Program + Method
+    /// caches and any delegate-owned resources.
+    ///
+    /// Design note: one session = one `.pte` program, which may declare
+    /// multiple methods (conventionally `forward`, but training-loop
+    /// exports and encoder/decoder splits do declare multiple). The
+    /// v0.1 surface exposes only method-name discovery + a `run` that
+    /// takes an explicit method name — the caller is authoritative for
+    /// which method to invoke. Multi-graph "model bundles" that compose
+    /// several .pte files (mirror of cognition's Inflect encoder +
+    /// decoder pattern) hold multiple `session` resources at the wasm
+    /// provider layer, same shape as the ORT / TVM siblings.
+    resource session {
+        /// Load an ExecuTorch `.pte` program from its raw bytes.
+        /// Blocking; may take hundreds of milliseconds for large
+        /// programs. Returns a session ready for `run`.
+        ///
+        /// `delegate` is a HINT — `none` means "honor the partitioning
+        /// baked into the .pte at export time." Present values may be
+        /// overridden by the host when the requested backend is not
+        /// linked; see `delegate` docstring.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape. Mirrors the ORT / TVM
+        /// `session::load` decisions.
+        load: static func(
+            program-bytes: list<u8>,
+            delegate: option<delegate>,
+        ) -> result<session, runtime-error>;
+
+        /// Load an ExecuTorch `.pte` program from bytes the host has
+        /// already staged into a TVM (Tiered Virtual Memory, aka
+        /// tvm-wasm) region — see `~/git/tvm-wasm/` and
+        /// `docs/tvm-tiered-vm-integration-plan.md`. The wasm satisfier
+        /// never materializes the model bytes in its own 4 GiB linear
+        /// memory; it merely names them by handle.
+        ///
+        /// `region-handle` is the packed `u64` form of a
+        /// `tvm-core::Handle` (`region_id << 48 | generation << 32 |
+        /// offset`) — the girder convention the plan doc §2.5 documents.
+        /// The host resolves the handle against its own `SharedTvmHost`
+        /// clone, treats the `len` bytes starting at the handle's offset
+        /// as the `.pte` program, and passes them to the ExecuTorch
+        /// runtime (either through a `BufferDataLoader` if the executorch
+        /// crate's v0.2 API is available, or spooled through a
+        /// `NamedTempFile` — the wasm 4 GiB wall is defeated either way,
+        /// since the wasm satisfier never touches the bytes).
+        ///
+        /// `len` is a `u64` (not `u32`) because a single region ≤ 4 GiB
+        /// caps a `u32` offset, but a >4 GiB model composed across N
+        /// regions needs a total length beyond the `u32` ceiling; a
+        /// future addition may take `list<u64>` for the multi-region
+        /// composition (plan doc §Phase 4).
+        ///
+        /// Kept as a plain `u64` handle instead of a WIT type dependency
+        /// on `tvm:memory/types.handle` so that this primitive interface
+        /// stays free of a hard tvm-wasm dependency for callers that
+        /// don't use the tiered load path — a consumer that never calls
+        /// `load-by-handle` is unaffected by the tvm-wasm ecosystem. See
+        /// plan doc §6.3 for the u64-vs-typed trade-off.
+        ///
+        /// `delegate` semantics are identical to `load` above.
+        ///
+        /// STATUS: **dormant scaffolding** at cognition Phase 2. The
+        /// host-side implementation returns
+        /// `runtime-error::internal-error` with a "PHASE 3+ REQUIRED"
+        /// message; Phase 3 wires actual handle → bytes resolution
+        /// against `tvm-wasmtime::SharedTvmHost`.
+        load-by-handle: static func(
+            region-handle: u64,
+            len: u64,
+            delegate: option<delegate>,
+        ) -> result<session, runtime-error>;
+
+        /// Multi-region composition variant of `load-by-handle` — the
+        /// Phase 4 lift over the single-region 4 GiB ceiling. Reads
+        /// bytes out of each `handles[i]` region for `lens[i]` bytes
+        /// (in list order), concatenates them host-side into a
+        /// contiguous `.pte` program, and hands the assembled bytes
+        /// to the ExecuTorch runtime the same way `load` does.
+        ///
+        /// `handles.len() == lens.len()` — the two lists are index-
+        /// paired; a mismatch returns `invalid-input`. Both lists
+        /// must be non-empty. A single-region caller (`handles.len()
+        /// == 1`) is semantically equivalent to `load-by-handle` and
+        /// gives byte-identical output — the two verbs stay separate
+        /// so the single-region caller doesn't pay for list boxing
+        /// on the WIT boundary.
+        ///
+        /// Byte-order preservation is load-bearing: element `i`
+        /// contributes bytes to output offset
+        /// `sum(lens[0..i]) .. sum(lens[0..=i])`. The wasm side never
+        /// sees the assembled bytes (the composition happens entirely
+        /// in host RAM, which is not bounded by the wasm32 4 GiB
+        /// linear-memory ceiling — that is the whole point of the
+        /// tiered load path). Callers must forward the two lists
+        /// verbatim in the order `graph-loader.load-into-tvm-composed`
+        /// returned them.
+        ///
+        /// `delegate` semantics are identical to `load` above.
+        ///
+        /// Total assembled length must fit host `Vec<u8>` capacity —
+        /// on native 64-bit this is effectively `usize::MAX`, so
+        /// realistic LLM `.pte` sizes (Llama-70B ~35 GiB) fit
+        /// comfortably. On 32-bit hosts the ceiling is `usize::MAX`
+        /// (~4 GiB) — a >4 GiB `.pte` on a 32-bit host returns
+        /// `internal-error` at the concat phase.
+        load-by-handles: static func(
+            handles: list<u64>,
+            lens: list<u64>,
+            delegate: option<delegate>,
+        ) -> result<session, runtime-error>;
+
+        /// Names of the methods the loaded program declares. For a
+        /// typical PyTorch-exported program this returns `["forward"]`.
+        /// Training-loop exports return `["forward", "backward", ...]`
+        /// depending on what the exporter recorded.
+        method-names: func() -> list<string>;
+
+        /// Names of the inputs the named method declares. Order matches
+        /// the .pte's declared input order (the parameter order of the
+        /// exported PyTorch `forward()`). Returns
+        /// `runtime-error::invalid-input` if the method name is unknown
+        /// to the loaded program.
+        input-names: func(method: string) -> result<list<string>, runtime-error>;
+
+        /// Names of the outputs the named method declares. For methods
+        /// whose PyTorch signature returned a bare tensor, the single
+        /// output is named `output`; tuple returns use `output_0`,
+        /// `output_1`, ... unless the exporter recorded names.
+        /// Returns `runtime-error::invalid-input` if the method name is
+        /// unknown.
+        output-names: func(method: string) -> result<list<string>, runtime-error>;
+
+        /// Declared shape + dtype for each input in the named
+        /// method.  Order matches `input-names`.  Guests that adapt
+        /// to model shape (retire hardcoded assumptions) call this
+        /// at load time and cache the result.  Empty list means
+        /// the host doesn't have schema info for this method —
+        /// treat as "any shape".  Returns
+        /// `runtime-error::invalid-input` on an unknown method.
+        input-schemas: func(method: string) -> result<list<tensor-schema>, runtime-error>;
+
+        /// Declared shape + dtype for each output.  Symmetric to
+        /// `input-schemas`.
+        output-schemas: func(method: string) -> result<list<tensor-schema>, runtime-error>;
+
+        /// Run the named method with the given named inputs. Order in
+        /// either list is not significant; outputs are returned in the
+        /// method's declared output order. Blocking.
+        run: func(
+            method: string,
+            inputs: list<named-tensor>,
+        ) -> result<list<named-tensor>, runtime-error>;
+    }
+}

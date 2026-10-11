@@ -1,0 +1,62 @@
+{
+  "$schema": "vendored-binaries/v1",
+  "description": "Pinned SHAs for wasm binaries that are vendored into web/public/runtime/ from a foreign build tree (not built by cognition itself). copy-runtime-assets.mjs restores each entry from its declared source build path on a fresh checkout, and refuses to overwrite an on-disk copy with a mismatched source build unless run with --accept-source. See web/scripts/copy-runtime-assets.mjs for the check flow and --accept-source semantics (used to intentionally bump the pinned SHA when the upstream repo has rolled forward).",
+  "entries": [
+    {
+      "path": "web/public/runtime/cognition_web_bg.wasm",
+      "sha256": "e398774a05533470625b600ca40b8c00e8b1613ee47f5468ae47cb28ee5e9f8b",
+      "size": 1094878,
+      "source": {
+        "repo": "xet-wasm",
+        "ref": "dist-2026-08-28",
+        "build_path": "browser-extension/dist/cognition_web_bg.wasm",
+        "build_cmd": "cd browser-extension && ./build.sh",
+        "root_env": "XET_WASM_ROOT",
+        "default_root": "$HOME/git/xet-wasm",
+        "notes": "Cognition-web wasm binary (OPFS-backed CAS + fetch origin). Vendored 2026-08-29 alongside cognition_web.js — same-build pair. Bundled with the cognition-model-store adopt-lane wrapper at web/src/runtime/cognition-model-store.js. See docs/xet-wasm-integration.md."
+      }
+    },
+    {
+      "path": "web/public/runtime/cognition_web.js",
+      "sha256": "f15042859c45f87938277bc59bb2803beae8aba465703b5227f59468e4c534f2",
+      "size": 32916,
+      "source": {
+        "repo": "xet-wasm",
+        "ref": "dist-2026-08-28",
+        "build_path": "browser-extension/dist/cognition_web.js",
+        "build_cmd": "cd browser-extension && ./build.sh",
+        "root_env": "XET_WASM_ROOT",
+        "default_root": "$HOME/git/xet-wasm",
+        "notes": "wasm-bindgen JS shim for cognition_web_bg.wasm. Same-build pair — do not update independently."
+      }
+    },
+    {
+      "path": "web/public/runtime/wasmcm_runtime_guest.wasm",
+      "sha256": "904ed48bf552c70aa8bb2729881b40c291f275a6dbf4774a1d542fc011fb06c7",
+      "size": 1953183,
+      "source": {
+        "repo": "wasmos/wasm-cm",
+        "ref": "48778640a",
+        "build_path": "wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm",
+        "build_cmd": "cd wasm-cm && cargo build --release -p wasmcm-runtime-guest --features trampoline-inline --target wasm32-unknown-unknown",
+        "root_env": "WASMOS_ROOT",
+        "default_root": "$HOME/git/wasmos",
+        "notes": "Bump 2026-09-29 to wasmos HEAD 48778640a. The old pin (2026-09-18 554c5c2e, 1.6 MB) predated wasmos codec commit 680ae672 (2026-08-30) that added TAG_LIST_U32_VIEW=28 — but wasmos-compose-produced shims for artifacts rebuilt against wasmos HEAD DO emit tag 28 for list<u32> args, so the old runtime-guest would trap decoding them.  Bumped without the `wasm-opt` shrink pass (was in the previous build_cmd) — the shrink shaves ~350 KB but on a fresh build produces a binary whose decode_value's TAG_LIST_U32_VIEW arm behaves as if DCE'd (verified via sentinel probe: patching `Err(CodecError::UnknownTag(other + K))` at codec.rs:773 produces no visible K in the trap, indicating the emit site is different from what codec.rs:773 is producing — or DCE removed the arm and something ELSE emits the same text).  Do NOT re-apply wasm-opt without verifying the tag-28 dispatch path still works — see docs/speech-lane-retrofit-arc-2026-09-29.md §4."
+      }
+    },
+    {
+      "path": "web/public/runtime/wasmcm_runtime_guest.asyncify.wasm",
+      "sha256": "f85071a3bb1ed74efba8977f6a2685a24226a06d61f651435d6146d1940a034e",
+      "size": 3146346,
+      "source": {
+        "repo": "wasmos/wit-js-bindgen",
+        "ref": "vendored-2026-09-14",
+        "build_path": "wit-js-bindgen/examples/wasmos-browser/runtime-guest/wasmcm_runtime_guest.asyncify.wasm",
+        "build_cmd": "see wasmos/wit-js-bindgen/examples/wasmos-browser — asyncify variant is produced alongside the JSPI variant by that example's build target and vendored into `runtime-guest/`",
+        "root_env": "WASMOS_ROOT",
+        "default_root": "$HOME/git/wasmos",
+        "notes": "Binaryen-asyncified variant of wasmcm_runtime_guest for browsers without JSPI (Safari, Firefox, Chrome <123). Drivers pick this artifact automatically when `WebAssembly.Suspending` is unavailable — see `pickRuntimeGuestUrl` in web/src/adopt/{vlm,llama}-webgpu.js. Asyncify adds ~2× size and ~30-50% CPU overhead vs JSPI; only served when needed. Vendored copy dates from 2026-09-14 — the vendored .asyncify.wasm has not been rebuilt in step with the JSPI variant (whose pin is 2026-09-18 above). A future wasmos maintainer bump is expected; both variants should be rebuilt together."
+      }
+    }
+  ]
+}

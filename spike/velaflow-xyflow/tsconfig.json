@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noImplicitAny": true,
+    // noUnusedLocals/Parameters intentionally off: the alias pulls xyflow
+    // source through tsc, and its side-effect-only d3-transition imports
+    // trip TS6133. Xyflow's own build gates that discipline; our spike
+    // shouldn't.
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "paths": {
+      "@xyflow/system": ["../../../xyflow/packages/system/src/index.ts"]
+    }
+  },
+  "include": ["src", "vite.config.ts"]
+}

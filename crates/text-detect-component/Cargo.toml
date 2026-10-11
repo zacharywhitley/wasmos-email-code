@@ -1,0 +1,39 @@
+[package]
+name = "text-detect-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "CRAFT / DBNet / PP-OCR-shaped text-region detector as a wasi-p2 component.  Exports tegmentum:ai/vision (unified detection surface); imports tegmentum:ai/inference + tegmentum:ai/cancel.  Under the OCR = object detection where the label is the recognized text model, a text detector returns regions with empty labels — a downstream ocr-pipeline-component composes this guest with a text-recognizer to fill in the text per box."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# wit-bindgen 0.44 macro pattern — matches every other guest
+# crate in the workspace.
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+
+# preprocessor_config.json parsing — CRAFT / DBNet bundles ship
+# their own preprocessor config (target size, mean/std, resample).
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# JPEG / PNG / WebP decode.  Same pin + feature set as
+# detect-component / trocr-recognize-component.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "text-detect-component"
+requires = [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:ai/cancel",
+]
+provides = [
+    "tegmentum:ai/vision",
+]
+priority = 100
+note = "Text-region detector.  Skeleton crate today — exports vision.detect with a not-yet-implemented postprocess that returns InferenceFailed for now; the full CRAFT heatmap → connected-components → boxes pipeline is a follow-on slice.  Composes cleanly via wac plug against inference-provider-ort; the composed artifact's runtime boundary matches trocr-recognize-component's (host:onnx-runtime + wasi:*)."

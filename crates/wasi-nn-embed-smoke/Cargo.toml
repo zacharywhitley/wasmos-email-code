@@ -1,0 +1,40 @@
+[package]
+name = "wasi-nn-embed-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Wasm-side text-embedding smoke that ties tokenized input (int64
+token IDs + attention mask + token-type IDs, read from pre-computed
+`.bin` fixtures) to `wasi:nn` (inference). Sibling of
+`wasi-nn-image-classify-smoke` for a different workload (NLP
+embeddings vs image classification) — same wasi:nn seam, same
+compose-time satisfier choice, different input/output tensor
+shapes.
+
+The runtime lane (LiteRT / ORT / ExecuTorch / TVM) is chosen at
+compose time by the wasi:nn satisfier component wac-plugged into
+this crate. v0.1 targets ORT + e5-small-v2 (sentence-transformer,
+384-dim embedding, int64 input triple).
+
+Skips tokenization intentionally — a full tokenizer would need
+HuggingFace tokenizers integration or a wasmos:text WIT seam that
+doesn't exist yet. Instead the smoke reads pre-computed input_ids /
+attention_mask / token_type_ids from `.bin` fixtures on disk (same
+discipline as the mobilenet_v2_sample.bin pattern the image-classify
+crate lookalike used before wasmos:image landed). A future
+`wasmos:text` seam can bolt on later.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

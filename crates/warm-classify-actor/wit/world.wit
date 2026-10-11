@@ -1,0 +1,25 @@
+package tegmentum:warm-classify-actor@0.1.0;
+
+/// wasi-nn warmup pool Phase 1 — the Warm-Classify actor world.
+/// See `docs/spec/wasi-nn-warmup-pool.md`.
+///
+/// Sibling to `tegmentum:warm-session-actor` from the
+/// Piper-on-Girder pilot — same shape, different workload
+/// (image classify vs speech synth).
+///
+/// Imports:
+///   - girder:actor/host — mailbox send/reply infrastructure;
+///     turn-actors don't invoke it from init/handle but the
+///     interface is bundled by girder:actor.
+///   - host:onnx-runtime/runtime@0.1.0 — cognition's ORT
+///     satisfier, plugged in by the driver via Girder's
+///     Runtime::add_host_imports.
+///
+/// Exports:
+///   - girder:actor/turn — the standard turn-actor lifecycle
+///     (init(args) + handle(msg)).
+world warm-classify-actor {
+    import girder:actor/host@0.1.0;
+    import host:onnx-runtime/runtime@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

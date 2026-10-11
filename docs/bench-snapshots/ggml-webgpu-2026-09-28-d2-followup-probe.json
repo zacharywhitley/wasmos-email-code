@@ -1,0 +1,37 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 follow-up arc — probe ggml's backend registry state post-register.  Confirms the WebGPU backend IS in the registry (findable by name, adjacent to CPU) and identifies the NEXT gate: device enumeration via wgpu::Instance::RequestAdapter + WaitAny + AllowSpontaneous callback mode.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "size_bytes": 9750000,
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm"
+  },
+  "results": {
+    "backend_register_returned": true,
+    "probe_registry": {
+      "reg_count": 2,
+      "webgpu_dev_count": 0,
+      "encoding": "packed u64: (reg_count << 32) | webgpu_dev_count"
+    },
+    "registered_backends": [
+      {"name": "WebGPU", "dev_count": 0},
+      {"name": "CPU", "dev_count": 1}
+    ]
+  },
+  "notes": [
+    "Follow-up to the initial §3.4 D2 pass (backend.register returned true at bench-snapshot ggml-webgpu-2026-09-28-d2-passed.json).  The extended verb probe-registry exposes what's ACTUALLY in ggml's global registry post-register — critical because register() only proves ggml_backend_webgpu_reg() returned a non-null pointer, not that the backend is fully installed AND enumerable.",
+    "Result: WebGPU backend IS installed correctly.  reg_count=2 with 'WebGPU' present alongside 'CPU'.  Backend's reg struct is in the global table, findable via ggml_backend_reg_by_name('WebGPU').",
+    "Gap identified: reg[WebGPU].dev_count=0.  ggml-webgpu.cpp's ggml_backend_webgpu_reg() only bumps device_count to 1 when its Instance::RequestAdapter succeeds via WaitAny(future, UINT64_MAX) with AllowSpontaneous callback mode.  This host's request-adapter impl currently resolves via pollster::block_on which produces a valid adapter under other paths but doesn't wire the AllowSpontaneous callback mode ggml-webgpu specifically uses.",
+    "Landed changes on origin/main (cognition@3c921741):",
+    "  * probe-registry WIT export + Rust trampoline (packed-u64 return)",
+    "  * register trampoline now calls ggml_backend_register(reg) explicitly",
+    "  * dl-family stubs (dlopen/dlclose/dlsym/dlerror) — no-op impls that keep component-encode clean (ggml-backend-reg.cpp's load_backend TU pulls these transitively)",
+    "Landed changes on browser-wit (local only, remote archived, browser-wit@27b9f05):",
+    "  * library-mode entry now calls probe-registry after register",
+    "  * dev_count=0 arm surfaces as warn (not fail) with diagnostic pointing at request_adapter's AllowSpontaneous callback shape",
+    "Next-arc scope: adapter path wiring in the shim's request-adapter WIT trampoline + browser-webgpu-host's request_adapter impl to properly satisfy the AllowSpontaneous + WaitAny(UINT64_MAX) pattern ggml-webgpu.cpp uses.  Estimated ~4-6 hours (async callback shape + Dawn descriptor extension parsing)."
+  ]
+}

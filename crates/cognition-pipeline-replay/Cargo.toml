@@ -1,0 +1,21 @@
+[package]
+name = "cognition-pipeline-replay"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§63 deterministic replay harness.  Compares a saved Lockfile against a fresh compile of the same source graph + registry + accepted chains; surfaces any drift (pipeline_digest mismatch, component pin drift, adapter pin drift) via a structured ReplayReport.  The reproducibility test surface — CI runs it against known-good lockfiles to detect resolver regressions."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-compiler = { path = "../cognition-pipeline-compiler" }
+cognition-pipeline-lockfile = { path = "../cognition-pipeline-lockfile" }
+cognition-adapter-registry = { path = "../cognition-adapter-registry" }
+cognition-component-registry = { path = "../cognition-component-registry" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+
+[dev-dependencies]
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }

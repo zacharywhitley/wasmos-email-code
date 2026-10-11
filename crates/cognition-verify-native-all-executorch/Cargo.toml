@@ -1,0 +1,31 @@
+[package]
+name = "cognition-verify-native-all-executorch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Slice 8f2 of the semantic-model framework's verification story. Ships the sixth engine lane (host:executorch-runtime) as an add-on to cognition-verify-native + cognition-verify-native-all. Gated behind its own crate rather than a feature because ExecuTorch's build requires EXECUTORCH_RS_EXECUTORCH_LIB_DIR — most workstations don't have that set, so consumers who need the lane pull this crate deliberately."
+
+[lib]
+name = "cognition_verify_native_all_executorch"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-verify-native = { path = "../cognition-verify-native" }
+# For wire_extra_engines_with_executorch — composes the base
+# slice-8f closure with the ExecuTorch registration.
+cognition-verify-native-all = { path = "../cognition-verify-native-all" }
+
+# Wasmtime — same 48.0.1 pin.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "cranelift",
+    "component-model",
+    "runtime",
+    "std",
+] }
+
+# ExecuTorch satisfier + its ctx dependencies. Both need
+# `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` at build time — that's
+# the whole reason this crate is separate.
+executorch-runtime-native = { path = "../executorch-runtime-native" }
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }

@@ -1,0 +1,100 @@
+package tegmentum:wasi-nn-embed-smoke;
+
+/// The `wasi-nn-embed-smoke` world — wasm-side text-embedding
+/// smoke tying tokenized `.bin` fixtures to `wasi:nn` inference.
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/*@0.2.0-rc-2024-10-28` — same as the
+///     sibling `wasi-nn-*-mobilenet-smoke` + image-classify-smoke
+///     crates. The satisfier component chosen at compose time
+///     picks the runtime (ORT is the v0.1 target since e5-small-v2
+///     ships as ONNX).
+///   * IMPORTS `wasi:cli/*`, `wasi:filesystem/*` — read
+///     pre-computed tokenized inputs (`input_ids.bin`,
+///     `attention_mask.bin`, `token_type_ids.bin`) + model bytes
+///     off disk via WASI preopens.
+///   * EXPORTS `tester.embed(fixtures-dir, model-path)` — reads
+///     the three int64 tensor files from `fixtures-dir/`, loads
+///     the model, runs one wasi:nn compute, returns the
+///     [seq_len × embedding_dim] output as `list<f32>` (row-major).
+///
+/// # Fixture assumptions (v0.1)
+///
+///   * `input_ids.bin` — `sequence_length × 8` bytes, little-endian int64.
+///   * `attention_mask.bin` — same shape.
+///   * `token_type_ids.bin` — same shape.
+///   * All three MUST be the same length; the smoke reads
+///     `len(input_ids.bin) / 8` as the sequence length.
+///
+/// The 3-tensor int64 input is BERT-shaped; e5-small-v2 +
+/// nomic-embed-text-v1.5 both use it. A future workload with a
+/// different input shape (say a single-tensor model) grows a
+/// sibling verb.
+
+interface tester {
+    record embed-result {
+        /// Sequence length inferred from the input_ids fixture.
+        sequence-length: u32,
+        /// Embedding dimension (e5-small-v2: 384; nomic-embed-text: 768).
+        embedding-dim: u32,
+        /// Flattened output: `sequence-length * embedding-dim` f32s,
+        /// row-major (token 0's embedding first). Callers pool
+        /// (mean/CLS/max) downstream.
+        embeddings: list<f32>,
+        /// Wall-clock milliseconds around the wasi:nn compute call
+        /// (excludes fs read + graph::load).
+        inference-ms: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    /// Embed a pre-tokenized fixture through the wasi:nn seam.
+    /// Model encoding is inferred from the model-path suffix
+    /// (`?encoding=onnx` / `?encoding=pytorch` etc.) — same
+    /// convention as the image-classify smoke.
+    embed: func(
+        fixtures-dir: string,
+        model-path: string,
+    ) -> result<embed-result, string>;
+
+    /// Bulk-embed variant — takes N fixture directories and runs
+    /// them all through the SAME cached graph in one WIT crossing.
+    /// Sibling of `classify-batch` on the image-classify smoke —
+    /// amortizes graph::load + wasm-crossing over multiple prompts.
+    /// Returns one embed-result per fixture, in input order.
+    embed-batch: func(
+        fixtures-dirs: list<string>,
+        model-path: string,
+    ) -> result<list<embed-result>, string>;
+}
+
+world wasi-nn-embed-smoke {
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // Content-addressed model store — satisfied at compose time by
+    // wac-plugging cognition-model-component (from xet-wasm). When
+    // model-path starts with model://, the smoke calls store.resolve
+    // + artifact.read to pull bytes from the cache instead of
+    // std::fs::read on the preopen path.
+    import tegmentum:cognition-model-store/store@0.1.0;
+
+    import wasi:cli/environment@0.2.12;
+    import wasi:cli/exit@0.2.12;
+    import wasi:cli/stdin@0.2.12;
+    import wasi:cli/stdout@0.2.12;
+    import wasi:cli/stderr@0.2.12;
+    import wasi:filesystem/types@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:clocks/monotonic-clock@0.2.12;
+    import wasi:clocks/wall-clock@0.2.12;
+    import wasi:io/error@0.2.12;
+    import wasi:io/streams@0.2.12;
+    import wasi:random/random@0.2.12;
+
+    export tester;
+    export wasi:cli/run@0.2.12;
+}

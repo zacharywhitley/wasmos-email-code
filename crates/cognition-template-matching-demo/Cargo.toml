@@ -1,0 +1,18 @@
+[package]
+name = "cognition-template-matching-demo"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "C.1 pilot: MediaPipe `template_matching_desktop` graph (12 calculators, 100% §40-mapped) as a cognition TypedPlan.  Reference pipeline for Track C.1 that the runtime scheduler drives once the underlying wasm components exist.  Companion to cognition-hand-landmark-demo (the §18 hand-landmark pilot)."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
+cognition-pipeline-validate = { path = "../cognition-pipeline-validate" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+cognition-vision = { path = "../cognition-vision", features = ["pipeline-types"] }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }

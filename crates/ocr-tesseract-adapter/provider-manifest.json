@@ -1,0 +1,18 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "ocr-tesseract-adapter",
+  "requires": [
+    "wasm:mvp",
+    "tesseract:ocr/run",
+    "tegmentum:ocr-model-provider/ocr-model-provider"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "tegmentum:ai/vision"
+  ],
+  "priority": 100,
+  "note": "Thin adapter over `tesseract:ocr/run` from the sibling ~/git/tesseract-wasm/ repo. Under the unified detection model (OCR is object detection where the label is the recognized text, migration landed 2026-09-24), tesseract's region tree fans out into one `Detection` per WORD. All real OCR work still happens across the tesseract:ocr/run import; the adapter's Rust body only filters region-kind=word and maps rects/confidence into the vision Detection shape. Deprecated `tegmentum:ai/ocr` + `tegmentum:ai/read` exports retired same commit."
+}

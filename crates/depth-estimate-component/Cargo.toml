@@ -1,0 +1,27 @@
+[package]
+name = "depth-estimate-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Semantic-side guest wasm for depth estimation.  Exports
+# `tegmentum:ai/depth` (see wit/estimate.wit + `world depth-estimate`),
+# imports the `tegmentum:ai/inference` seam which the composed
+# artifact wires to an `inference-provider-*` guest (ORT by
+# default) via wasmos-compose.
+#
+# Family target: Depth-Anything V2 (DPT-family transformer).  Preproc
+# is 518x518 letterbox + ImageNet normalization + CHW; postproc is
+# per-image affine normalise-to-[0,1] when `depth-scale::normalized`
+# is requested (the WIT default), or raw model output otherwise.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

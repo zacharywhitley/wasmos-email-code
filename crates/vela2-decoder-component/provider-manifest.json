@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "vela2-decoder-component",
+  "requires": ["wasm:mvp", "tegmentum:cognition-llm-engine/llm-engine@0.1.0", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/vela2-decide"],
+  "priority": 90,
+  "note": "Vela 2.0 DECODER variants (0.8B / 4B / 9B Qwen3.5-based). SCAFFOLD: all verbs return inference-failed until the prompt-template + response-parser arc lands. See docs/vela2-adjacent-work-plan-2026-10-09.md Item D."
+}

@@ -1,0 +1,11 @@
+{
+  "runs": 3,
+  "workload": "text-embed",
+  "results": {
+    "embed-ort-native": {"inference_median_ms": "-", "inference_min_ms": "-", "cold_inference_ms": "-", "seq_len": "-", "first_token_sum": "-"},
+    "embed-nomic-ort-native": {"inference_median_ms": "-", "inference_min_ms": "-", "cold_inference_ms": "-", "seq_len": "-", "first_token_sum": "-"},
+    "embed-litert-native": {"inference_median_ms": "-", "inference_min_ms": "-", "cold_inference_ms": "-", "seq_len": "-", "first_token_sum": "-"},
+    "embed-litert-native-xnnpack": {"inference_median_ms": "-", "inference_min_ms": "-", "cold_inference_ms": "-", "seq_len": "-", "first_token_sum": "-"},
+    "embed-executorch-native": {"inference_median_ms": "-", "inference_min_ms": "-", "cold_inference_ms": "-", "seq_len": "-", "first_token_sum": "-"}
+  }
+}

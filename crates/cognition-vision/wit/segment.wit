@@ -1,0 +1,21 @@
+// §17 task-interface — cognition:vision/segment.
+//
+// A segmenter takes an image and returns a per-pixel mask
+// image.  The output image shares width + height with the
+// input; its pixel-format is `gray8` (single-class binary /
+// score mask) or `gray16` (multi-class label mask — the
+// concrete label encoding is metadata that the consumer picks
+// up from the segmenter's model manifest, not from the
+// interface signature).
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface segment {
+    use types.{image};
+
+    /// Segment the input image into a mask.  The returned image
+    /// carries the same width + height as `input`; its
+    /// pixel-format encodes the mask semantics (gray8 for
+    /// binary / score; gray16 for multi-class labels).
+    segment: func(input: image) -> image;
+}

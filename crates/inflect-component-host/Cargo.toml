@@ -1,0 +1,46 @@
+[package]
+name = "inflect-component-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "inflect-component-host"
+path = "src/main.rs"
+
+[lib]
+name = "inflect_component_host"
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime with the component model + async loop, and its WASI shim.
+# Component-model is on by default in 34+ but named explicitly here so a
+# future bump that flips defaults doesn't quietly break the binary.
+wasmtime = { version = "34", default-features = false, features = [
+    "component-model",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+] }
+wasmtime-wasi = "34"
+
+# Shared ORT-wrapping kernel — session cache + tensor conversion +
+# `LoadedModel`. Extracted from inference-provider-ort's `src/kernel/`
+# in the Milestone 7 follow-up so this host, the M7.5 wasmos embedder,
+# and any future host all link the same rlib. Pulls in `ort` and
+# `ndarray` transitively; no direct dependency needed at this crate.
+inflect-ort-kernel = { path = "../inflect-ort-kernel" }
+
+# CLI + errors.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+# For --md5 print + integration-test assertion.
+md-5 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

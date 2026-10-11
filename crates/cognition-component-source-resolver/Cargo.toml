@@ -1,0 +1,21 @@
+[package]
+name = "cognition-component-source-resolver"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Resolves cognition ComponentDescriptor ids to wasmos_runtime_api::ComponentSource values.  A caller passes an ExecutionPlan + a SourceStore (e.g. LocalCacheStore backed by an artifact directory); resolve_plan returns the HashMap<node_id, ComponentSource> that cognition-pipeline-runtime::prepare consumes.  Plumbs the resolver between the compiled plan and the wasmos runtime driver."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-plan = { path = "../cognition-pipeline-plan" }
+cognition-component-registry = { path = "../cognition-component-registry" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+sha2 = "0.10"
+
+[dev-dependencies]
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+tempfile = "3"

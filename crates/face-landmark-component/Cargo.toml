@@ -1,0 +1,24 @@
+[package]
+name = "face-landmark-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# MediaPipe FaceMesh semantic guest (new-capabilities M1).
+# Exports `tegmentum:ai/face-landmark`.  Two-stage internal pipeline:
+# BlazeFace short-range detector → RoI crop → face_landmark.tflite
+# with 468 keypoints + iris landmarks.  LiteRT lane (host:litert-runtime
+# via wasi-nn-litert-component), structurally mirroring the
+# hand-landmark pipeline (palm-detect-component + landmarks-model-
+# component composed through plan_compose_pair).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

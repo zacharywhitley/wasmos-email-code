@@ -1,0 +1,35 @@
+[package]
+name = "ocr-pipeline-component"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "OCR pipeline component — composes a text-region detector (text-detect-component-shape) with a text recognizer (trocr / tesseract) into a single `tegmentum:ai/vision.detect` export.  Imports two named instances of `tegmentum:ai/vision` (text-detect + text-recognize) and merges their outputs into per-region Detections with both bboxes and recognized text."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", default-features = false, features = ["bitflags"] }
+
+# JPEG / PNG / WebP decode + crop.  Same pin + feature set trocr /
+# detect / text-detect use.  Crop implementation uses
+# `image::imageops::crop_imm` + PNG re-encode for the sub-recognizer
+# call (each recognizer plug takes an encoded Image, not raw pixels).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "ocr-pipeline-component"
+requires = [
+    "wasm:mvp",
+    "text-detect: tegmentum:ai/vision",
+    "text-recognize: tegmentum:ai/vision",
+    "tegmentum:ai/cancel",
+]
+provides = [
+    "tegmentum:ai/vision",
+]
+priority = 100
+note = "Pipeline glue.  Composes any text-region detector (CRAFT/DBNet/PP-OCR) with any text recognizer (TrOCR/tesseract) into a single unified vision.detect export.  The two sub-plugs are matched by NAME at wac plug time (--plug text-detect=... --plug text-recognize=...), not by interface signature — both plugs export tegmentum:ai/vision.detect."

@@ -1,0 +1,28 @@
+[package]
+name = "track-sam2-video-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# SAM-2 video-mode composed track-session semantic guest.  Wraps
+# `cognition_tracking_runtime::ByteTrack` on top of any SAM-family
+# segmenter guest (routes to `segment-sam2-component` per plan.rs's
+# SAM-2 sub-branch).  Exports the resource-based
+# `tegmentum:ai/track-session`.
+#
+# Per push: request bitmap-masks from the segment seam, derive a
+# tight bbox per mask, feed observations to ByteTrack for cross-
+# frame association.  Bbox-from-mask propagation gives mask-driven
+# tracking without composing an explicit detect model in.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+cognition-tracking-runtime = { path = "../cognition-tracking-runtime" }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

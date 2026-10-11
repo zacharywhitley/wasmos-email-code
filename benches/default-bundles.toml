@@ -1,0 +1,135 @@
+# Canonical HF bundles per substrate capability.
+#
+# The bench harnesses (`scripts/bench-{segment,depth,flow,track}.sh`)
+# consume these when the operator hasn't supplied a `--model-dir`
+# / `MODEL_DIR` override — one representative per family, chosen
+# to be permissively licensed + widely known + published-numbers-
+# comparable.
+#
+# Each entry declares:
+#
+#   repo     — HF namespace/repo the `cognition-hf` importer
+#              fetches through Xet.
+#   variant  — optional narrower variant (e.g. size class) when
+#              the repo carries multiple.
+#   task     — HF pipeline_tag (or the operator-facing family
+#              label when the repo lacks one).
+#   license  — SPDX label so downstream tooling can filter (e.g.
+#              omit AGPL entries from a redistribution).
+#   notes    — short prose on why this specific bundle is the
+#              default for its capability.
+#
+# Adding a bundle here does NOT auto-fetch it — the operator
+# runs `cognition-hf plan <repo>` on the row's `repo`, then
+# `scripts/compose-substrate.sh <capability>` composes the
+# resulting bundle with the matching guest.
+
+version = 1
+
+[segment]
+repo = "facebook/mask2former-swin-base-coco-instance"
+variant = "swin-base"
+task = "image-segmentation"
+license = "Apache-2.0"
+notes = """
+Mask2Former with a Swin-Base backbone trained on COCO instance
+segmentation.  Same COCO-80 label set the segment bench harness
+scores against (`scripts/bench-segment.sh` → MS-COCO val2017
+mAP@[0.5:0.95]).  Meta's canonical Apache-2.0 export; ONNX
+lands via optimum-exporter.
+"""
+
+[segment-sam2]
+repo = "facebook/sam2-hiera-large"
+variant = "hiera-large"
+task = "mask-generation"
+license = "Apache-2.0"
+notes = """
+SAM-2 with the Hiera-Large image encoder.  Two-graph ONNX
+export matches segment-sam2-component's `encoder` + `decoder`
+graph-name convention.  Prompt-driven (point / box / grid).
+Meta's Apache-2.0 release covers both code + weights.
+"""
+
+[depth]
+repo = "depth-anything/Depth-Anything-V2-Small"
+variant = "V2-Small"
+task = "depth-estimation"
+license = "Apache-2.0"
+notes = """
+Depth-Anything V2 Small (~25 M params).  Small variant chosen
+over Base/Large so the bench harness (`scripts/bench-depth.sh`
+→ NYUv2 RMSE) runs in single-digit minutes.  DPT-family
+transformer, 518×518 input, ImageNet-normalised — matches
+`depth-estimate-component`'s preproc.  Xenova ONNX mirror at
+`onnx-community/Depth-Anything-V2-Small` when the operator
+prefers the reconverted export.
+"""
+
+[flow]
+repo = "onnx-community/raft-small"
+variant = "small"
+task = "optical-flow"
+license = "BSD-3-Clause"
+notes = """
+RAFT-Small optical-flow — Princeton VL's canonical iterative
+refinement network, BSD-3-clause.  ONNX export at
+onnx-community mirrors HF's PyTorch weights.  Two-frame input,
+12-iteration default, output rescaled to source resolution by
+`flow-estimate-component`.  The bench harness
+(`scripts/bench-flow.sh` → KITTI Flow 2015 EPE) targets this
+family directly.
+"""
+
+[regression]
+repo = "yuvalkirstain/PickScore_v1"
+variant = "v1"
+task = "image-classification"
+license = "MIT"
+notes = """
+PickScore V1 — CLIP-based aesthetic scoring head.  Placeholder
+default until a canonical regression benchmark lands; the
+scalar-regression WIT accepts any [1, 1]-out image head, so
+NIMA / DEX-age / IQA variants also route here through
+`regression-estimate-component`.
+"""
+
+[detect]
+repo = "PekingU/rtdetr_r50vd_coco_o365"
+variant = "r50vd"
+task = "object-detection"
+license = "Apache-2.0"
+notes = """
+RT-DETR (R50vd) — Apache-2.0 alternative to Ultralytics YOLOv8
+(AGPL-3.0).  Routes through `detect-rtdetr-component` per
+plan.rs's DETR-family sub-branch.  Composed track guest
+`track-bytetrack-component` pairs with this by default rather
+than YOLOv8 so the resulting bundle stays permissively
+licensed.
+"""
+
+[track-bytetrack]
+repo = "PekingU/rtdetr_r50vd_coco_o365"
+composes_with = "detect-rtdetr-component"
+task = "multi-object-tracking"
+license = "Apache-2.0"
+notes = """
+ByteTrack composed track-session — pairs with the detect
+default above.  `scripts/bench-track.sh` scores MOTA on MOT16
+sequences by driving `mot16_run` off the sequence's provided
+`det/det.txt`; the composed guest becomes relevant when running
+end-to-end (detector + tracker) rather than the interim
+detections-in path.
+"""
+
+[track-sam2-video]
+repo = "facebook/sam2-hiera-large"
+composes_with = "segment-sam2-component"
+task = "multi-object-tracking"
+license = "Apache-2.0"
+notes = """
+SAM-2 mask-driven video tracking.  Same SAM-2 bundle the
+segment-sam2 row names; the composed track-sam2-video guest
+requests grid-prompt masks per frame and derives bboxes for
+ByteTrack association.
+"""

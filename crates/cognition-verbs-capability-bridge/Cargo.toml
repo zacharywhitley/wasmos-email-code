@@ -1,0 +1,50 @@
+[package]
+name = "cognition-verbs-capability-bridge"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Bridge from Track A's `cognition::verbs::*` builder API to the
+newer `cognition_capability_api::Cognition` trait.  First
+step of the Track A retirement queued in
+`cognition_capability_api_queue.md`.
+
+Track A verbs (embed / classify / detect / generate) each take a
+caller-supplied backend implementing a per-verb trait
+(`cognition::Embedder`, `cognition::Classifier`, ...).  The
+capability-API adapter crates each implement
+`cognition_capability_api::Cognition` — a different, richer
+trait surface with typed request / response shapes and
+embedding-space identity.
+
+This crate provides thin wrappers that let a caller use any
+`Cognition` implementation as a Track A verb backend.  Concrete
+migration path:
+1. Write / consume a `cognition-capability-adapter-*` crate.
+2. Wrap it in a bridge from this crate.
+3. Hand the wrapped bridge to Track A's existing builders — no
+   Track A caller code needs to change.
+
+Over time, Track A callers migrate to invoke the `Cognition`
+trait directly and this bridge crate retires alongside Track A's
+per-verb traits.
+"""
+
+[lib]
+name = "cognition_verbs_capability_bridge"
+path = "src/lib.rs"
+
+[dependencies]
+cognition = { path = "../cognition" }
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-text-types = { path = "../cognition-text-types" }
+cognition-vision = { path = "../cognition-vision" }
+cognition-audio = { path = "../cognition-audio" }
+async-trait = "0.1"
+futures-util = "0.3"
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

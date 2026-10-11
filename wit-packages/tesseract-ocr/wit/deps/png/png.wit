@@ -1,0 +1,65 @@
+package png:codec@0.1.0;
+
+/// PNG encoding/decoding interface
+interface codec {
+    /// Error codes
+    enum error-code {
+        ok,
+        invalid-input,
+        unsupported-format,
+        encode-failed,
+        decode-failed,
+        memory-error,
+    }
+
+    /// Color type
+    enum color-type {
+        grayscale,
+        rgb,
+        palette,
+        grayscale-alpha,
+        rgba,
+    }
+
+    /// Image information
+    record image-info {
+        width: u32,
+        height: u32,
+        bit-depth: u32,
+        color-type: color-type,
+        interlace: bool,
+    }
+
+    /// Encode parameters
+    record encode-params {
+        compression-level: u32,
+        filter-type: u32,
+    }
+
+    /// Encode raw pixels to PNG
+    encode: func(
+        pixels: list<u8>,
+        width: u32,
+        height: u32,
+        color-type: color-type,
+        bit-depth: u32,
+        params: option<encode-params>
+    ) -> result<list<u8>, error-code>;
+
+    /// Decode PNG to raw pixels
+    decode: func(data: list<u8>) -> result<tuple<list<u8>, image-info>, error-code>;
+
+    /// Get image info without decoding
+    get-info: func(data: list<u8>) -> result<image-info, error-code>;
+}
+
+/// Version information
+interface info {
+    version: func() -> string;
+    version-number: func() -> u32;
+}
+
+world libpng {
+    export codec;
+    export info;
+}

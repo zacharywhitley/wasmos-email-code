@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "mock-vad-component",
+  "requires": ["wasm:mvp"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/voice-activity"],
+  "priority": 10,
+  "note": "Mock always-quiet VAD used to validate the resource-based tegmentum:ai/voice-activity WIT design end-to-end (WIT → wit-bindgen → cdylib → wasm component) before real Silero and WebRTC-VAD backends are wired up. NOT for production use."
+}

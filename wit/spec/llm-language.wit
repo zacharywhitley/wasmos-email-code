@@ -1,0 +1,92 @@
+// tegmentum:cognition-language@0.1.0 — §16/§17/§18 of docs/spec/cognition-llm-runtime.md.
+//
+// Chat semantics + templates + structured-generation grammar
+// helpers, kept OUTSIDE any engine's WIT so multiple engines
+// share one language layer.
+//
+// Rust surface: crate `cognition-language` ships
+// `ChatTemplate` trait + `ChatMlTemplate` + `PlainTemplate` (§17)
+// and `structured::{json_schema_to_gbnf, json_schema_to_grammar}`
+// (§18).
+
+package tegmentum:cognition-language@0.1.0;
+
+interface types {
+    // §16 Roles for chat messages.
+    enum role {
+        system,
+        developer,
+        user,
+        assistant,
+        tool,
+    }
+
+    // §16 Multimodal content — text-only backends refuse
+    // non-text variants at generate() time.
+    variant content {
+        text(string),
+        image(media-ref),
+        audio(media-ref),
+        document(media-ref),
+        tool-result(tool-result),
+    }
+
+    // Media reference for image / audio / document content.
+    record media-ref {
+        tri: string,
+        media-type: string,
+    }
+
+    // A tool-call result the assistant references in a chat
+    // message.
+    record tool-result {
+        name: string,
+        payload: list<u8>,
+        payload-media-type: string,
+    }
+
+    // One chat message — role + one-or-more content parts.
+    record message {
+        role: role,
+        content: list<content>,
+    }
+}
+
+// §17 Chat-template dialect selection + application.
+interface templates {
+    use types.{message};
+
+    // Well-known template names bundled by cognition-language.
+    // Callers with a Jinja-style HF template pass it as an
+    // opaque string through the alternate constructor.
+    enum blessed {
+        chat-ml,
+        plain,
+        raw,
+    }
+
+    // Apply a blessed template to a list of messages, returning
+    // the rendered prompt bytes ready to hand to a backend's
+    // completion path.
+    apply-blessed: func(name: blessed, messages: list<message>) -> string;
+
+    // Apply an inline Jinja-style template (e.g. from a HF
+    // repo's `chat_template` field) to a list of messages.
+    // Returns the rendered prompt bytes.
+    apply-inline: func(template: string, messages: list<message>) -> result<string, string>;
+}
+
+// §18 Structured-generation grammar helpers — JSON Schema →
+// GBNF/regex/EBNF conversion.
+interface grammar {
+    // Convert a JSON Schema string into a GBNF grammar the
+    // llama.cpp sampler consumes. Failures return a structured
+    // error message.
+    json-schema-to-gbnf: func(schema: string) -> result<string, string>;
+}
+
+world language-world {
+    export types;
+    export templates;
+    export grammar;
+}

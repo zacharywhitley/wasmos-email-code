@@ -1,0 +1,27 @@
+{
+  "runs": 0,
+  "schema": "llm-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "Phase 5 (TvmRt) + Phase 7 (remote OpenAI) MECHANICS verification snapshot.  Bench-parity numbers are external-operator-side (need a TVM Relax LLM bundle / API key respectively).",
+  "workload": {
+    "prompt": "The capital of France is",
+    "max_tokens": 32,
+    "model_tag": "phase-5-7-mechanics"
+  },
+  "notes": [
+    "Bench aggregator SKIP paths verified clean for both Phase 5 and Phase 7:",
+    "  bench-llm-tvm.sh emits 'BENCH: provider=cognition-tvm-llm-adapter ... note=SKIP:no_model_at_LLM_BENCH_TVM_MODEL' when no LLM_BENCH_TVM_MODEL is set.",
+    "  bench-llm-remote.sh emits 'BENCH: provider=cognition-remote-adapter ... note=SKIP:opt_in_via_LLM_BENCH_REMOTE_ENABLED=1' when the opt-in env is absent.",
+    "Phase 7 mechanics smoke: `cargo run --example chat -p cognition-remote-adapter -- --model demo --prompt 'The capital of France is' --max 4` succeeds, produces 'engine: cognition.remote/chat-demo v0.1.0' + '[scripted-response to: The capital of France is]'.  The full path (RemoteEngine::new -> load -> create_session -> generate -> Token/Text events) fires end-to-end via ScriptedTransport.  Real-transport requires --url + OPENAI_API_KEY.",
+    "Phase 5 mechanics smoke: `cargo run --example chat -p cognition-tvm-llm-adapter -- --backend noop --model <any-file> --prompt 'The capital of France is' --max 8` loads via NoopBackend, reports 'engine: cognition.tvm-llm/noop v0.0.0 (<byte-count> bytes -> device: [Cpu, Gpu])', then correctly errors at generate() with 'NoopBackend: real inference requires wiring tvm-rt-wasm (or equivalent) into the Backend trait -- see crate docs + docs/spec/llm-real-bridges-phase-5-6.md'.  The load + registry side of the aggregator path fires; generate() is the surface the tvm-rt feature satisfies.",
+    "Phase 5 real number gate: needs a decoder-only LLM compiled to TVM Relax IR (e.g. via MLC-LLM's `mlc_llm.compile <hf-model-id>`).  cognition-tvm-adapter's HostSession::load accepts .tar/.so bundles produced by that pipeline.  ~30-60 minutes of MLC-LLM Python toolchain time to produce a bundle for e.g. `HuggingFaceTB/SmolLM2-135M-Instruct` -> Relax; then LLM_BENCH_TVM_MODEL=<path> LLM_BENCH_TVM_TOKENIZER=<tokenizer.json> LLM_BENCH_TVM_EOS=<id> bash scripts/bench-llm-tvm.sh -> real tok/s number, same aggregator flow as Phase 6.",
+    "Phase 7 real number gate: needs OPENAI_API_KEY (or a running OpenAI-compatible endpoint) + LLM_BENCH_REMOTE_ENABLED=1; the transport code is 2707 LOC with 48 unit tests already green.  `bash scripts/bench-llm-remote.sh` -> real remote tok/s number the moment the operator supplies the key."
+  ],
+  "runtimes": {
+    "ggml":   {"prefill_median_ms":"-","decode_median_ms_per_token":"-","decode_tokens_per_sec":"-","first_token_latency_ms":"-","total_ms":"-","completion":"","notes":"N/A (Phase 4, already-shipped)"},
+    "tvm":    {"prefill_median_ms":"-","decode_median_ms_per_token":"-","decode_tokens_per_sec":"-","first_token_latency_ms":"-","total_ms":"-","completion":"[scripted-noop-load-ok]","notes":"mechanics-only: load/registry OK; generate() requires tvm-rt feature + real Relax LLM bundle"},
+    "ort":    {"prefill_median_ms":"-","decode_median_ms_per_token":"-","decode_tokens_per_sec":"-","first_token_latency_ms":"-","total_ms":"-","completion":"","notes":"see llm-2026-09-28-real-weights.json (Phase 6, shipped)"},
+    "remote": {"prefill_median_ms":"-","decode_median_ms_per_token":"-","decode_tokens_per_sec":"-","first_token_latency_ms":"-","total_ms":"-","completion":"[scripted-response to: The capital of France is]","notes":"mechanics-only: full generate() path via ScriptedTransport succeeds; real OpenAI transport requires OPENAI_API_KEY + LLM_BENCH_REMOTE_ENABLED=1"}
+  }
+}

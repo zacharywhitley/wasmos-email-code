@@ -1,0 +1,69 @@
+package tegmentum:t5-component-ort-past-kv;
+
+/// Slice 4.5 — the KV-cached ORT variant of t5-component.
+/// Sibling to `cognition-t5-component-ort` (slice 4, no
+/// cache); same `tegmentum:ai/text-generation` export but the
+/// decoder loop threads T5's split self/cross-attention KV
+/// cache through three sessions instead of replaying the
+/// full decoder every step.
+///
+/// # Three sessions + one plug-in tokenizer
+///
+/// HuggingFace's canonical `optimum-onnxruntime` T5 export
+/// ships THREE .onnx artifacts (vs slice 4's two):
+///
+///   * `encoder_model.onnx` — encoder ONCE per prompt.
+///   * `decoder_model.onnx` — FIRST decode step (past =
+///     empty). Emits self- + cross-attention KV as
+///     `present.<i>.decoder.{key,value}` +
+///     `present.<i>.encoder.{key,value}` outputs.
+///   * `decoder_with_past_model.onnx` — subsequent decode
+///     steps. Takes self + cross KV as past inputs, updates
+///     self KV in place. Cross KV is invariant (projection
+///     of the encoder state) — reused as-is with no output.
+///
+/// Tokenizer state lives OUTSIDE the guest: whichever
+/// stringcheese pack component gets wac-plugged into the
+/// `tegmentum:tokenizer` import slot brings the vocab.
+/// Composition happens via wasmos' `sys:compose@1.0.0`
+/// plan-v1 CBOR — NOT `wac plug`.
+///
+/// # Cost profile
+///
+/// Slice 4 replays the full growing `[pad, y_1, ...]`
+/// sequence against the encoder state each step — O(M²)
+/// compute for M generated tokens. Slice 4.5 pays O(M)
+/// instead, at the cost of one extra .onnx artifact + KV
+/// threading between steps. For M ≥ ~16 this is a real
+/// speedup; below that the two slices are close because the
+/// KV threading overhead dominates on tiny sequences.
+///
+/// # Model discovery
+///
+/// The guest reads `MODEL_DIR` from wasi environment
+/// (default: `/models/t5`) — the parent directory holding
+/// three artifacts (no tokenizer.json — the plug-in provider
+/// brings it):
+///
+///   * `MODEL_DIR/encoder_model.onnx`
+///   * `MODEL_DIR/decoder_model.onnx`
+///   * `MODEL_DIR/decoder_with_past_model.onnx`
+///
+/// Filenames override via `ENCODER_FILE`, `DECODER_FILE`,
+/// `DECODER_WITH_PAST_FILE`.
+///
+/// Composed artifact's boundary after wasmos plan-v1 emit:
+///   imports:
+///     wasi:filesystem/*
+///     wasi:cli/*
+///     host:onnx-runtime/runtime@0.1.0
+///     tegmentum:tokenizer/tokenizer@0.1.0
+///     tegmentum:ai/cancel-signal
+///   exports:
+///     tegmentum:ai/text-generation
+world t5-component-ort-past-kv {
+    import host:onnx-runtime/runtime@0.1.0;
+    import tegmentum:tokenizer/tokenizer@0.1.0;
+    import tegmentum:ai/cancel-signal;
+    export tegmentum:ai/text-generation;
+}

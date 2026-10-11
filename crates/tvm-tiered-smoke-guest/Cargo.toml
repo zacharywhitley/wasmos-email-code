@@ -1,0 +1,31 @@
+[package]
+name = "tvm-tiered-smoke-guest"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Minimal wasm guest that imports `host:tvm-runtime@0.1.0` and calls
+# `session::load-by-handle`. Companion of `crates/tvm-tiered-demo`
+# (the same code path exercised at the Rust level, without a wasm
+# guest). Builds under `cargo component build --release
+# -p tvm-tiered-smoke-guest`.
+#
+# `cdylib` produces the wasm component; `rlib` alongside lets `cargo
+# check` on the workspace exercise the code without wasm tooling.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Only cargo-component's runtime helper is needed on the wasm side —
+# the guest's WIT bindings are all we do.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+# cargo-component metadata. Local `wit/` directory owns the world;
+# `host:tvm-runtime` is path-resolved to the shared `wit/deps/` tree
+# so the interface stays byte-identical to what the host satisfier in
+# `wasmos-host-primitives` exports.
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

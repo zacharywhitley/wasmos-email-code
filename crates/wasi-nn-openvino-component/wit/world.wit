@@ -1,0 +1,63 @@
+package tegmentum:wasi-nn-openvino-component;
+
+/// The `wasi-nn-openvino-component` world — cognition's SECOND satisfier
+/// for the standard `wasi:nn@0.2.0-rc-2024-10-28` machine-learning
+/// inference interface, sibling to M16's `wasi-nn-tvm-component`.
+/// Backed by the ADR-0004 Layer-1 `host:openvino-runtime` primitive
+/// (which `wac plug` resolves onto the upstream ORT-in-wasm component
+/// produced by `~/git/onnxruntime-wasm/`).
+///
+/// Introduced by [`docs/milestone-17-plan.md`](../../../../docs/milestone-17-plan.md).
+/// Where M16 proved a *shape* — that wasi:nn can be satisfied by a
+/// wasm component riding the M14/M15 WebGPU compute path — M17 proves
+/// *cross-backend portability*: two independent satisfiers behind one
+/// interface. Consumers pick backend by composition; source code
+/// stays identical.
+///
+/// ## Shape
+///
+///   * EXPORTS the four `wasi:nn` interfaces (`tensor`, `graph`,
+///     `inference`, `errors`) — spec-defined, byte-for-byte identical
+///     to the vendored WIT at `wit-packages/wasi-nn/`. Same
+///     mirror-world flip as M16.
+///
+///   * IMPORTS `host:openvino-runtime/runtime@0.1.0` — the Layer-1 ORT
+///     session primitive. `wac plug` at compose time resolves this
+///     import onto an ORT-wasm component that exports it (producer-
+///     side follow-up per M17 plan §5.1 branch (c) — cognition
+///     authors the target session shape; producer-side ORT-wasm
+///     implements the export as its Phase 4/5 lands).
+///
+///     The `host:openvino-runtime` package predates M17 (originally
+///     landed for an earlier host-linked ORT design); reusing it
+///     here keeps the WIT-adoption surface minimal — cognition does
+///     not invent a new interface for the same shape.
+///
+/// ## Encoding-arm decision (plan §2 gate 4 + §1)
+///
+/// Unlike M16's TVM satisfier (which repurposed the spec-lawful
+/// `autodetect` arm to accept cognition-shaped `.tar` bundles because
+/// TVM is compile-first), M17 satisfies wasi:nn's `onnx` arm
+/// natively — ORT eats ONNX bytes directly. Consumers write
+/// `graph::load(onnx-bytes, onnx, gpu)` and it just works. The
+/// `autodetect` arm ALSO succeeds via first-byte peek: an ONNX
+/// serialized model starts with `0x08` (protobuf varint for the
+/// model_version tag). All other encoding arms return
+/// `unsupported-operation` with a per-arm message pointing at the
+/// sibling TVM satisfier where relevant.
+///
+/// ## `browser:webgpu` — downstream, not here
+///
+/// No `browser:webgpu` import at THIS crate's level. The ORT-wasm
+/// runtime component that satisfies `host:openvino-runtime` internally
+/// imports `browser:webgpu/{gpu,types}@0.8.0` at its own layer; the
+/// wasi:nn adapter is variant-agnostic. Per plan §5.5.c the
+/// per-variant selection lives at the compose-script level, not in
+/// the WIT.
+world wasi-nn-openvino-component {
+    import host:openvino-runtime/runtime@0.1.0;
+    export wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    export wasi:nn/graph@0.2.0-rc-2024-10-28;
+    export wasi:nn/inference@0.2.0-rc-2024-10-28;
+    export wasi:nn/errors@0.2.0-rc-2024-10-28;
+}

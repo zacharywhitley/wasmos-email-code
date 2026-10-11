@@ -1,0 +1,20 @@
+{
+  "runs": 5,
+  "runtimes": {
+    "litert": {"inference_median_ms":"62.80","inference_min_ms":"61.90","wall_median_ms":"143.00","wall_min_ms":"138.00","argmax":"795","argmax_value":"0.38376686","notes":"ok"},
+    "litert-adopt": {"inference_median_ms":"458.1","inference_min_ms":"451.9","wall_median_ms":"458.1","wall_min_ms":"452.0","argmax":"795","argmax_value":"0.3838","notes":"ok (CPU baseline TFL kernels)"},
+    "litert-adopt-xnnpack": {"inference_median_ms":"72.3","inference_min_ms":"72.1","wall_median_ms":"72.4","wall_min_ms":"72.2","argmax":"795","argmax_value":"0.3838","notes":"ok (SAME seam as litert-adopt + LITERT_DELEGATE=xnnpack; 6.3x speedup, approaches native litert at 62ms)"},
+    "litert-js": {"inference_median_ms":"26.1","inference_min_ms":"22.1","wall_median_ms":"100.6","wall_min_ms":"92.7","argmax":"795","argmax_value":"0.3838","notes":"ok"},
+    "ort": {"inference_median_ms":"371.9","inference_min_ms":"357.9","wall_median_ms":"1782.8","wall_min_ms":"1052.1","argmax":"470","argmax_value":"15205.5010","notes":"ok"},
+    "ort-wasi-nn": {"inference_median_ms":"429.0","inference_min_ms":"421.0","wall_median_ms":"583.3","wall_min_ms":"547.2","argmax":"470","argmax_value":"15205.5009765625","notes":"ok (browser-webgpu EP)"},
+    "ort-wasi-nn-xnnpack": {"inference_median_ms":"-","inference_min_ms":"-","wall_median_ms":"-","wall_min_ms":"-","argmax":"-","argmax_value":"-","notes":"SKIP (ORT-wasm build side blocked on XNNPACK CMake rejecting CMAKE_SYSTEM_NAME=WASI; see docs/upstream/ort-xnnpack-wasi-build-blocker.md)"},
+    "tvm-mobilenet": {"inference_median_ms":"290.68","inference_min_ms":"283.30","wall_median_ms":"-","wall_min_ms":"-","argmax":"470","argmax_value":"15205.5078","notes":"ok"},
+    "tvm-mobilenet-metal": {"inference_median_ms":"4.23","inference_min_ms":"3.58","wall_median_ms":"-","wall_min_ms":"-","argmax":"81","argmax_value":"1561437.3750","notes":"!argmax(gold=470),!argmax_value(gold=15205.5078,tol=5e-4)"},
+    "tvm-mobilenet-webgpu": {"inference_median_ms":"-","inference_min_ms":"-","wall_median_ms":"-","wall_min_ms":"-","argmax":"-","argmax_value":"-","notes":"SKIP"},
+    "tvm-mobilenet-webgpu-adopt": {"inference_median_ms":"20.1","inference_min_ms":"19.7","wall_median_ms":"376.1","wall_min_ms":"376.1","argmax":"470","argmax_value":"15205.5078","notes":"ok (WARM MEDIAN via runner-side inner-runs — commit d66201d; previous cold-mixed value was 346.5/227.3)"},
+    "tvm-wasi-nn-mobilenet": {"inference_median_ms":"308.0","inference_min_ms":"304.2","wall_median_ms":"1650.7","wall_min_ms":"1041.3","argmax":"470","argmax_value":"15205.4990234375","notes":"ok"},
+    "executorch": {"inference_median_ms":"9.49","inference_min_ms":"8.25","wall_median_ms":"9.59","wall_min_ms":"8.29","argmax":"904","argmax_value":"3.7807","notes":"ok"},
+    "executorch-adopt-xnnpack": {"inference_median_ms":"13.0","inference_min_ms":"13.0","wall_median_ms":"-","wall_min_ms":"-","argmax":"904","argmax_value":"-","notes":"ok (WARM MEDIAN via runner-side inner-runs; cold_inference_ms=19; ~5.8x visible improvement over prior 75ms cold-mixed)"},
+    "executorch-adopt-webgpu": {"inference_median_ms":"16.2","inference_min_ms":"16.0","wall_median_ms":"-","wall_min_ms":"-","argmax":"904","argmax_value":"3.7807","notes":"ok (WARM MEDIAN via runner-side inner-runs; cold_inference_ms=71; ~108x visible improvement over prior 1730ms cold-mixed)"}
+  }
+}

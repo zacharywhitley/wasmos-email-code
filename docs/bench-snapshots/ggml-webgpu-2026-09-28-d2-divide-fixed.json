@@ -1,0 +1,35 @@
+{
+  "runs": 1,
+  "schema": "ggml-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "purpose": "§3.4 D2 divide-by-zero closure — WGPULimits layout fix + adapter-info-decomposed.get-subgroup-sizes verb.  Register call now traps past the divide site at the NEXT gate: pipeline override-constants missing from WIT.",
+  "workload": {
+    "component_artifact": "/tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm",
+    "invocation": "BROWSER_WEBGPU_HOST_LIBRARY_MODE=1 browser-webgpu-host --dir /tmp/wgpu_smoke_full/wasm:. /tmp/wgpu_smoke_full/wasm/ggml-webgpu.component.wasm"
+  },
+  "results": {
+    "output_tail": "wgpu: Validation Error / In Device::create_compute_pipeline / Pipeline constant error: MSL: MissingValue(\"wg_size\")",
+    "trap_site_before_fix": "ggml_backend_webgpu_reg_get_device -> create_webgpu_device -> ggml_webgpu_init_memset_pipeline -> CEIL_DIV(maxStorageBufferBindingSize, 0)",
+    "trap_site_after_fix": "device.create-compute-pipeline -> wgpu MSL codegen -> MissingValue(\"wg_size\") override constant"
+  },
+  "notes": [
+    "Root cause of the divide-by-zero traced this session: the shim's WGPULimits struct declared a 32-field record that was byte-for-byte MIS-ALIGNED with the WIT `limits` record at browser:webgpu@0.9.0.  The shim kept the deprecated max_inter_stage_shader_components field (dropped by WIT at v0.9) and lacked max_immediate_size (added by WIT at v0.9).  wit-bindgen-generated Limits transmuted into WGPULimits shifted every field after position 22 by one u32, silently miscasting max_compute_workgroups_per_dimension to read the WIT's max_immediate_size (0 on Metal).",
+    "ggml_webgpu_init_memset_pipeline then computed:\n  max_threads = maxComputeInvocationsPerWorkgroup * maxComputeWorkgroupsPerDimension\n              = 1024 * 0  = 0\n  memset_bytes_per_thread = CEIL_DIV(maxStorageBufferBindingSize, 0)\n\nWhich trapped with `integer divide by zero`.",
+    "Fix: drop max_inter_stage_shader_components + add max_immediate_size at position 32 in all three canonical mirrors: shim's Rust WGPULimits, C header WGPULimits, C++ webgpu_cpp.h Limits.  Byte-for-byte alignment with WIT restored.",
+    "Also wired: get-subgroup-sizes verb on adapter-info-decomposed ext package.  Returns packed u64 (min<<32 | max) — 32/32 fallback on Metal (wgpu-rs 26 doesn't expose subgroup sizes; platform-appropriate defaults for now).  Shim's wgpuAdapterGetInfo now populates AdapterInfo.subgroup{Min,Max}Size fields via this verb.",
+    "Runtime state after both fixes: register() traps past the divide site.  The NEW trap is a wgpu validation error at device.create_compute_pipeline: `MSL: MissingValue(\"wg_size\")`.  ggml-webgpu passes override-constants (wg_size, bytes_per_thread) through the WGPU C API's WGPUProgrammableStageDescriptor.constants field; the current WIT compute-state record only carries { module, entry-point }.  Override constants aren't plumbed through the WIT.",
+    "Session commits (cognition-side origin/main):",
+    "  * 79106418 — WGPULimits layout fix + subgroup-sizes probe",
+    "Session commits (browser-wit, local only, remote archived):",
+    "  * cc2f22f — adapter-info-decomposed.get-subgroup-sizes + real limits/features",
+    "Next-gate concrete edits:",
+    "  1. Add `constants: list<constant-entry>` to WIT `record compute-state`",
+    "     (or a companion `record programmable-stage` with { module, entry-point, constants }).",
+    "  2. Widen the shim's `wgpuDeviceCreateComputePipeline` wire to carry",
+    "     the C API's WGPUConstantEntry array through the WIT boundary.",
+    "  3. Update browser-webgpu-host's create_compute_pipeline to wire",
+    "     the constants into wgpu::PipelineCompilationOptions.",
+    "Estimated ~3-4 hours."
+  ]
+}

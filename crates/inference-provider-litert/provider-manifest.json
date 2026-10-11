@@ -1,0 +1,19 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "inference-provider-litert",
+  "requires": [
+    "wasm:mvp",
+    "host:litert-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:litert-runtime"
+  ],
+  "provides": [
+    "tegmentum:ai/inference"
+  ],
+  "priority": 90
+}

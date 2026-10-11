@@ -1,0 +1,54 @@
+// tegmentum:cognition-device@0.1.0 — §29 of docs/spec/cognition-llm-runtime.md.
+//
+// A common Cognition device model that every engine can query.
+// Kept independent of the engine SPI so pipeline nodes,
+// capability probes, and the planner can all describe the host
+// in the same terms.
+//
+// §29 discipline: NEVER use browser user-agent strings as the
+// primary capability mechanism. Perform capability detection.
+// This WIT is the target the detector reports through.
+
+package tegmentum:cognition-device@0.1.0;
+
+interface types {
+    // §29 device kinds. `remote` covers engines that dispatch
+    // execution off-host (§25) — the local runtime still
+    // describes them as a device so the planner treats them
+    // uniformly.
+    enum device-kind {
+        cpu,
+        gpu,
+        npu,
+        remote,
+    }
+
+    // §29 device record. `backend` names the concrete driver
+    // ("webgpu", "cuda", "metal", "wasmos-cpu", …); `features`
+    // is an open-ended string list because the useful
+    // capability strings vary by device family (subgroup ops,
+    // f16 support, tensor cores, WASM SIMD, AVX2, …).
+    //
+    // `memory` is optional because it isn't always meaningful
+    // to report a single value (host RAM vs GPU VRAM, shared
+    // memory pools) — engines that need a specific figure
+    // consult `features` for finer-grained hints.
+    record device {
+        id: string,
+        kind: device-kind,
+        backend: string,
+        memory: option<u64>,
+        features: list<string>,
+    }
+
+    // Query result from a host adapter's probe. `available`
+    // lists every device the host is willing to expose; a
+    // planner filters by policy on top.
+    record device-probe {
+        available: list<device>,
+    }
+}
+
+world device-world {
+    export types;
+}

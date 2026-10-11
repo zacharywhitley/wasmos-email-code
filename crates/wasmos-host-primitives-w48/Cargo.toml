@@ -1,0 +1,125 @@
+[package]
+name = "wasmos-host-primitives-w48"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Shared native implementation of the ADR-0004 Layer-1 primitives
+# `host:onnx-runtime@0.1.0` and `host:tvm-runtime@0.1.0`, pinned to
+# wasmtime 48.0.1 (matches the executorch-native-host + wasmos-image-host
+# tier — 2026-08-28 bump); every `*-wasmos-linked` crate in this
+# workspace tracks that pin.
+#
+# The wasmtime 34 sibling crate (`wasmos-host-primitives-w34`, along
+# with its sole consumer `inflect-component-wasmos-host` on the M5
+# pin) was retired in the Q3 dep-discipline revisit; this crate now
+# stands alone on the wasmtime bindgen path. See the crate's lib.rs
+# module doc for the design rationale.
+
+[lib]
+name = "wasmos_host_primitives_w48"
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime pinned to match wasmos-runtime + the three wasmos-linked
+# consumer crates. Mismatching would give two distinct
+# `wasmtime::component::Linker` types that don't interoperate.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+] }
+
+# ORT for `host:onnx-runtime`. Same version + feature set as the
+# consumer crates so composed-path numerics stay comparable.
+#
+# NOTE (Slice B.2, 2026-09-25): `download-binaries` fetches the
+# prebuilt ORT with CoreML on macOS but no WebGPU.  Operators who
+# want macOS WebGPU (via the source-built dylib produced by
+# `scripts/build-ort-webgpu-macos.sh`) toggle the `webgpu-macos`
+# cognition feature — it adds `ort/load-dynamic` + `ort/webgpu`,
+# leaves the download-binaries feature declaration in place
+# (load-dynamic overrides at runtime), and requires
+# `ORT_DYLIB_PATH=~/.tegmentum/ort-webgpu-macos/libonnxruntime.dylib`
+# to be set when `add_onnx_runtime_to_linker` is invoked.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+
+# The TVM Layer-1 substrate; provides `HostSession` + `GenericTensor` /
+# `TensorPayload` / `GenericInferenceError`. Same version consumers use.
+inflect-tvm-kernel = { path = "../inflect-tvm-kernel" }
+
+# Tiered VM (tvm-wasm, NOT Apache TVM — see
+# `docs/tvm-tiered-vm-integration-plan.md` "Naming — read this first"
+# and MEMORY note `two_tvms_disambiguation`). Powers the
+# `add_tvm_runtime_to_linker_with_tiered_vm` variant that wires
+# `session::load-by-handle` + `session::load-by-handles` against
+# `SharedTvmHost`. Version pin note: tvm-wasmtime's workspace pins
+# wasmtime 48 but the linker helpers we call here (`BytesHost::read`,
+# `SharedTvmHost`) don't cross that version boundary — same story as
+# executorch-runtime-native (see its Cargo.toml comment).
+tvm-core = { path = "../../../wasmos/tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
+tvm-wasmtime = { path = "../../../wasmos/tvm-wasm/crates/tvm-wasmtime" }
+
+anyhow = "1"
+
+# JSON parser for per-EP `ep-options-json` on `session::load-with-options`
+# (Slice C.1, 2026-09-25).  Design doc `docs/spec/host-onnx-runtime-execution-providers.md`
+# §2 specs the schema (compute-units, device-preference, cache-mode, …).
+# Off features by default: only the object parse + iteration surface is
+# needed and the payload is small.
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Cross-crate integration test for the ADR-0029 escape-hatch bridge:
+# `install_host_call` installs a `HostTvmRuntime` handler
+# (constructed via `HostTvmRuntime::new().with_tiered_vm(...)` from
+# the sibling wasmos-host-primitives abstraction module) onto a
+# consumer-owned wasmtime Linker. Full end-to-end coverage lives in
+# the sibling binaries `tvm-tiered-demo` (Rust-level dispatch) and
+# `tvm-tiered-native-host` (wasm guest → bridge → handler).
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+
+[features]
+# WebGPU execution-provider support (ORT slice B, 2026-09-25).
+#
+# Off by default because the prebuilt `download-binaries` ORT build
+# only ships WebGPU on Linux/Windows/wasm32.  Enabling this feature
+# on macOS is a build error at link time — the ort-sys crate expects
+# `libwebgpu_dawn` which the prebuilt macOS binary doesn't ship (the
+# upstream ORT macOS build uses CoreML instead).  Callers who want
+# WebGPU on macOS need an ORT source-build with `--use_webgpu`
+# (Dawn on Metal); that's deferred to Slice B.2 in
+# `docs/spec/host-onnx-runtime-execution-providers.md` §3.2.
+#
+# For Linux/Windows/wasm32, `--features webgpu` is the whole slice:
+# the guest asks via `session-options.execution-providers = [web-gpu]`,
+# and the host either registers the WebGPU EP or returns
+# `runtime-error::unsupported`.
+webgpu = ["ort/webgpu"]
+
+# Slice B.2 (2026-09-25): macOS WebGPU via a source-built
+# `libonnxruntime.dylib` produced by
+# `scripts/build-ort-webgpu-macos.sh`.  Only turns on
+# `ort/load-dynamic` — NOT `ort/webgpu` — because the ort-sys
+# build.rs treats `webgpu` as a compile-time-link requirement
+# (emits `-lwebgpu_dawn` at link) even when `load-dynamic` is
+# also on, and the prebuilt binaries don't ship `libwebgpu_dawn`.
+# The `ort::execution_providers::webgpu::WebGPUExecutionProvider`
+# register call is guarded by
+# `#[cfg(any(feature = "load-dynamic", feature = "webgpu"))]`,
+# so `load-dynamic` alone is sufficient to reach the EP dispatch
+# path — and at runtime, symbols resolve from `$ORT_DYLIB_PATH`
+# (which points at the source-built dylib that DOES have
+# WebGPU support baked in).  Load behavior: at
+# `add_onnx_runtime_to_linker` invocation,
+# `ort::init_from($ORT_DYLIB_PATH)` is called on macOS.
+webgpu-macos = ["ort/load-dynamic"]

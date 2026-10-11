@@ -1,0 +1,76 @@
+// cognition:transcribe@1.0.0 — §18 of docs/spec/cognition-tri.md.
+//
+// Capability TRI: teg:capability/cognition/transcribe
+//   (stable string alias per §16 / §C amendment; independent
+//    of this WIT contract version — see §56.)
+//
+// The transcription capability turns audio into a semantic
+// transcript. §57 forbids Whisper-specific decoding controls
+// leaking into the required surface — such controls belong on an
+// extension interface (§58) that opts into implementation
+// coupling.
+
+package cognition:transcribe@1.0.0;
+
+interface transcribe {
+    // Wall-clock duration, nanosecond resolution. Matches the
+    // WIT sketch in §18.
+    record duration {
+        nanoseconds: u64,
+    }
+
+    // A time-bounded region of the transcript.
+    record transcript-segment {
+        text: string,
+        %start: duration,
+        end: duration,
+        // Model-reported confidence for the segment [0.0, 1.0].
+        // Absent when the model doesn't emit confidences.
+        confidence: option<f32>,
+    }
+
+    // A complete transcript. `text` is the full concatenated
+    // transcript; `segments` is the same content chopped into
+    // time-bounded regions. Duplication is deliberate — many
+    // callers only need `text`, and forcing them to concatenate
+    // segments would push a segmentation policy onto them.
+    record transcript {
+        text: string,
+        // ISO 639-1 code the model identified (or the caller
+        // pinned via extension). Absent when the model doesn't
+        // report language.
+        language: option<string>,
+        segments: list<transcript-segment>,
+    }
+
+    // Audio payload. `samples` is interleaved LE PCM for the
+    // declared `sample-rate` and `channels`; `element-type` picks
+    // between f32 (typical wasm-friendly form) and i16 (bandwidth-
+    // friendly).
+    record audio {
+        sample-rate-hz: u32,
+        channels: u16,
+        element-type: audio-element-type,
+        samples: list<u8>,
+    }
+
+    enum audio-element-type {
+        %f32,
+        %i16,
+    }
+
+    // §42 engine-owned error subset. Resolver-side errors
+    // (resolution-failed, signature-invalid, resource-not-found)
+    // are handled by the resolver, not the capability.
+    variant error {
+        invalid-input(string),
+        runtime-failure(string),
+        unsupported-audio-format(string),
+    }
+
+    transcribe: func(input: audio) -> result<transcript, error>;
+}
+
+world transcribe-world {
+    export transcribe;
+}

@@ -1,0 +1,49 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 5 of 6 — Compute-pipeline layout reflection.
+///
+/// Adds `compute-pipeline.get-bind-group-layout(index)` per the
+/// WebGPU spec § "GPUPipelineBase.getBindGroupLayout" — reflect
+/// the implicit ("auto") bind-group layout that a compiled
+/// compute pipeline produced back out as a first-class
+/// `bind-group-layout` resource.
+///
+/// Shim entry point unblocked:
+///   * `wgpuComputePipelineGetBindGroupLayout` —
+///     cognition-webgpu-c-shim/src/lib.rs line 1843
+///
+/// Rationale: ggml-webgpu's kernel dispatcher bootstraps
+/// explicit `bind-group-layout` handles from the compiled
+/// pipeline when the WGSL declared no explicit ones, so the
+/// same bind-group can be reused across pipeline variants that
+/// share a group index space (matmul.f16 + matmul.f32 + …). The
+/// alternative — every WGSL author writing every layout
+/// out by hand up-front — is what Dawn's own tests and the WGSL
+/// examples in `webgpu-samples` avoid via this reflection call.
+/// Without it, callers must either duplicate the layout
+/// declaration in host code or give up on shared layouts across
+/// pipeline permutations. One additive free function on
+/// `borrow<compute-pipeline>` returning
+/// `result<bind-group-layout, gpu-error>`; upstream adoption
+/// folds it into `[method]compute-pipeline.get-bind-group-
+/// layout(index)`. A symmetric proposal covering
+/// `render-pipeline.get-bind-group-layout` is deliberately
+/// omitted here — the shim does not currently expose the
+/// render-pipeline reflection entry point, and adding it would
+/// exceed the "unblock the current TODOs" scope of this
+/// proposal set. That companion is a trivial follow-up on the
+/// same shape.
+interface compute-pipeline-reflection {
+    use browser:webgpu/gpu@0.9.0.{compute-pipeline, bind-group-layout, gpu-error};
+
+    /// `pipeline.getBindGroupLayout(index)`. `index` is the
+    /// zero-based group number the WGSL entry point declared
+    /// (`@group(N) @binding(M)`). Fails with `validation` if
+    /// `index` is out of range for the compiled pipeline. The
+    /// returned layout is a fresh owned handle every call —
+    /// callers dedup on their own if they need identity.
+    get-bind-group-layout: func(
+        pipeline: borrow<compute-pipeline>,
+        index: u32,
+    ) -> result<bind-group-layout, gpu-error>;
+}

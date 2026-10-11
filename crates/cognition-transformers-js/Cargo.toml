@@ -1,0 +1,29 @@
+[package]
+name = "cognition-transformers-js"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "§41 Transformers.js compatibility facade.  Projects HF-style pipeline configs (`{task: 'text-classification', model: 'bert-base', ...}`) onto cognition PipelineGraphs using the vision/audio/text task-interface TypeTags.  Downstream consumers of Transformers.js's `pipeline()` API get a Cognition-shaped graph they can validate + compile + run through the same stack."
+
+[lib]
+
+[dependencies]
+cognition-pipeline-types = { path = "../cognition-pipeline-types" }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
+cognition-pipeline-validate = { path = "../cognition-pipeline-validate" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+wasmos-compose = { path = "../../../wasmos/crates/wasmos-compose" }
+cognition-vision = { path = "../cognition-vision", features = ["pipeline-types"] }
+cognition-audio-types = { path = "../cognition-audio-types", features = ["pipeline-types"] }
+cognition-text-types = { path = "../cognition-text-types", features = ["pipeline-types"] }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+cognition-adapter-registry = { path = "../cognition-adapter-registry" }
+cognition-component-registry = { path = "../cognition-component-registry" }
+
+[features]
+default = []
+serde = ["dep:serde"]

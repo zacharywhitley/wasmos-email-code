@@ -1,0 +1,73 @@
+package tegmentum:ai;
+
+/// Structured tool-calling — the Needle 3 headline feature.
+///
+/// Family target: Cactus Compute's `needle3.cact`, which emits a JSON
+/// envelope with `function_calls` + `reasoning` + `confidence`.  Any
+/// backend that returns the same shape plugs in.
+interface tool-call {
+    /// JSON-schema array describing the tools the model may call.
+    /// Follows OpenAI's tool-schema convention (same shape
+    /// `cactus-needle`'s Python API accepts).
+    record tool-schema {
+        tools-json: string,
+    }
+
+    record scored-call {
+        name: string,
+        /// Arguments as a JSON string, caller parses per their schema.
+        arguments-json: string,
+    }
+
+    enum response-kind {
+        /// Model returned a plain text message, no tool call.
+        message,
+        /// Model emitted one or more function calls.
+        function-calls,
+        /// Model refused / confidence below threshold / nothing matched.
+        refused,
+    }
+
+    record response {
+        kind: response-kind,
+        /// When kind=message: the plain-text answer.  When
+        /// kind=function-calls: optional reasoning string.  When
+        /// kind=refused: optional explanation.
+        text: string,
+        calls: list<scored-call>,
+        /// Model's confidence in the selected calls (0.0 = refuse,
+        /// 1.0 = fully confident).
+        confidence: f32,
+    }
+
+    record tool-call-options {
+        max-new-tokens: u32,
+        /// System prompt (sets the agent's role/constraints).
+        system-prompt: option<string>,
+        /// Confidence threshold — below this, kind=refused.
+        confidence-threshold: option<f32>,
+        temperature: option<f32>,
+    }
+
+    variant tool-call-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    /// Text input → structured tool calls.
+    call: func(
+        input: string,
+        schema: tool-schema,
+        options: option<tool-call-options>,
+    ) -> result<response, tool-call-error>;
+
+    /// Audio input (Whistle) → structured tool calls (Needle).  Multi-
+    /// model composed call: both `.cact` bundles must be loaded on the
+    /// same engine instance.
+    call-from-audio: func(
+        pcm: list<f32>,
+        schema: tool-schema,
+        options: option<tool-call-options>,
+    ) -> result<response, tool-call-error>;
+}

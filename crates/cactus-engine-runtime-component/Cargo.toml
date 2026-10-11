@@ -1,0 +1,37 @@
+[package]
+name = "cactus-engine-runtime-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Wasm-first satisfier for host:cactus-engine@0.1.0.  Mirrors the
+# shape of litert-runtime-component + tvm-runtime-component: this
+# component EXPORTS the host primitive, with its wasm body static-
+# linking the forked libcactus_wasm.a from
+# ~/git/cactus-wasm/build-wasip2/.
+#
+# Two build modes:
+#   stub (default) — compiles clean without the library present;
+#     every runtime call returns `execution-failed: libcactus_wasm.a
+#     not linked`.  Workspace stays green while the kernel port is in
+#     progress.
+#   cactus (feature) — build.rs looks for the archive under
+#     $CACTUS_WASM_BUILD_DIR and static-links it + wasi-sdk libc++.
+#
+# See crates/cactus-engine-runtime-component/README.md and
+# docs/cactus-engine-port-plan-2026-10-09.md §W5 for the build recipe.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["stub"]
+stub = []
+cactus = []
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

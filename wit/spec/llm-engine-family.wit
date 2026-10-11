@@ -1,0 +1,27 @@
+// tegmentum:cognition-{ggml, tvm, ort, remote}@0.1.0 —
+// per-family engine identity packages named in §6 of
+// docs/spec/cognition-llm-runtime.md.
+//
+// These packages are **naming placeholders**: each engine
+// family already exposes its concrete implementation through
+// the shared `tegmentum:cognition-llm-engine@0.1.0` SPI. This
+// file locks in the identifier every family binds under so a
+// caller resolving "`teg:runtime/cognition/{family}`" hits a
+// stable, spec-blessed name.
+//
+// A caller that wants to advertise family-specific tuning knobs
+// (e.g. ggml's `n_batch`, TVM's Relay pass-config) extends its
+// family's interface here in a semver-additive way rather than
+// widening the shared `llm-engine` package.
+
+package tegmentum:cognition-ggml@0.1.0;
+
+// Identity constant. Every ggml engine binds under this
+// runtime-requirement string.
+interface identity {
+    runtime-requirement: func() -> string;
+}
+
+world ggml-world {
+    export identity;
+}

@@ -1,0 +1,29 @@
+[package]
+name = "nms-component"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+§18 non-max-suppression wasm component.  Exports the shared
+`tegmentum:cognition-vision/nms@1.0.0` task interface so
+`build_hand_landmark_typed_plan()` composes it directly into
+the reference pipeline's `palm-detect → nms → roi-extract`
+chain (roadmap B.3).
+
+Wraps the pure-Rust NMS logic from
+`cognition-hand-landmark-runtime::nms` in a wit-bindgen
+shell.  The runtime crate's `run` implementation is the
+byte-identical source of truth; this component is the wasm-
+component wrapper around that logic.
+"""
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

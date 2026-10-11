@@ -1,0 +1,35 @@
+{
+  "runs": 1,
+  "schema": "executorch-webgpu-v1",
+  "captured_at": "2026-09-28",
+  "host": "arm64-apple-darwin (M2 Max)",
+  "workload": {
+    "graph": "(a + b) * a + b",
+    "graph_source": "~/git/executorch-wasm/examples/smoke-wasi-sdk-webgpu/export_webgpu_model.py",
+    "pte_file": "webgpu_smoke.pte",
+    "inputs": {"a": [1.0, 2.0, 3.0, 4.0], "b": [10.0, 20.0, 30.0, 40.0]},
+    "expected_output": [21.0, 64.0, 129.0, 216.0],
+    "actual_output": [21.0, 64.0, 129.0, 216.0]
+  },
+  "results": {
+    "smoke_status": "SMOKE OK: webgpu forward output = 21.00 64.00 129.00 216.00",
+    "wall_seconds": 1,
+    "backend_id": "VulkanBackend (ExecuTorch's WebGPU delegate registration id)",
+    "compute_path": "wasi-dawn-shim -> browser:webgpu@0.9.0 -> browser-webgpu-host -> wgpu -> native GPU"
+  },
+  "notes": [
+    "First substrate-side ExecuTorch WebGPU L2 pass — confirms end-to-end that the ExecuTorch WebGPU backend under wasi-sdk composes against browser:webgpu@0.9.0 and executes a real compute graph with numerically-correct output.",
+    "§3.3 make_uniform hypothesis (2026-09-19 through 2026-09-27) was refuted: the compute path executed without the throw ever firing.  The two actual blockers were adjacent bugs (a stale libextension_tensor.a with a mismatched make_tensor_ptr arg order, and the device.submit ownership semantic transferring handles the shim then tried to re-release).",
+    "Fix chain (all in-session 2026-09-28):",
+    "  * executorch: ninja extension_tensor -> rebuilt libextension_tensor.a with current header arg order",
+    "  * browser-wit@f101e9a: WIT device.submit -> list<borrow<command-buffer>>, plus new compute-pass-encoder.dispatch-configured verb the shim needs (fused set-pipeline + set-bind-group + dispatch triple; +Rust impl)",
+    "  * executorch-wasm@032bc03: WIT copies in shim + smoke updated to match",
+    "  * cognition@e28d7274: WIT copy in wit-packages/browser-webgpu updated",
+    "The two Node+WebGPU repros from 2026-09-27 (scripts/repros/make_uniform_*.mjs) remain accurate — they proved the JS-side layers were fine.  The bug lived above them.",
+    "Reproduce (from repo roots):",
+    "  1. cd ~/git/executorch/build-wasi-sdk-webgpu && ninja extension_tensor",
+    "  2. cd ~/git/browser-wit && cargo build --release  (produces target/release/browser-webgpu-host)",
+    "  3. BROWSER_WEBGPU_SATISFIER=~/git/browser-wit/target/release/browser-webgpu-host bash ~/git/executorch-wasm/examples/smoke-wasi-sdk-webgpu/run-smoke-webgpu.sh",
+    "The cognition-side executorch-runtime-webgpu composed lane is a follow-up — the smoke passes stand-alone under browser-webgpu-host; wiring the equivalent inside cognition's runtime (adopt lane's WebGpuHost + composition) is the next step to route the same execution through the substrate's wasmos-runtime."
+  ]
+}

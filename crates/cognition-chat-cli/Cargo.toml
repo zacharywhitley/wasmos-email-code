@@ -1,0 +1,17 @@
+[package]
+name = "cognition-chat-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "D.2 migration reference — a barebones chat CLI built on `cognition::generate()`.  Shows the migration shape LLM Runtime downstream projects (chat demo, cognition-openai-server) adopt: replace bespoke session-management code with the verb-surface builder chain."
+
+[[bin]]
+name = "cognition-chat"
+path = "src/main.rs"
+
+[dependencies]
+cognition = { path = "../cognition" }
+cognition-llm = { path = "../cognition-llm" }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-std", "io-util"] }

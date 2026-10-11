@@ -1,0 +1,62 @@
+package tegmentum:t5-component-ort;
+
+/// Slice 4 — the real-ORT variant of t5-component. Sibling
+/// to `cognition-t5-component`; same
+/// `tegmentum:ai/text-generation` export, but the guest
+/// dispatches through `host:onnx-runtime@0.1.0` (encoder +
+/// decoder sessions) and `tegmentum:tokenizer@0.1.0`
+/// (component-plug tokenizer) instead of the in-guest
+/// MockT5Backend.
+///
+/// # Three imports
+///
+///   * `host:onnx-runtime@0.1.0` — one session per graph
+///     (encoder_model.onnx + decoder_model.onnx). No-cache
+///     decoder loop today; the KV-cached variant lives at
+///     `cognition-t5-component-ort-past-kv/` (slice 4.5).
+///   * `tegmentum:tokenizer@0.1.0` — stringcheese's canonical
+///     tokenizer WIT. The guest calls the interface's free
+///     functions (`encode` / `decode` / `count`); a
+///     stringcheese pack component (BPE reference,
+///     cl100k_base, whisper vocab, HF-loaded, …) satisfies
+///     the import at compose time. Composition happens via
+///     wasmos-compose plan-v1 CBOR — `wac plug` is NOT used.
+///   * `tegmentum:ai/cancel-signal` — cooperative barge-in
+///     polled between decode steps (mirrors llama slice 5d).
+///
+/// # No tokenizer state on the guest
+///
+/// Contrast with the previous hf:tokenizers wiring, which
+/// took `tokenizer.json` bytes on init + threaded a resource
+/// handle through every call. Under `tegmentum:tokenizer`
+/// the tokenizer is baked into the plugged-in provider
+/// component; the guest just calls `encode(text)` / `decode
+/// (ids)`. TOKENIZER_FILE + tokenizer.json-reading env vars
+/// are gone.
+///
+/// # Model discovery
+///
+/// The guest reads `MODEL_DIR` from wasi environment
+/// (default: `/models/t5`) — the parent directory holding
+/// the two ONNX artifacts:
+///
+///   * `MODEL_DIR/encoder_model.onnx`
+///   * `MODEL_DIR/decoder_model.onnx`
+///
+/// Overrides via env: `ENCODER_FILE`, `DECODER_FILE`.
+///
+/// Composed artifact's boundary after wasmos plan-v1 emit:
+///   imports:
+///     wasi:filesystem/*
+///     wasi:cli/*
+///     host:onnx-runtime/runtime@0.1.0
+///     tegmentum:tokenizer/tokenizer@0.1.0
+///     tegmentum:ai/cancel-signal
+///   exports:
+///     tegmentum:ai/text-generation
+world t5-component-ort {
+    import host:onnx-runtime/runtime@0.1.0;
+    import tegmentum:tokenizer/tokenizer@0.1.0;
+    import tegmentum:ai/cancel-signal;
+    export tegmentum:ai/text-generation;
+}

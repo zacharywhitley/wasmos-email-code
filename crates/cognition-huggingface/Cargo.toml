@@ -1,0 +1,82 @@
+[package]
+name = "cognition-huggingface"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+HuggingFace model importer for the Cognition Semantic
+Model Framework (queue item #4 + #6 of
+docs/spec/cognition-semantic-model-framework.md §0).
+
+Reads an HF model card + safetensors / GGUF / other
+artifact bundle and emits a Cognition manifest + a
+component-composed pipeline that satisfies one of the
+framework's semantic capabilities (transcribe / embed /
+classify / generate / etc.).
+
+## Vertical slice: Whisper first
+
+The design memo at
+`docs/spec/cognition-huggingface-importer.md` names
+Whisper as the first vertical slice.  Whisper is a
+clean fit because:
+
+- Its HF model card has stable metadata (config.json,
+  processor.json, generation_config.json) the importer
+  can drive off.
+- The workspace already has a `transcribe` capability
+  shape (see cognition-transcribe-* crates).
+- The audio-in / text-out shape is one of the framework's
+  canonical semantic capabilities.
+
+## Status
+
+Phase 0: crate skeleton, spec memo, no runtime code.
+Implementation lands as follow-up sessions per the queued
+plan.
+"""
+
+[lib]
+name = "cognition_huggingface"
+path = "src/lib.rs"
+
+# Small CLI that turns a HF card bundle → manifest.json +
+# compose command in one shot.  Ships as `cognition-hf` on
+# the workspace's dev PATH.
+[[bin]]
+name = "cognition-hf"
+path = "src/bin/cognition_hf.rs"
+
+[dependencies]
+# Phase 1 — HuggingfaceCard parser.  serde + serde_json
+# turn the HF `config.json` / `preprocessor_config.json`
+# / `tokenizer_config.json` bundle into typed Rust
+# records.  Kept behind `default-features = false` for
+# both to avoid pulling extra transitive graph.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+thiserror = "1"
+
+# Phase 4.1 — the `fetch` subcommand's --exec path drives
+# xet-wasm's HuggingfaceOrigin over reqwest, replacing the
+# previous `curl` shell-out.  Same server-side /resolve
+# endpoint (which transparently reconstructs LFS + Xet
+# blobs) but with Rust-native error propagation, HF_TOKEN
+# auth via `HfTokenAuth::from_env`, and a clean upgrade
+# path when client-side Xet-reconstruction lands.
+cognition-xet = { path = "../../../xet-wasm/crates/cognition-xet" }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+# Client-side Xet CAS reconstruction — implements
+# `cognition_xet::XetReconstruction` so `HuggingfaceOrigin`
+# routes Xet-backed artifacts through direct-CAS byte-range
+# fetches (chunk-level dedup) instead of `/resolve`'s server-
+# side reconstruction path.  Falls back to `/resolve` when the
+# manifest has no `xet: { file_id }` field, so this is purely
+# additive — no regression for non-Xet-backed files.
+cognition-xet-cas = { path = "../../../xet-wasm/crates/cognition-xet-cas" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+anyhow = "1"

@@ -1,0 +1,194 @@
+package host:graph-loader@0.1.0;
+
+/// The Tiered VM (tvm-wasm, NOT Apache TVM) file-into-region loader
+/// capability. A wasm consumer that needs to stage a `.pte` (or any other
+/// model blob) into a host-side Tiered VM region hands the loader a
+/// path; the host reads the file into a fresh region and returns a
+/// packed `u64` handle the consumer can then hand to a Layer-1 primitive
+/// (today: `host:executorch-runtime/runtime.session::load-by-handle`;
+/// future siblings once the pattern is proven on the ExecuTorch lane).
+///
+/// The interface exists to give wasm satisfiers a way to trigger a
+/// Tiered VM load without direct filesystem access — the host has the
+/// preopen (or an equivalent capability), the wasm side merely names
+/// the path. Composed at `wac plug` time onto the same tvm-wasm host
+/// that satisfies `host:executorch-runtime/runtime.session::load-by-handle`
+/// (they must be wired against the SAME `SharedTvmHost`, or the handle
+/// returned here decodes to a dead region on the other side).
+///
+/// ## Naming
+///
+/// Cognition has TWO things named "TVM". This interface is the **tvm-wasm
+/// (Tiered Virtual Memory)** variant — NOT Apache TVM (the ML compiler
+/// at `~/git/tegmentum/tvm-rt-wasm`, cognition's VITS decoder lane).
+/// See `docs/tvm-tiered-vm-integration-plan.md` "Naming — read this
+/// first" for the load-bearing disambiguation. Every "TVM" reference
+/// below qualifies as "tvm-wasm (Tiered VM), NOT Apache TVM."
+///
+/// ## Positioning
+///
+/// Sibling to `host:executorch-runtime@0.1.0` — a Layer-1 primitive in
+/// ADR-0004 terms. The wasm side never touches `.pte` bytes on the
+/// tiered path; the loader (host) reads them into a region, and
+/// `host:executorch-runtime/runtime.session::load-by-handle` (host)
+/// reads them back out for the ExecuTorch runtime. That is how
+/// cognition escapes the wasm32 4 GiB linear-memory ceiling on
+/// >4 GiB models. See `docs/tvm-tiered-vm-integration-plan.md` §6.6
+/// for the design frame and §Phase 3 sub-item B.2 for this specific
+/// primitive.
+///
+/// ## Handle encoding
+///
+/// The returned `u64` is the packed form of a `tvm-core::Handle`
+/// (`region_id << 48 | generation << 32 | offset`) — same girder
+/// convention plan doc §2.5 documents, same shape
+/// `host:executorch-runtime.session::load-by-handle` accepts on the
+/// consumer side. Kept as a plain `u64` (not a WIT record from
+/// `tvm:memory/types`) so this primitive stays free of a hard
+/// tvm-wasm WIT dependency — same u64-vs-typed trade-off plan doc
+/// §6.3 makes for `session::load-by-handle`.
+interface loader {
+    /// Failure modes from `load-into-tvm`. Five arms — one per phase
+    /// of the host-side `stream_model_into_region` pipeline (see
+    /// `crates/executorch-runtime-native/src/lib.rs` for the
+    /// reference implementation). Each arm carries a human-readable
+    /// message; structured fields are avoided so the primitive stays
+    /// message-only (matches the `runtime-error::internal-error` shape
+    /// on the sibling primitive).
+    variant load-error {
+        /// The host could not read the file at the given path. Almost
+        /// always: path does not exist, or the host process lacks
+        /// read permission. Carries the offending path so a caller's
+        /// error message can be actionable.
+        file-not-found(string),
+        /// The file is larger than the single-region v0.1 ceiling
+        /// (`u32::MAX` bytes, ~4 GiB). Phase 4 multi-region composition
+        /// (plan doc §Phase 4) lifts this. Carries the file's actual
+        /// length in bytes so the caller can log the miss.
+        file-too-large(u64),
+        /// `SharedTvmHost::create_region` or `SharedTvmHost::alloc`
+        /// failed on the host. Usually: allocator out of capacity
+        /// (spill-to-disk exhausted, or no backing path configured).
+        /// Message carries the underlying `TvmError` shape.
+        region-alloc(string),
+        /// `BytesHost::write` failed on the host. Usually:
+        /// generation-check drift (someone destroyed the region between
+        /// `alloc` and `write`) or the write straddled a region
+        /// boundary. Message carries the underlying `TvmError` shape.
+        region-write(string),
+        /// Any other host-side failure that predates or postdates the
+        /// four specific phases above. Message-only, no structured
+        /// payload — callers should treat it as "the host is unhappy,
+        /// retry unlikely to help." Kept as a distinct arm so callers
+        /// can log/route the five failure phases differently.
+        internal(string),
+    }
+
+    /// Handle + byte-length pair returned from a successful
+    /// `load-into-tvm`. The two fields go together at the call site:
+    /// the consumer immediately hands both to the Layer-1 primitive
+    /// (e.g. `host:executorch-runtime/runtime.session::load-by-handle`
+    /// takes `(region-handle, len)`), so returning them as a paired
+    /// record keeps the wasm side from having to shepherd two loose
+    /// `u64`s.
+    ///
+    /// `handle` is the packed form of a `tvm-core::Handle`
+    /// (`region_id << 48 | generation << 32 | offset`) — same girder
+    /// convention plan doc §2.5 documents. `len` is the exact byte
+    /// count the host wrote into the region; the consumer forwards it
+    /// verbatim to a `load-by-handle`-style call so the Layer-1
+    /// primitive knows how many bytes to read back.
+    ///
+    /// Kept as a record (not `tuple<u64, u64>`) so the two fields have
+    /// names in the generated bindings — misordering `(len, handle)` vs
+    /// `(handle, len)` at the call site would be a silent-corruption
+    /// bug on a >4 GiB path where every load is expensive.
+    record loaded-region {
+        handle: u64,
+        len: u64,
+    }
+
+    /// Read a file at `path` into a fresh Tiered VM (tvm-wasm, NOT
+    /// Apache TVM) region on the host and return a `loaded-region`
+    /// pairing the packed handle with the byte length written. The
+    /// wasm consumer then hands both fields to a Layer-1 primitive
+    /// that accepts a Tiered VM handle (today
+    /// `host:executorch-runtime/runtime.session::load-by-handle`).
+    ///
+    /// Region kind is `BlobArena` — model bytes are load-once and
+    /// never re-freed. Single-region v0.1: files above `u32::MAX`
+    /// bytes error with `file-too-large`. Callers whose models exceed
+    /// that ceiling use `load-into-tvm-composed` (Phase 4) which
+    /// composes N regions and returns a `list<loaded-region>`.
+    ///
+    /// The returned `handle` matches the packing
+    /// `host:executorch-runtime.session::load-by-handle` accepts —
+    /// `region_id << 48 | generation << 32 | offset`. The wasm side
+    /// treats the value as an opaque handle it forwards verbatim; the
+    /// host resolves it via `tvm-core::Handle::unpack` on the other
+    /// side of the Layer-1 primitive.
+    ///
+    /// Blocking: the host reads the whole file synchronously and
+    /// writes it into the region in one shot. For a Llama-7B-Q4
+    /// `.pte` (~4 GiB) on a warm-cache SSD this is measured in
+    /// hundreds of milliseconds; on a cold-cache spinning disk it may
+    /// take seconds. Callers that need cancellation use ambient
+    /// `wasi:*` scheduling — this interface intentionally exposes no
+    /// such surface, matching the discipline of the sibling primitive
+    /// package.
+    load-into-tvm: func(path: string) -> result<loaded-region, load-error>;
+
+    /// Read a file at `path` into one or more Tiered VM (tvm-wasm, NOT
+    /// Apache TVM) `BlobArena` regions on the host, chunking as needed
+    /// when the file exceeds `region-capacity` bytes. Returns a
+    /// `list<loaded-region>` in file byte-order: element `i` covers
+    /// bytes `[i * capacity, min((i+1) * capacity, file-len))` of the
+    /// source file. The consumer then hands the paired
+    /// `list<handle>` + `list<len>` to a Layer-1 primitive that
+    /// accepts multi-region composition (today
+    /// `host:executorch-runtime/runtime.session::load-by-handles`).
+    ///
+    /// `region-capacity` bounds each region's byte length. When absent
+    /// the host picks a sensible default (~3.5 GiB — a round number
+    /// safely below the wasm32 `u32::MAX` ceiling, leaving allocator
+    /// headroom for scratch metadata). Test harnesses that want to
+    /// exercise the multi-region path without a >4 GiB fixture pass a
+    /// small value (e.g. 1 KiB against a 5 KiB fixture forces 5
+    /// regions).
+    ///
+    /// Region-list order is load-bearing — the reassembly side reads
+    /// regions in the returned order and concatenates. A swap yields
+    /// byte-for-byte corruption, which is a silent-failure surface.
+    /// Callers must forward the list verbatim.
+    ///
+    /// Phase 4 (plan doc §Phase 4) — this verb removes the single-
+    /// region 4 GiB ceiling `load-into-tvm` inherits. Small files that
+    /// fit in one region continue to work identically (the returned
+    /// list has one element); there is no observable difference for
+    /// callers whose models fit in one region other than the boxed
+    /// list shape.
+    ///
+    /// Failure modes match `load-into-tvm`; `file-too-large` is only
+    /// raised for a single chunk that overflows `region-capacity`
+    /// after chunking, which by construction of the ceil-divide never
+    /// happens on this verb — chunk lengths are always
+    /// `<= region-capacity`.
+    load-into-tvm-composed: func(
+        path: string,
+        region-capacity: option<u32>,
+    ) -> result<list<loaded-region>, load-error>;
+}
+
+/// Imports-only world for consumers of the primitive. Callers that
+/// need both `host:graph-loader` and a Layer-1 runtime primitive
+/// declare a bespoke world of their own that imports both — this
+/// world exists so a satisfier crate whose ONLY external dep is the
+/// loader can name a target world without redeclaring the import.
+///
+/// Same shape as the analogous `imports-only`-flavored worlds the
+/// sibling primitive packages ship (see
+/// `wit-packages/host-executorch-runtime/wit/executorch-runtime.wit`
+/// for the paired convention).
+world imports-only {
+    import loader;
+}

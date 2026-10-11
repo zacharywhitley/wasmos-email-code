@@ -1,0 +1,70 @@
+// tegmentum:cognition-tokenizer@0.1.0 — §15 of docs/spec/cognition-llm-runtime.md.
+//
+// Tokenization is a first-class Cognition capability, NOT an
+// inference-engine internal (§60 AD-9). Separating it enables:
+//   · tokenizer sharing (multiple engines / sessions, one tokenizer)
+//   · prompt-size estimation without loading a full engine
+//   · pipeline composition (tokenizer as its own pipeline stage)
+//   · testing without weight bytes
+//   · supporting models whose tokenizer differs from the tensor engine
+//
+// An engine MAY advertise an integrated tokenizer as an optimization,
+// but Cognition still exposes tokenizer semantics through this package.
+
+package tegmentum:cognition-tokenizer@0.1.0;
+
+interface types {
+    // Options for encode(). Every field optional; a caller
+    // supplies only what it wants to steer.
+    record encode-options {
+        // Prepend the model's beginning-of-sequence token(s)
+        // if the tokenizer declares one. Defaults to true —
+        // most chat / generation flows want it.
+        add-special-tokens: option<bool>,
+        // Truncate to this many tokens after adding specials.
+        // None means "don't truncate".
+        max-length: option<u32>,
+    }
+
+    record decode-options {
+        // Include special tokens in the rendered string.
+        // Defaults to false — user-facing output usually strips
+        // them. Debug / logging turns this on.
+        skip-special-tokens: option<bool>,
+    }
+
+    // Normalized §51 error categories, scoped to tokenizer
+    // failure modes. Engine-specific detail travels as the
+    // trailing string.
+    variant tokenizer-error {
+        invalid-input(string),
+        invalid-token(string),
+        vocab-mismatch(string),
+        runtime-failure(string),
+    }
+
+    // The tokenizer resource. Immutable — encode / decode do
+    // not mutate observable state.
+    //
+    // token-piece(): return the RAW bytes for a single token
+    // id. Callers wanting a string can utf-8 decode themselves;
+    // returning bytes preserves partial-UTF-8 tokens intact
+    // (important for byte-pair encodings where a single token
+    // may sit mid-codepoint).
+    resource tokenizer {
+        encode: func(text: string, options: encode-options)
+            -> result<list<u32>, tokenizer-error>;
+
+        decode: func(tokens: list<u32>, options: decode-options)
+            -> result<string, tokenizer-error>;
+
+        token-piece: func(token: u32)
+            -> result<list<u8>, tokenizer-error>;
+
+        vocabulary-size: func() -> u32;
+    }
+}
+
+world tokenizer-world {
+    export types;
+}

@@ -1,0 +1,19 @@
+[package]
+name = "fill-mask-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Fill-mask / MLM semantic guest (second-batch N4).  Exports
+# `tegmentum:ai/fill-mask`.  Finds the mask token position, forwards
+# a single pass, reads top-K logits at that position.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

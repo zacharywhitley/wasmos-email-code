@@ -1,0 +1,38 @@
+[package]
+name = "cognition-llm"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 0 LLM runtime traits + records + MockEngine mirroring tegmentum:cognition-llm-engine@0.1.0 WIT (docs/spec/cognition-llm-runtime.md)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# §40 perf-database primitives — re-exported from the perfdb
+# submodule so LlmEngine-specific glue (BenchHarness::measure,
+# key_from_engine) can layer on top without duplicating the
+# store/record schema.
+cognition-perfdb = { path = "../cognition-perfdb" }
+serde = { version = "1", features = ["derive"] }
+# §55 goldens serialize to/from JSON so fixtures can be
+# stored as text files next to the tests that consume them.
+# Also used by the SessionStats / GenerationOptions
+# roundtrip tests.
+serde_json = "1"
+# §37 KV cache keying content-addresses prefixes by sha256.
+sha2 = "0.10"
+thiserror = "1"
+# §32 mmap-backed LazyArtifact.  Feature-gated so consumers that
+# only want in-memory + file artifacts don't pull memmap2 in.
+memmap2 = { version = "0.9", optional = true }
+
+[features]
+default = []
+# Enables `MmapArtifact` — a memory-mapped LazyArtifact variant.
+# Adapters that just want `source_path` don't need this; use it
+# when a caller wants cognition-side hot-loop metadata reads
+# without the per-call open + seek + read overhead of
+# `FileArtifact`.
+mmap = ["dep:memmap2"]
+
+[dev-dependencies]
+# §40 JSON-file persister roundtrip test needs a scratch dir.
+tempfile = "3"

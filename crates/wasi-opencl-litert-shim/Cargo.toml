@@ -1,0 +1,21 @@
+[package]
+name = "wasi-opencl-litert-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Path C — OpenCL API surface shim for LiteRT's cl/ delegate, layered over browser:webgpu@0.9.0. Rust-side enumeration of the 118 OpenCL symbols LiteRT touches, with a tiered implementation: tier-1 (used by MobileNetV2 tier-1 op set) has real WebGPU-backed implementations; tier-2 traps with a helpful error naming the missing verb; tier-3 symbols are declared but never implemented (SVM, GL/EGL sharing, extensions). See docs/wasi-nn-litert-webgpu-scoping.md Path C + docs/litert-cl-kernel-inventory.md."
+license = "MIT OR Apache-2.0"
+# `build.rs` emits csrc/opencl_stubs.{h,c} from the tier tables and
+# compiles them into a static lib that LiteRT's cl/ delegate can link
+# against.
+build = "build.rs"
+links = "wasi_opencl_litert_shim"
+
+[dependencies]
+thiserror = "1"
+
+[build-dependencies]
+# cc-rs compiles the generated C stubs to a static lib.  Same pin as
+# other cognition crates that use it.
+cc = "1"
+
+[dev-dependencies]

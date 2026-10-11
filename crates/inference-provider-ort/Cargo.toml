@@ -1,0 +1,72 @@
+[package]
+name = "inference-provider-ort"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` is retained for
+# consistency with the rest of the workspace (matches
+# `crates/inflect-component/`), but the crate body is now guest-only:
+# under `#[cfg(target_family = "wasm")]` a wit-bindgen component; under
+# native `cfg(not(target_family = "wasm"))` the crate is an empty
+# marker (no kernel — the ORT-wrapping kernel lives in the standalone
+# `inflect-ort-kernel` crate, extracted as the Milestone 7 follow-up).
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# When on, the provider loads model + metadata bytes via
+# `host:artifact-service.lookup("<model-name>/<filename>").read()`
+# (wasmos ADR-0028) instead of `std::fs::read("<preopen>/<model-name>/<filename>")`.
+# The name convention keeps parity with the on-disk / fetch-URL layout the
+# fs and adopt satisfiers expect (native FsRootBackend rooted at
+# `<preopen>`; adopt lane fetch backend rooted at `/adopt/models`).
+#
+# Off (default): byte-transparent to the M7 WASI-preopen path — same
+# composed .wasm loaded twice (once per feature mode) must produce
+# byte-identical outputs. LTO drops the unreferenced bindings module
+# when the feature is off, so the composed artifact's WIT surface also
+# toggles: `host:artifact-service/service@0.2.0` present with the
+# feature, absent without.
+wasmos-artifact-service = []
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt is the only dep for this crate. All native ORT logic
+# moved to `inflect-ort-kernel`, which the surviving native ORT
+# embedders (`inflect-component-host` today; the retired
+# `inflect-component-wasmos-host` in the pre-Q3-revisit shape)
+# depend on directly. Version pinned to the same 0.44 the rest of
+# the workspace uses so a future bump moves the whole tree together.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+# Manifest reader — parses manifest.json into the typed schema returned
+# by `model.schema(graph)`. Kept default-features-off for wasm size;
+# only the derive + alloc features are actually needed here.
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+# cargo-component metadata. The WIT lives at the repo root (../../wit),
+# same source of truth as `crates/inflect-component/`. World is the new
+# `inference-provider` added to `wit/world.wit` in this sub-task.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "inference-provider-ort"
+requires = [
+    "wasm:mvp",
+    "host:onnx-runtime",
+    "wasi:filesystem?",
+    "host:artifact-service?",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "tegmentum:ai/inference",
+]
+priority = 100
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

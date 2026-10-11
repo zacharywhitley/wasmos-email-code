@@ -1,0 +1,89 @@
+package tegmentum:ai;
+
+/// Whistle semantic transcribe interface — Cactus Compute's
+/// 16.9 MB CPU-only ASR model.  Richer surface than
+/// `tegmentum:ai/transcribe` to carry Whistle's native outputs:
+/// word timestamps, detected language, decode-rate telemetry, and
+/// the per-frame speech embedding verb Whistle exposes alongside
+/// its transcribe output.
+///
+/// Reference: https://cactuscompute.com/blog/whistle (2026-10-02).
+/// Model repo: `Cactus-Compute/whistle`.
+///
+/// Shape rationale: we don't widen `tegmentum:ai/transcribe` because
+/// the Whisper lane consumers hold a `transcription { text: string }`
+/// record and extending the WIT record is an ABI change.  Instead,
+/// Whistle has its own interface for the fields Whisper doesn't
+/// expose today, and a plain transcription path lives in
+/// `tegmentum:ai/transcribe` for compatibility.
+interface whistle {
+    use speech.{audio};
+
+    /// Target languages Whistle supports natively.  `auto` → the
+    /// decoder picks via the model's seven language tokens.
+    enum language-hint {
+        auto,
+        en,
+        de,
+        fr,
+        es,
+        it,
+        nl,
+        pl,
+    }
+
+    record transcribe-options {
+        language: option<language-hint>,
+        /// User-supplied phrases to boost in beam search via an
+        /// Aho-Corasick automaton.  Empty = no biasing.
+        keywords: option<list<string>>,
+        /// Per-word timing + confidence output.  Enabling adds a
+        /// decoder-attention alignment pass.
+        word-timestamps: option<bool>,
+        /// Decoder depth to run (1-8).  Trades quality for latency;
+        /// None = full 8-layer decode.  Encoder always runs full depth.
+        audio-depth: option<u8>,
+    }
+
+    /// Word-aligned span.  `start-ms` / `end-ms` are offsets into
+    /// the input audio; `probability` is the decoder's confidence.
+    record word-span {
+        text: string,
+        start-ms: u32,
+        end-ms: u32,
+        probability: f32,
+    }
+
+    /// Full Whistle output.  Fields beyond `text` are present when
+    /// the model emits them; empty when the model short-circuits
+    /// (silence detection, failed decode).
+    record transcription {
+        text: string,
+        detected-language: string,
+        words: list<word-span>,
+        /// Milliseconds from input hand-off to first decoded token.
+        time-to-first-token-ms: u32,
+        /// Decode rate after warm-up.
+        decoder-tokens-per-second: f32,
+    }
+
+    variant whistle-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    /// One-shot transcription — up to 30 s of 16 kHz mono audio.
+    transcribe: func(
+        input: audio,
+        options: option<transcribe-options>,
+    ) -> result<transcription, whistle-error>;
+
+    /// Dense per-frame speech embedding without decoding a transcript.
+    /// Output: one row per 80 ms frame (encoder output); length is
+    /// `(audio-frames + 2) / 3` after the 3-stride convolutional
+    /// stem for 16 kHz input.
+    embed-speech: func(
+        input: audio,
+    ) -> result<list<f32>, whistle-error>;
+}

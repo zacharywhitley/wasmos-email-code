@@ -1,0 +1,82 @@
+package tegmentum:wasi-nn-tvm-mobilenet-smoke;
+
+/// wasi:nn CONSUMER for the TVM lane — mirrors
+/// `crates/wasi-nn-ort-mobilenet-smoke/wit/world.wit` but wac-plugs
+/// onto the TVM satisfier (`crates/wasi-nn-tvm-component`) + the
+/// mobilenet-variant `tvm-runtime-component` (built with
+/// `TVM_MODEL_VARIANT=mobilenet TVM_MODEL_KERNELS_LIB=<mob_.a>`).
+///
+/// Piece (d) of the 4-piece tvm-wasi-nn-mobilenet stack. Same argmax
+/// gold as every other TVM MobileNet row: 470 / 15205.5078.
+///
+/// # Encoding-arm difference from the ORT sibling
+///
+/// ORT is spec-native for the wasi:nn `Onnx` arm. TVM is not — the
+/// `wasi-nn-tvm-component` satisfier expresses TVM's compile-first
+/// model surface through the spec-lawful `Autodetect` arm:
+///
+///   * Byte-header peek: `b'{'` → JSON envelope (v1);
+///     POSIX ustar magic at offset 257 → raw compiled `.tar`.
+///   * This crate hands the raw `.tar` bytes (piece (a) output —
+///     `mobilenet_v2_wasm.tar`) to `graph::load` with
+///     `GraphEncoding::Autodetect`. The satisfier peeks ustar magic
+///     and routes to its `load_raw_tar` path.
+///
+/// # Positional input name
+///
+/// Raw-tar loads have no metadata sidecar, so `wasi-nn-tvm-component`
+/// requires positional input names of the form `input_<N>`. This crate
+/// uses `input_0` (single-input model).
+///
+/// # Shape (mirrors ORT sibling exactly)
+///
+///   * IMPORTS `wasi:nn/{tensor, graph, inference, errors}@0.2.0-rc-2024-10-28`.
+///   * IMPORTS `wasi:cli/imports@0.2.12` (standard command imports).
+///   * EXPORTS `tester` — harness-facing surface with `run` and
+///     `run-split`, same records as the ORT sibling for harness
+///     compatibility.
+///   * EXPORTS `wasi:cli/run@0.2.12` — standard command entry point.
+interface tester {
+    record smoke-result {
+        /// Output logit count (should be 1000 for MobileNetV2's
+        /// ImageNet head).
+        sample-count: u32,
+        /// Argmax over the logit vector. Reference: 470.
+        argmax: u32,
+        /// Top-1 logit value. Reference: 15205.5078.
+        argmax-value: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    /// One-shot: read model + input bytes off preopens, load the TVM
+    /// `.tar` via wasi:nn Autodetect, run compute, return a summary.
+    run: func(model-path: string, input-path: string) -> result<smoke-result, string>;
+
+    record split-smoke-result {
+        sample-count: u32,
+        argmax: u32,
+        argmax-value: f32,
+        note: string,
+        session-load-ms: f32,
+        inference-ms-list: list<f32>,
+    }
+
+    /// Split-timing variant of `run` — one `graph::load +
+    /// init-execution-context` followed by N measured `compute()`
+    /// calls on the same context. Same shape as the ORT sibling's
+    /// `run-split` so the shared harness stays uniform.
+    run-split: func(model-path: string, input-path: string, iters: u32) -> result<split-smoke-result, string>;
+}
+
+world wasi-nn-tvm-mobilenet-smoke {
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    include wasi:cli/imports@0.2.12;
+
+    export tester;
+    export wasi:cli/run@0.2.12;
+}

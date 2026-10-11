@@ -1,0 +1,21 @@
+[package]
+name = "zero-shot-detect-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# OWLv2 zero-shot object detection semantic guest (third-batch T2).
+# Exports `tegmentum:ai/zero-shot-detect`.  Vision encoder + text
+# encoder + box classifier head.  Each candidate box scored against
+# each caller-provided label; NMS per-label.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

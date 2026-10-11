@@ -1,0 +1,1788 @@
+package browser:webgpu@0.9.0;
+
+/// The minimum WebGPU surface needed to render a WGSL-shaded triangle
+/// to a canvas (v0.1), buffers to stage GPU data (v0.2),
+/// bind groups + explicit pipeline layouts (v0.3),
+/// vertex/index buffers wired into pipelines (v0.4),
+/// textures beyond the swapchain + samplers (v0.5),
+/// depth/stencil + blend + cull/front-face pipeline state (v0.6),
+/// compute pipelines + render bundles (v0.7), the **polish
+/// batch** (v0.8) — features/limits at device creation,
+/// adapter.info(), queue.on-submitted-work-done, present-mode on
+/// canvas configuration, and compressed texture formats — and the
+/// **introspection batch** (v0.9) — adapter.get-info() returning the
+/// full backend-type / adapter-type / vendor-id / device-id record,
+/// adapter.get-features() enumerating supported feature-name arms,
+/// and adapter.get-limits() / device.get-limits() returning the
+/// full 32-field limits record (a superset of the v0.8 required-
+/// limits shape — see the field-rename note on `record limits`).
+/// At v0.9, every major shape in VTK's `Rendering/WebGPU` (and every
+/// polish item flagged in `docs/vtk-webgpu-delta.md`) has a WIT
+/// counterpart.
+/// Intentionally *not* a translation of the full spec — grows only as
+/// implementations hit real requirements, matching the growth
+/// discipline of `browser:fetch` and `browser:crypto`.
+///
+/// What v0.1.0 covers (the "triangle path"):
+///   `navigator.gpu.requestAdapter`, `adapter.requestDevice`,
+///   `device.createShaderModule` (WGSL only), `device.createRenderPipeline`
+///   with implicit ("auto") layout + no vertex buffers + no bind groups,
+///   `canvas.getContext('webgpu')` + `context.configure`, per-frame
+///   `getCurrentTexture` + `createView`, `device.createCommandEncoder`,
+///   `beginRenderPass` + `setPipeline` + `draw` + `end`, `encoder.finish`,
+///   `queue.submit`.
+///
+/// What v0.2.0 adds (the "buffers layer" — additive against v0.1):
+///   `resource buffer` with map-async / get-mapped-range /
+///   read+write on a `mapped-range` resource / unmap / destroy / size /
+///   usage; `record buffer-descriptor { size, usage, mapped-at-creation }`;
+///   `flags buffer-usage`; `enum map-mode`; `enum map-async-status`;
+///   `device.create-buffer`; `device.queue-write-buffer` (bulk upload
+///   with no mapping ceremony); `command-encoder.copy-buffer-to-buffer`;
+///   `command-encoder.copy-buffer-to-texture` and inverse via
+///   `record texel-copy-buffer-info` + `record texel-copy-texture-info`.
+///
+/// What v0.3.0 adds (the "bind groups + explicit layouts" layer —
+/// **breaking** against v0.2 because `render-pipeline-descriptor`
+/// grows a required `layout` field):
+///   `flags shader-stage` (vertex | fragment | compute);
+///   `enum buffer-binding-type`, `sampler-binding-type`,
+///   `texture-sample-type`, `texture-view-dimension`,
+///   `storage-texture-access`; `record buffer-binding-layout`,
+///   `sampler-binding-layout`, `texture-binding-layout`,
+///   `storage-texture-binding-layout`;
+///   `variant binding-type` (buffer/sampler/texture/storage-texture);
+///   `record bind-group-layout-entry` and `-descriptor`;
+///   `resource bind-group-layout`;
+///   `variant binding-resource` (buffer/sampler/texture-view);
+///   `record buffer-binding` (buffer + offset + size);
+///   `record bind-group-entry` and `bind-group-descriptor`;
+///   `resource bind-group`;
+///   `resource pipeline-layout`;
+///   `device.create-bind-group-layout` / `create-bind-group` /
+///   `create-pipeline-layout`;
+///   `render-pass-encoder.set-bind-group(index, group, dynamic-offsets)`;
+///   `render-pipeline-descriptor.layout: variant { auto, explicit(...) }`.
+///   `resource sampler` is DECLARED (empty stub) — `device.create-sampler`
+///   still lands in v0.5, so sampler *bindings* only work when composed
+///   against a v0.5+ host that supplies a sampler resource somehow. Buffer
+///   bindings work fully today.
+///
+/// What v0.4.0 adds (the "vertex + index buffers" layer —
+/// **breaking** because `vertex-state` grows a required `buffers`
+/// field; existing v0.3 callers add `buffers: []` to keep their
+/// no-vertex-buffer behavior):
+///   `enum vertex-format` (spec's ~30-arm set); `enum vertex-step-mode`
+///   (vertex | instance); `record vertex-attribute { format, offset,
+///   shader-location }`; `record vertex-buffer-layout { array-stride,
+///   step-mode, attributes }`; `vertex-state.buffers` becomes a
+///   `list<vertex-buffer-layout>`; `enum index-format` (uint16 |
+///   uint32); `render-pass-encoder.set-vertex-buffer(slot, buffer,
+///   offset?, size?)`; `render-pass-encoder.set-index-buffer(buffer,
+///   format, offset?, size?)`; `render-pass-encoder.draw-indexed(
+///   index-count, instance-count, first-index, base-vertex,
+///   first-instance)`.
+///
+/// What v0.5.0 adds (the "textures + samplers" layer — additive
+/// over v0.4 except for `texture.create-view` gaining an
+/// `option<texture-view-descriptor>` parameter):
+///   `device.create-texture(texture-descriptor)`; expanded
+///   `texture-format` enum (~40 arms — every uncompressed spec
+///   format plus depth/stencil variants); `flags texture-usage`;
+///   `enum texture-dimension`; enriched `texture-view-descriptor`
+///   (format, dimension, base-mip, mip-count, base-layer, layer-count,
+///   aspect); `device.create-sampler(sampler-descriptor)` with
+///   `record sampler-descriptor` covering all filter/address/lod/
+///   compare fields; enums `filter-mode`, `mipmap-filter-mode`,
+///   `address-mode`, `compare-function`. Compressed formats (BC / ETC2
+///   / ASTC) are DEFERRED — they'd triple the enum for a v0.5 that
+///   nothing here needs; landing them later is purely additive.
+///
+/// What v0.6.0 adds (the "depth/stencil + blend + rasterizer" layer —
+/// **breaking** because `primitive-state` and `color-target-state`
+/// each grow required fields; existing v0.5 callers add defaults —
+/// see the migration note in the v0.6 changelog):
+///   `record depth-stencil-state { format, depth-write-enabled,
+///   depth-compare, stencil-{front,back,read-mask,write-mask},
+///   depth-bias{,-slope-scale,-clamp} }` as an optional field on
+///   `render-pipeline-descriptor`; matching optional
+///   `depth-stencil-attachment` on `render-pass-descriptor`;
+///   `record blend-state { color: blend-component, alpha }` as an
+///   optional field on `color-target-state`, plus a required
+///   `write-mask: color-write-mask` flags on the same record;
+///   widened `primitive-state` with `front-face`, `cull-mode`,
+///   `strip-index-format?`; enums `blend-factor` (~14 arms),
+///   `blend-operation`, `cull-mode`, `front-face`,
+///   `stencil-operation`; `flags color-write-mask`;
+///   `render-pipeline-descriptor.multisample: option<multisample-state>`
+///   for MSAA count wiring.
+///
+/// What v0.7.0 adds (the "compute + render bundles" layer — purely
+/// additive over v0.6, since every new type + method sits alongside
+/// existing shapes):
+///   `resource compute-pipeline` + `record compute-pipeline-descriptor`;
+///   `resource compute-pass-encoder` with `set-pipeline` /
+///   `set-bind-group` / `dispatch-workgroups(x, y, z)` /
+///   `dispatch-workgroups-indirect` / `end`;
+///   `command-encoder.begin-compute-pass`;
+///   `device.create-compute-pipeline`;
+///   `resource render-bundle`;
+///   `resource render-bundle-encoder` mirroring `render-pass-encoder`
+///   minus depth-stencil attachment and plus `finish() -> render-bundle`;
+///   `record render-bundle-encoder-descriptor` with the color formats /
+///   optional depth-stencil format / sample-count / depth-read-only /
+///   stencil-read-only preconditions;
+///   `device.create-render-bundle-encoder`;
+///   `render-pass-encoder.execute-bundles`.
+///
+/// Out of scope for v0.7.0 (each is its own follow-up interface or set):
+///   compressed texture formats (BC / ETC2 / ASTC — additive to
+///   `texture-format`), timestamp queries, error scopes, feature/limit
+///   negotiation beyond adapter defaults, WGSL reflection, GPU-driven
+///   indirect draws beyond the compute-dispatch case above. Adding any
+///   of these requires a version bump *unless* the addition is purely
+///   additive to a `variant` or new top-level fn.
+///
+/// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
+/// wraps a JS `Promise` is declared synchronous here; the JS glue in
+/// `tegmentum/wit-js-bindgen` blocks the guest thread until the promise
+/// settles. This keeps the guest-side ergonomics tight; migrating to
+/// `future<T>` when preview3 async lands is a mechanical rename.
+///
+/// Canvas coupling: WebGPU renders *to* a canvas, but `browser:canvas`
+/// does not exist yet. `gpu.get-canvas-context` therefore takes a CSS
+/// selector string. When `browser:canvas` ships this becomes
+/// `context: borrow<browser:canvas.canvas>` and the selector overload
+/// moves to `browser:canvas` proper.
+///
+/// Shader language: WGSL only. WebGPU spec accepts SPIR-V in some
+/// implementations but WGSL is the only cross-browser interop point.
+///
+/// Naming: kebab-case per WIT convention. JS glue MUST map
+/// `back-face`/`front-face` → `back`/`front`, `less-equal` → `less-equal`
+/// (WGSL happens to match), etc. The mapping is 1:1 to the spec's IDL
+/// enum tokens except for kebab-case.
+interface types {
+    // ---- Colors / geometry primitives ----------------------------------
+
+    /// A four-component RGBA color in the [0.0, 1.0] gamut (per spec —
+    /// the sRGB conversion depends on `canvas-configuration.format`).
+    record color {
+        r: f64,
+        g: f64,
+        b: f64,
+        a: f64,
+    }
+
+    /// GPUExtent3D in its three-field shape. Callers may set
+    /// `depth-or-array-layers = 1` for 2D textures; the spec's variadic
+    /// [width, height] form is not represented — this keeps the surface
+    /// unambiguous.
+    record extent3d {
+        width: u32,
+        height: u32,
+        depth-or-array-layers: u32,
+    }
+
+    /// GPUOrigin3D. Callers may set `z = 0` for 2D textures. Used by
+    /// the buffer↔texture copy commands introduced in v0.2.
+    record origin3d {
+        x: u32,
+        y: u32,
+        z: u32,
+    }
+
+    /// GPUTextureAspect selector for copy operations. `all` targets
+    /// every plane of the source/destination texture; the `stencil-only`
+    /// and `depth-only` arms are meaningful for depth-stencil formats
+    /// (which land in the v0.5 texture bump — kept here so v0.2 copies
+    /// don't have to re-shape the record later).
+    enum texture-aspect {
+        all,
+        stencil-only,
+        depth-only,
+    }
+
+    // ---- Pixel formats -------------------------------------------------
+
+    /// v0.5: expanded to cover all uncompressed spec formats plus
+    /// depth/stencil variants. Compressed formats (BC / ETC2 / ASTC)
+    /// deferred — landing them later is purely additive. Naming
+    /// matches the spec's `GPUTextureFormat` strings 1:1 (kebab-case
+    /// where the spec uses hyphens; digit-leading segments in the spec
+    /// like `rgb10a2unorm` become one hyphenated word `rgb10a2unorm`
+    /// since WIT requires alpha-leading identifier segments — the JS
+    /// glue does not need to remap since these particular strings are
+    /// already valid GPUTextureFormat values).
+    enum texture-format {
+        // 8-bit per component
+        r8unorm, r8snorm, r8uint, r8sint,
+        rg8unorm, rg8snorm, rg8uint, rg8sint,
+        rgba8unorm, rgba8unorm-srgb, rgba8snorm, rgba8uint, rgba8sint,
+        bgra8unorm, bgra8unorm-srgb,
+        // 16-bit per component
+        r16uint, r16sint, r16float,
+        rg16uint, rg16sint, rg16float,
+        rgba16uint, rgba16sint, rgba16float,
+        // 32-bit per component
+        r32uint, r32sint, r32float,
+        rg32uint, rg32sint, rg32float,
+        rgba32uint, rgba32sint, rgba32float,
+        // Packed
+        rgb10a2uint, rgb10a2unorm, rg11b10ufloat, rgb9e5ufloat,
+        // Depth/stencil
+        stencil8,
+        depth16unorm,
+        depth24plus,
+        depth24plus-stencil8,
+        depth32float,
+        depth32float-stencil8,
+        // v0.8: Compressed BC. Requires the `texture-compression-bc`
+        // feature at request-device time.
+        bc1-rgba-unorm, bc1-rgba-unorm-srgb,
+        bc2-rgba-unorm, bc2-rgba-unorm-srgb,
+        bc3-rgba-unorm, bc3-rgba-unorm-srgb,
+        bc4-r-unorm, bc4-r-snorm,
+        bc5-rg-unorm, bc5-rg-snorm,
+        bc6h-rgb-ufloat, bc6h-rgb-float,
+        bc7-rgba-unorm, bc7-rgba-unorm-srgb,
+        // v0.8: Compressed ETC2. Requires `texture-compression-etc2`.
+        etc2-rgb8unorm, etc2-rgb8unorm-srgb,
+        etc2-rgb8a1unorm, etc2-rgb8a1unorm-srgb,
+        etc2-rgba8unorm, etc2-rgba8unorm-srgb,
+        eac-r11unorm, eac-r11snorm,
+        eac-rg11unorm, eac-rg11snorm,
+        // v0.8: Compressed ASTC. Requires `texture-compression-astc`.
+        // WIT identifiers forbid hyphen-separated bare-digit words, so
+        // the spec's `astc-4x4-unorm` collapses to `astc4x4-unorm`;
+        // JS glue remaps to the spec name in `textureFormatToJs`.
+        astc4x4-unorm, astc4x4-unorm-srgb,
+        astc5x4-unorm, astc5x4-unorm-srgb,
+        astc5x5-unorm, astc5x5-unorm-srgb,
+        astc6x5-unorm, astc6x5-unorm-srgb,
+        astc6x6-unorm, astc6x6-unorm-srgb,
+        astc8x5-unorm, astc8x5-unorm-srgb,
+        astc8x6-unorm, astc8x6-unorm-srgb,
+        astc8x8-unorm, astc8x8-unorm-srgb,
+        astc10x5-unorm, astc10x5-unorm-srgb,
+        astc10x6-unorm, astc10x6-unorm-srgb,
+        astc10x8-unorm, astc10x8-unorm-srgb,
+        astc10x10-unorm, astc10x10-unorm-srgb,
+        astc12x10-unorm, astc12x10-unorm-srgb,
+        astc12x12-unorm, astc12x12-unorm-srgb,
+    }
+
+    // ---- Errors --------------------------------------------------------
+
+    /// One-per-arm mapping of the categories WebGPU raises on the JS
+    /// side. Strings are host-formatted and NOT part of the stable ABI —
+    /// tests must match on the arm, not the message.
+    /// v0.8: `GPUQueueWorkDoneStatus` — result of
+    /// `queue.on-submitted-work-done`. `unknown` matches Dawn's
+    /// bucket for host-implementation-defined failures.
+    enum work-done-status {
+        success,
+        error,
+        unknown,
+    }
+
+    variant gpu-error {
+        /// `GPUValidationError` — descriptor shape / state-machine
+        /// violation caught before submission.
+        validation(string),
+        /// `GPUOutOfMemoryError` — allocation refused by the host.
+        out-of-memory(string),
+        /// `GPUInternalError` — driver failure the browser cannot
+        /// categorise. Callers SHOULD treat as fatal for the device.
+        internal(string),
+        /// The device was lost since the last successful call. Almost
+        /// always fatal for the enclosing context; callers must
+        /// re-request an adapter and device.
+        device-lost(string),
+        /// Wraps unknown / not-yet-categorised failures. String is the
+        /// original JS Error message.
+        other(string),
+    }
+}
+
+interface gpu {
+    use types.{color, extent3d, origin3d, texture-aspect, texture-format, gpu-error, work-done-status};
+
+    // ---- Entrypoint ---------------------------------------------------
+
+    /// `navigator.gpu.requestAdapter({...})`. Returns `none` when the
+    /// host advertises no adapter matching the request (e.g. WebGPU
+    /// disabled, no GPU present, headless environment). The record is
+    /// intentionally minimal for v0.1.0 — feature/limit selection is a
+    /// follow-up.
+    record adapter-options {
+        /// `"low-power"` vs `"high-performance"` hint. `none` = no
+        /// preference (host default, usually low-power on battery,
+        /// high-performance on AC).
+        power-preference: option<power-preference>,
+        /// Force a software (WARP/SwiftShader) adapter. Hosts may
+        /// ignore when they have no fallback implementation.
+        force-fallback-adapter: bool,
+    }
+    enum power-preference {
+        low-power,
+        high-performance,
+    }
+
+    request-adapter: func(options: adapter-options) -> option<adapter>;
+
+    /// The format `configure()` should be called with for the fastest
+    /// path on the current host. `bgra8unorm` on Blink/WebKit,
+    /// `rgba8unorm` on Gecko today.
+    preferred-canvas-format: func() -> texture-format;
+
+    // ---- Adapter ------------------------------------------------------
+
+    resource adapter {
+        /// v0.8: `adapter.requestDevice(desc)` now takes an explicit
+        /// descriptor with optional features + limits. Pass a
+        /// zero-shaped `device-descriptor { required-features: [],
+        /// required-limits: none }` to reproduce v0.1-v0.7 behavior.
+        request-device: func(desc: device-descriptor) -> result<device, gpu-error>;
+
+        /// v0.8: `adapter.info` — vendor / architecture / device /
+        /// description strings the host advertises. All arms are
+        /// spec-defined; hosts that don't populate them return "".
+        /// v0.9 note: the record grew four fields (backend-type,
+        /// adapter-type, vendor-id, device-id); pre-0.9 callers
+        /// simply ignore them. Prefer `get-info` in new code — the
+        /// `info` name collides with the field selector convention
+        /// on the JS side.
+        info: func() -> adapter-info;
+
+        /// v0.9: `GPUAdapter.info` — same as `info` but exposed under
+        /// the get-* naming for callers that prefer the getter form
+        /// used by the other v0.9 introspection methods.
+        get-info: func() -> adapter-info;
+
+        /// v0.9: `GPUAdapter.features` — the set of GPUFeatureName
+        /// arms the host advertises support for. Order is not
+        /// guaranteed; duplicates never appear.
+        get-features: func() -> list<feature-name>;
+
+        /// v0.9: `GPUAdapter.limits` — the adapter's full limits
+        /// object as a 32-field record. Any field not populated by
+        /// the host (e.g. Firefox has historically omitted
+        /// `max-immediate-size`) surfaces as the WebGPU spec-default
+        /// value the JS glue substitutes.
+        get-limits: func() -> limits;
+    }
+
+    /// v0.8 additions.
+    record device-descriptor {
+        /// GPUFeatureName strings the pipeline needs. Missing features
+        /// → `gpu-error::validation` at request time.
+        required-features: list<string>,
+        /// `none` = spec-default limits; `some(limits)` requests the
+        /// host to honour every field that differs from the default.
+        required-limits: option<limits>,
+    }
+
+    /// v0.9: full GPUSupportedLimits — every field the spec defines.
+    /// Field names use the WIT-compatible spelling: spec's
+    /// `maxTextureDimension1D` becomes `max-texture-dimension1d`
+    /// (bare-digit words aren't legal WIT identifiers, but a segment
+    /// like `dimension1d` starting with an alpha char is fine). JS
+    /// glue remaps at the record boundary from WIT snake-case-plus-
+    /// digit-suffix to spec camelCase (e.g. `dimension1d` →
+    /// `Dimension1D`). u64-typed fields are the binding-size /
+    /// buffer-size / offset-alignment set the spec calls out as
+    /// >2^32 in practice.
+    ///
+    /// Semantics for `required-limits: option<limits>` — pass 0 for
+    /// fields you don't want to constrain; the host treats a 0 as
+    /// "spec default" per the WebGPU spec.
+    record limits {
+        max-texture-dimension1d: u32,
+        max-texture-dimension2d: u32,
+        max-texture-dimension3d: u32,
+        max-texture-array-layers: u32,
+        max-bind-groups: u32,
+        max-bind-groups-plus-vertex-buffers: u32,
+        max-bindings-per-bind-group: u32,
+        max-dynamic-uniform-buffers-per-pipeline-layout: u32,
+        max-dynamic-storage-buffers-per-pipeline-layout: u32,
+        max-sampled-textures-per-shader-stage: u32,
+        max-samplers-per-shader-stage: u32,
+        max-storage-buffers-per-shader-stage: u32,
+        max-storage-textures-per-shader-stage: u32,
+        max-uniform-buffers-per-shader-stage: u32,
+        max-uniform-buffer-binding-size: u64,
+        max-storage-buffer-binding-size: u64,
+        min-uniform-buffer-offset-alignment: u32,
+        min-storage-buffer-offset-alignment: u32,
+        max-vertex-buffers: u32,
+        max-buffer-size: u64,
+        max-vertex-attributes: u32,
+        max-vertex-buffer-array-stride: u32,
+        max-inter-stage-shader-variables: u32,
+        max-color-attachments: u32,
+        max-color-attachment-bytes-per-sample: u32,
+        max-compute-workgroup-storage-size: u32,
+        max-compute-invocations-per-workgroup: u32,
+        max-compute-workgroup-size-x: u32,
+        max-compute-workgroup-size-y: u32,
+        max-compute-workgroup-size-z: u32,
+        max-compute-workgroups-per-dimension: u32,
+        max-immediate-size: u32,
+    }
+
+    /// v0.9: extended `adapter-info` with backend/adapter-type plus
+    /// numeric vendor/device IDs. The first four (vendor / architecture
+    /// / device / description strings) match v0.8's `adapter-info`
+    /// shape; hosts that don't populate a string return "".
+    record adapter-info {
+        vendor: string,
+        architecture: string,
+        device: string,
+        description: string,
+        backend-type: backend-type,
+        adapter-type: adapter-type,
+        vendor-id: u32,
+        device-id: u32,
+    }
+
+    /// v0.9: Dawn-native `WGPUBackendType`. `null` is a WIT reserved
+    /// word so the "no backend" arm is spelled `null-backend`; JS glue
+    /// maps to spec `'null'`. Browsers running via a wit-js-bindgen
+    /// polyfill should return `webgpu` for a browser-native adapter.
+    enum backend-type {
+        undefined,
+        null-backend,
+        webgpu,
+        d3d11,
+        d3d12,
+        metal,
+        vulkan,
+        opengl,
+        opengles,
+    }
+
+    /// v0.9: Dawn-native `WGPUAdapterType`. `discrete-gpu` /
+    /// `integrated-gpu` come straight from the driver classification;
+    /// `cpu` = software rasterizer; `unknown` = host declined to
+    /// categorise.
+    enum adapter-type {
+        discrete-gpu,
+        integrated-gpu,
+        cpu,
+        unknown,
+    }
+
+    /// v0.9: `GPUFeatureName` — full Dawn enumeration. Names match
+    /// Dawn's `WGPUFeatureName` in kebab-case where possible. Two
+    /// spec arms (`texture-compression-bc-sliced-3d`,
+    /// `texture-compression-astc-sliced-3d`) end in a bare-digit
+    /// segment (`3d`) which WIT rejects as an identifier; those arms
+    /// collapse to `texture-compression-bc-sliced3d` and
+    /// `texture-compression-astc-sliced3d` respectively. JS glue
+    /// remaps at the enum boundary (`sliced3d` → `sliced-3d`).
+    enum feature-name {
+        core-features-and-limits,
+        depth-clip-control,
+        depth32-float-stencil8,
+        texture-compression-bc,
+        texture-compression-bc-sliced3d,
+        texture-compression-etc2,
+        texture-compression-astc,
+        texture-compression-astc-sliced3d,
+        timestamp-query,
+        indirect-first-instance,
+        shader-f16,
+        rg11b10-ufloat-renderable,
+        bgra8-unorm-storage,
+        float32-filterable,
+        float32-blendable,
+        clip-distances,
+        dual-source-blending,
+        subgroups,
+        texture-formats-tier1,
+        texture-formats-tier2,
+        primitive-index,
+        texture-component-swizzle,
+        subgroup-size-control,
+    }
+
+    // ---- Device -------------------------------------------------------
+
+    /// A GPUDevice plus its owned command queue. `queue` and `device`
+    /// are separate JS objects on the spec side; here `device.queue()`
+    /// borrows the queue for the duration of the call — v0.1.0 has no
+    /// operation that needs the queue to outlive the enclosing device
+    /// method call, so no separate resource is introduced.
+    resource device {
+        /// `device.createShaderModule({ code })`. WGSL only. Validation
+        /// happens lazily at pipeline creation — this call itself only
+        /// fails on out-of-memory.
+        create-shader-module: func(wgsl: string) -> result<shader-module, gpu-error>;
+
+        /// `device.createRenderPipeline({...})`. Layout is always
+        /// `"auto"` in v0.1.0 (bind-group layouts follow when bindings
+        /// do).
+        create-render-pipeline: func(desc: render-pipeline-descriptor)
+            -> result<render-pipeline, gpu-error>;
+
+        /// `device.createCommandEncoder({})`. The descriptor has only
+        /// an optional `label` in the spec, elided here for v0.1.0.
+        create-command-encoder: func() -> command-encoder;
+
+        /// `canvas.getContext('webgpu')` proxied through the device so
+        /// the returned context is bound to the same adapter/device.
+        /// `selector` is a CSS selector matched with `querySelector` on
+        /// the host document. Returns `none` when the selector matches
+        /// nothing or the matched element is not a canvas.
+        ///
+        /// This method moves to `browser:canvas` when that interface
+        /// exists — see the file-level doc comment on canvas coupling.
+        get-canvas-context: func(selector: string) -> option<canvas-context>;
+
+        /// Submit a batch of command buffers to `device.queue`. Buffers
+        /// are consumed (WebGPU spec: a command buffer is single-use).
+        submit: func(buffers: list<borrow<command-buffer>>);
+
+        /// v0.8: `device.queue.onSubmittedWorkDone()`. Declared sync
+        /// here (matches the fetch/request-adapter pattern); the JS
+        /// glue wraps in `WebAssembly.Suspending` on JSPI hosts and
+        /// blocks until the queue drains. Returns which arm the
+        /// underlying Dawn `WGPUQueueWorkDoneStatus` fell into.
+        on-submitted-work-done: func() -> work-done-status;
+
+        // -- v0.2 additions: buffers -----------------------------------
+
+        /// `device.createBuffer({...})`. See `buffer-descriptor` for the
+        /// staging vs. GPU-only vs. mapped-at-creation options. Fails
+        /// with `out-of-memory` if the allocation is refused,
+        /// `validation` if `usage` is empty or the size is out of range.
+        create-buffer: func(desc: buffer-descriptor) -> result<buffer, gpu-error>;
+
+        /// `device.queue.writeBuffer(buffer, buffer-offset, data)` —
+        /// bulk upload without the map/unmap ceremony. `data` is copied
+        /// into a driver-owned staging buffer during the call; safe to
+        /// mutate `data` after return. The buffer must have been created
+        /// with `buffer-usage::copy-dst`.
+        queue-write-buffer: func(
+            buf: borrow<buffer>,
+            buffer-offset: u64,
+            data: list<u8>,
+        );
+
+        /// v0.9: `device.queue.writeTexture(destination, data, layout,
+        /// size)` — bulk texture upload without the map/unmap or
+        /// staging-buffer ceremony. `data` is copied into a
+        /// driver-owned staging buffer during the call; safe to mutate
+        /// `data` after return. The destination texture must have been
+        /// created with `texture-usage::copy-dst`. `bytes-per-row` and
+        /// `rows-per-image` in the layout are `option<u32>` — omit for
+        /// tightly-packed 1D/single-row uploads and let the driver
+        /// infer from `write-size`.
+        queue-write-texture: func(
+            destination: texel-copy-texture-info,
+            data: list<u8>,
+            data-layout-offset: u64,
+            data-layout-bytes-per-row: option<u32>,
+            data-layout-rows-per-image: option<u32>,
+            write-size: extent3d,
+        );
+
+        // -- v0.3 additions: bind groups + explicit layouts -----------
+
+        /// `device.createBindGroupLayout({ entries })`. Describes which
+        /// binding slots a shader expects and what type each slot holds
+        /// (buffer / sampler / texture / storage-texture). Validation
+        /// runs at pipeline creation, not here — this call itself only
+        /// fails on out-of-memory / duplicate bindings.
+        create-bind-group-layout: func(
+            desc: bind-group-layout-descriptor,
+        ) -> result<bind-group-layout, gpu-error>;
+
+        /// `device.createBindGroup({ layout, entries })`. Populates the
+        /// slots declared by `layout` with concrete resources. Every
+        /// entry's `binding` must match a slot in the layout; missing
+        /// slots raise `validation`.
+        create-bind-group: func(
+            desc: bind-group-descriptor,
+        ) -> result<bind-group, gpu-error>;
+
+        /// `device.createPipelineLayout({ bindGroupLayouts })`. The
+        /// ordered list becomes the pipeline's group index space —
+        /// index 0 is `set-bind-group(0, ...)`, and so on.
+        create-pipeline-layout: func(
+            layouts: list<borrow<bind-group-layout>>,
+        ) -> result<pipeline-layout, gpu-error>;
+
+        // -- v0.5 additions: textures + samplers -----------------------
+
+        /// `device.createTexture(desc)`. Fails with `out-of-memory` if
+        /// the driver refuses the allocation, `validation` on
+        /// incompatible usage flags / format combinations.
+        create-texture: func(desc: texture-descriptor) -> result<texture, gpu-error>;
+
+        /// `device.createSampler(desc)`. Never fails at the spec
+        /// level (bad descriptors are validation errors caught before
+        /// this call), but we return `result<>` for symmetry and so
+        /// hosts that add validation can surface it.
+        create-sampler: func(desc: sampler-descriptor) -> result<sampler, gpu-error>;
+
+        // -- v0.7 additions: compute + render bundles ------------------
+
+        /// `device.createComputePipeline(desc)`. Same layout semantics
+        /// as `create-render-pipeline` (auto | explicit(pipeline-layout));
+        /// the compute stage is a WGSL entry point.
+        create-compute-pipeline: func(
+            desc: compute-pipeline-descriptor,
+        ) -> result<compute-pipeline, gpu-error>;
+
+        /// v0.8 addition: batched-async compute-pipeline creation.
+        ///
+        /// Collapses N per-kernel `create-compute-pipeline` crossings
+        /// into ONE.  Host drives `createComputePipelineAsync(desc)` +
+        /// `Promise.all(...)` under the covers so WGSL compile runs
+        /// in parallel across the batch.  Every element of the
+        /// returned list carries its own `result<>` — partial-batch
+        /// success is representable.
+        ///
+        /// The `borrow<>` semantics inside each descriptor scope
+        /// every shader-module / pipeline-layout handle for the
+        /// duration of the one call — same as calling
+        /// `create-compute-pipeline` N times back-to-back, just
+        /// batched.
+        ///
+        /// Motivating workload: TVM's decoder VMCreate compiles ~75
+        /// kernels — see
+        /// `cognition/docs/guest-wasm-bottleneck-investigation.md`.
+        /// Downstream callers (`crates/cognition-webgpu-c-shim` for
+        /// ggml-webgpu, `crates/tvm-runtime-component/vendor/tvm-rt-wasm`
+        /// for TVM VMCreate) reference this verb explicitly.
+        create-compute-pipelines-async: func(
+            descs: list<compute-pipeline-descriptor>,
+        ) -> list<result<compute-pipeline, gpu-error>>;
+
+        /// `device.createRenderBundleEncoder(desc)`. The descriptor
+        /// pre-declares which formats + sample-count + depth/stencil
+        /// read-only flags the recorded bundle can be replayed against —
+        /// the render pass that calls `execute-bundles` must match.
+        create-render-bundle-encoder: func(
+            desc: render-bundle-encoder-descriptor,
+        ) -> result<render-bundle-encoder, gpu-error>;
+
+        // -- v0.9 additions: device-side introspection -----------------
+
+        /// v0.9: `GPUDevice.limits` — the device's full limits object
+        /// as a 32-field record. May differ from the adapter's limits
+        /// when the device was requested with a narrower
+        /// `required-limits` at creation time.
+        get-limits: func() -> limits;
+
+        /// v0.9: `GPUDevice.label = ...`. Purely diagnostic; the label
+        /// surfaces in devtools + validation-error messages. Host may
+        /// coalesce redundant writes.
+        set-label: func(label: string);
+
+        /// v0.9: `GPUQueue.label = ...`. browser:webgpu has no distinct
+        /// `queue` resource — the device carries the queue methods —
+        /// so this labels the device's owned queue. Host maps to
+        /// `GPUDevice.queue.label` on the JS side.
+        set-queue-label: func(label: string);
+    }
+
+    // ---- Shader / pipeline --------------------------------------------
+
+    resource shader-module {
+        /// v0.9: `shaderModule.label = ...`.
+        set-label: func(label: string);
+    }
+
+    /// The vertex stage of a render pipeline. `entry-point` names the
+    /// WGSL function; `buffers` (v0.4 addition) declares one layout per
+    /// vertex-buffer slot the shader reads. Callers with no vertex
+    /// buffers — e.g. shaders that derive position from
+    /// `@builtin(vertex_index)`, like the v0.1 triangle — pass an
+    /// empty list.
+    record vertex-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+        buffers: list<vertex-buffer-layout>,
+    }
+
+    /// One color target for a fragment stage. `blend: none` matches the
+    /// spec default (opaque, no blending); `write-mask` defaults to
+    /// all four channels via `color-write-mask::all()` on the caller
+    /// side (WIT has no default, so pass an explicit flags value).
+    record color-target-state {
+        format: texture-format,
+        /// v0.6: optional per-target blending.
+        blend: option<blend-state>,
+        /// v0.6: RGBA write-mask. Required — pass a flags value with
+        /// all four bits set to reproduce the v0.5 behavior.
+        write-mask: color-write-mask,
+    }
+
+    record fragment-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+        targets: list<color-target-state>,
+    }
+
+    /// Subset of `GPUPrimitiveTopology`. `triangle-list` is enough for
+    /// the triangle; the other arms are here because the mapping is
+    /// trivial and dropping them would be a breaking change later.
+    enum primitive-topology {
+        point-list,
+        line-list,
+        line-strip,
+        triangle-list,
+        triangle-strip,
+    }
+
+    record primitive-state {
+        topology: primitive-topology,
+        /// v0.6: only meaningful for strip topologies (triangle-strip
+        /// / line-strip); `none` for lists. Selects the index format
+        /// the pipeline expects at `set-index-buffer` time.
+        strip-index-format: option<index-format>,
+        /// v0.6: winding order for triangle front-face determination.
+        front-face: front-face,
+        /// v0.6: which face gets discarded before rasterisation.
+        cull-mode: cull-mode,
+    }
+
+    record render-pipeline-descriptor {
+        vertex: vertex-state,
+        fragment: fragment-state,
+        primitive: primitive-state,
+        /// v0.3 addition: `auto` matches v0.1/v0.2 behavior (implicit
+        /// layout derived from shader); `explicit(...)` binds a
+        /// `pipeline-layout` created via `create-pipeline-layout`.
+        /// This field is what makes v0.3 a **breaking** bump — every
+        /// v0.2 caller must add `layout: pipeline-layout-option::auto`.
+        layout: pipeline-layout-option,
+        /// v0.6: depth/stencil state. `none` means the pipeline runs
+        /// without depth/stencil (matches v0.5 behavior); `some(...)`
+        /// binds it to the depth-stencil attachment on the render pass.
+        depth-stencil: option<depth-stencil-state>,
+        /// v0.6: MSAA config. `none` = sample-count 1, no mask, no
+        /// alpha-to-coverage (v0.5 behavior). MSAA render targets are
+        /// created via `create-texture` with `sample-count > 1`; this
+        /// field wires the pipeline to consume them.
+        multisample: option<multisample-state>,
+    }
+
+    record multisample-state {
+        /// Must match the sample-count of every render attachment.
+        count: u32,
+        mask: u32,
+        alpha-to-coverage-enabled: bool,
+    }
+
+    /// Layout selector on `render-pipeline-descriptor`. Split into its
+    /// own variant so future arms (e.g. a `partial-explicit` for the
+    /// "auto with these entries overridden" pattern the spec is
+    /// considering) can land without a breaking change.
+    variant pipeline-layout-option {
+        auto,
+        explicit(borrow<pipeline-layout>),
+    }
+
+    resource render-pipeline {
+        /// v0.9: `renderPipeline.label = ...`.
+        set-label: func(label: string);
+    }
+    resource pipeline-layout {
+        /// v0.9: `pipelineLayout.label = ...`.
+        set-label: func(label: string);
+    }
+
+    // ---- Canvas + swapchain -------------------------------------------
+
+    /// Alpha compositing mode against page background. Matches
+    /// `GPUCanvasAlphaMode` verbatim.
+    enum canvas-alpha-mode {
+        opaque,
+        premultiplied,
+    }
+
+    record canvas-configuration {
+        /// Which device this context is bound to. Ownership stays with
+        /// the caller — the context internally holds a reference.
+        device: borrow<device>,
+        /// Format the swapchain textures will be created with. For the
+        /// fastest path, call `preferred-canvas-format` and pass the
+        /// result.
+        format: texture-format,
+        alpha-mode: canvas-alpha-mode,
+        /// v0.8 addition. `none` = the WebGPU spec default (browser
+        /// picks); `some(mode)` requests a specific present pacing.
+        /// Hosts that don't support the requested mode may downgrade
+        /// silently or raise validation — behavior is host-defined.
+        present-mode: option<present-mode>,
+    }
+
+    /// v0.8: `GPUCanvasPresentMode`. Currently just the two spec-
+    /// defined arms; more land additively if the spec adds them.
+    enum present-mode {
+        auto-vsync,
+        auto-no-vsync,
+        fifo,
+        immediate,
+        mailbox,
+    }
+
+    resource canvas-context {
+        /// `context.configure(config)`. Idempotent — reconfiguring
+        /// changes the format/alpha-mode for future
+        /// `get-current-texture` calls without recreating the resource.
+        configure: func(config: canvas-configuration);
+
+        /// `context.getCurrentTexture()`. The returned texture is
+        /// invalidated when the next microtask boundary runs (spec:
+        /// "current texture is only valid during the current frame"),
+        /// so callers must create a view, render, and submit inside a
+        /// single guest call — no cross-`gpu.*`-call retention.
+        get-current-texture: func() -> texture;
+    }
+
+    // ---- Command recording --------------------------------------------
+
+    resource command-encoder {
+        /// `commandEncoder.beginRenderPass(desc)`. The returned pass
+        /// encoder borrows the command encoder for its lifetime; you
+        /// must `end()` the pass before dropping either.
+        begin-render-pass: func(desc: render-pass-descriptor)
+            -> render-pass-encoder;
+
+        /// `commandEncoder.finish()`. Consumes the encoder — after
+        /// this call the resource must be dropped.
+        finish: func() -> command-buffer;
+
+        // -- v0.2 additions: buffer copies ------------------------------
+
+        /// `commandEncoder.copyBufferToBuffer(src, src-offset, dst, dst-offset, size)`.
+        /// Records a GPU-side memcpy. Both buffers must have the
+        /// matching `copy-src` / `copy-dst` usage flags.
+        copy-buffer-to-buffer: func(
+            src: borrow<buffer>,
+            src-offset: u64,
+            dst: borrow<buffer>,
+            dst-offset: u64,
+            size: u64,
+        );
+
+        /// `commandEncoder.copyBufferToTexture(src, dst, size)`. Records
+        /// a buffer→texture upload; `src.bytes-per-row` must be a
+        /// multiple of 256 per spec (validation-error otherwise).
+        copy-buffer-to-texture: func(
+            src: texel-copy-buffer-info,
+            dst: texel-copy-texture-info,
+            copy-size: extent3d,
+        );
+
+        /// Inverse of above — texture→buffer readback.
+        copy-texture-to-buffer: func(
+            src: texel-copy-texture-info,
+            dst: texel-copy-buffer-info,
+            copy-size: extent3d,
+        );
+
+        // -- v0.7 additions: compute passes ----------------------------
+
+        /// `commandEncoder.beginComputePass({})`. The spec's descriptor
+        /// carries only `label` and `timestamp-writes` (both elided
+        /// in v0.7 — WIT can't have empty records; these land as
+        /// optional fields when there's a consumer).
+        begin-compute-pass: func() -> compute-pass-encoder;
+
+        // -- v0.9 additions: debug-group + label -----------------------
+
+        /// v0.9: `commandEncoder.pushDebugGroup(label)` / `popDebugGroup()`.
+        /// Bracketed named scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `commandEncoder.label = ...`.
+        set-label: func(label: string);
+    }
+
+    // ---- v0.2: Buffers -------------------------------------------------
+
+    /// Usage flags on a buffer. The spec's numeric bit values apply
+    /// (`map-read = 0x0001`, `map-write = 0x0002`, `copy-src = 0x0004`,
+    /// `copy-dst = 0x0008`, `index = 0x0010`, `vertex = 0x0020`,
+    /// `uniform = 0x0040`, `storage = 0x0080`, `indirect = 0x0100`,
+    /// `query-resolve = 0x0200`). Multiple flags may be OR'd — the
+    /// spec's validation rules on incompatible combinations still apply
+    /// (e.g. `map-read` + `map-write` is forbidden).
+    flags buffer-usage {
+        map-read,
+        map-write,
+        copy-src,
+        copy-dst,
+        index,
+        vertex,
+        uniform,
+        storage,
+        indirect,
+        query-resolve,
+    }
+
+    /// `GPUMapMode` — bitflags. WebGPU's spec allows only
+    /// `read` or `write`, never both in the same `map-async` call.
+    flags map-mode {
+        read,
+        write,
+    }
+
+    /// `mapAsync` outcome. The spec distinguishes several failure modes
+    /// worth exposing separately so callers can decide whether to
+    /// retry, recreate the buffer, or bail. Native runtimes may map
+    /// `unknown` to any of the specific arms — treat `unknown` as a
+    /// fatal-for-this-buffer default.
+    enum map-async-status {
+        success,
+        validation-error,
+        already-mapped,
+        mapping-invalidated,
+        destroyed,
+        unknown,
+    }
+
+    record buffer-descriptor {
+        /// Size in bytes. Must be > 0 and, for buffers with `map-read`
+        /// or `map-write`, a multiple of 4 (spec requirement).
+        size: u64,
+        usage: buffer-usage,
+        /// If true, the buffer is created in the mapped state — call
+        /// `get-mapped-range` immediately, write initial contents, and
+        /// `unmap()` before use. Bypasses the `map-async` round-trip.
+        mapped-at-creation: bool,
+    }
+
+    resource buffer {
+        /// `buffer.mapAsync(mode, offset, size)`. Waits (JSPI-suspended
+        /// on the JS side) until the mapping is ready. `offset + size`
+        /// must fit inside the buffer; both must be multiples of 8. On
+        /// success, follow with `get-mapped-range` and `unmap`.
+        map-async: func(
+            mode: map-mode,
+            offset: u64,
+            size: u64,
+        ) -> result<_, gpu-error>;
+
+        /// `buffer.getMappedRange(offset, size)` — the view into a
+        /// currently-mapped buffer. The returned resource is valid
+        /// until `unmap` or `destroy` on this buffer; using it after
+        /// invalidation raises `gpu-error::validation`. `offset + size`
+        /// must fit inside the mapped range from the last `map-async`
+        /// (or the whole buffer for `mapped-at-creation`).
+        get-mapped-range: func(
+            offset: u64,
+            size: u64,
+        ) -> result<mapped-range, gpu-error>;
+
+        /// `buffer.unmap()`. Idempotent — safe to call multiple times.
+        /// After unmap, any outstanding `mapped-range` resources are
+        /// invalidated but not dropped; callers should drop them.
+        unmap: func();
+
+        /// `buffer.destroy()`. Explicit release — dropping the resource
+        /// has the same effect. Kept explicit for callers that need to
+        /// release VRAM eagerly during a session.
+        destroy: func();
+
+        size: func() -> u64;
+        usage: func() -> buffer-usage;
+
+        /// v0.9: `buffer.label = ...`.
+        set-label: func(label: string);
+    }
+
+    /// A view into a currently-mapped buffer. Read and write both take
+    /// buffer-relative offsets into the mapped range (0 = start of the
+    /// range returned by `get-mapped-range`, not start of the buffer).
+    ///
+    /// Why a resource instead of `-> list<u8>` on `get-mapped-range`:
+    /// the copy from GPU-mapped memory into a WIT `list<u8>` would be
+    /// unavoidable — a resource keeps the browser-side ArrayBuffer as
+    /// the storage of record, so writes go straight to the GPU-visible
+    /// range and reads copy per request rather than en masse.
+    resource mapped-range {
+        /// Byte size of the mapped range this resource wraps.
+        byte-size: func() -> u64;
+
+        /// Copy `size` bytes starting at `offset` into a fresh list.
+        /// `offset + size` must fit inside the range.
+        read: func(offset: u64, size: u64) -> list<u8>;
+
+        /// Copy `data.len()` bytes into the range at `offset`. Fails
+        /// with `validation` if the range would overflow.
+        write: func(offset: u64, data: list<u8>) -> result<_, gpu-error>;
+    }
+
+    /// Buffer side of `copy-buffer-to-texture` / `copy-texture-to-buffer`.
+    /// `bytes-per-row` and `rows-per-image` follow the spec's row-major
+    /// pixel layout: `bytes-per-row` counts padded row size (multiple
+    /// of 256), `rows-per-image` is the row count per depth slice.
+    /// Both are `option<u32>` so callers can omit them for 1D/tightly-
+    /// packed layouts and let the driver infer.
+    record texel-copy-buffer-info {
+        buffer: borrow<buffer>,
+        offset: u64,
+        bytes-per-row: option<u32>,
+        rows-per-image: option<u32>,
+    }
+
+    /// Texture side of the copy commands. `mip-level` targets the mip
+    /// slice; `origin` is the top-left corner within the mip in texels;
+    /// `aspect` selects color / depth / stencil for depth-stencil
+    /// textures.
+    record texel-copy-texture-info {
+        texture: borrow<texture>,
+        mip-level: u32,
+        origin: origin3d,
+        aspect: texture-aspect,
+    }
+
+    /// One color attachment on a render pass. v0.1.0 does not model
+    /// `resolve-target` (MSAA) or the `depth-slice`/`base-array-layer`
+    /// selectors — the view alone is enough for a single-layer 2D
+    /// swapchain texture.
+    record color-attachment {
+        view: borrow<texture-view>,
+        /// `"clear"` runs the clearValue below; `"load"` preserves.
+        load-op: load-op,
+        /// Always `"store"` for on-screen output; `"discard"` is a
+        /// perf hint kept for parity with the spec.
+        store-op: store-op,
+        /// Ignored when `load-op` is `load`. Meaningful clear values
+        /// require the color-space of `format` — callers targeting a
+        /// linear `bgra8unorm` should pre-linearise; sRGB variants
+        /// take gamma-space values as per spec.
+        clear-value: color,
+    }
+    enum load-op {
+        load,
+        clear,
+    }
+    enum store-op {
+        store,
+        discard,
+    }
+
+    record render-pass-descriptor {
+        color-attachments: list<color-attachment>,
+        /// v0.6: optional depth/stencil attachment. Required when the
+        /// pipeline was created with `depth-stencil: some(...)`.
+        depth-stencil-attachment: option<depth-stencil-attachment>,
+    }
+
+    /// v0.6: One depth/stencil attachment on a render pass. The `*-op`
+    /// pairs are `none` when the attachment doesn't carry that plane
+    /// (e.g. `stencil-load-op: none` for a depth-only format like
+    /// `depth32float`). `*-clear-value` is ignored when the matching
+    /// `*-load-op` is not `clear`.
+    record depth-stencil-attachment {
+        view: borrow<texture-view>,
+        depth-clear-value: option<f32>,
+        depth-load-op: option<load-op>,
+        depth-store-op: option<store-op>,
+        depth-read-only: bool,
+        stencil-clear-value: u32,
+        stencil-load-op: option<load-op>,
+        stencil-store-op: option<store-op>,
+        stencil-read-only: bool,
+    }
+
+    resource render-pass-encoder {
+        set-pipeline: func(pipeline: borrow<render-pipeline>);
+
+        /// `pass.draw(vertexCount, instanceCount, firstVertex, firstInstance)`.
+        /// Named struct-field defaults aren't expressible in WIT, so all
+        /// four are required. Triangle path: `draw(3, 1, 0, 0)`.
+        draw: func(
+            vertex-count: u32,
+            instance-count: u32,
+            first-vertex: u32,
+            first-instance: u32,
+        );
+
+        /// v0.3 addition. `pass.setBindGroup(index, group, dynamic-offsets)`.
+        /// `index` selects the group slot in the pipeline's layout;
+        /// `dynamic-offsets` corresponds to the layout entries whose
+        /// `has-dynamic-offset` is true, in order. Pass empty when the
+        /// layout has no dynamic-offset entries.
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+
+        // -- v0.4 additions: vertex + index buffers --------------------
+
+        /// `pass.setVertexBuffer(slot, buffer, offset?, size?)`. `slot`
+        /// indexes into the pipeline's vertex-buffer-layout list; the
+        /// bound buffer's usage must include `buffer-usage::vertex`.
+        /// `offset`/`size` default to 0 / whole-buffer when `none`.
+        set-vertex-buffer: func(
+            slot: u32,
+            buf: borrow<buffer>,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+
+        /// `pass.setIndexBuffer(buffer, format, offset?, size?)`. `format`
+        /// picks the on-wire index width; `buf.usage` must include
+        /// `buffer-usage::index`.
+        set-index-buffer: func(
+            buf: borrow<buffer>,
+            format: index-format,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+
+        /// `pass.drawIndexed(indexCount, instanceCount, firstIndex,
+        ///                    baseVertex, firstInstance)`. `base-vertex`
+        /// is signed per spec so an index-buffer prefix can point at
+        /// vertices before the "current" range.
+        draw-indexed: func(
+            index-count: u32,
+            instance-count: u32,
+            first-index: u32,
+            base-vertex: s32,
+            first-instance: u32,
+        );
+
+        /// v0.7 addition. `pass.executeBundles(list<GPURenderBundle>)`.
+        /// Replays the given pre-recorded bundles in order as if their
+        /// draw calls had been issued inline. Each bundle's recording-
+        /// time descriptor (color-formats, sample-count, depth/stencil
+        /// format + read-only flags) must match the current pass —
+        /// mismatches raise `validation` at execute time.
+        execute-bundles: func(bundles: list<borrow<render-bundle>>);
+
+        /// `pass.end()`. Consumes the pass — after this call the
+        /// resource must be dropped.
+        %end: func();
+
+        // -- v0.9 additions: viewport / scissor / blend / debug ---------
+
+        /// v0.9: `renderPassEncoder.setViewport(x, y, w, h, min-depth,
+        /// max-depth)`. Rectangle is in pixels; depth range is
+        /// [min-depth, max-depth] in [0, 1].
+        set-viewport: func(
+            x: f32, y: f32, width: f32, height: f32,
+            min-depth: f32, max-depth: f32,
+        );
+
+        /// v0.9: `renderPassEncoder.setScissorRect(x, y, w, h)` — pixel
+        /// rectangle that clips fragment output.
+        set-scissor-rect: func(x: u32, y: u32, width: u32, height: u32);
+
+        /// v0.9: `renderPassEncoder.setBlendConstant({r, g, b, a})` —
+        /// the constant used by `blend-factor::constant` /
+        /// `one-minus-constant`.
+        set-blend-constant: func(color: color);
+
+        /// v0.9: `renderPassEncoder.pushDebugGroup(label)` / `popDebugGroup()`
+        /// — records a named scope for capture tools; no observable
+        /// effect on rendering.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderPassEncoder.label = ...`.
+        set-label: func(label: string);
+    }
+
+    resource command-buffer {}
+
+    // ---- Textures (swapchain surface only in v0.1.0) ------------------
+
+    resource texture {
+        /// `texture.createView(desc?)`. `none` reproduces the v0.1-v0.4
+        /// behavior (spec-default view — takes the whole texture as a
+        /// 2D view of its format). `some(desc)` selects a specific
+        /// mip/array/aspect slice.
+        create-view: func(desc: option<texture-view-descriptor>) -> texture-view;
+
+        /// `texture.destroy()`. Optional in the spec (dropping the
+        /// resource has the same effect) but exposed so callers can
+        /// release the swapchain texture eagerly.
+        destroy: func();
+
+        /// GPUExtent3D reflecting the texture's actual dimensions —
+        /// swapchain textures inherit them from the underlying canvas
+        /// backing store, which may not match the CSS pixel size.
+        size: func() -> extent3d;
+
+        format: func() -> texture-format;
+
+        /// v0.9: `texture.label = ...`.
+        set-label: func(label: string);
+    }
+
+    resource texture-view {
+        /// v0.9: `textureView.label = ...`.
+        set-label: func(label: string);
+    }
+
+    // ---- v0.3: Bind groups, layouts, and shader stages ------------------
+
+    /// Which shader stages a binding is visible from. Multiple flags
+    /// may be OR'd (e.g. `{ vertex, fragment }` for a uniform buffer
+    /// read by both stages).
+    flags shader-stage {
+        vertex,
+        fragment,
+        compute,
+    }
+
+    /// Binding-slot description — what a shader's `@group(N) @binding(M)`
+    /// expects to hold. `binding` is the WGSL binding index within its
+    /// group; `visibility` names the stages that read it; `ty` picks
+    /// which of the four binding kinds this slot holds.
+    record bind-group-layout-entry {
+        binding: u32,
+        visibility: shader-stage,
+        ty: binding-type,
+    }
+
+    variant binding-type {
+        buffer(buffer-binding-layout),
+        sampler(sampler-binding-layout),
+        texture(texture-binding-layout),
+        storage-texture(storage-texture-binding-layout),
+    }
+
+    /// Buffer-slot description.
+    record buffer-binding-layout {
+        %type: buffer-binding-type,
+        /// If true, `set-bind-group`'s `dynamic-offsets` list carries
+        /// a u32 per such slot at draw time — lets one bind group
+        /// re-target different byte ranges of the same buffer.
+        has-dynamic-offset: bool,
+        /// Minimum accepted binding size (spec's optional field —
+        /// `none` = derived from shader). Used to reject
+        /// out-of-bounds accesses at bind time.
+        min-binding-size: option<u64>,
+    }
+
+    enum buffer-binding-type {
+        uniform,
+        storage,
+        read-only-storage,
+    }
+
+    /// Sampler-slot description. See file-level v0.3 note — full
+    /// `device.create-sampler` still ships in v0.5.
+    record sampler-binding-layout {
+        %type: sampler-binding-type,
+    }
+    enum sampler-binding-type {
+        filtering,
+        non-filtering,
+        comparison,
+    }
+
+    /// Texture-slot description.
+    record texture-binding-layout {
+        sample-type: texture-sample-type,
+        view-dimension: texture-view-dimension,
+        /// True when the bound view targets a multi-sampled texture.
+        /// Multi-sample creation still ships with textures in v0.5;
+        /// the flag is here so shader-facing layouts don't need a
+        /// version bump when MSAA lands.
+        multisampled: bool,
+    }
+    enum texture-sample-type {
+        float,
+        unfilterable-float,
+        depth,
+        sint,
+        uint,
+    }
+    enum texture-view-dimension {
+        d1,
+        d2,
+        d2-array,
+        cube,
+        cube-array,
+        d3,
+    }
+
+    /// Storage-texture slot description — R/W texture bound to a
+    /// compute or fragment stage that WGSL reads/writes as texels.
+    record storage-texture-binding-layout {
+        access: storage-texture-access,
+        format: texture-format,
+        view-dimension: texture-view-dimension,
+    }
+    enum storage-texture-access {
+        write-only,
+        read-only,
+        read-write,
+    }
+
+    record bind-group-layout-descriptor {
+        entries: list<bind-group-layout-entry>,
+    }
+
+    resource bind-group-layout {
+        /// v0.9: `bindGroupLayout.label = ...`.
+        set-label: func(label: string);
+    }
+
+    /// Concrete resource populating a slot on a bind group.
+    variant binding-resource {
+        buffer(buffer-binding),
+        sampler(borrow<sampler>),
+        texture-view(borrow<texture-view>),
+    }
+
+    /// Bind a range within a buffer to a slot. `offset` must be a
+    /// multiple of 256 for uniform slots, 256 for storage on most
+    /// platforms — the spec's minStorageBufferOffsetAlignment /
+    /// minUniformBufferOffsetAlignment control the exact numbers.
+    record buffer-binding {
+        buffer: borrow<buffer>,
+        offset: u64,
+        /// `none` = to end of buffer.
+        size: option<u64>,
+    }
+
+    record bind-group-entry {
+        binding: u32,
+        /// The concrete resource for this slot. Field is named
+        /// `%resource` because `resource` is a reserved WIT keyword;
+        /// wit-bindgen lowerCamels it to plain `resource` in host
+        /// languages.
+        %resource: binding-resource,
+    }
+
+    record bind-group-descriptor {
+        layout: borrow<bind-group-layout>,
+        entries: list<bind-group-entry>,
+    }
+
+    resource bind-group {
+        /// v0.9: `bindGroup.label = ...`.
+        set-label: func(label: string);
+    }
+
+    // ---- v0.5: Textures beyond the swapchain + samplers ---------------
+
+    /// Which operations a texture supports. Multiple flags OR'd; the
+    /// spec's usage-vs-format compatibility rules apply at
+    /// `create-texture` time.
+    flags texture-usage {
+        copy-src,
+        copy-dst,
+        texture-binding,
+        storage-binding,
+        render-attachment,
+    }
+
+    enum texture-dimension {
+        d1,
+        d2,
+        d3,
+    }
+
+    record texture-descriptor {
+        size: extent3d,
+        mip-level-count: u32,
+        sample-count: u32,
+        dimension: texture-dimension,
+        format: texture-format,
+        usage: texture-usage,
+        /// Formats this texture's views may be created with, beyond
+        /// its own base format. Empty list = base format only (the
+        /// spec's default).
+        view-formats: list<texture-format>,
+    }
+
+    /// Enriched from v0.1's empty stub. Every field is `option<...>`
+    /// so callers can request the spec-default view by passing
+    /// `some(texture-view-descriptor { format: none, ... })` — all
+    /// `none` = same as the argless-`create-view()` of v0.4.
+    record texture-view-descriptor {
+        /// Override the base format (must appear in the texture's
+        /// `view-formats` list; `none` = inherit from texture).
+        format: option<texture-format>,
+        dimension: option<texture-view-dimension>,
+        aspect: texture-aspect,
+        base-mip-level: u32,
+        mip-level-count: option<u32>,
+        base-array-layer: u32,
+        array-layer-count: option<u32>,
+    }
+
+    // ---- Sampler --------------------------------------------------------
+
+    resource sampler {
+        /// v0.9: `sampler.label = ...`.
+        set-label: func(label: string);
+    }
+
+    record sampler-descriptor {
+        address-mode-u: address-mode,
+        address-mode-v: address-mode,
+        address-mode-w: address-mode,
+        mag-filter: filter-mode,
+        min-filter: filter-mode,
+        mipmap-filter: mipmap-filter-mode,
+        lod-min-clamp: f32,
+        lod-max-clamp: f32,
+        /// `some(cmp)` makes this a comparison sampler (used with
+        /// `sampler-binding-type::comparison`); `none` for regular
+        /// filtered / nearest samplers.
+        compare: option<compare-function>,
+        /// 1 = disabled anisotropy (spec default). Max is host-defined
+        /// (typically 16).
+        max-anisotropy: u16,
+    }
+
+    enum address-mode {
+        clamp-to-edge,
+        %repeat,
+        mirror-repeat,
+    }
+
+    enum filter-mode {
+        nearest,
+        linear,
+    }
+
+    enum mipmap-filter-mode {
+        nearest,
+        linear,
+    }
+
+    enum compare-function {
+        never,
+        less,
+        equal,
+        less-equal,
+        greater,
+        not-equal,
+        greater-equal,
+        always,
+    }
+
+    // ---- v0.6: Depth/stencil + blend + rasterizer state -----------------
+
+    record depth-stencil-state {
+        format: texture-format,
+        depth-write-enabled: bool,
+        depth-compare: compare-function,
+        stencil-front: stencil-face-state,
+        stencil-back: stencil-face-state,
+        stencil-read-mask: u32,
+        stencil-write-mask: u32,
+        depth-bias: s32,
+        depth-bias-slope-scale: f32,
+        depth-bias-clamp: f32,
+    }
+
+    record stencil-face-state {
+        compare: compare-function,
+        fail-op: stencil-operation,
+        depth-fail-op: stencil-operation,
+        pass-op: stencil-operation,
+    }
+
+    enum stencil-operation {
+        keep,
+        zero,
+        %replace,
+        invert,
+        increment-clamp,
+        decrement-clamp,
+        increment-wrap,
+        decrement-wrap,
+    }
+
+    record blend-state {
+        color: blend-component,
+        alpha: blend-component,
+    }
+
+    record blend-component {
+        operation: blend-operation,
+        src-factor: blend-factor,
+        dst-factor: blend-factor,
+    }
+
+    enum blend-operation {
+        add,
+        subtract,
+        reverse-subtract,
+        min,
+        max,
+    }
+
+    enum blend-factor {
+        zero,
+        one,
+        src,
+        one-minus-src,
+        src-alpha,
+        one-minus-src-alpha,
+        dst,
+        one-minus-dst,
+        dst-alpha,
+        one-minus-dst-alpha,
+        src-alpha-saturated,
+        constant,
+        one-minus-constant,
+        src1,
+        one-minus-src1,
+        src1-alpha,
+        one-minus-src1-alpha,
+    }
+
+    /// RGBA channel-write mask. Pass all four flags true to reproduce
+    /// v0.5's implicit full-write behavior; clear individual channels
+    /// for shader outputs that shouldn't reach the framebuffer.
+    flags color-write-mask {
+        red,
+        green,
+        blue,
+        alpha,
+    }
+
+    enum cull-mode {
+        none,
+        front,
+        back,
+    }
+
+    enum front-face {
+        ccw,
+        cw,
+    }
+
+    // ---- v0.4: Vertex + index buffers -----------------------------------
+
+    /// One attribute inside a vertex-buffer-layout. The `offset` is
+    /// bytes-from-start-of-vertex; `shader-location` matches WGSL's
+    /// `@location(N)` annotation on the corresponding input.
+    record vertex-attribute {
+        format: vertex-format,
+        offset: u64,
+        shader-location: u32,
+    }
+
+    /// Layout of a single vertex-buffer slot. `array-stride` is the
+    /// bytes between consecutive vertices; `step-mode` picks whether
+    /// the buffer advances per vertex or per instance.
+    record vertex-buffer-layout {
+        array-stride: u64,
+        step-mode: vertex-step-mode,
+        attributes: list<vertex-attribute>,
+    }
+
+    enum vertex-step-mode {
+        vertex,
+        instance,
+    }
+
+    /// Complete spec enum for GPUVertexFormat. Kebab-case per WIT
+    /// convention: `float32x4` on the JS side becomes `float32x4` here
+    /// (the digit is not a leading identifier char, so no escaping),
+    /// but shape-family names get hyphenated: `uint8x2` → `uint8x2`,
+    /// `snorm16x4` → `snorm16x4`. Every arm here maps 1:1 to a spec
+    /// `GPUVertexFormat` name — no reshaping.
+    enum vertex-format {
+        // 8-bit
+        uint8, uint8x2, uint8x4,
+        sint8, sint8x2, sint8x4,
+        unorm8, unorm8x2, unorm8x4,
+        snorm8, snorm8x2, snorm8x4,
+        // 16-bit
+        uint16, uint16x2, uint16x4,
+        sint16, sint16x2, sint16x4,
+        unorm16, unorm16x2, unorm16x4,
+        snorm16, snorm16x2, snorm16x4,
+        float16, float16x2, float16x4,
+        // 32-bit
+        float32, float32x2, float32x3, float32x4,
+        uint32, uint32x2, uint32x3, uint32x4,
+        sint32, sint32x2, sint32x3, sint32x4,
+        // Packed. WIT identifier rules forbid bare-digit hyphen segments,
+        // so the spec's `unorm10-10-10-2` becomes `rgb10a2-unorm` here
+        // (same RGB10A2 layout, named after the graphics-API convention).
+        // JS glue maps rgb10a2-unorm → 'unorm10-10-10-2'.
+        rgb10a2-unorm,
+        unorm8x4-bgra,
+    }
+
+    /// Width of an index-buffer element. WebGPU only supports the two
+    /// sizes below; `uint8` is not a valid index format in the spec.
+    enum index-format {
+        uint16,
+        uint32,
+    }
+
+    // ---- v0.7: Compute pipelines ----------------------------------------
+
+    /// One pipeline-override constant (WGSL `override`).  Mirrors
+    /// `GPUProgrammableStage.constants` from the WebGPU spec —
+    /// key/value pairs the runtime specialises into the WGSL
+    /// module at pipeline-compile time.  `key` is the override's
+    /// name from the WGSL source (or numeric-id encoded as string);
+    /// `value` is the concrete f64 the spec requires (each
+    /// consumer downcasts to its own scalar type — u32 / i32 / f32
+    /// / bool — per WGSL semantics).
+    record constant-entry {
+        key: string,
+        value: f64,
+    }
+
+    /// One programmable stage — used by compute pipelines here.
+    /// vertex-state / fragment-state stay separate so the compute
+    /// shape stays symmetric.
+    ///
+    /// `constants` carries the WGSL `override`-constant values the
+    /// caller wants specialised into the compiled pipeline.  Empty
+    /// list means every override keeps its WGSL-declared default.
+    /// The list is additive over v0.9 — a v0.9 consumer that
+    /// doesn't know about the field passes `[]` and gets identical
+    /// behaviour to before this landing.
+    record compute-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+        constants: list<constant-entry>,
+    }
+
+    record compute-pipeline-descriptor {
+        compute: compute-state,
+        layout: pipeline-layout-option,
+    }
+
+    resource compute-pipeline {
+        /// v0.9: `computePipeline.label = ...`.
+        set-label: func(label: string);
+    }
+
+    resource compute-pass-encoder {
+        set-pipeline: func(pipeline: borrow<compute-pipeline>);
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+
+        /// `pass.dispatchWorkgroups(x, y, z)`. Each of x/y/z must be
+        /// <= the adapter's `maxComputeWorkgroupsPerDimension` limit.
+        dispatch-workgroups: func(x: u32, y: u32, z: u32);
+
+        /// `pass.dispatchWorkgroupsIndirect(buffer, offset)`. Reads
+        /// three u32s from the buffer at `offset` as the (x, y, z)
+        /// counts; buffer must have `buffer-usage::indirect`.
+        dispatch-workgroups-indirect: func(
+            indirect-buffer: borrow<buffer>,
+            indirect-offset: u64,
+        );
+
+        /// v0.9 fused-crossing shortcut for the per-kernel dispatch
+        /// pattern that dominates ML runtimes' compute passes:
+        /// `set-pipeline(pipeline)` + `set-bind-group(0, group, [])`
+        /// + `dispatch-workgroups(x, y, z)` collapsed into one host
+        /// trap. The kernel-loop's inner triple ships as 1 crossing
+        /// rather than 3. Bind group is always slot 0 with no
+        /// dynamic offsets; if a caller needs a different slot or
+        /// dynamic-offsets they must emit the separate set-* /
+        /// dispatch-* calls. The wire-slot analog of
+        /// `device.dispatch-compute-one` but at the per-pass loop
+        /// scope, targeting runtimes (ExecuTorch, LiteRT) that
+        /// amortize encoder+pass+submit across many dispatches.
+        dispatch-configured: func(
+            pipeline:   borrow<compute-pipeline>,
+            bind-group: borrow<bind-group>,
+            workgroup-count-x: u32,
+            workgroup-count-y: u32,
+            workgroup-count-z: u32,
+        );
+
+        /// `pass.end()`. Consumes the pass — drop after this call.
+        %end: func();
+    }
+
+    // ---- v0.7: Render bundles -------------------------------------------
+
+    /// Pre-declares what render passes can replay this bundle. Every
+    /// field must match the executing pass exactly (spec's
+    /// compatibility rules); `depth-stencil-format: none` = bundle
+    /// records no depth-stencil-attaching draws.
+    record render-bundle-encoder-descriptor {
+        color-formats: list<texture-format>,
+        depth-stencil-format: option<texture-format>,
+        sample-count: u32,
+        depth-read-only: bool,
+        stencil-read-only: bool,
+    }
+
+    /// Records a sequence of draws that can be replayed cheaply via
+    /// `render-pass-encoder.execute-bundles`. Same recording surface
+    /// as a `render-pass-encoder` minus depth-stencil controls (those
+    /// live on the executing pass) plus `finish()`.
+    resource render-bundle-encoder {
+        set-pipeline: func(pipeline: borrow<render-pipeline>);
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+        set-vertex-buffer: func(
+            slot: u32,
+            buf: borrow<buffer>,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+        set-index-buffer: func(
+            buf: borrow<buffer>,
+            format: index-format,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+        draw: func(
+            vertex-count: u32,
+            instance-count: u32,
+            first-vertex: u32,
+            first-instance: u32,
+        );
+        draw-indexed: func(
+            index-count: u32,
+            instance-count: u32,
+            first-index: u32,
+            base-vertex: s32,
+            first-instance: u32,
+        );
+        /// `finish()`. Consumes the encoder — drop after this call.
+        finish: func() -> render-bundle;
+
+        // -- v0.9 additions: debug-group + label -----------------------
+
+        /// v0.9: `renderBundleEncoder.pushDebugGroup(label)` /
+        /// `popDebugGroup()`. Recorded into the bundle so replays
+        /// carry the scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderBundleEncoder.label = ...`.
+        set-label: func(label: string);
+    }
+
+    resource render-bundle {}
+}
+
+/// Guest-side default: the guest imports the full `gpu` interface and
+/// nothing else. Hosts that also want to expose the raw types (records +
+/// variants) as re-exports import `types` separately.
+world webgpu-host {
+    export types;
+    export gpu;
+}

@@ -1,0 +1,55 @@
+[package]
+name = "cognition-gliner-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime runner for gliner.composed.wasm. Wires wasi:filesystem + host:onnx-runtime satisfier, instantiates the guest, and drives predict_entities() against a real gliner_medium-v2.1 ONNX bundle. Sibling of cognition-vit-runner + cognition-t5-runner; verifies the retrofit-side tokenizer-source pipeline end-to-end natively (no wasmos-runtime dep)."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "cognition_gliner_runner"
+path = "src/lib.rs"
+
+[dependencies]
+# Same wasmtime 48.0.1 pin every other cognition wasmtime runner
+# uses so the linker types line up across satisfiers.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"
+
+# host:onnx-runtime@0.1.0 satisfier — same one cognition-vit-runner
+# + cognition-t5-runner use, backed by the ort crate.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+# `libc::_exit(0)` shim for the Dawn+ORT static-destruction-order
+# fiasco on `--execution-provider web-gpu` shutdown.  Same shape
+# ocr-pipeline-composed-host + whisper-composed-host use.  See
+# `docs/spec/host-onnx-runtime-execution-providers.md` §3.2 +
+# memory `ort_dawn_shutdown_mutex_upstream_tracking`.
+libc = "0.2"
+
+[[bin]]
+name = "cognition-gliner-predict"
+path = "src/bin/gliner_predict.rs"
+
+[features]
+# Slice B.2 macOS WebGPU (source-built ORT).  Cascades to
+# `wasmos-host-primitives-w48/webgpu-macos` which turns on
+# `ort/load-dynamic` so the WebGPU EP resolves at runtime from
+# `$ORT_DYLIB_PATH` (see `scripts/build-ort-webgpu-macos.sh`).
+# See `docs/spec/host-onnx-runtime-execution-providers.md` §3.2.a.
+webgpu-macos = ["wasmos-host-primitives-w48/webgpu-macos"]
+# Slice B WebGPU on Linux/Windows/wasm32 (prebuilt ORT ships EP).
+webgpu = ["wasmos-host-primitives-w48/webgpu"]
+
+[dev-dependencies]
+tempfile = "3"

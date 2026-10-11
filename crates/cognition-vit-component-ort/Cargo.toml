@@ -1,0 +1,27 @@
+[package]
+name = "cognition-vit-component-ort"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Slice 4 of the ViT roadmap — the real-ORT sibling of cognition-vit-component. Same tegmentum:ai/image-classification export, but the guest dispatches through host:onnx-runtime@0.1.0 instead of the in-guest MockViTBackend."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+thiserror = "1"
+
+# wit-bindgen driver for the wasm target — same pin the rest
+# of the workspace uses (see workspace root's [patch.crates-io]
+# for the JSPI callback-reentry fix).
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[package.metadata.cognition-slice]
+slice = "4"
+description = "Real-ORT ViT classifier via host:onnx-runtime@0.1.0. Loads onnx/model.onnx from a wasi filesystem preopen; per-graph session cached across calls. Composes into a wasmtime consumer that wires the ORT satisfier natively."
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

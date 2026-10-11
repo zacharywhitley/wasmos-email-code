@@ -1,0 +1,28 @@
+[package]
+name = "cognition-executorch-wasmos-satisfier"
+version = "0.1.0"
+edition = "2021"
+description = "Wasmos-native satisfier for host:executorch-runtime/runtime@0.1.0 — wasi-nn warmup pool Phase 2 slice 2. Sibling to cognition-{ort,litert}-wasmos-satisfier; wraps executorch::module::Module (tempfile-backed since the crate's Module::new takes a path). See docs/spec/wasi-nn-warmup-pool.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cognition_executorch_wasmos_satisfier"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+anyhow = "1"
+
+# executorch crate directly — same 0.12.0 executorch-runtime-native
+# uses, so build artifacts share.  Requires
+# EXECUTORCH_RS_EXECUTORCH_LIB_DIR at build time.  Without it,
+# executorch-sys's build.rs emits a stub that panics at load —
+# the crate WILL compile without the env var but calls fail at
+# run time.
+executorch = { version = "=0.12.0", features = ["tensor-ptr", "module"] }
+
+# NamedTempFile so we can hand executorch::module::Module a path
+# to a file we own the lifetime of.
+tempfile = "3"

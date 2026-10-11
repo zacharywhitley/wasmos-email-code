@@ -1,0 +1,106 @@
+package tegmentum:ai-chat;
+
+/// Multi-turn variant of `tegmentum:ai/text-generation`, kept
+/// on its own package so a component can export both the
+/// single-turn and multi-turn surfaces cleanly.  Bridges to
+/// `tegmentum:cognition-llm-engine/llm-engine.session.
+/// generate(list<message>, ...)` on the adapter side — that
+/// engine surface has always taken structured messages; this
+/// capability WIT is what's growing to match.
+interface text-generation-chat {
+    /// One turn of a chat exchange.  Content is UTF-8 text
+    /// for v0.1.
+    record chat-message {
+        role: chat-role,
+        content: string,
+    }
+
+    /// Chat roles.  Matches OpenAI/Anthropic-shaped
+    /// `messages[].role` vocabulary.
+    enum chat-role {
+        system,
+        user,
+        assistant,
+        tool,
+    }
+
+    /// A tool call emitted by the assistant during
+    /// generation.  `arguments-json` is the tool's arguments
+    /// serialized as UTF-8 JSON — mirrors
+    /// OpenAI/Anthropic's `function.arguments` shape.  The
+    /// engine WIT surface carries the arguments as opaque
+    /// `list<u8>` + a media-type discriminator; this
+    /// capability WIT narrows to the JSON case (the common
+    /// wire format across every LLM API today) so consumers
+    /// don't have to deal with media-type branching.
+    record chat-tool-call {
+        id: string,
+        name: string,
+        arguments-json: string,
+    }
+
+    /// One decoded event.
+    variant chat-event {
+        token(string),
+        /// Assistant asked the caller to invoke `chat-tool-call`.
+        /// The generation loop typically emits one or more
+        /// `tool-call` events followed by a `done(stop-token)`;
+        /// the caller executes the tool and re-runs
+        /// `generate-chat` with a `tool` role message carrying
+        /// the result.
+        tool-call(chat-tool-call),
+        done(chat-stop-reason),
+        error(string),
+    }
+
+    /// Why the loop ended.
+    enum chat-stop-reason {
+        stop-token,
+        max-tokens,
+        cancelled,
+        out-of-cache,
+    }
+
+    /// Sampling knobs; all optional.
+    record chat-sampling-options {
+        max-tokens: option<u32>,
+        temperature: option<f32>,
+        top-p: option<f32>,
+        top-k: option<u32>,
+        seed: option<u64>,
+        stop-sequences: option<list<string>>,
+    }
+
+    /// Multi-turn generate.  Preserves the full history so
+    /// downstream satisfiers that own a real chat template
+    /// (llama.cpp reading from GGUF, remote OpenAI, …) can
+    /// frame the conversation correctly.
+    generate-chat: func(
+        messages: list<chat-message>,
+        options: chat-sampling-options,
+    ) -> list<chat-event>;
+
+    /// Streaming counterpart of `generate-chat`.  Owns a pull-
+    /// based cursor over the same event stream that
+    /// `generate-chat` buffers before returning.  The composed
+    /// guest's underlying `llm-engine.generation` has always
+    /// been pull-based; this resource projects that shape onto
+    /// the capability WIT so hosts can flush tokens as they're
+    /// produced instead of after the whole response completes.
+    resource stream-generation {
+        /// Pull the next event.  Returns `none` when the stream
+        /// is exhausted — the terminal `chat-event.done` or
+        /// `chat-event.error` is delivered as the last event
+        /// BEFORE the `none` result.  Subsequent calls after
+        /// the first `none` continue to return `none`.
+        next: func() -> option<chat-event>;
+    }
+
+    /// Kick off a streaming multi-turn generation.  The
+    /// returned resource is a pull cursor — call `next()`
+    /// repeatedly until it yields `none`.
+    generate-chat-stream: func(
+        messages: list<chat-message>,
+        options: chat-sampling-options,
+    ) -> stream-generation;
+}

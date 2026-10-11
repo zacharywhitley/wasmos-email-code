@@ -1,0 +1,99 @@
+[package]
+name = "cognition-continuity"
+version = "0.1.0"
+edition = "2021"
+description = "Bridge crate wiring cognition-llm Sessions to wasm-continuity's freeze/hydrate substrate — Phase 0 of docs/spec/cognition-inference-continuity.md."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+cognition-model = { path = "../../../xet-wasm/crates/cognition-model" }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+wasm-continuity = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity-fencing" }
+wasm-continuity-transport = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity-transport", optional = true }
+wasm-continuity-transport-http = { path = "../../../wasmos/wasm-continuity/crates/wasm-continuity-transport-http", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = ["transport-http"]
+transport-http = ["dep:wasm-continuity-transport", "dep:wasm-continuity-transport-http"]
+# Off by default — pulls in cognition-ggml-adapter's llama.cpp
+# build, which needs a working native toolchain (Metal/
+# Accelerate on macOS; a compatible libclang on Linux). Turn
+# on with `cargo test -p cognition-continuity
+# --features real-engine-conformance` on a workstation with
+# both COGNITION_GGML_TEST_MODEL set AND the toolchain present.
+real-engine-conformance = [
+    "dep:cognition-ggml-adapter",
+    "cognition-ggml-adapter/llama-cpp",
+]
+# Substrate-level ggml-adapter conformance — symmetric with
+# ort-conformance and tvm-conformance. Enables
+# tests/ggml_hermetic_conformance.rs against the ggml adapter's
+# NoopBackend surface (default build, no llama-cpp feature).
+# Costs nothing to run; no GGUF fixture, no toolchain, no
+# C++ build. Closes the three-adapter conformance set.
+ggml-conformance = ["dep:cognition-ggml-adapter"]
+# Substrate-level ORT-LLM conformance — hermetic, uses a
+# purpose-built in-memory backend to drive OrtLlmSession
+# through SourceBridge/DestinationBridge. Enables the
+# `tests/ort_conformance.rs` file without pulling any native
+# ORT dylib. Backs Follow-up 1's claim that
+# cognition-ort-adapter@0.4 supports handoff for the
+# whisper/bert/roberta families.
+ort-conformance = ["dep:cognition-ort-llm-adapter"]
+# Substrate-level TVM-LLM conformance — symmetric with
+# ort-conformance. Enables tests/tvm_conformance.rs. No
+# native TVM dylib required (uses cognition-tvm-llm-adapter's
+# default build, no tvm-rt feature).
+tvm-conformance = ["dep:cognition-tvm-llm-adapter"]
+# Umbrella: turn on every hermetic conformance surface at
+# once. Lets CI run
+#   cargo test -p cognition-continuity --features all-conformance
+# and get the ggml + ort + tvm hermetic sets in one pass
+# instead of three separate --features invocations. Does NOT
+# include real-engine-conformance — that one still needs the
+# native llama.cpp toolchain + a GGUF fixture and belongs on
+# its own CI matrix cell.
+all-conformance = [
+    "ggml-conformance",
+    "ort-conformance",
+    "tvm-conformance",
+]
+
+# cognition-ggml-adapter is pulled by TWO features:
+#   * real-engine-conformance activates `llama-cpp` (native
+#     toolchain path); the feature declaration itself carries
+#     the `llama-cpp` sub-feature.
+#   * ggml-conformance takes the default build (NoopBackend
+#     only) — no C++ dep chain, fast to compile.
+# Cargo unifies features additively when both are enabled, so
+# real-engine-conformance still gets llama-cpp; ggml-conformance
+# alone stays hermetic.
+[dependencies.cognition-ggml-adapter]
+path = "../cognition-ggml-adapter"
+optional = true
+
+# ORT-LLM conformance surface — cognition-ort-llm-adapter's
+# default build (no ort-rt feature) uses the noop backend and
+# a spy backend under tests/; the continuity test wires
+# OrtLlmSession → SnapshotableInMemoryBackend and rides through
+# SourceBridge + DestinationBridge. No ORT dylib, no toolchain
+# blockers.
+[dependencies.cognition-ort-llm-adapter]
+path = "../cognition-ort-llm-adapter"
+optional = true
+
+# TVM-LLM conformance surface — same posture as ort-llm above.
+[dependencies.cognition-tvm-llm-adapter]
+path = "../cognition-tvm-llm-adapter"
+optional = true
+
+[dev-dependencies]
+# Determinism conformance test uses uuid for workload identity.
+uuid = { version = "1", features = ["v4"] }

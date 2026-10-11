@@ -1,0 +1,25 @@
+[package]
+name = "cognition-openrouter-adapter"
+version = "0.1.0"
+edition = "2021"
+description = "OpenRouter (openrouter.ai) as a first-class Cognition LLM provider. Wraps cognition-remote-adapter's OpenAiTransport with OpenRouter-specific concerns: /api/v1/models catalog sync, provider routing preferences, identification headers (HTTP-Referer, X-Title), OpenRouter-native fallback config. See docs/openrouter-integration.md."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cognition-llm = { path = "../cognition-llm" }
+# Reuses OpenAiTransport for the actual /v1/chat/completions
+# round-trip since OpenRouter IS OpenAI-compatible on that
+# endpoint. The `openai` feature pulls in reqwest.
+cognition-remote-adapter = { path = "../cognition-remote-adapter", features = ["openai"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+# Blocking HTTP for the catalog sync — matches the sync
+# LlmEngine SPI so we don't bleed a runtime into the caller.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[dev-dependencies]
+# In-process HTTP mock for catalog + chat round-trip tests
+# without a live network. Same crate cognition-http-resolver
+# uses.
+httpmock = "0.7"

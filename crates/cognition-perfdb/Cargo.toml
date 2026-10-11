@@ -1,0 +1,36 @@
+[package]
+name = "cognition-perfdb"
+version = "0.1.0"
+edition = "2021"
+description = "§40 performance-database primitives — PerfKey / PerfMeasurement / PerfRecord / PerfDatabase trait plus JSON-file persister. Extracted from cognition-llm so bench crates can record runs without pulling the LLM engine surface."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# `cognition-perfdb-append-mobilenetv2` reads the output of
+# `scripts/bench-mobilenetv2-all-runtimes.sh --json` on stdin and
+# appends one PerfRecord per ok leg to
+# $HOME/.cognition/perf.json.
+[[bin]]
+name = "cognition-perfdb-append-mobilenetv2"
+path = "src/bin/append_mobilenetv2.rs"
+
+# `cognition-perfdb-summary` walks perf.json and prints a
+# grouped mean-decode-tps + p95-latency table per engine.
+[[bin]]
+name = "cognition-perfdb-summary"
+path = "src/bin/summary.rs"
+
+# `cognition-perfdb-append-bench` scans stdin for `BENCH:` lines
+# emitted by any of the individual leg scripts under
+# scripts/bench-*.sh and appends one PerfRecord per line.
+# Callers pipe: `bash scripts/bench-foo.sh | cognition-perfdb-append-bench`.
+[[bin]]
+name = "cognition-perfdb-append-bench"
+path = "src/bin/append_bench.rs"
+
+[dev-dependencies]
+tempfile = "3"

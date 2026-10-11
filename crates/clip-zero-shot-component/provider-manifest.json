@@ -1,0 +1,13 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "clip-zero-shot-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference",
+    "tegmentum:tokenizer/tokenizer-source"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/zero-shot-image-classify"],
+  "priority": 100,
+  "note": "CLIP ViT-B/32 zero-shot image classify. Vision encoder + text encoder in-component; cosine-similarity reduction + softmax."
+}

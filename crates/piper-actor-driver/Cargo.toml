@@ -1,0 +1,47 @@
+[package]
+name = "piper-actor-driver"
+version = "0.1.0"
+edition = "2021"
+description = "Native driver for the Piper-on-Girder pilot. Instantiates girder::Runtime, injects cognition's ORT satisfier, spawns the warm-session-actor, and drives warm + synthesize round-trips. See docs/spec/piper-on-girder.md."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "piper_actor_driver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "piper-actor-bench"
+path = "src/bin/bench.rs"
+
+# Phase 2 bench harness — spawns the full five-actor pipeline
+# + reports serial vs parallel dispatch wall-clock. See the
+# module-level docs for usage.
+[[bin]]
+name = "piper-actor-bench-phase2"
+path = "src/bin/bench_phase2.rs"
+
+[dependencies]
+girder-runtime = { path = "../../../wasmos/girder/crates/girder-runtime" }
+girder-core = { path = "../../../wasmos/girder/crates/girder-core" }
+cognition-ort-wasmos-satisfier = { path = "../cognition-ort-wasmos-satisfier" }
+
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# For parsing Piper voice config.json (phoneme_id_map) — the
+# --voice-config path.  Serde in name-only; no derive needed.
+serde_json = "1"
+# Phase 2.5 parallel dispatch — FuturesUnordered dispatches the
+# per-sentence pipelines concurrently against the warm-session
+# pool + yields results in completion order (not input order),
+# which lines up 1:1 with the stitcher's out-of-order buffer.
+# Same 0.3 pin cognition-openai-server uses.
+futures-util = "0.3"
+
+# §40 perf database — bench binaries record each run.  Depend
+# on the leaf crate directly to avoid the LlmEngine surface.
+cognition-perfdb = { path = "../cognition-perfdb" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tempfile = "3"

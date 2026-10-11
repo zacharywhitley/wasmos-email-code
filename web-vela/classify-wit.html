@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition &mdash; classify (WIT path)</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">&larr; All panels</a></nav>
+    <h1>Image classification (WIT-components path)</h1>
+    <p class="lede">
+        LiteRT image classification through the native-shape
+        <code>.composed.wasm</code> + <code>wasi-browser-*</code>
+        path.  Enabled by migrating xet-wasm's
+        <code>cognition-model-component</code> to @0.2.12 wit-deps
+        and using the no-http variant to sidestep Phase 2.6's
+        imports-only <code>wasi-browser-http</code>.  Full
+        inference lands with Phase 3.2 LiteRT WebGPU host wiring.
+    </p>
+
+    <cognition-classify-wit></cognition-classify-wit>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

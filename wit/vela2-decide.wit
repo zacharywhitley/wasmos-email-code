@@ -1,0 +1,208 @@
+package tegmentum:ai;
+
+/// Vela 2.0 semantic routing / decision model surface.
+///
+/// Family target: `vllm-sr/Vela-2.0-0.3B` (apache-2.0, multilingual,
+/// 22-layer ModernBERT encoder, 8K-32K context).  The decoder
+/// variants (0.8B/4B/9B, Qwen3.5-based) share this interface — one
+/// WIT, multiple backends.
+///
+/// Vela 2.0 answers five question types over a shared (state,
+/// instructions, over, criteria) request shape.  Each verb here
+/// corresponds to one question type and keeps the response typed:
+///
+///   choice — pick one of 2–255 options (routing)
+///   noul   — yes/no condition check
+///   set    — select 0+ labels independently
+///   score  — rate on an ordered 2–10 scale (deferred to Slice C)
+///   span   — label character ranges in a state field (Slice B)
+///
+/// See docs/vela2-integration-plan-2026-10-09.md.
+interface vela2-decide {
+    record vela2-label {
+        /// Short identifier the caller supplies and gets back.
+        key: string,
+        /// Natural-language description for the model.
+        description: string,
+    }
+
+    /// Request state — any combination of request/context/answer may
+    /// be present.  The verb's `over` argument names which field the
+    /// question targets.
+    record vela2-state {
+        request: option<string>,
+        context: option<string>,
+        answer: option<string>,
+    }
+
+    variant vela2-error {
+        model-not-loaded(string),
+        invalid-input(string),
+        too-many-labels(string),
+        inference-failed(string),
+    }
+
+    /// Choice: pick one of 2–255 labels.  Returns the top choice key
+    /// plus the full softmax distribution for calibration /
+    /// confidence display.
+    record vela2-choice-result {
+        choice: string,
+        confidence: f32,
+        probabilities: list<tuple<string, f32>>,
+    }
+
+    /// Trailing `temperature: option<f32>` overrides this question's
+    /// per-qtype calibration temperature from `calibration.json`.
+    /// `none` → use the shipped calibration (recommended default).
+    /// Lower values sharpen the distribution; higher values
+    /// smooth it.  Values ≤ 0 are treated as 1.0 (no scaling).
+    choice: func(
+        state: vela2-state,
+        instructions: string,
+        over: string,
+        labels: list<vela2-label>,
+        temperature: option<f32>
+    ) -> result<vela2-choice-result, vela2-error>;
+
+    /// Noul (yes/no): P(yes) ∈ [0, 1].  No labels — the question is
+    /// in `instructions` and the answer is a probability.
+    noul: func(
+        state: vela2-state,
+        instructions: string,
+        over: string,
+        temperature: option<f32>
+    ) -> result<f32, vela2-error>;
+
+    /// Set: 0+ labels can apply (multi-label).  Each label scored
+    /// independently; `selected` is the subset above `threshold`.
+    /// Pass `threshold = none` to use the model's shipped
+    /// per-schema calibration.
+    record vela2-set-result {
+        selected: list<string>,
+        probabilities: list<tuple<string, f32>>,
+        threshold: f32,
+    }
+
+    set: func(
+        state: vela2-state,
+        instructions: string,
+        over: string,
+        labels: list<vela2-label>,
+        threshold: option<f32>,
+        temperature: option<f32>
+    ) -> result<vela2-set-result, vela2-error>;
+
+    /// Score: ordered-level scoring over 2-10 levels.  Returns the
+    /// expected zero-based level (continuous) in [0, num_levels-1]
+    /// plus the full discrete distribution.  `confidence` =
+    /// 1 - normalized_variance of the distribution (Decision
+    /// runtime convention).
+    record vela2-score-result {
+        score: f32,              // expected level
+        confidence: f32,         // 1 - normalized_variance
+        legend: list<string>,    // level index → name
+        probabilities: list<tuple<string, f32>>,
+    }
+
+    score: func(
+        state: vela2-state,
+        instructions: string,
+        over: string,
+        levels: list<string>,
+        temperature: option<f32>
+    ) -> result<vela2-score-result, vela2-error>;
+
+    /// Span: label character ranges in a state field.  Each span
+    /// names ONE label applied to a contiguous character range of
+    /// the targeted field, with the matched text slice and the
+    /// per-span confidence.  Spans are returned in text order,
+    /// grouped by run (adjacent same-label words collapse into one
+    /// span).  An empty list means the model found no spans above
+    /// threshold.  Pass `threshold = none` to use the model's
+    /// shipped calibration (currently 0.5 fallback).
+    record vela2-span {
+        label:       string,
+        start-char:  u32,
+        end-char:    u32,
+        text:        string,
+        confidence:  f32,
+    }
+
+    span: func(
+        state: vela2-state,
+        instructions: string,
+        over: string,
+        labels: list<vela2-label>,
+        threshold: option<f32>,
+        temperature: option<f32>
+    ) -> result<list<vela2-span>, vela2-error>;
+
+    /// Multi-question batching — mirrors the Python SystemOne
+    /// contract's `Vela2.encode([q1, q2, …])` path.  All N
+    /// questions share one state + one forward pass; each returns
+    /// its own answer sliced from the opt_logits (choice/noul/
+    /// set/score) or span_logits (span) output.
+    ///
+    /// Mixed opt-head + span batches work: opt-head labels get
+    /// `[O]` markers, span labels get `[E]` markers, in caller
+    /// order.  Questions can target different `over` state
+    /// fields (request / context / answer); the schema emits one
+    /// SEG + state block per distinct target.  Windowing is
+    /// engaged only when all questions share one `over`; a
+    /// multi-segment batch that would exceed 8192 tokens
+    /// returns `invalid-input`.
+    ///
+    /// Note: batched answers can differ slightly from
+    /// single-question calls because the ModernBERT backbone's
+    /// attention sees sibling questions.  Python reference
+    /// accepts this as the design — batching is "cheaper N
+    /// calls", not "exact N calls".
+    enum vela2-question-kind { choice, noul, set, score, span }
+
+    record vela2-batch-question {
+        kind: vela2-question-kind,
+        instructions: string,
+        over: string,
+        /// Labels for choice/set/span.  Levels for score are
+        /// passed here with empty descriptions.  Ignored for
+        /// noul.
+        labels: list<vela2-label>,
+        /// Optional threshold override — only used by set/span.
+        threshold: option<f32>,
+        /// Optional per-question temperature override.  `none`
+        /// uses the shipped calibration default for the
+        /// question's qtype.  Values ≤ 0 are treated as 1.0.
+        temperature: option<f32>,
+    }
+
+    variant vela2-batch-answer {
+        choice(vela2-choice-result),
+        noul(f32),
+        %set(vela2-set-result),
+        score(vela2-score-result),
+        span(list<vela2-span>),
+    }
+
+    batch: func(
+        state: vela2-state,
+        questions: list<vela2-batch-question>
+    ) -> result<list<vela2-batch-answer>, vela2-error>;
+
+    /// Streaming variant of `batch`.  Returns a `batch-iter`
+    /// resource; the caller polls `next()` until it returns
+    /// `none`.  The forward pass still runs eagerly (vela2's
+    /// 0.3B encoder is sub-100ms); streaming yields latency
+    /// hiding on the DECODE / POST-PROCESS side, not on
+    /// inference itself.  Order of returned answers matches
+    /// the input `questions` list.
+    resource batch-iter {
+        /// Yield the next answer in question order.  Returns
+        /// `none` when the stream is exhausted.
+        next: func() -> option<vela2-batch-answer>;
+    }
+
+    batch-stream: func(
+        state: vela2-state,
+        questions: list<vela2-batch-question>
+    ) -> result<batch-iter, vela2-error>;
+}

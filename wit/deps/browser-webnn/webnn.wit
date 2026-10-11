@@ -1,0 +1,183 @@
+package browser:webnn@0.1.0;
+
+/// The minimum WebNN surface a wasm component needs to satisfy
+/// `wasi:nn@0.2.0-rc-2024-10-28` from a browser tab.  Sibling
+/// package to `browser:webgpu@0.9.0` — same "the browser
+/// provides, the wasm imports" shape; both are satisfied
+/// browser-side by a JS shim over the corresponding
+/// `navigator.*` API.
+///
+/// Positioning: this is Layer-1 for the browser-OpenVINO lane.
+/// WebNN in Chromium 133+ (2025-02) dispatches through
+/// **OpenVINO's C++ runtime on Windows/Linux Intel**, Core ML
+/// on macOS, DirectML on Windows with non-Intel devices.  A
+/// wasm consumer speaking standard `wasi:nn` reaches OpenVINO
+/// without any custom OpenVINO wasm build — the composition is:
+///
+/// ```text
+///   wasm guest
+///     │  imports wasi:nn
+///     ▼
+///   inference-provider-webnn.wasm  ← translates wasi:nn -> browser:webnn
+///     │  imports browser:webnn@0.1.0
+///     ▼
+///   JS satisfier (web/src/adopt/webnn-impl.js)
+///     │  calls navigator.ml.*
+///     ▼
+///   Chromium WebNN implementation
+///     │
+///     ▼
+///   OpenVINO / Core ML / DirectML native runtime
+/// ```
+///
+/// Design decisions (mirroring the ORT / OpenVINO Layer-1
+/// primitives' decision logs):
+///
+///   - Tensor / named-tensor / graph resources declared here
+///     match the `wasi:nn` shape closely so the wasm wrapper's
+///     translation is nearly-identity.  Deliberately not
+///     `use`'d from `wasi:nn` so this Layer-1 primitive stays
+///     self-contained; the wasm wrapper translates by copy.
+///
+///   - Model bytes handed to `graph::load` are opaque; the
+///     browser-side satisfier is responsible for parsing them
+///     into a WebNN `MLGraph`.  For `encoding::onnx` (the only
+///     encoding v0.1 accepts) the JS satisfier calls into
+///     `onnxruntime-web`'s WebNN backend or an inline
+///     onnx-to-MLGraphBuilder loader (see the JS satisfier's
+///     doc-comment for the current strategy).
+///
+///   - `target` is a small enum (`cpu` / `gpu` / `npu` /
+///     `default`) that maps onto WebNN's
+///     `MLDeviceType`.  WebNN accepts hints, not hard
+///     requirements — the browser picks the actual backend.
+///     Cognition planner sets the hint; the browser resolves.
+///
+///   - Errors are a coarse variant (invalid-encoding /
+///     unsupported / invalid-input / execution-failed /
+///     internal-error).  Byte-identical shape to the ORT
+///     primitive's error variant so a wasm wrapper that
+///     targets both can map by-name.
+///
+///   - No global `runtime` resource.  Each `graph` encapsulates
+///     an `MLGraph` + implicit `MLContext`.  Multiple graphs
+///     share the browser's single `navigator.ml` singleton.
+///
+/// Cross-reference: `docs/spec/cognition-openvino.md` §23 (Phase 2B
+/// browser lane — this WIT is the deferred-verdict-sidestep that
+/// answers the "how do we reach OpenVINO in a browser" question
+/// without lifting the C++ runtime into wasm).
+interface runtime {
+    /// Element-type + payload for one tensor.  Byte-identical
+    /// layout to `wasi:nn.tensor-data` / `host:openvino-runtime.
+    /// tensor-data`; the wasm wrapper translates by a value-
+    /// level copy.  Not `use`'d across packages so this Layer-1
+    /// primitive doesn't depend on any other capability types.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload.  Shape is batch-major
+    /// row-major, matching wasi:nn / ONNX / NumPy convention.
+    /// A scalar tensor has `shape: []` and a single-element
+    /// data list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `graph.run`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// Model bytes' on-the-wire encoding.  v0.1 accepts ONNX
+    /// only; native WebNN JSON graph descriptors + OpenVINO IR
+    /// pass-through are v0.2 additions.
+    enum encoding {
+        onnx,
+    }
+
+    /// WebNN device hint — matches `MLDeviceType`.  The browser
+    /// resolves the hint; on Chromium 133+ / Intel this reaches
+    /// OpenVINO for `gpu` and `npu`, Core ML on macOS, DirectML
+    /// on Windows.
+    enum target {
+        cpu,
+        gpu,
+        npu,
+        default,
+    }
+
+    /// Failure modes from `graph::load` and `graph.run`.
+    /// Byte-identical shape to `host:openvino-runtime.
+    /// runtime-error` so a wasm wrapper that bridges both maps
+    /// by-name.
+    variant error {
+        /// Bytes could not be parsed as the requested encoding,
+        /// or the browser's WebNN implementation rejected them.
+        invalid-encoding(string),
+        /// An input tensor was structurally wrong — unknown
+        /// name, shape mismatch, dtype mismatch, missing
+        /// required input.
+        invalid-input(string),
+        /// The graph parsed and compiled but the browser's
+        /// runtime raised an error during compute dispatch.
+        execution-failed(string),
+        /// The browser doesn't support something asked for —
+        /// e.g. WebNN not available on this browser / device,
+        /// requested target hint not honourable, tensor type
+        /// not in the browser's WebNN implementation.
+        unsupported(string),
+        /// Any other browser-side failure (allocation, DOM
+        /// exception, unexpected state).  Callers should treat
+        /// it as "the browser is unhappy, retry unlikely to
+        /// help."
+        internal-error(string),
+    }
+
+    /// A compiled WebNN graph.  Owned by the browser's WebNN
+    /// implementation.  Dropping releases the browser-side
+    /// `MLGraph` + any associated `MLContext` state.
+    ///
+    /// Design note: one graph = one loaded model, matching
+    /// WebNN's `MLGraph` shape.  A wasm wrapper that composes
+    /// multiple models (e.g. encoder + decoder) holds multiple
+    /// `graph` resources.
+    resource graph {
+        /// Load a model from its raw bytes.  Blocking; parsing
+        /// and browser-side compilation can take seconds for
+        /// large models.  `encoding` selects the parser;
+        /// `target` is the device hint.
+        ///
+        /// Deliberately not `constructor(bytes, encoding, target)`
+        /// because constructors cannot return `result<...>` in
+        /// WIT; a static function preserves the failure shape.
+        load: static func(
+            bytes: list<u8>,
+            encoding: encoding,
+            target: target,
+        ) -> result<graph, error>;
+
+        /// Names of the inputs the loaded graph declares.
+        /// Order matches the encoding's declared order (ONNX
+        /// declared-input order for `encoding::onnx`).
+        input-names: func() -> list<string>;
+
+        /// Names of the outputs the loaded graph declares.
+        output-names: func() -> list<string>;
+
+        /// Run inference on the given named inputs.  Order in
+        /// either list is not significant; outputs are returned
+        /// in the graph's declared output order.
+        run: func(
+            inputs: list<named-tensor>,
+        ) -> result<list<named-tensor>, error>;
+    }
+}

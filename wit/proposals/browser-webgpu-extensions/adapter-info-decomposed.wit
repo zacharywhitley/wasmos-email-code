@@ -1,0 +1,142 @@
+package browser:webgpu-ext@0.10.0;
+
+/// Proposal 9 of 9 — Decomposed adapter-info write-through.
+///
+/// Complementary to the mainline
+/// `[method]adapter.get-info() -> adapter-info` verb — same
+/// data, different ABI. The mainline shape returns an
+/// `adapter-info` record whose four `string` fields lower
+/// through the canonical `cabi_realloc` callback: the host
+/// asks the guest for four fresh byte-buffer allocations and
+/// writes each string into its own guest-owned region. That's
+/// the right long-term shape once the shim adopts wit-bindgen
+/// 0.44's realloc plumbing.
+///
+/// Until then, the shim exposes its C-caller-side
+/// `wgpuAdapterGetInfo(WGPUAdapter, WGPUAdapterInfo *)` on
+/// top of a wire that avoids `cabi_realloc`: the caller
+/// hands the host four pre-allocated fixed-capacity byte
+/// buffers (`ADAPTER_INFO_STR_MAX = 256` bytes each) plus
+/// four `usize` out-slots + four `u32` out-slots, and the
+/// host writes strings + scalars directly into them. No
+/// guest allocator round-trip, no callback-shape wire.
+///
+/// This proposal makes that pre-hack shape a first-class
+/// additive extension so the shim's declared WIT world is
+/// self-consistent with the extern block's actual argument
+/// list. Standalone component encoding of the shim (via
+/// `wasm-tools component embed` + `component new`) succeeds
+/// once the extern is repointed here.
+///
+/// Shim entry point unblocked:
+///   * `wgpuAdapterGetInfo` — cognition-webgpu-c-shim/src/lib.rs
+///     line ~1200 (13-i32 extern shape previously conflicted
+///     with the mainline `[method]adapter.get-info() ->
+///     adapter-info` canonical form under strict
+///     `wit-component` validation)
+///
+/// Rationale: strict component validators check that every
+/// declared import's core signature matches the WIT-declared
+/// shape byte-for-byte. The shim's pre-hack 13-i32 form
+/// bypasses `cabi_realloc` intentionally — but the mainline
+/// `adapter.get-info() -> adapter-info` declaration says the
+/// wire is a 2-i32 self-plus-return-pointer shape (canonical
+/// ABI). The two don't reconcile without either (a) adopting
+/// the canonical `cabi_realloc` on the shim's Rust side, or
+/// (b) declaring the pre-hack shape as its own WIT verb.
+/// This proposal is (b) — the shim's temporary bridge until
+/// wit-bindgen 0.44's realloc plumbing lands and the shim's
+/// extern block regenerates to match canonical ABI.
+///
+/// Upstream retirement path: once wit-bindgen 0.44 lands + the
+/// shim adopts the generated bindings, `wgpuAdapterGetInfo`'s
+/// extern regenerates to the canonical `[method]adapter.get-info`
+/// shape and this extension is unused. Kept in the tree as a
+/// historical marker of the pre-cabi_realloc bridge; safe to
+/// retire when `docs/component-encode-gap.md` is deleted.
+///
+/// Async model: matches the file-level convention — the
+/// underlying `GPUAdapter.info` is synchronous by construction
+/// on the JS side; the host implementation is a series of
+/// synchronous writes into the caller-owned regions.
+///
+/// Buffer-size contract: each of `vendor`, `architecture`,
+/// `device`, `description` is a fixed 256-byte writable
+/// region. The host writes at most 255 bytes + a NUL to
+/// each; strings whose UTF-8 encoding exceeds the ceiling
+/// are truncated at a byte boundary that respects codepoint
+/// boundaries (the host never writes a partial multi-byte
+/// sequence). Callers that need longer strings adopt the
+/// mainline canonical shape after the shim regenerates.
+///
+/// Wire form encodes the four `(ptr, len_out)` string slots +
+/// four scalar out-slots as 13 canonical i32 params
+/// (borrow<adapter> is one i32 handle; each write-through
+/// pointer lowers to a bare u32 memory offset):
+///
+///   1. `adapter`  — borrow<adapter> as i32 handle
+///   2. `vendor-buf`         — *mut u8 (256-byte cap)
+///   3. `vendor-len-out`     — *mut usize
+///   4. `architecture-buf`   — *mut u8
+///   5. `architecture-len-out` — *mut usize
+///   6. `device-buf`         — *mut u8
+///   7. `device-len-out`     — *mut usize
+///   8. `description-buf`    — *mut u8
+///   9. `description-len-out` — *mut usize
+///  10. `backend-type-out`   — *mut u32 (WGPUBackendType wire form)
+///  11. `adapter-type-out`   — *mut u32 (WGPUAdapterType wire form)
+///  12. `vendor-id-out`      — *mut u32
+///  13. `device-id-out`      — *mut u32
+///
+/// Callee writes each string as raw UTF-8 bytes into its buffer
+/// (no NUL terminator required — the length is carried out-of-
+/// band via the paired `len-out` slot) and each scalar to its
+/// out-pointer.
+interface adapter-info-decomposed {
+    use browser:webgpu/gpu@0.9.0.{adapter};
+
+    /// Write the adapter's info fields directly into the four
+    /// caller-supplied 256-byte buffers + four scalar out-
+    /// pointers. Returns nothing — the write-through pointers
+    /// carry all of the data. Every pointer parameter is a
+    /// bare `u32` at the wire level (the canonical ABI form
+    /// for a guest memory offset) so the extension's core
+    /// signature is a straight sequence of 13 i32 values,
+    /// no chained records, no `cabi_realloc` round-trip.
+    has-info: func(
+        adapter: borrow<adapter>,
+        vendor-buf: u32,
+        vendor-len-out: u32,
+        architecture-buf: u32,
+        architecture-len-out: u32,
+        device-buf: u32,
+        device-len-out: u32,
+        description-buf: u32,
+        description-len-out: u32,
+        backend-type-out: u32,
+        adapter-type-out: u32,
+        vendor-id-out: u32,
+        device-id-out: u32,
+    );
+
+    /// Dawn-extension subgroup-size probe.  ggml-webgpu.cpp reads
+    /// `AdapterInfo.subgroupMinSize` / `subgroupMaxSize` (Dawn
+    /// extras on the C++ wrapper struct) into
+    /// `capabilities.min/max_subgroup_size` and uses them as
+    /// divisors in downstream kernel init.  Zero values trip
+    /// `integer divide by zero`.
+    ///
+    /// Returns a packed u64 (`min << 32 | max`).  Chose a packed
+    /// return over an out-pointer here for the same reason
+    /// `backend.probe-registry` did: it sidesteps wit-bindgen
+    /// 0.62's core-wasm sret shape for tuple<u32, u32> and gets
+    /// a clean flat i64 return.
+    ///
+    /// A canonical Metal-family adapter reports 32/32.  wgpu-rs
+    /// doesn't expose subgroup sizes as of 26.0, so the host
+    /// falls back to platform-appropriate defaults keyed on the
+    /// adapter's backend (Metal=32/32, Vulkan=32/32, DX12=32/64,
+    /// etc.); real subgroup-size query wires in when wgpu bumps
+    /// its features surface.
+    get-subgroup-sizes: func(adapter: borrow<adapter>) -> u64;
+}

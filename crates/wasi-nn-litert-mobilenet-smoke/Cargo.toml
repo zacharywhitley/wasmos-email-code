@@ -1,0 +1,68 @@
+[package]
+name = "wasi-nn-litert-mobilenet-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ── LiteRT wasi:nn smoke consumer (CPU + XNNPACK lanes) ──────────────
+#
+# Structural sibling of `crates/wasi-nn-executorch-mobilenet-smoke/`.
+# Loads a `.tflite` program off a WASI preopen, drives
+# `wasi:nn::graph::load` (encoding=Tensorflowlite, target=Cpu) +
+# `init_execution_context` + compute, then verifies output shape +
+# argmax. See litert-wasm docs/PHASE_2_5B_FINDINGS.md for the model
+# and expected argmax=795 with the deterministic ramp input.
+#
+# ── Dual-world export shape ─────────────────────────────────────────
+#
+# * `tegmentum:wasi-nn-litert-mobilenet-smoke/tester` — custom ABI
+#   the adopt-mode / Node harness calls via `boot.driver.callExport`.
+#   Same shape as `wasi-nn-ort-mobilenet-smoke::tester` /
+#   `wasi-nn-executorch-mobilenet-smoke::tester`.
+# * `wasi:cli/run@0.2.3` — the standard `wasi:cli/command` entry
+#   point. Loaded under the native `litert-native-host` binary
+#   (analog of `executorch-native-host`, linking
+#   `litert-runtime-native::add_litert_runtime_to_linker` so the
+#   composed artifact's `host:litert-runtime` import resolves).
+#
+# ── Prerequisites for a real run ────────────────────────────────────
+#
+# 1. LiteRT tflite/c C API built (either the shared
+#    `libtensorflowlite_c.dylib` via
+#    scripts/build-litert-tflite-c.sh, or the static
+#    wasi-sdk archives via
+#    scripts/build-litert-wasi-sdk.sh).
+# 2. `LITERT_LIB_DIR` env var set at host-binary build time for
+#    litert-runtime-native (see that crate's build.rs).
+# 3. `.tflite` fixture on disk:
+#    - `mobilenet_v2_1.0_224.tflite` (~14 MB) — matches litert-wasm
+#      Phase 2.5b's bench pattern. Path convention:
+#      $HOME/git/cognition-models/mobilenet-v2-litert/mobilenet_v2_1.0_224.tflite
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# When on, the smoke consumer loads model + input bytes via
+# `host:artifact-service.lookup(name).read()` (wasmos ADR-0028) instead
+# of `std::fs::read(<path>)`. The name resolution rule is
+# path.file_name(). Native lane resolves via the FsRootBackend the
+# litert-native-host embedder registers on its Linker (m5.6 Step 7);
+# adopt lane resolves via web/src/adopt/artifact-service-impl.js (Step
+# 8b wires the router variant).
+#
+# Off (default): byte-transparent to the existing v0.1 fs::read path,
+# so an A/B check (same composed .wasm, same fixture) proves the two
+# paths produce byte-identical outputs.
+wasmos-artifact-service = []
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

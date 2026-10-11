@@ -1,0 +1,44 @@
+package tegmentum:ai;
+
+/// Cooperative-cancel signal for long-running semantic operations.
+///
+/// A single import a semantic component polls between chunks of
+/// work (per-sentence in Piper, per-decode-step in LLMs, per-frame
+/// in future streaming vision). The component decides where the
+/// natural boundaries are; this interface just answers "should I
+/// stop now?" as cheaply as an atomic load.
+///
+/// Design rationale:
+///
+///   - No resource type. Each wasm instance already has a store
+///     (in the current single-shot embedder pattern) or a scoped
+///     invocation (in a persistent-instance embedder); the host
+///     side threads whichever CancelSignal belongs to the active
+///     call into store state. The guest just asks. Adding a
+///     resource type would let one component hand a signal handle
+///     to another, but that's not a shape any current pipeline
+///     needs — YAGNI at the WIT layer.
+///
+///   - Poll-based, not push. Wasm has no preemption primitive;
+///     the guest MUST voluntarily check. Push would require
+///     wasi:cancel-callable functions the guest exports, which is
+///     a much bigger surface than any current backend needs.
+///
+///   - No unsubscribe / no state. Cancellation is monotonic — once
+///     signalled it stays signalled for the lifetime of the call
+///     (matches cognition-llm::CancelSignal's semantics).
+///
+/// Providers that don't need cancel plug against a no-op host that
+/// always returns false; the guest still calls in but the check is
+/// ~3 wasm instructions. Providers that DO need cancel wire the
+/// import to a real CancelSignal on the embedder side (see
+/// crates/piper-tts-composed-host/ for the reference implementation).
+interface cancel {
+    /// Cheap poll — returns true iff the current invocation has
+    /// been cancelled. Guests SHOULD call this at natural chunk
+    /// boundaries (per-sentence, per-decode-step, per-frame). No
+    /// requirement to call it at a specific frequency — providers
+    /// that never poll are legal, they just don't honor cancels
+    /// during their run.
+    is-cancelled: func() -> bool;
+}

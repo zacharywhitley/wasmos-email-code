@@ -1,0 +1,21 @@
+[package]
+name = "cognition-openvino-wasmos-satisfier"
+version = "0.1.0"
+edition = "2021"
+description = "Wasmos-native satisfier for host:openvino-runtime/runtime@0.1.0 — wasi-nn warmup pool Phase 2 slice 3 (5th lane). Sibling to ORT/LiteRT/ExecuTorch satisfiers; wraps OpenVINO's C API via cognition-openvino-adapter's FFI bindings. See docs/spec/wasi-nn-warmup-pool.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cognition_openvino_wasmos_satisfier"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+anyhow = "1"
+
+# For the FFI bindings only — we use `real::ffi` directly and
+# never touch cognition-runtime types.  Same discipline as
+# cognition-openvino-adapter-host (the wasmtime-bindgen path).
+cognition-openvino-adapter = { path = "../cognition-openvino-adapter", features = ["real-runtime"] }

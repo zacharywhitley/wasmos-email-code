@@ -1,0 +1,25 @@
+package tegmentum:text-generation-component;
+
+/// The text-generation wasi-p2 component's local world (used
+/// by wit-bindgen at build time). The composition-facing
+/// world lives at cognition/wit/world.wit alongside the
+/// other capability worlds (piper-tts, whisper-stt, etc).
+///
+/// Slice 5c (this build): mock backend only — no host
+/// imports needed. The world exports the text-generation
+/// interface + declares cancel-signal as an import that a
+/// consumer can satisfy.
+///
+/// Slice 5d (future): adds `import host:llama-runtime/runtime@0.1.0`
+/// once cognition-llm's LlamaCppBackend is plumbed as a
+/// wasmtime host resource (analogous to host:onnx-runtime for
+/// the ONNX-shaped workloads).
+///
+/// Composed artifact's boundary after wac plug:
+///   imports: (slice 5c) tegmentum:ai/cancel-signal + wasi:*
+///            (slice 5d) + host:llama-runtime
+///   exports: tegmentum:ai/text-generation
+world text-generation-component {
+    import tegmentum:ai/cancel-signal;
+    export tegmentum:ai/text-generation;
+}

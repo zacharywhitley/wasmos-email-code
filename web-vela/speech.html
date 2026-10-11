@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Speech</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Speech</h1>
+    <p class="lede">Text → f32 samples → WAV playback via Inflect TTS.</p>
+
+    <cognition-speech></cognition-speech>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { synthesize } from "@cognition/runtime/speech.js";
+
+const audio = await synthesize(text, { speed, seed });
+// audio.samples     → Float32Array (interleaved)
+// audio.sampleRate  → 22050
+// audio.channels    → 1</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+[package]
+name = "cognition-verify-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Slice 8d of the semantic-model framework's verification story. Fat capability runners for cognition-verify: wire wasi:* + cognition-llama-runtime-host into the linker so a suite whose composed wasm imports host:llama-runtime can actually execute end-to-end. Sits alongside the base cognition-verify (which stays dep-light) so the fat host stack (llama.cpp today, ORT / LiteRT / TVM / OpenVINO in follow-ons) opts in only where wanted."
+
+[lib]
+name = "cognition_verify_native"
+path = "src/lib.rs"
+
+[dependencies]
+# The base runner scaffold. `cognition-verify-native` sits on top
+# and provides fatter per-capability runners that reuse the shared
+# projection layer.
+cognition-verify = { path = "../cognition-verify" }
+cognition-manifest = { path = "../../../xet-wasm/crates/cognition-manifest" }
+
+# Wasmtime — same 48.0.1 pin as the rest of the workspace.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "cranelift",
+    "component-model",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = "48.0.1"
+
+# Native `host:llama-runtime` satisfier — the pieces slice 5d shipped.
+cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host" }
+
+# Slice 8e — ORT-lane runners. Pull only `wasmos-host-primitives-
+# w48`'s ORT satisfier + wasi:* so a composed CAS artifact for
+# piper (ORT lane), whisper-ort, or nomic-embed instantiates
+# cleanly without dragging the whole `wasi-nn-native-host` stack
+# (which additionally pulls ExecuTorch + TVM + LiteRT + OpenVINO
+# native libs — each with its own build-env requirement).
+# Callers that need those other lanes wire them themselves via
+# the exposed `NativeCapabilityConfig`; a future slice 8f can
+# ship a fatter sibling crate that registers all five engines.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+anyhow = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+toml = "0.9"

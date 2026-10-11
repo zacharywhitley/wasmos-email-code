@@ -1,0 +1,43 @@
+package tegmentum:ai;
+
+/// Image captioning (new-capabilities M4).
+///
+/// Image in, autoregressively-decoded caption text out.  Shape
+/// analog of TrOCR: ViT image encoder + GPT-2 autoregressive text
+/// decoder with KV cache.  Family target: nlpconnect/vit-gpt2-image-
+/// captioning (Xenova's ONNX export) and Salesforce/blip-image-
+/// captioning-base (when a clean ONNX export is available).
+interface caption {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record caption-options {
+        /// Hard cap on decoded tokens.  Default 32.
+        max-length: option<u32>,
+        /// Sampling temperature.  0 = greedy argmax.
+        temperature: option<f32>,
+        /// Top-K sampling.  0 = disabled.
+        top-k: option<u32>,
+        /// Repetition penalty.  1.0 = disabled.
+        repetition-penalty: option<f32>,
+    }
+
+    variant caption-error {
+        invalid-input(string),
+        unsupported-format(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    describe: func(
+        image: image,
+        options: option<caption-options>
+    ) -> result<string, caption-error>;
+}

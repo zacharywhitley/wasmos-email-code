@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "vela2-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference", "tegmentum:tokenizer/tokenizer-source"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/vela2-decide"],
+  "priority": 100,
+  "note": "Vela 2.0 semantic-routing / decision model. Backbone: vllm-sr/Vela-2.0-0.3B (22-layer ModernBERT, apache-2.0, multilingual, 8K-32K context). Reads calibration.json for shipped per-schema thresholds."
+}

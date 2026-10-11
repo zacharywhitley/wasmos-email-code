@@ -1,0 +1,20 @@
+// §17 task-interface — cognition:vision/detect.
+//
+// A detector takes an image and returns a detection-list.  Any
+// object-detector implementation (palm-detect, face-detect,
+// object-detect, blaze-face, ssd-mobilenet, yolo variants)
+// exports this interface so downstream stages (NMS, RoI
+// extraction, tracker) route through the same edge type.
+
+package tegmentum:cognition-vision@1.0.0;
+
+interface detect {
+    use types.{image, detection-list};
+
+    /// Detect every object in the input image.  The detector
+    /// MAY return an empty list when no candidates cross its
+    /// internal score threshold.  Ordering of the returned
+    /// entries is model-defined — a downstream NMS stage
+    /// typically re-sorts descending by score.
+    detect: func(input: image) -> detection-list;
+}

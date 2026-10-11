@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cognition — Image classification</title>
+    <link rel="stylesheet" href="/src/panel.css" />
+</head>
+<body>
+    <nav><a href="/">← All panels</a></nav>
+    <h1>Image classification</h1>
+    <p class="lede">MobileNet V2 (ImageNet-1k) via the wasi-nn-image-classify-litert composed wasm.  The model + labels fetch from <code>imacdonald/mobilenet_v2_1.0_224-tflite</code> via xet on first load; drop in an image and classify.  Preprocessing uses the browser <code>wasmos:image</code> impl (<code>createImageBitmap</code> + <code>OffscreenCanvas</code>).</p>
+
+    <cognition-classify></cognition-classify>
+
+    <details class="snippet">
+        <summary>The underlying JS API</summary>
+        <pre><code>import { getClassifyService } from "@cognition/runtime/classify-litert.js";
+import { fetchModelViaXet } from "@cognition/runtime/xet-model-fetch.js";
+
+const { bytesByRuntime } = await fetchModelViaXet({
+    namespace: "cognition-mobilenet-v2-1.0-224-litert",
+    modelRef: { namespace: "imacdonald", name: "mobilenet_v2_1.0_224-tflite", revision: "main" },
+    repo: "imacdonald/mobilenet_v2_1.0_224-tflite",
+    artifacts: [
+        { runtime: "tflite", path: "model.tflite" },
+        { runtime: "labels", path: "labels.txt" },
+    ],
+});
+
+const svc = await getClassifyService();
+await svc.configure({
+    modelBytes: bytesByRuntime.tflite,
+    imageBytes,  // Uint8Array of a JPEG or PNG
+});
+const r = await svc.classify();
+// r.argmax       → class index (ImageNet-1k with background at 0)
+// r.argmaxValue  → confidence score
+// r.sampleCount  → number of output classes
+// r.ms           → wall-clock inference ms</code></pre>
+    </details>
+
+    <script type="module" src="/src/elements/index.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+// wasmos:browser-clock — wall + monotonic time.
+//
+// Backs wasi:clocks/wall-clock.now and wasi:clocks/monotonic-clock
+// {now, resolution}.  wasi-browser-clocks is the Rust component that
+// splits wall-now-ns into (seconds, nanoseconds) for wasi:clocks's
+// datetime record shape.
+
+
+interface clock {
+    /// Nanoseconds since the Unix epoch.  Monotonically increasing
+    /// across calls on the same host, but subject to wall-clock
+    /// adjustments (NTP, user-set).  Caller treats this as a point
+    /// in human time, not a monotonic interval source.
+    ///
+    /// Backing: `BigInt(Date.now()) * 1_000_000n`.
+    wall-now-ns: func() -> u64;
+
+    /// Nanoseconds since an unspecified fixed reference, strictly
+    /// non-decreasing across calls on the same host.  Use for
+    /// measuring elapsed intervals.
+    ///
+    /// Backing: `BigInt(Math.floor(performance.now() * 1_000_000))`.
+    monotonic-now-ns: func() -> u64;
+
+    /// Minimum observable interval in nanoseconds between two
+    /// `monotonic-now-ns` returns.  Advisory — browsers routinely
+    /// coarsen this for cross-origin isolation.
+    ///
+    /// Backing: `1_000_000n` (1 ms, matches typical browser
+    /// `performance.now` resolution with Site Isolation).
+    monotonic-resolution-ns: func() -> u64;
+}

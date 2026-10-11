@@ -1,0 +1,9 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "face-landmark-component",
+  "requires": ["wasm:mvp", "tegmentum:ai/inference"],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/face-landmark"],
+  "priority": 100,
+  "note": "MediaPipe FaceMesh. BlazeFace detector → RoI crop → facemesh landmarker; 468 keypoints + iris refinement."
+}

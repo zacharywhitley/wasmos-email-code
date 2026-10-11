@@ -1,0 +1,99 @@
+[package]
+name = "cognition"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The `cognition` crate — Track A verb surface.  SQL-like intent → outcome API for using AI models in WasmOS.  Six verbs (classify, detect, embed, generate, transcribe, track_hands) covering every §17 task family + every §22 execution mode.  Verbs delegate to existing production code (cognition-llm, cognition-audio SpeechRecognizer, wasi-nn image-classify lanes, detect-component-wasmos-linked).  See docs/framework-roadmap.md."
+
+[lib]
+
+[dependencies]
+cognition-vision = { path = "../cognition-vision" }
+cognition-audio-types = { path = "../cognition-audio-types" }
+cognition-text-types = { path = "../cognition-text-types" }
+cognition-pipeline-error = { path = "../cognition-pipeline-error" }
+cognition-pipeline-diagnostics = { path = "../cognition-pipeline-diagnostics" }
+cognition-llm = { path = "../cognition-llm" }
+cognition-audio = { path = "../cognition-audio" }
+async-trait = "0.1"
+thiserror = "1"
+tokio = { version = "1", features = ["sync", "rt"] }
+futures-core = "0.3"
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "macros", "rt", "rt-multi-thread"] }
+futures-util = "0.3"
+tempfile = "3"
+async-trait = "0.1"
+cognition-hand-landmark-demo = { path = "../cognition-hand-landmark-demo" }
+cognition-hand-landmark-runtime = { path = "../cognition-hand-landmark-runtime" }
+cognition-hand-landmark-runner = { path = "../cognition-hand-landmark-runner" }
+cognition-typed-plan = { path = "../cognition-typed-plan" }
+
+# Real whisper.cpp-backed SpeechRecognizer for the
+# `examples/transcribe_whisper_cpp.rs` example.  Without the
+# `whisper-cpp` feature this crate ships as a stub whose
+# `from_file` returns an actionable error; enable via
+# `--features cognition-whisper-cpp/whisper-cpp` on the
+# example invocation to get a real transcription round-trip.
+cognition-whisper-cpp = { path = "../cognition-whisper-cpp" }
+
+# ORT-backed Whisper for `examples/transcribe_whisper_ort.rs`.
+# Same `SpeechRecognizer` trait as whisper.cpp — two engines
+# behind one verb.  Loads an `optimum-cli export onnx` model
+# directory (encoder + decoder .onnx + tokenizer.json +
+# preprocessor / generation config .json files).
+cognition-whisper-ort = { path = "../cognition-whisper-ort" }
+
+# OpenRouter-native LlmEngine for
+# `examples/generate_openrouter.rs`.  Real-inference sibling
+# to `generate_mock.rs` — same verb surface, same
+# `Cognition::from_registry` seam, HTTP calls to
+# `https://openrouter.ai/api/v1/chat/completions` behind the
+# trait.
+cognition-openrouter-adapter = { path = "../cognition-openrouter-adapter" }
+
+# ggml-adapter with the llama-cpp backend for
+# `examples/generate_llama_cpp.rs`.  Feature-gated behind
+# `cognition-ggml-adapter/llama-cpp` — the C++ compile is
+# heavy (~1-2 minutes first-cut), so the default build path
+# stays fast + this crate ships the NoopBackend variant
+# unconditionally.
+cognition-ggml-adapter = { path = "../cognition-ggml-adapter" }
+
+# Wasmos-linked detect host for the
+# `examples/detect_wasmos_linked.rs` example.  Drives the
+# composed `detect.composed.wasm` via
+# `wasmos_runtime_api::Runtime`, so no wasmtime is touched
+# directly.
+detect-component-wasmos-linked = { path = "../detect-component-wasmos-linked" }
+
+# Wasmos-linked embed host for the
+# `examples/embed_wasmos_linked.rs` example.  Same shape:
+# drives `embed.composed.wasm` via `wasmos_runtime_api::
+# Runtime`.
+embed-component-wasmos-linked = { path = "../embed-component-wasmos-linked" }
+
+# Native wasmtime runner for the ViT image-classification
+# guests, used by `examples/classify_vit_ort.rs`.  Owns a
+# lib-shaped `Runner::classify(pixel_data, ...) -> Vec<ClassScore>`
+# that wraps cleanly under the ImageClassifier trait.
+cognition-vit-runner = { path = "../cognition-vit-runner" }
+
+anyhow = "1"
+image = "0.25"
+
+[features]
+# Enable the llama-cpp GGUF backend for the
+# `generate_llama_cpp` example.  Turns on the C++ compile in
+# `cognition-ggml-adapter` — takes 1-2 minutes first-cut.
+generate-llama-cpp = ["cognition-ggml-adapter/llama-cpp"]
+
+[[example]]
+name = "generate_llama_cpp"
+path = "examples/generate_llama_cpp.rs"
+required-features = ["generate-llama-cpp"]

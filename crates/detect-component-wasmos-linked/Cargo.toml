@@ -1,0 +1,105 @@
+[package]
+name = "detect-component-wasmos-linked"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# ADR-0029 Path-A embedder for the Milestone-10 composed Detect
+# artifact, post-cognition-abstraction port. The sibling
+# `detect-component-wasmos-host` (raw-wasmtime regression control)
+# was retired in the Q3 dep-discipline revisit; this crate now
+# stands alone on the abstraction path.
+#
+# What this crate DOES:
+#
+#   - Drives `detect.composed.wasm` through the wasmos-runtime-api
+#     abstraction — SelectedRuntime + ExecutionContext + HostImports
+#     + WasiEnvironment. No `wasmtime::*` types on the surface here.
+#   - Installs `host:onnx-runtime/runtime@0.1.0` via
+#     wasmos-host-primitives's abstraction path (Step 3a of the
+#     ADR-0029 cognition port arc).
+#   - Installs `host:artifact-service/service@0.2.1` via
+#     wasmos-artifact-service-host's abstraction path (Step 2 of
+#     the arc), rooted at the caller-supplied model_dir.
+#   - Parses the composed artifact's `wasmos-provider-manifest`
+#     custom section via the wasmos-provider-manifest leaf crate
+#     (Step 1) for the CLI's diagnostic smoke print.
+#
+# What this crate DOES NOT do:
+#
+#   - Depend on wasmtime directly. The pre-port pin of
+#     wasmtime="47.0.2" is gone; the abstraction picks its adapter
+#     (wasmtime-LTS by default) via the wasmos-runtime-select
+#     feature-gate. This is what closes the wasmtime 47-vs-48 dep-
+#     graph mismatch that produced 14 pre-port build errors.
+#   - Depend on the umbrella wasmos-runtime crate. The composed
+#     detect artifact only imports `host:onnx-runtime`,
+#     `host:artifact-service`, and `wasi:*`; the umbrella's
+#     `add_all_to_linker` was installing a broad set of unused
+#     `host:*`/`wasmos:host/*` interfaces on the pre-port linker.
+
+[[bin]]
+name = "detect-component-wasmos-linked"
+path = "src/main.rs"
+
+[lib]
+name = "detect_component_wasmos_linked"
+path = "src/lib.rs"
+
+[dependencies]
+# ADR-0029 §6 runtime abstraction — the wasmtime-independent
+# execution contract. Consumers program against this (Runtime,
+# CompiledComponent, Instance, ExecutionContext, HostImports,
+# WasiEnvironment, Value); the adapter choice is a build-time
+# decision that doesn't affect this crate's source. Pinned via
+# workspace [patch] to the local ../wasmos checkout for dev; the
+# v0.1.0 tag is what a peer cognition checkout resolves.
+wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+# Feature-gated adapter re-export. Default feature `wasmtime-lts`
+# picks the v48 adapter — the same one everything else in the
+# cognition workspace targets. Consumers that ever need to move
+# to the edge adapter change the feature flag, not the source.
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+# Boot-time provider-manifest parser (extracted from the umbrella
+# wasmos-runtime::boot module in Step 1 of the ADR-0029 cognition
+# port arc). Wasmtime-free — depends only on wasmparser + serde +
+# wasmos-resolver.
+wasmos-provider-manifest = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }
+
+# Shared native impl of `host:onnx-runtime/runtime@0.1.0` — the
+# abstraction path added in Step 3a of the ADR-0029 arc. This crate
+# reaches only `abstraction::onnx::HostOrtRuntime`.
+wasmos-host-primitives = { path = "../wasmos-host-primitives" }
+
+# `host:artifact-service/service@0.2.1` satisfier — the abstraction
+# path added in Step 2 of the ADR-0029 arc. Registered on the
+# HostImports unconditionally so the composed artifact can call
+# `lookup(name).read()` for model bytes when its guest side wires
+# to the WIT.
+wasmos-artifact-service-host = { path = "../../../wasmos/crates/wasmos-artifact-service-host" }
+
+# Tokio: the abstraction runs its instantiate + call_export path
+# on an async runtime, and the composed component never invokes
+# host functions that would need multi-thread scheduling, but a
+# multi-threaded runtime is still what the CLI + tests build.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# CLI + errors + JSON output.
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The `image` crate is used natively to look up source dimensions
+# for the CLI's pixel-coordinate convenience output. Same crate +
+# feature set as the retired detect-wasmos-host sibling.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[[example]]
+name = "mot16_e2e"
+path = "examples/mot16_e2e.rs"
+
+[dev-dependencies]
+tempfile = "3"
+cognition-tracking-runtime = { path = "../cognition-tracking-runtime" }

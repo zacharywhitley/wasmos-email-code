@@ -1,0 +1,21 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "wasi-nn-tvm-component",
+  "requires": [
+    "wasm:mvp",
+    "host:tvm-runtime",
+    "wasi:filesystem?"
+  ],
+  "enhanced-by": [
+    "component-model",
+    "wasi:preview2",
+    "cap:tvm-runtime"
+  ],
+  "provides": [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors"
+  ],
+  "priority": 90
+}

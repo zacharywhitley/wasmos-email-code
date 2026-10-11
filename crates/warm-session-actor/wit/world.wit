@@ -1,0 +1,25 @@
+package tegmentum:warm-session-actor@0.1.0;
+
+/// Piper-on-Girder pilot Phase 1 — the Warm-Session actor world.
+/// See `docs/spec/piper-on-girder.md`.
+///
+/// Imports:
+///   - girder:actor/host — mailbox send/reply the girder runtime
+///     hands every actor.  Turn-actors don't need it for the
+///     init/handle path (message dispatch is host-driven), but the
+///     `host` interface is bundled by the girder:actor package so
+///     it costs nothing to import.
+///   - host:onnx-runtime/runtime@0.1.0 — the cognition ORT
+///     satisfier plugged in by the driver via Girder's
+///     `Runtime::add_host_imports`.
+///
+/// Exports:
+///   - girder:actor/turn — the standard girder turn-actor
+///     lifecycle (init(args) + handle(msg)).  Same shape as
+///     `world turn-actor` in the girder actor.wit package; we
+///     re-declare here so we can add the host:onnx-runtime import.
+world warm-session-actor {
+    import girder:actor/host@0.1.0;
+    import host:onnx-runtime/runtime@0.1.0;
+    export girder:actor/turn@0.1.0;
+}

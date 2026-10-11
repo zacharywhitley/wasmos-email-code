@@ -1,0 +1,14 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "needle-text-component",
+  "requires": [
+    "wasm:mvp",
+    "cactus:needle/engine@3.0.0"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": [
+    "tegmentum:ai/text-generation"
+  ],
+  "priority": 100,
+  "note": "Bridges Cactus's cactus:needle/engine (text verbs) into tegmentum:ai/text-generation. Composed against the prebuilt needle.component.wasm Cactus ships."
+}

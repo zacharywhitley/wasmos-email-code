@@ -1,0 +1,28 @@
+package tegmentum:ai;
+
+/// Fill-mask / MLM text infilling (second-batch N4).
+///
+/// Family target: bert-base-uncased, roberta-base, distilbert-base-
+/// uncased.  Caller writes a sentence with a `[MASK]` (BERT) or
+/// `<mask>` (RoBERTa) marker; the component picks the top-K most
+/// likely tokens at that position.
+interface fill-mask {
+    record completion {
+        /// The token string.  Includes the model-side cleanup
+        /// (BPE merge back to a word).
+        token: string,
+        /// Softmax-normalized probability over the vocabulary at the
+        /// mask position.
+        score: f32,
+        /// Full sentence with the mask replaced by `token`.
+        sequence: string,
+    }
+
+    variant fill-mask-error {
+        invalid-input(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    fill: func(text: string, top-k: option<u32>) -> result<list<completion>, fill-mask-error>;
+}

@@ -1,0 +1,25 @@
+package cognition:openvino-runtime-component@0.1.0;
+
+/// Componentized OpenVINO runtime.  Exports the Layer-1
+/// primitive `host:openvino-runtime/runtime@0.1.0` (WIT at
+/// `wit-packages/host-openvino-runtime/`) by linking against
+/// the wasi-sdk-built libopenvino_c.a + friends per
+/// `docs/spec/openvino-wasi-sdk-patches/`.
+///
+/// Any wasm consumer that IMPORTS `host:openvino-runtime`
+/// (e.g. `crates/inference-provider-openvino/`,
+/// `crates/wasi-nn-openvino-component/`) can be `wac plug`ed
+/// against this component to produce a self-contained wasm
+/// artifact with no external OpenVINO dependency — the entire
+/// stack lives inside the composed wasm.
+///
+/// This crate is C++, not Rust: stable Rust's wasm target
+/// does not emit `wasm-eh` code, and libopenvino_c.a is built
+/// with `-fwasm-exceptions` (required to satisfy OpenVINO's
+/// throw usage in a static build).  Mixing them would produce
+/// a broken binary.  wit-bindgen's `cpp` generator produces C++
+/// bindings we compile with wasi-sdk + `-fwasm-exceptions`,
+/// matching libopenvino_c's ABI.
+world openvino-runtime-component {
+    export host:openvino-runtime/runtime@0.1.0;
+}

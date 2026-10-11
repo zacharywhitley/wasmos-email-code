@@ -1,0 +1,39 @@
+[package]
+name = "cognition-capability-adapter-estimate-count"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Placeholder Cognition trait implementer for the `estimate`
+operation.  Returns count-of-detected-objects via a caller-
+supplied detect-capable Cognition adapter.
+
+RETIRED as of 2026-09-27 — real estimate substrates live in
+three sibling crates covering the three estimate shapes in
+`wit/estimate.wit`:
+* `cognition-capability-adapter-estimate-depth` — Depth-Anything
+  / DPT / MiDaS monocular depth.
+* `cognition-capability-adapter-estimate-flow` — RAFT / GMFlow /
+  PWC-Net two-frame optical flow.
+* `cognition-capability-adapter-estimate-regression` — scalar
+  regression heads with optional quantile intervals.
+
+Kept in-tree as a scaffold / fallback for the specific "how many
+X are in this image" case, which is a genuinely common estimate
+shape and doesn't need a dedicated regression runner.  The
+estimate's `confidence` field carries an interval-style carrier
+derived from the min/max scores of the counted detections, so
+downstream consumers can distinguish "10 highly confident
+detections" from "10 barely-above-threshold detections".
+"""
+
+[lib]
+name = "cognition_capability_adapter_estimate_count"
+path = "src/lib.rs"
+
+[dependencies]
+cognition-capability-api = { path = "../cognition-capability-api" }
+cognition-capability-adapter-core = { path = "../cognition-capability-adapter-core" }
+serde_json = "1"

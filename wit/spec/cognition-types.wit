@@ -1,0 +1,169 @@
+// tegmentum:cognition-types@0.1.0 — §8 core types + §46 zero-
+// copy resource surface for the Semantic Model Framework.
+//
+// This package is the WIT foundation §46 EdgeMode::Resource
+// points at — a `PipelineEdgeState` with `mode = Resource`
+// (see cognition-continuity crate) carries handle identifiers
+// that resolve back to these resource types on the destination
+// side, avoiding an intermediate copy of the tensor / audio /
+// buffer payload.
+//
+// Spec sources:
+// - §8 core types: tensor (with dtype + shape) + audio record
+// - §46 zero-copy dataflow: "use resource handles — tensor-
+//   resource, image-resource, audio-resource, buffer-resource"
+//
+// Image resource lives in `wasmos:image@0.1.0` and is intentionally
+// NOT duplicated here — cognition-types imports it when the image
+// path is in-scope. See `wit/deps/wasmos-image/image.wit`.
+
+package tegmentum:cognition-types@0.1.0;
+
+// ── Tensor ──────────────────────────────────────────────────
+//
+// The tensor interface is §8 verbatim: an opaque tensor resource
+// with dtype + shape accessors. Producers hand a `tensor` handle
+// to consumers over a resource-mode edge; the underlying storage
+// (host memory, GPU buffer, mmap'd file) never crosses the edge.
+
+interface tensor {
+    // §8 scalar-type enum — every dtype cognition components
+    // are expected to speak. Every variant that shadows a WIT
+    // built-in numeric keyword (u8, i8, f32, ...) is escaped
+    // with `%` so it parses as an identifier.
+    enum scalar-type {
+        %bool,
+        %u8, %i8,
+        %u16, %i16,
+        %u32, %i32,
+        %u64, %i64,
+        %f16, bf16,
+        %f32, %f64,
+    }
+
+    // §8 shape record — dimensions in row-major order. The
+    // ordering convention (NCHW vs NHWC, seq-first vs
+    // batch-first) is a cognition-pipeline SemanticMetadata
+    // concern, not a tensor-resource concern — the resource
+    // stays layout-agnostic so it can be reinterpreted where
+    // sensible.
+    record shape {
+        dimensions: list<u64>,
+    }
+
+    // The opaque tensor handle. `dtype` and `shape` are cheap
+    // to query — a destination validates them before touching
+    // the storage. `raw-bytes` materializes the payload as a
+    // list of bytes and is the fallback for callers that
+    // cannot consume the resource in its native form; a
+    // resource-aware caller SHOULD read via a typed accessor
+    // instead.
+    //
+    // The `element-count` accessor is a convenience for callers
+    // that want to size their receive buffer without walking
+    // `shape.dimensions` themselves.
+    resource tensor {
+        dtype: func() -> scalar-type;
+        shape: func() -> shape;
+        element-count: func() -> u64;
+        raw-bytes: func() -> list<u8>;
+    }
+}
+
+// ── Audio ───────────────────────────────────────────────────
+//
+// §8 defines audio as a plain record of samples + sample-rate
+// + channels. §46 upgrades it: for real-time / long-form audio
+// pipelines the sample buffer needs to travel as a handle, not
+// a copy. This interface offers BOTH shapes so callers can
+// migrate incrementally:
+//
+//   - `audio-frame` — the §8 record. Small / one-shot audio.
+//   - `audio` — the §46 resource form. Long-form or streaming
+//     audio the producer holds in host / device memory.
+//
+// The record and the resource cover the same conceptual audio;
+// a resource-aware consumer that only has a record form can
+// wrap it via a factory the runtime provides (host-side).
+
+interface audio {
+    // Sample encoding. Cognition components are expected to
+    // agree on interleaved f32 as the canonical form; the enum
+    // lets a producer say "I'm handing you s16 without a
+    // conversion" so a consumer can decide whether it accepts
+    // the shape as-is.
+    enum sample-format {
+        f32-interleaved,
+        f32-planar,
+        s16-interleaved,
+        s16-planar,
+    }
+
+    // §8 record — self-contained frame. Kept for the "small
+    // clip" path (a UI event, a doorbell, a wake-word snippet).
+    record audio-frame {
+        samples: list<f32>,
+        sample-rate: u32,
+        channels: u16,
+    }
+
+    // §46 resource — long-form / streaming audio the producer
+    // holds outside the wire. Accessors let a consumer inspect
+    // metadata cheaply before deciding to materialize samples.
+    resource audio {
+        sample-rate: func() -> u32;
+        channels: func() -> u16;
+        format: func() -> sample-format;
+        // Total number of sample-frames. A "frame" here is
+        // `channels` samples across all interleaved channels.
+        frame-count: func() -> u64;
+        // Materialize the whole clip as f32 samples in the
+        // producer's native layout — the fallback for callers
+        // that cannot consume the resource natively.
+        as-f32: func() -> list<f32>;
+    }
+}
+
+// ── Buffer ──────────────────────────────────────────────────
+//
+// §46's `buffer-resource` — the generic zero-copy byte handle
+// for anything that isn't a tensor or an audio clip: encoded
+// image bytes waiting on decode, model weights loaded from a
+// content-addressed store, a serialized KV cache, an mmap of
+// user input. Producers of unbounded byte streams hand this
+// resource across an edge instead of a `list<u8>` so the
+// receiver doesn't pay a copy.
+//
+// The resource is intentionally minimal — length + byte reader
+// + optional content-type hint. Callers that want structure
+// on top (a tensor view, a decoded image, a parsed record)
+// wrap it in a domain-specific resource of their own.
+
+interface buffer {
+    resource buffer {
+        // Total bytes in the buffer. Cheap to query — the
+        // resource never has to walk the storage to answer.
+        length: func() -> u64;
+
+        // Content-type hint for content sniffers / caches. Free-
+        // form, MIME-style ("application/octet-stream", "image/
+        // png", "application/vnd.tegmentum.gguf") — the producer
+        // sets it if it knows, leaves it empty otherwise. The
+        // hint MUST NOT be load-bearing for correctness; it's a
+        // caching + dispatch aid only.
+        content-type: func() -> string;
+
+        // Materialize the whole buffer as bytes. The zero-copy
+        // fast path is host-side: a resource-aware host maps
+        // the underlying storage into the consumer's memory
+        // rather than copying through this accessor.
+        raw-bytes: func() -> list<u8>;
+
+        // Materialize a sub-range as bytes. Useful for chunked
+        // decode / streaming inspection without pulling the
+        // whole payload into wasm memory. Out-of-range slices
+        // return the intersection with `[0, length)`; an entirely
+        // out-of-range slice returns an empty list.
+        slice: func(offset: u64, length: u64) -> list<u8>;
+    }
+}

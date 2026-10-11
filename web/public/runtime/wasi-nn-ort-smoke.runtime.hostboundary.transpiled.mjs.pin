@@ -1,0 +1,6 @@
+wit-js-bindgen: 1a3d87afe7c56e87af582343c438ef10b4c3b60d
+generated-at:  2026-08-22T16:41:10Z
+input-sha256:  3dd7091e6e8ed1ed7a115646d900a77bd486df44b3e88efd8e4b21d1ba0d9596
+output-sha256: ac15cfd90a8f6fb3c22727ef368cf2c7e8b28b0b7d005e95e9688819d29e127e
+async-imports: host:onnx-runtime/runtime@0.1.0
+phase:         option-e-phase2l (host:onnx-runtime outer boundary)

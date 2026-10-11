@@ -1,0 +1,37 @@
+package tegmentum:ai;
+
+/// Face embedding (third-batch T4).
+///
+/// Family target: FaceNet-VGGFace2 (128-d), ArcFace-R100 (512-d).
+/// Both consume a tightly-cropped face at 112×112 or 160×160 and
+/// emit an L2-normalized identity embedding.  Composes with M3
+/// face-detect: the component crops each detected face internally
+/// and emits one embedding per bbox.
+interface face-embed {
+    enum image-format {
+        jpeg,
+        png,
+        webp,
+    }
+    record image {
+        data: list<u8>,
+        format: image-format,
+    }
+
+    record face-embedding {
+        /// 128-d (FaceNet) or 512-d (ArcFace) L2-normalized vector.
+        values: list<f32>,
+        /// Which face in the input (source-image pixel bbox).
+        bbox: list<f32>,
+    }
+
+    variant face-embed-error {
+        invalid-input(string),
+        unsupported-format(string),
+        no-face-detected(string),
+        inference-failed(string),
+        unsupported(string),
+    }
+
+    embed: func(input: image) -> result<list<face-embedding>, face-embed-error>;
+}

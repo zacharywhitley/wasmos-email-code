@@ -1,0 +1,19 @@
+[package]
+name = "stitcher-actor"
+version = "0.1.0"
+edition = "2021"
+description = "Piper-on-Girder Phase 2 — Stitcher guest wasm actor. Collects per-sentence PCM chunks from N Warm-Session actors + emits them in sentence-id order to the driver. Buffers out-of-order chunks; drains as the next expected id arrives."
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+
+[workspace]
+
+# Adapter artefacts land in cargo cache via this build-dep.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"

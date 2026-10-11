@@ -1,0 +1,120 @@
+[package]
+name = "litert-runtime-native"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Native `host:litert-runtime/runtime@0.1.0` implementation, wasmtime
+# 47 flavour. Fourth sibling to cognition's `wasmos-host-primitives`
+# `onnx` (via `ort`) and `tvm` (via `inflect-tvm-kernel::HostSession`)
+# modules and the executorch peer (`executorch-runtime-native`, via
+# the `executorch` crate). Adds the `.tflite` / LiteRT
+# `TfLiteInterpreter*` API surface via bindgen against
+# `tflite/c/c_api.h`.
+#
+# ── Provenance ───────────────────────────────────────────────────────
+#
+# Sourced from the tegmentum-owned litert-wasm repo at
+# `~/git/litert-wasm/crates/litert-runtime-native/`. Phase 4 lifted
+# this crate into cognition; the litert-wasm copy stays alongside its
+# bench harness for phase-development reference (see
+# `docs/PHASE_4_FINDINGS.md` in that repo). Whichever tree ends up
+# with the canonical maintained copy, drift MUST stay bidirectional
+# — this is the ADR-0004 Layer-1 primitive impl, not adapter code,
+# and both consumers link the same LiteRT C API.
+#
+# ── Phase 2 status (inherited from litert-wasm) ─────────────────────
+#
+# Phase 2 wired the native binding against the classical TFLite C
+# API (`tflite/c/c_api.h`, shipped inside the LiteRT umbrella tree
+# at `~/git/LiteRT/tflite/c/`) via a bindgen build.rs. The
+# alternative surface (`litert/c/`, `LiteRtCompiledModel`) requires
+# the full LiteRT C++ dependency graph — not viable inside a single
+# Phase 2 pass. See `docs/litert-wasm-phases/PHASE_2_FINDINGS.md`
+# §"Bindgen surface picked" for the full rationale.
+#
+# The C++ link is env-var-driven (`LITERT_LIB_DIR`, optional
+# `LITERT_INCLUDE_DIR`, optional `LITERT_LINK=0`). See `build.rs` and
+# `scripts/build-litert-tflite-c.sh`. When
+# `LITERT_LIB_DIR` is not set the crate compiles as a stub so
+# `cargo check --workspace` on a fresh cognition checkout stays
+# green — same discipline as `crates/executorch-runtime-native/`.
+#
+# CPU + XNNPACK delegate arms are wired. `gpu-auto` and `ml-drift`
+# return `unsupported` — GPU wiring is a Phase 5 concern.
+
+[lib]
+name = "litert_runtime_native"
+path = "src/lib.rs"
+
+# ── Wasm target: no dependencies, empty crate ────────────────────────
+# The LiteRT C link does not build for wasm32-wasip1. Rather than
+# fail at link time (the discipline in cognition's
+# `inflect-ort-kernel` — deliberate loud failure), this crate stays
+# quiet on the wasm target so a workspace-wide
+# `cargo build --target wasm32-wasip1 --workspace` from the wasi-nn
+# component justfile still succeeds. The crate body is
+# `#[cfg(not(target_family = "wasm"))]`-gated so on wasm it compiles
+# as an empty rlib. Same shape as `executorch-runtime-native`.
+
+# ── Native target: real deps ─────────────────────────────────────────
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# wasmtime pinned to 48.0.1 — matches the version wasmos-runtime uses
+# and the pin cognition's `wasmos-host-primitives` tracks (and
+# the executorch peer). Mismatch would give two distinct
+# `wasmtime::component::Linker` types that don't interoperate.
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+] }
+
+anyhow = "1"
+# Tempfile: `TfLiteModelCreateFromBuffer` needs the caller to keep
+# the buffer alive for the interpreter's lifetime; we own the
+# `Vec<u8>` inside the session and use `TfLiteModelCreate` instead
+# of the file variant, so tempfile is not strictly required. Kept
+# as a small dep for the bench-only `.tflite` fixture fetcher story
+# and dev-tests.
+tempfile = "3"
+
+# Sibling Path E delegate. Its Rust FFI exposes
+# `litert_wgsl_compile_op` + `litert_wgsl_free_string` which the C++
+# archive at LITERT_WEBGPU_DELEGATE_LIB_DIR references from
+# `webgpu_delegate.cc`. Without this dep, wasi-nn-native-host link
+# fails with "Undefined symbols: _litert_wgsl_compile_op" whenever
+# the archive path is set (auto-discovered by setup-env.sh from
+# target/release/build/litert-webgpu-delegate-*/out). The Rust
+# symbols are DCE'd when the C archive isn't linked, so this dep
+# costs nothing in the stub case.
+litert-webgpu-delegate = { path = "../litert-webgpu-delegate" }
+
+[features]
+# Roadmap §3 Phase E — activate real WebGPU dispatch via the
+# sibling `litert-webgpu-delegate`'s wgpu bridge.  When off,
+# the WebGPU delegate arm returns `Unsupported` (default,
+# keeps the transitive dep graph small).  When on, pulls the
+# `wgpu` crate through the delegate and enables real
+# WGSL-compiled dispatch on native hosts (Metal / Vulkan /
+# D3D12).  Enabled by consumers via
+# `wasi-nn-native-host --features webgpu-dispatch` per the
+# aggregator's `litert-webgpu-plugin` bench.
+webgpu-dispatch = ["litert-webgpu-delegate/dispatch-runtime"]
+
+[target.'cfg(not(target_family = "wasm"))'.build-dependencies]
+# bindgen 0.71 is the current LTS-tier release (2026-08). Runs at
+# build.rs time to generate FFI bindings against
+# `tflite/c/c_api.h`. Ceremony lives in build.rs; downstream never
+# touches the bindgen builder — same discipline as the ORT lane's
+# `onnxruntime-sys` crate.
+bindgen = { version = "0.71", default-features = false, features = [
+    "runtime",
+] }
+
+# ── Wasm target: nothing — this crate is a no-op on wasm ─────────────
+[target.'cfg(target_family = "wasm")'.dependencies]
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,27 @@
+package cognition:needle-vlm-browser@0.1.0;
+
+let io = new local:io { ... };
+let cli = new local:cli { ... };
+let clocks = new local:clocks { ... };
+let fs = new local:fs { ...io, ... };
+
+// In-tree cactus-engine-runtime-component — satisfies
+// host:cactus-engine@0.1.0.  Imports wasi:* which we satisfy below.
+let cactus = new local:cactus-satisfier {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+let app = new local:app {
+    ...cactus,
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;

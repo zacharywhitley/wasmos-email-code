@@ -1,0 +1,60 @@
+[package]
+name = "decision-composed-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = """
+Phase 4 wasmos-linked embedder for `dist/decision-llama.wasm`
+(the `decision-composed-llama` world in wit/world.wit —
+cognition-decision-guest built with `--features real-backend`).
+
+Structural sibling of `crates/trocr-composed-host/`.  Same
+wasmos-runtime driver, same wasmtime + wasi wiring, same
+per-Layer-1-primitive HostState pattern; differs only in the
+target world (`decision-composed-llama` vs `trocr-composed`)
+and the request / result shape (state + question in,
+distribution / choice / score / judge out).
+"""
+
+[[bin]]
+name = "decision-composed-host"
+path = "src/main.rs"
+
+[lib]
+name = "decision_composed_host"
+path = "src/lib.rs"
+
+[dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "cranelift",
+    "std",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    "async",
+] }
+wasmtime-wasi = "48.0.1"
+
+wasmos-runtime = { path = "../../../wasmos" }
+
+# Host satisfier for `host:llama-runtime/runtime@0.1.0` — the
+# Layer-1 primitive `decision-guest-llama` imports.  Same
+# wiring pattern the text-generation runners use.
+cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host" }
+
+# Semantic-core types used at the runner boundary.
+cognition-decision = { path = "../cognition-decision" }
+
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[package.metadata.cognition-slice]
+slice = "decision-phase-4"
+description = "wasmos-linked wasmtime embedder for the composed decision-guest-llama artifact."

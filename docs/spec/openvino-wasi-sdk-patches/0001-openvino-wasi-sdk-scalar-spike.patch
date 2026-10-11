@@ -1,0 +1,338 @@
+diff --git a/cmake/developer_package/compile_flags/os_flags.cmake b/cmake/developer_package/compile_flags/os_flags.cmake
+index f9cd14ae..28339b4e 100644
+--- a/cmake/developer_package/compile_flags/os_flags.cmake
++++ b/cmake/developer_package/compile_flags/os_flags.cmake
+@@ -201,6 +201,11 @@ else()
+         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -s ALLOW_MEMORY_GROWTH=1")
+         ov_add_compiler_flags(-sDISABLE_EXCEPTION_CATCHING=0)
+         # ov_add_compiler_flags(-sUSE_PTHREADS=1)
++    elseif(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++        # wasi-sdk's wasm-component-ld does NOT accept
++        # --exclude-libs (gnu-ld / lld option), and wasm has no
++        # .so shared-library model to gc-sections in.  Deliberately
++        # empty: no wasi-specific linker flags needed here.
+     else()
+         set(exclude_libs "-Wl,--exclude-libs,ALL")
+         set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--gc-sections ${exclude_libs}")
+diff --git a/src/common/util/CMakeLists.txt b/src/common/util/CMakeLists.txt
+index da7305dd..ea73e619 100644
+--- a/src/common/util/CMakeLists.txt
++++ b/src/common/util/CMakeLists.txt
+@@ -77,7 +77,7 @@ target_sources(${TARGET_NAME}
+         # Windows specific sources
+         "$<$<BOOL:${WIN32}>:${WIN32_SOURCES}>"
+          # Unix specific sources
+-        "$<$<BOOL:${UNIX}>:${UNIX_SOURCES}>"
++        "$<$<OR:$<BOOL:${UNIX}>,$<STREQUAL:${CMAKE_SYSTEM_NAME},WASI>>:${UNIX_SOURCES}>"
+ )
+ 
+ add_library(openvino::util ALIAS ${TARGET_NAME})
+diff --git a/src/common/util/src/file_util.cpp b/src/common/util/src/file_util.cpp
+index 45b4d613..44ef4821 100644
+--- a/src/common/util/src/file_util.cpp
++++ b/src/common/util/src/file_util.cpp
+@@ -181,6 +181,13 @@ std::filesystem::path ov::util::get_ov_lib_path() {
+     GetModuleFileNameA(hm, (LPSTR)ov_library_path, sizeof(ov_library_path));
+     return make_path(ov_library_path).parent_path();
+ #    endif
++#elif defined(__wasi__)
++    // wasi-libc does not expose dlfcn.h — the wasi-p2 target has
++    // no dynamic-linker story.  Plugins load from the guest's
++    // preopen filesystem via other paths; the "library path"
++    // concept is meaningless.  Return empty so callers get a
++    // consistent falsy value.
++    return {};
+ #elif defined(__APPLE__) || defined(__linux__) || defined(__EMSCRIPTEN__)
+     Dl_info info;
+     dladdr(reinterpret_cast<void*>(ov::util::get_ov_lib_path), &info);
+diff --git a/src/common/util/src/os/lin/lin_memory.cpp b/src/common/util/src/os/lin/lin_memory.cpp
+index 6ad74c2c..55619e30 100644
+--- a/src/common/util/src/os/lin/lin_memory.cpp
++++ b/src/common/util/src/os/lin/lin_memory.cpp
+@@ -3,6 +3,16 @@
+ //
+ 
+ #include <sys/mman.h>
++#if defined(__wasi__)
++#define madvise(addr, len, advice) (0)
++#ifndef MADV_NORMAL
++#    define MADV_NORMAL 0
++#    define MADV_RANDOM 1
++#    define MADV_SEQUENTIAL 2
++#    define MADV_WILLNEED 3
++#    define MADV_DONTNEED 4
++#endif
++#endif
+ 
+ #include <cassert>
+ #include <cerrno>
+diff --git a/src/common/util/src/os/lin/lin_mmap_object.cpp b/src/common/util/src/os/lin/lin_mmap_object.cpp
+index 6ce1185a..361ad0fb 100644
+--- a/src/common/util/src/os/lin/lin_mmap_object.cpp
++++ b/src/common/util/src/os/lin/lin_mmap_object.cpp
+@@ -4,6 +4,20 @@
+ 
+ #include <fcntl.h>
+ #include <sys/mman.h>
++#if defined(__wasi__)
++// wasi-libc's sys/mman.h declares madvise() but wasi-libc
++// itself doesn't provide the symbol.  #define shadows the
++// call at the source level with a no-op — madvise is advisory
++// on Linux too; skipping is safe.
++#define madvise(addr, len, advice) (0)
++#ifndef MADV_NORMAL
++#    define MADV_NORMAL 0
++#    define MADV_RANDOM 1
++#    define MADV_SEQUENTIAL 2
++#    define MADV_WILLNEED 3
++#    define MADV_DONTNEED 4
++#endif
++#endif
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+diff --git a/src/common/util/src/os/lin/lin_shared_object_loader.cpp b/src/common/util/src/os/lin/lin_shared_object_loader.cpp
+index 096bc87b..fe51ea77 100644
+--- a/src/common/util/src/os/lin/lin_shared_object_loader.cpp
++++ b/src/common/util/src/os/lin/lin_shared_object_loader.cpp
+@@ -2,7 +2,9 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ 
+-#include <dlfcn.h>
++#if !defined(__wasi__)
++#    include <dlfcn.h>
++#endif
+ 
+ #include <iostream>
+ #include <sstream>
+@@ -11,6 +13,23 @@
+ #include "openvino/util/shared_object.hpp"
+ 
+ namespace ov::util {
++#if defined(__wasi__)
++// wasi-libc has no dlfcn.h.  Static-only wasi build never
++// actually loads .so plugins dynamically — the intel_cpu /
++// template plugins are statically linked.  Provide throwing
++// stubs so any code path that tries to load a runtime plugin
++// fails loudly rather than compiling to broken dynamic linking.
++std::shared_ptr<void> load_shared_object(const std::filesystem::path& path) {
++    (void)path;
++    throw std::runtime_error("wasi-sdk build: dynamic shared-object loading not supported");
++}
++
++void* get_symbol(const std::shared_ptr<void>& shared_object, const char* symbol) {
++    (void)shared_object; (void)symbol;
++    throw std::runtime_error("wasi-sdk build: dynamic symbol lookup not supported");
++}
++}  // namespace ov::util
++#else
+ std::shared_ptr<void> load_shared_object(const std::filesystem::path& path) {
+     auto shared_object = std::shared_ptr<void>{dlopen(path.c_str(), RTLD_NOW), [](void* shared_object) {
+                                                    if (shared_object != nullptr) {
+@@ -50,3 +69,4 @@ void* get_symbol(const std::shared_ptr<void>& shared_object, const char* symbol_
+     return proc_addr;
+ }
+ }  // namespace ov::util
++#endif  // !__wasi__
+diff --git a/src/core/include/openvino/core/attribute_adapter.hpp b/src/core/include/openvino/core/attribute_adapter.hpp
+index 72b06c6a..e0b67104 100644
+--- a/src/core/include/openvino/core/attribute_adapter.hpp
++++ b/src/core/include/openvino/core/attribute_adapter.hpp
+@@ -379,7 +379,7 @@ public:
+     OPENVINO_RTTI("AttributeAdapter<uint64_t>");
+ };
+ 
+-#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+ // size_t is one of the uint types on _WIN32
+ template <>
+ class OPENVINO_API AttributeAdapter<size_t> : public IndirectScalarValueAccessor<size_t, int64_t> {
+@@ -400,6 +400,15 @@ public:
+ };
+ #endif
+ 
++// NB: on wasi-sdk wasm32-wasip2, `size_t` == `unsigned long` as
++// distinct types.  The `size_t` specialization above (behind the
++// __APPLE__ / __EMSCRIPTEN__ / __wasi__ gate) covers both.  A
++// separate `unsigned long` specialization would REDEFINE the
++// size_t spec — earlier revisions of this patch tried it and
++// hit "redefinition of 'AttributeAdapter<unsigned long>'"
++// pointing at the size_t line.  Deliberately no additional spec
++// here for that reason.
++
+ /// Note: These class bodies cannot be defined with templates because of interactions
+ /// between dllexport and templates on Windows.
+ 
+diff --git a/src/core/include/openvino/core/visibility.hpp b/src/core/include/openvino/core/visibility.hpp
+index b5e6e18c..c426eb70 100644
+--- a/src/core/include/openvino/core/visibility.hpp
++++ b/src/core/include/openvino/core/visibility.hpp
+@@ -56,9 +56,18 @@
+ #    define OPENVINO_ARCH_64_BIT
+ #elif defined(i386) || defined(__i386) || defined(__i386__) || defined(__IA32__) || defined(_M_I86) || \
+     defined(_M_IX86) || defined(__X86__) || defined(_X86_) || defined(__I86__) || defined(__386) ||    \
+-    defined(__ILP32__) || defined(_ILP32) || defined(__wasm32__) || defined(__wasm32)
+-#    define OPENVINO_ARCH_X86
+-#    define OPENVINO_ARCH_32_BIT
++    defined(__ILP32__) || defined(_ILP32)
++// wasm exclusion: wasm32 clang defines __ILP32__ (wasm is
++// int/long/pointer-32-bit) which would false-match x86 above.
++// The `#if !defined(__wasm)` guard here + the dedicated wasm
++// elif below give wasm its own arch flag so xbyak-JIT and other
++// x86-JIT-dependent code paths correctly skip (see e.g. src/
++// core/reference/include/openvino/reference/convert.hpp's
++// OV_CORE_USE_XBYAK_JIT gate).
++#    if !defined(__wasm) && !defined(__wasm__)
++#        define OPENVINO_ARCH_X86
++#        define OPENVINO_ARCH_32_BIT
++#    endif
+ #elif defined(__amd64__) || defined(__amd64) || defined(__x86_64__) || defined(__x86_64) || defined(_M_X64) || \
+     defined(_M_AMD64)
+ #    define OPENVINO_ARCH_X86_64
+@@ -68,6 +77,28 @@
+ #    define OPENVINO_ARCH_64_BIT
+ #endif
+ 
++// Dedicated wasm arch flag — set unconditionally on any wasm
++// target, complementing the wasm-exclusion guard on the x86
++// branch above.  Deliberately outside the elif chain because
++// the x86 branch's __ILP32__ terminal predicate matches wasm32
++// on top of every other x86 predicate; expressing "wasm else
++// x86" requires the guard above rather than an elif reorder
++// (the chain is upstream code we want to touch as little as
++// possible).
++#if defined(__wasm32__) || defined(__wasm32)
++#    define OPENVINO_ARCH_WASM
++#    define OPENVINO_ARCH_WASM32
++#    ifndef OPENVINO_ARCH_32_BIT
++#        define OPENVINO_ARCH_32_BIT
++#    endif
++#elif defined(__wasm64__)
++#    define OPENVINO_ARCH_WASM
++#    define OPENVINO_ARCH_WASM64
++#    ifndef OPENVINO_ARCH_64_BIT
++#        define OPENVINO_ARCH_64_BIT
++#    endif
++#endif
++
+ /**
+  * @brief Define no dangling attribute.
+  * Use it as C++ attribute e.g. OV_NO_DANGLING void my_func();
+diff --git a/src/core/reference/include/openvino/reference/scatter_elements_update.hpp b/src/core/reference/include/openvino/reference/scatter_elements_update.hpp
+index c0ba267a..c84a8f2d 100644
+--- a/src/core/reference/include/openvino/reference/scatter_elements_update.hpp
++++ b/src/core/reference/include/openvino/reference/scatter_elements_update.hpp
+@@ -195,6 +195,18 @@ void scatter_elem_update_with_reduction(const int64_t* indices,
+         // upon destruction the previously used rounding mode will be restored
+         std::optional<RoundingGuard> r_guard;
+         if constexpr (std::is_integral_v<DataType>) {
++#if defined(__wasi__) && !defined(FE_DOWNWARD)
++            // wasi-libc's bits/fenv.h only defines FE_TONEAREST
++            // (wasi-p2 has no configurable rounding modes; the
++            // libc header is deliberately minimal).  Provide a
++            // stub value so this constexpr-if body compiles.
++            // RoundingGuard itself calls fesetround() which
++            // wasi-libc stubs return an error from — that's
++            // fine, this path is an optimisation and the
++            // integer arithmetic below is unaffected by the
++            // rounding-mode setting on wasi.
++#    define FE_DOWNWARD 0x400
++#endif
+             r_guard.emplace(FE_DOWNWARD);
+         }
+         for (const auto& [idx, count] : mean_reduction_counters) {
+diff --git a/src/core/src/attribute_adapter.cpp b/src/core/src/attribute_adapter.cpp
+index 19d02388..b3668e3e 100644
+--- a/src/core/src/attribute_adapter.cpp
++++ b/src/core/src/attribute_adapter.cpp
+@@ -20,10 +20,16 @@ AttributeAdapter<uint8_t>::~AttributeAdapter() = default;
+ AttributeAdapter<uint16_t>::~AttributeAdapter() = default;
+ AttributeAdapter<uint32_t>::~AttributeAdapter() = default;
+ AttributeAdapter<uint64_t>::~AttributeAdapter() = default;
+-#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+ AttributeAdapter<size_t>::~AttributeAdapter() = default;
+ AttributeAdapter<std::vector<size_t>>::~AttributeAdapter() = default;
+ #endif
++
++// See attribute_adapter.hpp for the NB — no separate
++// unsigned-long definitions here.  size_t IS unsigned long on
++// wasi-sdk wasm32-wasip2 as distinct types, and the size_t spec
++// above (in the __APPLE__/__EMSCRIPTEN__/__wasi__ block) covers
++// both.
+ AttributeAdapter<std::vector<int8_t>>::~AttributeAdapter() = default;
+ AttributeAdapter<std::vector<int16_t>>::~AttributeAdapter() = default;
+ AttributeAdapter<std::vector<int32_t>>::~AttributeAdapter() = default;
+diff --git a/src/core/xml_util/src/xml_deserialize_util.cpp b/src/core/xml_util/src/xml_deserialize_util.cpp
+index facfe5c3..6be5171d 100644
+--- a/src/core/xml_util/src/xml_deserialize_util.cpp
++++ b/src/core/xml_util/src/xml_deserialize_util.cpp
+@@ -752,7 +752,7 @@ void XmlDeserializer::on_adapter(const std::string& name, ov::ValueAccessor<void
+         if (!getParameters<size_t>(m_node.child("data"), name, shape))
+             return;
+         static_cast<ov::Strides&>(*a) = ov::Strides(shape);
+-#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+     } else if (auto a = ov::as_type<ov::AttributeAdapter<std::vector<size_t>>>(&adapter)) {
+         std::vector<size_t> result;
+         if (!getParameters<size_t>(m_node.child("data"), name, result))
+diff --git a/src/inference/CMakeLists.txt b/src/inference/CMakeLists.txt
+index 90d6a4b6..305315f8 100644
+--- a/src/inference/CMakeLists.txt
++++ b/src/inference/CMakeLists.txt
+@@ -34,7 +34,7 @@ elseif(APPLE)
+     file (GLOB LIBRARY_HEADERS
+         ${LIBRARY_HEADERS}
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/os/mac/*.hpp)
+-elseif(NOT EMSCRIPTEN)
++elseif(NOT EMSCRIPTEN AND NOT (CMAKE_SYSTEM_NAME STREQUAL "WASI"))
+     file (GLOB LIBRARY_SRC
+           ${LIBRARY_SRC}
+           ${CMAKE_CURRENT_SOURCE_DIR}/src/os/lin/*.cpp)
+diff --git a/src/inference/src/dev/threading/thread_affinity.cpp b/src/inference/src/dev/threading/thread_affinity.cpp
+index a0c35657..9d870406 100644
+--- a/src/inference/src/dev/threading/thread_affinity.cpp
++++ b/src/inference/src/dev/threading/thread_affinity.cpp
+@@ -11,14 +11,14 @@
+ 
+ #include "openvino/runtime/system_conf.hpp"
+ 
+-#if !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32))
++#if !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32) || defined(__wasi__))
+ #    include <sched.h>
+ #    include <unistd.h>
+ #endif
+ 
+ namespace ov {
+ namespace threading {
+-#if !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32))
++#if !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32) || defined(__wasi__))
+ std::tuple<CpuSet, int> get_process_mask() {
+     for (int ncpus = sizeof(cpu_set_t) / CHAR_BIT; ncpus < 32768 /* reasonable limit of #cores*/; ncpus <<= 1) {
+         CpuSet mask{CPU_ALLOC(ncpus)};
+@@ -170,6 +170,6 @@ bool pin_current_thread_by_mask(int ncores, const CpuSet& procMask) {
+ bool pin_current_thread_to_socket(int socket) {
+     return false;
+ }
+-#endif  // !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32))
++#endif  // !(defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(_WIN32) || defined(__wasi__))
+ }  // namespace threading
+ }  // namespace ov
+diff --git a/src/inference/src/system_conf.cpp b/src/inference/src/system_conf.cpp
+index c2499e49..ed17e418 100644
+--- a/src/inference/src/system_conf.cpp
++++ b/src/inference/src/system_conf.cpp
+@@ -286,7 +286,11 @@ CPU& cpu_info() {
+     return cpu;
+ }
+ 
+-#if defined(__EMSCRIPTEN__)
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++// wasi gets the same stubs as emscripten — no CPU topology, no
++// scheduler-affinity, no numa.  wasm32-wasip2 has no way to
++// answer any of the "which physical core am I on" questions
++// this file is otherwise built to answer.
+ // for Linux and Windows the getNumberOfCPUCores (that accounts only for physical cores) implementation is OS-specific
+ // (see cpp files in corresponding folders), for __APPLE__ it is default :
+ int get_number_of_cpu_cores(bool) {

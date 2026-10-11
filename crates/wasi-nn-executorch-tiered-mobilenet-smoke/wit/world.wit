@@ -1,0 +1,89 @@
+package tegmentum:wasi-nn-executorch-tiered-mobilenet-smoke;
+
+/// The `wasi-nn-executorch-tiered-mobilenet-smoke` world — the tiered
+/// sibling of `tegmentum:wasi-nn-executorch-mobilenet-smoke`.
+///
+/// # Shape
+///
+///   * IMPORTS `wasi:nn/*@0.2.0-rc-2024-10-28` — the four standard
+///     wasi:nn interfaces the wasi-nn-executorch satisfier
+///     (`crates/wasi-nn-executorch-component/`) exports. wac plug
+///     crosses them at compose time.
+///
+///   * IMPORTS `host:graph-loader/loader@0.1.0` — the Phase 3.B.2
+///     primitive that stages a `.pte` file into a Tiered VM
+///     (tvm-wasm, NOT Apache TVM) region on the host and returns
+///     the packed `(handle, len)` pair. The smoke calls this instead
+///     of `std::fs::read` + concat-load through wasi:nn.
+///
+///   * IMPORTS the full `wasi:cli/imports@0.2.12` surface — same shape
+///     as the non-tiered sibling.
+///
+///   * EXPORTS `tester` — custom harness-facing interface kept for
+///     line-parity with the non-tiered sibling. Not exercised by
+///     v0.1 harnesses.
+///
+///   * EXPORTS `wasi:cli/run@0.2.12` — standard `wasi:cli/command`
+///     entry point. The `executorch-native-host` wasmtime binary
+///     (extended at Phase 5.1 to satisfy `host:graph-loader/loader`
+///     against the same `SharedTvmHost` behind
+///     `host:executorch-runtime`) instantiates the composed artifact
+///     as a `wasi:cli/command` and calls `wasi:cli/run.run()`.
+///
+/// ## Why the smoke owns the tiered wire (not `inference-provider-
+/// executorch-tiered`)
+///
+/// The tiered provider crate exports the `tegmentum:ai/inference`
+/// seam — a rich named-tensor / method / manifest surface the whole
+/// inflect-family speaks. This smoke intentionally sits below that
+/// abstraction, calling `wasi:nn/graph::load` directly with a TIER
+/// header, so the correctness gate exercises the SAME wire the
+/// tiered provider will use in production without pulling in the
+/// tegmentum tensor-marshaling layer. Byte-transparency on this
+/// smoke = byte-transparency on any tiered consumer.
+
+/// One-shot smoke harness interface. Same shape as the non-tiered
+/// sibling's `tester`; path-argument-driven so the harness owns
+/// fixture mounting.
+interface tester {
+    record smoke-result {
+        /// Output logit count. For MobileNetV2 = 1000 (ImageNet head).
+        sample-count: u32,
+        /// Argmax over the output vector. MUST equal 904 on
+        /// `mobilenet_v2.pte` + `mobilenet_v2_sample.bin` — that is the
+        /// tiered-path correctness gate.
+        argmax: u32,
+        /// Top-1 value, diagnostic.
+        argmax-value: f32,
+        /// Diagnostic message. Empty on the happy path.
+        note: string,
+    }
+
+    run: func(model-path: string, input-path: string) -> result<smoke-result, string>;
+}
+
+world wasi-nn-executorch-tiered-mobilenet-smoke {
+    // wasi:nn imports — crossed by the wasi-nn-executorch-component
+    // satisfier at wac-plug time.
+    import wasi:nn/tensor@0.2.0-rc-2024-10-28;
+    import wasi:nn/graph@0.2.0-rc-2024-10-28;
+    import wasi:nn/inference@0.2.0-rc-2024-10-28;
+    import wasi:nn/errors@0.2.0-rc-2024-10-28;
+
+    // host:graph-loader — the Phase 3.B.2 primitive that stages the
+    // `.pte` file into a Tiered VM region on the host. Satisfied
+    // natively by the executorch-native-host binary via
+    // `executorch_runtime_native::add_graph_loader_to_linker`, wired
+    // against the SAME `SharedTvmHost` behind host:executorch-runtime.
+    import host:graph-loader/loader@0.1.0;
+
+    // wasi:cli imports for the wasi:cli/command shape (io/stdio/env/
+    // filesystem/clocks/sockets/random).
+    include wasi:cli/imports@0.2.12;
+
+    // Custom harness-facing export (line-parity with non-tiered sibling).
+    export tester;
+
+    // Standard command-shaped entry point.
+    export wasi:cli/run@0.2.12;
+}

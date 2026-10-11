@@ -1,0 +1,58 @@
+[package]
+name = "wasi-nn-tvm-component"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` produces the wasm component. `rlib` alongside lets `cargo
+# test` build a normal test harness against the same code, and matches
+# the sibling `inference-provider-tvm` / `tvm-runtime-component` shape.
+crate-type = ["cdylib", "rlib"]
+
+# ── Wasm-target dependencies ──────────────────────────────────────────
+# wit-bindgen-rt for the exported world's Rust bindings — same shape as
+# every sibling wasm-component crate. serde + serde_json parse the M16
+# JSON bundle envelope (see docs/milestone-16-api-mapping.md §4b) and
+# the co-located graph-io.json / runtime-input-schema.json sidecars the
+# TVM bundle relies on. The wasm binary already inherits serde_json
+# indirectly via wit-bindgen-rt's diagnostics; explicit dep here so the
+# adapter's parse code is self-declared.
+[dependencies]
+wit-bindgen = { version = "0.44", default-features = false, features = ["macros"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+# Adapter artefacts land in cargo cache via this build-dep. The crate
+# itself never links against it — `wasm-tools component new --adapt`
+# reads the artefact by cache path at componentize time.
+[build-dependencies]
+wasi-preview1-component-adapter-provider = "46.0.1"
+
+# cargo-component metadata. Local `wit/` directory owns the world
+# declaration (`wasi-nn-tvm-component`) — same shape as
+# `tvm-runtime-component`. Cross-package deps (`wasi:nn`,
+# `host:tvm-runtime`) are path-resolved to the shared `wit/deps/` tree
+# at the repo root so the interfaces stay byte-identical to what the
+# rest of the workspace links against.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "wasi-nn-tvm-component"
+requires = [
+    "wasm:mvp",
+    "host:tvm-runtime",
+    "wasi:filesystem?",
+]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+    "cap:tvm-runtime",
+]
+provides = [
+    "wasi:nn/tensor",
+    "wasi:nn/graph",
+    "wasi:nn/inference",
+    "wasi:nn/errors",
+]
+priority = 90

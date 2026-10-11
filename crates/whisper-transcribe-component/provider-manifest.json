@@ -1,0 +1,12 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "whisper-transcribe-component",
+  "requires": [
+    "wasm:mvp",
+    "tegmentum:ai/inference"
+  ],
+  "enhanced-by": ["component-model", "wasi:preview2"],
+  "provides": ["tegmentum:ai/transcribe"],
+  "priority": 100,
+  "note": "Whisper transcribe as a wasi-p2 component. Ports cognition-whisper-ort's pipeline (log-mel spectrogram → encoder pass → iterative greedy-decoder loop → detokenize) into the wasm-first architecture. Composed via wac plug with inference-provider-ort to produce dist/whisper-ort.wasm."
+}

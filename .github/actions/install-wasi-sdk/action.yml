@@ -1,0 +1,73 @@
+# Shared setup: install wasi-sdk to a stable path and expose it via
+# $WASI_SDK_DIR + $PATH. `crates/phonemizer-provider-piper/build.rs`
+# picks up `WASI_SDK_DIR` (default `~/.local/wasi-sdk`) to drive
+# `cc-rs` when the target is `wasm32-*` — without a wasi-sdk clang
+# available the `vendor/stubs.c` compile step fails and the crate
+# cannot produce `phonemizer_provider_piper.wasm`. That artifact in
+# turn blocks `scripts/compose.sh` (which plugs it into inflect to
+# emit `inflect.composed.wasm` + `inflect.partial.wasm`), so every
+# job that needs a wasm build of piper — or a workspace-wide
+# `cargo test` that has to link piper's `bindings.rs` — depends on
+# this step running first.
+#
+# Version pinned to wasi-sdk 33.0+m to match the archives at
+# `crates/phonemizer-provider-piper/vendor/lib/libespeak-ng.a` and
+# `libucd.a`, which were produced against this SDK's wasi-libc
+# headers (see the crate's build.rs header comment). Bump both
+# together — a wasi-libc ABI mismatch shows up as an obscure link
+# failure inside `wac plug` rather than at cc-rs time.
+#
+# The tarball is ~184 MiB; extracting under $RUNNER_TEMP keeps the
+# workspace clean and lets actions/cache miss/hit orthogonally
+# from the cargo cache. Cached via actions/cache keyed on the
+# version string so upstream re-cuts or a version bump both bust
+# it automatically.
+
+name: Install wasi-sdk
+description: Install wasi-sdk (Linux x86_64) and export WASI_SDK_DIR for build.rs consumers.
+
+inputs:
+  version:
+    description: 'wasi-sdk release tag suffix (e.g. "33" for wasi-sdk-33 → wasi-sdk-33.0-x86_64-linux.tar.gz).'
+    required: false
+    default: '33'
+  full-version:
+    description: 'The dotted version embedded in the tarball filename (e.g. "33.0"). Matches the vendored .a archives in phonemizer-provider-piper.'
+    required: false
+    default: '33.0'
+
+runs:
+  using: composite
+  steps:
+    - name: Cache wasi-sdk
+      id: cache-wasi-sdk
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/wasi-sdk
+        key: wasi-sdk-${{ runner.os }}-${{ inputs.full-version }}
+
+    - name: Download + extract wasi-sdk
+      if: steps.cache-wasi-sdk.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        url="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${{ inputs.version }}/wasi-sdk-${{ inputs.full-version }}-x86_64-linux.tar.gz"
+        mkdir -p "${{ runner.temp }}/wasi-sdk"
+        echo "Downloading $url"
+        curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 600 \
+          -o "${{ runner.temp }}/wasi-sdk.tar.gz" "$url"
+        # The tarball unpacks to a top-level `wasi-sdk-<full-version>/` dir;
+        # strip that so `$WASI_SDK_DIR/bin/clang` is the stable path.
+        tar -xzf "${{ runner.temp }}/wasi-sdk.tar.gz" \
+          -C "${{ runner.temp }}/wasi-sdk" --strip-components=1
+        rm -f "${{ runner.temp }}/wasi-sdk.tar.gz"
+
+    - name: Export WASI_SDK_DIR + PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "WASI_SDK_DIR=${{ runner.temp }}/wasi-sdk" >> "$GITHUB_ENV"
+        echo "${{ runner.temp }}/wasi-sdk/bin" >> "$GITHUB_PATH"
+        # Sanity check — a broken extract is much easier to debug here
+        # than 40 lines into a cc-rs failure.
+        "${{ runner.temp }}/wasi-sdk/bin/clang" --version

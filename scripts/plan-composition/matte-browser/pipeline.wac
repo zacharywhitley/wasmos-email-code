@@ -1,0 +1,16 @@
+package cognition:matte-browser@0.1.0;
+
+let io = new local:io { ... };
+let cli = new local:cli { ... };
+let clocks = new local:clocks { ... };
+let fs = new local:fs { ...io, ... };
+
+let app = new local:app {
+    ...io,
+    ...cli,
+    ...clocks,
+    ...fs,
+    ...
+};
+
+export app...;
