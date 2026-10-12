@@ -68,6 +68,10 @@ TESSDATA="/opt/homebrew/share/tessdata/"
 # In-tree TinyStories GGUF (90KB — the smallest llama.cpp-
 # compatible model that's useful for the ggml-adapter smoke).
 TINY_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/TinyStories-656K.Q8_0.gguf"
+# Downloaded on demand (gitignored, ~140MB).
+# `huggingface-cli download bartowski/SmolLM2-135M-Instruct-GGUF
+# --include "*Q8_0*" --local-dir cognition/fixtures/gguf`.
+SMOLLM_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/SmolLM2-135M-Instruct-Q8_0.gguf"
 
 check_fixture() {
   local label="$1" path="$2"
@@ -82,6 +86,7 @@ HAVE_E5=0; check_fixture "e5-small-v2 ONNX" "$E5_ONNX" && HAVE_E5=1
 HAVE_MOBILENET=0; check_fixture "mobilenetv2 ONNX" "$MOBILENET_ONNX" && HAVE_MOBILENET=1
 HAVE_TESSDATA=0; check_fixture "tessdata prefix" "${TESSDATA}eng.traineddata" && HAVE_TESSDATA=1
 HAVE_TINY_GGUF=0; check_fixture "TinyStories GGUF" "$TINY_GGUF" && HAVE_TINY_GGUF=1
+HAVE_SMOLLM_GGUF=0; check_fixture "SmolLM2-135M GGUF (optional)" "$SMOLLM_GGUF" && HAVE_SMOLLM_GGUF=1
 
 filter="${1:-all}"
 
@@ -125,10 +130,16 @@ run_tesseract() {
 
 run_ggml() {
   [[ "$HAVE_TINY_GGUF" == "1" ]] || { echo "SKIP ggml — no TinyStories GGUF"; return; }
-  echo "── cognition-ggml-adapter (candidate_logprob) ──"
+  echo "── cognition-ggml-adapter (candidate_logprob — TinyStories) ──"
   COGNITION_GGML_TEST_MODEL="$TINY_GGUF" \
     bash scripts/native-build.sh test -p cognition-ggml-adapter \
     --features llama-cpp --test candidate_logprob
+  if [[ "$HAVE_SMOLLM_GGUF" == "1" ]]; then
+    echo "── cognition-ggml-adapter (candidate_logprob — SmolLM2 larger-vocab) ──"
+    COGNITION_GGML_TEST_MODEL="$SMOLLM_GGUF" \
+      bash scripts/native-build.sh test -p cognition-ggml-adapter \
+      --features llama-cpp --test candidate_logprob
+  fi
 }
 
 case "$filter" in
