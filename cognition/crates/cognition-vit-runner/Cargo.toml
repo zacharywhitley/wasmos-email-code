@@ -2,7 +2,7 @@
 name = "cognition-vit-runner"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime runner for cognition-vit-component + cognition-vit-component-ort. Wires wasi:filesystem + host:onnx-runtime satisfier, instantiates the guest, and drives one classify() round-trip end-to-end. Proves the slice-3/slice-4 ViT stack works against a real ONNX model."
+description = "Native runner for cognition-vit-component + cognition-vit-component-ort. Migrated 2026-10-11 to wasmos-runtime-select: compiles the component via SelectedSyncRuntime, builds an ExecutionContext with WasiEnvironment + HostImports (host:onnx-runtime via HostOrtRuntime::install_on), and dispatches classify() through SelectedSyncInstance::call_export. The wasi:nn guest-inference variant is deferred pending an abstraction-side wasi:nn satisfier."
 publish = false
 license = "MIT OR Apache-2.0"
 
@@ -11,35 +11,20 @@ name = "cognition_vit_runner"
 path = "src/lib.rs"
 
 [dependencies]
-# Same wasmtime 48.0.1 pin every other cognition wasmtime
-# consumer uses so the linker types line up across satisfiers.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
-wasmtime-wasi = "48.0.1"
-
-# The host:onnx-runtime@0.1.0 satisfier — same one wasi-nn-
-# native-host uses. Backed by the ort crate.
-wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
-
-# ADR-0029 abstraction surface + v48 bridge for installing the
-# `#[host_iface(sync)]`-based HostOrtRuntime onto a raw wasmtime
-# Linker via `sync_bridge_resource::install_host_call`.
+# ADR-0029 abstraction surface — SelectedSyncRuntime + ExecutionContext
+# + WasiEnvironment + HostImports + Value. Replaces the pre-migration
+# raw wasmtime Engine/Store/Linker triad + Val-based dispatch.
 wasmos-runtime-api = { path = "../../../runtime/api" }
 wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
-# The wasi:nn satisfier for the guest-inference variant
-# (cognition-vit-component-wasi-nn). Wraps wasmtime-wasi-nn's
-# built-in backends (ORT + OpenVINO by default; both share
-# the same native ORT dylib the host:onnx-runtime satisfier
-# pulls in). Additive to host:onnx-runtime — both linkers
-# coexist on one Runner, and each guest picks whichever
-# interface it declares.
-cognition-wasi-nn-native-host = { path = "../cognition-wasi-nn-native-host" }
+# The host:onnx-runtime@0.1.0 satisfier (abstraction-side handler;
+# re-exported from wasmos-host-primitives via the -w48 crate per
+# ADR-0029 §25 crate-name-immutability). Installed on HostImports via
+# `HostOrtRuntime::new().install_on(imports)`.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+# ComponentSource::Bytes carries the compiled wasm as `bytes::Bytes`.
+bytes = "1"
 
 anyhow = "1"
 
