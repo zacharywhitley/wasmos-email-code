@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 license = "MIT OR Apache-2.0"
-description = "Test-vector runner for .cognition archives. Reads a CMP's [[vector]] entries and executes each against the composed wasm. Slice 8b of the Semantic Model Framework — schema + validator ship in cognition-manifest / cognitionc; this crate is the runtime."
+description = "ADR-0029 abstraction-side test-vector runner for .cognition archives. Reads a CMP's [[vector]] entries and executes each against the composed wasm via wasmos_runtime_select::SelectedSyncRuntime + Value-based call_export. Migrated 2026-10-11 (Session 4 of the cognition ADR-0029 arc) from raw wasmtime::component::{Val, Func, Linker, Store, Engine} onto the abstraction surface."
 
 [dependencies]
 # Same versions cognitionc uses so archive round-tripping stays
@@ -18,14 +18,13 @@ toml = "0.9"
 zip = { version = "5", default-features = false }
 thiserror = "1"
 
-# wasmtime for actual composed-wasm instantiation. Same version
-# piper-tts-composed-host + other cognition wasmtime hosts pin.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "cranelift",
-    "component-model",
-    "runtime",
-    "std",
-] }
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value.
+# The bindgen-era wasmtime dep retired in Session 4 of the
+# cognition ADR-0029 arc.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+bytes = "1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -11,19 +11,19 @@
 //! 3. Instantiate + look up the capability's WIT interface +
 //!    function export by name.
 //! 4. Project the vector's TOML `input` into positional
-//!    `wasmtime::component::Val` arguments.
+//!    `wasmtime::component::Value` arguments.
 //! 5. Invoke the function synchronously.
-//! 6. Project the returned `Val` list into a [`VectorOutcome`]
+//! 6. Project the returned `Value` list into a [`VectorOutcome`]
 //!    by comparing against the vector's TOML `expected`.
 //!
-//! # Why dynamic Val invocation rather than bindgen
+//! # Why dynamic Value invocation rather than bindgen
 //!
 //! Bindgen would need a compile-time WIT world binding cognition-
 //! verify to each capability's interface. That's expensive
 //! ceremony (four wit trees, four `bindgen!` invocations, four
 //! Cargo dep chains) for a runner that only reads types
-//! shallowly. The dynamic Val surface — [`wasmtime::component::Func::call`]
-//! with `&[Val]` in + `&mut [Val]` out — supports every wire
+//! shallowly. The dynamic Value surface — [`wasmtime::component::Func::call`]
+//! with `&[Value]` in + `&mut [Value]` out — supports every wire
 //! shape the capability WITs use. The projection layer stays
 //! narrow + testable in isolation from wasmtime.
 //!
@@ -57,58 +57,51 @@
 //! carry additional metadata (comments, provenance hints)
 //! without needing schema changes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cognition_manifest::VerificationVector;
 use thiserror::Error;
-use wasmtime::component::{Component, Func, Linker, Val};
-use wasmtime::{Engine, Store};
+use wasmos_runtime_api::{
+    wasi::WasiEnvironment, CompileOptions, ComponentSource, ExecutionContext,
+    HostImports, RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
 
 use crate::{CapabilityRunner, VectorOutcome};
 
 /// Callback a caller can plug into a runner to register host
-/// imports on the Linker before instantiation. Default is a
-/// no-op (see [`WasmtimeCapabilityRunner::new_default`]);
-/// callers wanting wasi:* / host:onnx-runtime / etc. pass a
-/// closure that wires those.
+/// imports on the `HostImports` before instantiation. Default
+/// is a no-op (see [`WasmtimeCapabilityRunner::new_default`]);
+/// callers wanting host:onnx-runtime / host:llama-runtime /
+/// host:tvm-runtime / host:litert-runtime / host:openvino-
+/// runtime pass a closure that installs those handlers.
 ///
-/// The closure is called once per `run()` call — one Linker
-/// per vector so state does not leak between vectors.
+/// The closure is called once per `run()` call — one
+/// `HostImports` per vector so state does not leak between
+/// vectors.
+///
+/// Migrated from the pre-ADR-0029 `LinkerCustomizer` signature
+/// (`&mut Linker<VerifyStoreState>`) on 2026-10-11.
 pub type LinkerCustomizer = Arc<
-    dyn Fn(&mut Linker<VerifyStoreState>) -> Result<(), wasmtime::Error>
-        + Send
-        + Sync,
+    dyn Fn(HostImports) -> Result<HostImports, String> + Send + Sync,
 >;
 
-/// Per-store state carried by the runner's wasmtime `Store`.
-/// Kept intentionally empty at slice 8c — a follow-on that
-/// wires wasi:cli / wasi:filesystem will need to stash a
-/// `WasiCtx` here and switch the `LinkerCustomizer` alias's
-/// state type accordingly.
-#[derive(Default)]
-pub struct VerifyStoreState {
-    /// Reserved for a follow-on that wires wasi-preview2 host
-    /// state. Empty at slice 8c so the runner compiles clean
-    /// without a `wasmtime-wasi` dep.
-    pub _reserved: (),
-}
-
 /// Input-projection closure — reads the vector's TOML `input`
-/// and produces the positional `Val` arguments the WIT
+/// and produces the positional `Value` arguments the WIT
 /// function expects. Returns an [`InvocationError`] describing
 /// which field was missing / malformed, surfaced as
 /// [`VectorOutcome::Errored`] by [`WasmtimeCapabilityRunner::run`].
 pub type InputProjector = Arc<
-    dyn Fn(&toml::Value) -> Result<Vec<Val>, InvocationError>
+    dyn Fn(&toml::Value) -> Result<Vec<Value>, InvocationError>
         + Send
         + Sync,
 >;
 
-/// Output-projection closure — receives the `Val` list the
+/// Output-projection closure — receives the `Value` list the
 /// WIT function returned + the vector's TOML `expected` and
 /// classifies the result as passed / failed / errored.
 pub type OutputProjector = Arc<
-    dyn Fn(&[Val], &toml::Value) -> VectorOutcome + Send + Sync,
+    dyn Fn(&[Value], &toml::Value) -> VectorOutcome + Send + Sync,
 >;
 
 /// One WIT function's dispatch address inside a component.
@@ -180,106 +173,62 @@ pub enum InvocationError {
 /// the composed wasm. Each of the four capability-specific
 /// runners is built on top with a pre-baked
 /// [`InvocationTarget`] + input / output projectors.
+///
+/// Migrated from the pre-ADR-0029 `wasmtime::Engine` +
+/// `wasmtime::component::{Linker, Store, Func}` triad onto
+/// `wasmos_runtime_select::SelectedSyncRuntime` + `call_export`
+/// on 2026-10-11 (Session 4 of the cognition ADR-0029 arc).
 pub struct WasmtimeCapabilityRunner {
-    engine: Engine,
+    runtime: Arc<Mutex<SelectedSyncRuntime>>,
     capability: String,
     target: InvocationTarget,
     project_input: InputProjector,
     project_output: OutputProjector,
-    customize_linker: LinkerCustomizer,
+    customize_imports: LinkerCustomizer,
 }
 
 impl WasmtimeCapabilityRunner {
-    /// Build a bare runner with a no-op linker customizer.
-    /// Only works with composed wasm that has no imports at
-    /// all — real capability components need
+    /// Build a bare runner with a no-op host-imports
+    /// customizer. Only works with composed wasm that has no
+    /// imports at all — real capability components need
     /// [`Self::with_linker_customizer`].
     pub fn new_default(
-        engine: Engine,
+        runtime: Arc<Mutex<SelectedSyncRuntime>>,
         capability: impl Into<String>,
         target: InvocationTarget,
         project_input: InputProjector,
         project_output: OutputProjector,
     ) -> Self {
         Self {
-            engine,
+            runtime,
             capability: capability.into(),
             target,
             project_input,
             project_output,
-            customize_linker: Arc::new(|_| Ok(())),
+            customize_imports: Arc::new(|i| Ok(i)),
         }
     }
 
-    /// Swap in a linker customizer that wires wasi:* +
-    /// capability-specific host imports. Callers that need to
-    /// run real models on real hosts pass in a closure that
-    /// pulls in `wasi-nn-native-host::add_all_to_linker` +
-    /// `wasmos_runtime::add_all_to_linker` + capability host
-    /// primitives.
+    /// Swap in a host-imports customizer that installs the
+    /// capability-specific handlers. Callers that need to run
+    /// real models on real hosts pass in a closure that calls
+    /// e.g. `cognition_llama_runtime_host::LlamaRuntimeHost::
+    /// new().install_on(imports)` + similar `install_on` wires
+    /// for the other engine handlers.
     pub fn with_linker_customizer(
         mut self,
         customize: LinkerCustomizer,
     ) -> Self {
-        self.customize_linker = customize;
+        self.customize_imports = customize;
         self
     }
 
-    /// Compile + instantiate the composed wasm, look up the
-    /// target export, hand it to `use_func`.
-    fn instantiate_and_lookup<F, T>(
-        &self,
-        composed_wasm: &[u8],
-        use_func: F,
-    ) -> Result<T, InvocationError>
-    where
-        F: FnOnce(
-            Func,
-            &mut Store<VerifyStoreState>,
-        ) -> Result<T, InvocationError>,
-    {
-        let component = Component::from_binary(&self.engine, composed_wasm)
-            .map_err(|e| InvocationError::Compile(format!("{e:#}")))?;
-
-        let mut linker = Linker::<VerifyStoreState>::new(&self.engine);
-        (self.customize_linker)(&mut linker)
-            .map_err(|e| InvocationError::LinkerSetup(format!("{e:#}")))?;
-
-        let mut store = Store::new(&self.engine, VerifyStoreState::default());
-        let instance = linker
-            .instantiate(&mut store, &component)
-            .map_err(|e| InvocationError::Instantiate(format!("{e:#}")))?;
-
-        // Look up the interface export first, then the
-        // function inside it.
-        let iface = instance
-            .get_export_index(&mut store, None, &self.target.interface)
-            .ok_or_else(|| InvocationError::MissingInterface {
-                interface: self.target.interface.clone(),
-                capability: self.capability.clone(),
-            })?;
-        let fn_idx = instance
-            .get_export_index(&mut store, Some(&iface), &self.target.function)
-            .ok_or_else(|| InvocationError::MissingFunction {
-                interface: self.target.interface.clone(),
-                function: self.target.function.clone(),
-            })?;
-        let func = instance
-            .get_func(&mut store, fn_idx)
-            .ok_or_else(|| InvocationError::MissingFunction {
-                interface: self.target.interface.clone(),
-                function: self.target.function.clone(),
-            })?;
-
-        use_func(func, &mut store)
-    }
-
-    /// Reference to the wasmtime engine — a caller wiring
-    /// several runners against the same engine (a factory
-    /// building all four for a suite) reuses this rather than
-    /// building four.
-    pub fn engine(&self) -> &Engine {
-        &self.engine
+    /// Shared `SelectedSyncRuntime` — a caller wiring several
+    /// runners against the same runtime (a factory building
+    /// all four for a suite) reuses this rather than building
+    /// four. Returns a cloned `Arc` so callers can hand it off.
+    pub fn runtime(&self) -> Arc<Mutex<SelectedSyncRuntime>> {
+        Arc::clone(&self.runtime)
     }
 
     /// Reference to the invocation target — useful for logs
@@ -299,7 +248,7 @@ impl CapabilityRunner for WasmtimeCapabilityRunner {
         vector: &VerificationVector,
         composed_wasm: &[u8],
     ) -> VectorOutcome {
-        // 1. Project TOML input → Val args.
+        // 1. Project TOML input → Value args.
         let args = match (self.project_input)(&vector.input) {
             Ok(v) => v,
             Err(e) => {
@@ -309,34 +258,61 @@ impl CapabilityRunner for WasmtimeCapabilityRunner {
             }
         };
 
-        // 2. Compile + instantiate + look up + invoke.
-        //
-        // `Func::call` in wasmtime 48 wants a results buffer
-        // sized to the WIT function's arity. wasmtime does not
-        // expose the arity ahead of the call on the dynamic
-        // Val surface, so we allocate one extra placeholder + let
-        // wasmtime's own error surface an arity mismatch. Every
-        // capability WIT here returns exactly one value — one
-        // `result<T, E>` for speech/transcribe/embed, one
-        // `list<event>` for text-generation — so a single-slot
-        // buffer is right for the shipped four.
-        let raw_result = self.instantiate_and_lookup(
-            composed_wasm,
-            |func, store| {
-                let mut results = vec![Val::Bool(false); 1];
-                func.call(&mut *store, &args, &mut results)
-                    .map_err(|e| InvocationError::CallFailed(format!("{e:#}")))?;
-                Ok(results)
+        // 2. Compile + instantiate + call_export.
+        let runtime = self.runtime.lock().unwrap();
+        let component = match runtime.compile_component(
+            ComponentSource::Bytes {
+                bytes: bytes::Bytes::copy_from_slice(composed_wasm),
+                name: Some(self.capability.clone()),
             },
-        );
+            CompileOptions::default(),
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                return VectorOutcome::Errored {
+                    error: InvocationError::Compile(format!("{e:#}")).to_string(),
+                };
+            }
+        };
+
+        let imports = match (self.customize_imports)(HostImports::new()) {
+            Ok(i) => i,
+            Err(e) => {
+                return VectorOutcome::Errored {
+                    error: InvocationError::LinkerSetup(e).to_string(),
+                };
+            }
+        };
+
+        let ctx = ExecutionContext::new()
+            .with_wasi(WasiEnvironment::default())
+            .with_host_imports(imports);
+
+        let mut instance = match runtime.instantiate(&component, ctx) {
+            Ok(i) => i,
+            Err(e) => {
+                return VectorOutcome::Errored {
+                    error: InvocationError::Instantiate(format!("{e:#}")).to_string(),
+                };
+            }
+        };
+
+        // `call_export` returns the full `Vec<Value>` for the
+        // WIT function's return arity — every capability WIT
+        // here returns exactly one value, but the projector
+        // sees the raw slice so it can short-circuit on arity.
+        let export_name = format!("{}#{}", self.target.interface, self.target.function);
+        let results = match instance.call_export(&export_name, &args) {
+            Ok(r) => r,
+            Err(e) => {
+                return VectorOutcome::Errored {
+                    error: InvocationError::CallFailed(format!("{e:#}")).to_string(),
+                };
+            }
+        };
 
         // 3. Project the result → outcome.
-        match raw_result {
-            Ok(results) => (self.project_output)(&results, &vector.expected),
-            Err(e) => VectorOutcome::Errored {
-                error: e.to_string(),
-            },
-        }
+        (self.project_output)(&results, &vector.expected)
     }
 }
 
@@ -367,9 +343,9 @@ impl SpeechRunner {
     /// Build a runner with the default (no-op) linker
     /// customizer. Callers who need wasi + inference hosts
     /// chain [`WasmtimeCapabilityRunner::with_linker_customizer`].
-    pub fn new(engine: Engine) -> WasmtimeCapabilityRunner {
+    pub fn new(runtime: Arc<Mutex<SelectedSyncRuntime>>) -> WasmtimeCapabilityRunner {
         WasmtimeCapabilityRunner::new_default(
-            engine,
+            runtime,
             Self::CAPABILITY,
             InvocationTarget {
                 interface: Self::INTERFACE.into(),
@@ -389,9 +365,9 @@ impl TranscribeRunner {
     pub const INTERFACE: &'static str = "tegmentum:ai/transcribe";
     pub const FUNCTION: &'static str = "transcribe";
 
-    pub fn new(engine: Engine) -> WasmtimeCapabilityRunner {
+    pub fn new(runtime: Arc<Mutex<SelectedSyncRuntime>>) -> WasmtimeCapabilityRunner {
         WasmtimeCapabilityRunner::new_default(
-            engine,
+            runtime,
             Self::CAPABILITY,
             InvocationTarget {
                 interface: Self::INTERFACE.into(),
@@ -411,9 +387,9 @@ impl EmbedRunner {
     pub const INTERFACE: &'static str = "tegmentum:ai/embed";
     pub const FUNCTION: &'static str = "embed";
 
-    pub fn new(engine: Engine) -> WasmtimeCapabilityRunner {
+    pub fn new(runtime: Arc<Mutex<SelectedSyncRuntime>>) -> WasmtimeCapabilityRunner {
         WasmtimeCapabilityRunner::new_default(
-            engine,
+            runtime,
             Self::CAPABILITY,
             InvocationTarget {
                 interface: Self::INTERFACE.into(),
@@ -433,9 +409,9 @@ impl TextGenerationRunner {
     pub const INTERFACE: &'static str = "tegmentum:ai/text-generation";
     pub const FUNCTION: &'static str = "generate";
 
-    pub fn new(engine: Engine) -> WasmtimeCapabilityRunner {
+    pub fn new(runtime: Arc<Mutex<SelectedSyncRuntime>>) -> WasmtimeCapabilityRunner {
         WasmtimeCapabilityRunner::new_default(
-            engine,
+            runtime,
             Self::CAPABILITY,
             InvocationTarget {
                 interface: Self::INTERFACE.into(),
@@ -591,7 +567,7 @@ fn toml_kind(v: &toml::Value) -> &'static str {
 
 // ── SpeechRunner projections ────────────────────────────────
 
-pub fn project_speech_input(input: &toml::Value) -> Result<Vec<Val>, InvocationError> {
+pub fn project_speech_input(input: &toml::Value) -> Result<Vec<Value>, InvocationError> {
     let table = require_table(input)?;
     let text = require_string(table, "text")?;
 
@@ -614,16 +590,16 @@ pub fn project_speech_input(input: &toml::Value) -> Result<Vec<Val>, InvocationE
             ("voice".to_string(), option_string_val(voice)),
             ("language".to_string(), option_string_val(language)),
         ];
-        Val::Option(Some(Box::new(Val::Record(record_fields))))
+        Value::Option(Some(Box::new(Value::Record(record_fields))))
     } else {
-        Val::Option(None)
+        Value::Option(None)
     };
 
-    Ok(vec![Val::String(text), options_val])
+    Ok(vec![Value::String(text), options_val])
 }
 
-pub fn project_speech_output(results: &[Val], expected: &toml::Value) -> VectorOutcome {
-    // Result shape: `result<audio, speech-error>` — one Val on
+pub fn project_speech_output(results: &[Value], expected: &toml::Value) -> VectorOutcome {
+    // Result shape: `result<audio, speech-error>` — one Value on
     // the results list, a `Result` wrapper.
     if results.len() != 1 {
         return VectorOutcome::Errored {
@@ -634,13 +610,13 @@ pub fn project_speech_output(results: &[Val], expected: &toml::Value) -> VectorO
         };
     }
     let audio = match &results[0] {
-        Val::Result(Ok(Some(inner))) => inner.as_ref(),
-        Val::Result(Ok(None)) => {
+        Value::Result(Ok(Some(inner))) => inner.as_ref(),
+        Value::Result(Ok(None)) => {
             return VectorOutcome::Failed {
                 diff: "speech.synthesize returned ok with no audio value".into(),
             };
         }
-        Val::Result(Err(err_val)) => {
+        Value::Result(Err(err_val)) => {
             return VectorOutcome::Failed {
                 diff: format!("speech.synthesize errored: {err_val:?}"),
             };
@@ -648,7 +624,7 @@ pub fn project_speech_output(results: &[Val], expected: &toml::Value) -> VectorO
         other => {
             return VectorOutcome::Errored {
                 error: format!(
-                    "speech.synthesize returned non-result Val: {}",
+                    "speech.synthesize returned non-result Value: {}",
                     val_kind(other)
                 ),
             };
@@ -663,9 +639,9 @@ pub fn project_speech_output(results: &[Val], expected: &toml::Value) -> VectorO
     check_audio_expected(sample_rate, channels, samples_len, expected)
 }
 
-fn extract_audio_shape(v: &Val) -> Result<(u32, u32, usize), String> {
+fn extract_audio_shape(v: &Value) -> Result<(u32, u32, usize), String> {
     let fields = match v {
-        Val::Record(fs) => fs,
+        Value::Record(fs) => fs,
         other => {
             return Err(format!(
                 "expected audio record, got {}",
@@ -739,7 +715,7 @@ fn check_audio_expected(
 
 // ── TranscribeRunner projections ────────────────────────────
 
-pub fn project_transcribe_input(input: &toml::Value) -> Result<Vec<Val>, InvocationError> {
+pub fn project_transcribe_input(input: &toml::Value) -> Result<Vec<Value>, InvocationError> {
     let table = require_table(input)?;
     let audio = table.get("audio").ok_or(InvocationError::MissingInputField {
         field: "audio",
@@ -754,12 +730,12 @@ pub fn project_transcribe_input(input: &toml::Value) -> Result<Vec<Val>, Invocat
     let channels = require_u32(audio_table, "channels")?;
     let samples = extract_samples(audio_table)?;
 
-    let audio_val = Val::Record(vec![
-        ("sample-rate".into(), Val::U32(sample_rate)),
-        ("channels".into(), Val::U32(channels)),
+    let audio_val = Value::Record(vec![
+        ("sample-rate".into(), Value::U32(sample_rate)),
+        ("channels".into(), Value::U32(channels)),
         (
             "samples".into(),
-            Val::List(samples.into_iter().map(Val::Float32).collect()),
+            Value::List(samples.into_iter().map(Value::F32).collect()),
         ),
     ]);
 
@@ -781,21 +757,21 @@ pub fn project_transcribe_input(input: &toml::Value) -> Result<Vec<Val>, Invocat
         || temperature.is_some();
 
     let options_val = if has_options {
-        Val::Option(Some(Box::new(Val::Record(vec![
+        Value::Option(Some(Box::new(Value::Record(vec![
             ("model".into(), option_string_val(model)),
             ("language".into(), option_string_val(language)),
             ("prompt".into(), option_string_val(prompt)),
-            ("translate".into(), Val::Bool(translate)),
+            ("translate".into(), Value::Bool(translate)),
             ("temperature".into(), option_f32_val(temperature)),
         ]))))
     } else {
-        Val::Option(None)
+        Value::Option(None)
     };
 
     Ok(vec![audio_val, options_val])
 }
 
-pub fn project_transcribe_output(results: &[Val], expected: &toml::Value) -> VectorOutcome {
+pub fn project_transcribe_output(results: &[Value], expected: &toml::Value) -> VectorOutcome {
     if results.len() != 1 {
         return VectorOutcome::Errored {
             error: format!(
@@ -805,13 +781,13 @@ pub fn project_transcribe_output(results: &[Val], expected: &toml::Value) -> Vec
         };
     }
     let transcription = match &results[0] {
-        Val::Result(Ok(Some(inner))) => inner.as_ref(),
-        Val::Result(Ok(None)) => {
+        Value::Result(Ok(Some(inner))) => inner.as_ref(),
+        Value::Result(Ok(None)) => {
             return VectorOutcome::Failed {
                 diff: "transcribe.transcribe returned ok with no transcription".into(),
             };
         }
-        Val::Result(Err(err_val)) => {
+        Value::Result(Err(err_val)) => {
             return VectorOutcome::Failed {
                 diff: format!("transcribe.transcribe errored: {err_val:?}"),
             };
@@ -819,14 +795,14 @@ pub fn project_transcribe_output(results: &[Val], expected: &toml::Value) -> Vec
         other => {
             return VectorOutcome::Errored {
                 error: format!(
-                    "transcribe.transcribe returned non-result Val: {}",
+                    "transcribe.transcribe returned non-result Value: {}",
                     val_kind(other)
                 ),
             };
         }
     };
     let fields = match transcription {
-        Val::Record(fs) => fs,
+        Value::Record(fs) => fs,
         other => {
             return VectorOutcome::Errored {
                 error: format!(
@@ -837,7 +813,7 @@ pub fn project_transcribe_output(results: &[Val], expected: &toml::Value) -> Vec
         }
     };
     let text = match fields.iter().find(|(k, _)| k == "text") {
-        Some((_, Val::String(s))) => s.clone(),
+        Some((_, Value::String(s))) => s.clone(),
         _ => {
             return VectorOutcome::Errored {
                 error: "transcription record missing .text: string".into(),
@@ -849,7 +825,7 @@ pub fn project_transcribe_output(results: &[Val], expected: &toml::Value) -> Vec
 
 // ── EmbedRunner projections ─────────────────────────────────
 
-pub fn project_embed_input(input: &toml::Value) -> Result<Vec<Val>, InvocationError> {
+pub fn project_embed_input(input: &toml::Value) -> Result<Vec<Value>, InvocationError> {
     let table = require_table(input)?;
     let text = require_string(table, "text")?;
     let task_str = optional_string(table, "task")?
@@ -872,13 +848,13 @@ pub fn project_embed_input(input: &toml::Value) -> Result<Vec<Val>, InvocationEr
     let target_dim = optional_u32(table, "target-dim")?;
 
     Ok(vec![
-        Val::String(text),
-        Val::Enum(task_case.into()),
-        Val::Option(target_dim.map(|d| Box::new(Val::U32(d)))),
+        Value::String(text),
+        Value::Enum(task_case.into()),
+        Value::Option(target_dim.map(|d| Box::new(Value::U32(d)))),
     ])
 }
 
-pub fn project_embed_output(results: &[Val], expected: &toml::Value) -> VectorOutcome {
+pub fn project_embed_output(results: &[Value], expected: &toml::Value) -> VectorOutcome {
     if results.len() != 1 {
         return VectorOutcome::Errored {
             error: format!(
@@ -888,25 +864,25 @@ pub fn project_embed_output(results: &[Val], expected: &toml::Value) -> VectorOu
         };
     }
     let vec_val = match &results[0] {
-        Val::Result(Ok(Some(inner))) => inner.as_ref(),
-        Val::Result(Ok(None)) => {
+        Value::Result(Ok(Some(inner))) => inner.as_ref(),
+        Value::Result(Ok(None)) => {
             return VectorOutcome::Failed {
                 diff: "embed.embed returned ok with no vector".into(),
             };
         }
-        Val::Result(Err(err_val)) => {
+        Value::Result(Err(err_val)) => {
             return VectorOutcome::Failed {
                 diff: format!("embed.embed errored: {err_val:?}"),
             };
         }
         other => {
             return VectorOutcome::Errored {
-                error: format!("embed.embed returned non-result Val: {}", val_kind(other)),
+                error: format!("embed.embed returned non-result Value: {}", val_kind(other)),
             };
         }
     };
     let list = match vec_val {
-        Val::List(items) => items,
+        Value::List(items) => items,
         other => {
             return VectorOutcome::Errored {
                 error: format!("expected list<f32>, got {}", val_kind(other)),
@@ -939,7 +915,7 @@ pub fn project_embed_output(results: &[Val], expected: &toml::Value) -> VectorOu
         let sum: f64 = list
             .iter()
             .filter_map(|v| match v {
-                Val::Float32(f) => Some(*f as f64 * *f as f64),
+                Value::F32(f) => Some(*f as f64 * *f as f64),
                 _ => None,
             })
             .sum();
@@ -963,7 +939,7 @@ pub fn project_embed_output(results: &[Val], expected: &toml::Value) -> VectorOu
 
 pub fn project_text_generation_input(
     input: &toml::Value,
-) -> Result<Vec<Val>, InvocationError> {
+) -> Result<Vec<Value>, InvocationError> {
     let table = require_table(input)?;
     let prompt = require_string(table, "prompt")?;
 
@@ -974,7 +950,7 @@ pub fn project_text_generation_input(
     let seed = optional_u64(table, "seed")?;
     let stop_sequences = optional_string_list(table, "stop-sequences")?;
 
-    let options_val = Val::Record(vec![
+    let options_val = Value::Record(vec![
         ("max-tokens".into(), option_u32_val(max_tokens)),
         ("temperature".into(), option_f32_val(temperature)),
         ("top-p".into(), option_f32_val(top_p)),
@@ -983,19 +959,19 @@ pub fn project_text_generation_input(
         (
             "stop-sequences".into(),
             match stop_sequences {
-                Some(l) => Val::Option(Some(Box::new(Val::List(
-                    l.into_iter().map(Val::String).collect(),
+                Some(l) => Value::Option(Some(Box::new(Value::List(
+                    l.into_iter().map(Value::String).collect(),
                 )))),
-                None => Val::Option(None),
+                None => Value::Option(None),
             },
         ),
     ]);
 
-    Ok(vec![Val::String(prompt), options_val])
+    Ok(vec![Value::String(prompt), options_val])
 }
 
 pub fn project_text_generation_output(
-    results: &[Val],
+    results: &[Value],
     expected: &toml::Value,
 ) -> VectorOutcome {
     if results.len() != 1 {
@@ -1007,7 +983,7 @@ pub fn project_text_generation_output(
         };
     }
     let events = match &results[0] {
-        Val::List(l) => l,
+        Value::List(l) => l,
         other => {
             return VectorOutcome::Errored {
                 error: format!(
@@ -1045,8 +1021,8 @@ pub fn project_text_generation_output(
     let concatenated: String = events
         .iter()
         .filter_map(|v| match v {
-            Val::Variant(name, Some(inner)) if name == "token" => match inner.as_ref() {
-                Val::String(s) => Some(s.clone()),
+            Value::Variant { discriminant, payload: Some(inner) } if discriminant == "token" => match inner.as_ref() {
+                Value::String(s) => Some(s.clone()),
                 _ => None,
             },
             _ => None,
@@ -1066,8 +1042,8 @@ pub fn project_text_generation_output(
 
     if let Some(expected_reason) = t.get("stop-reason").and_then(|v| v.as_str()) {
         let seen = events.iter().find_map(|v| match v {
-            Val::Variant(name, Some(inner)) if name == "done" => match inner.as_ref() {
-                Val::Enum(reason) => Some(reason.clone()),
+            Value::Variant { discriminant, payload: Some(inner) } if discriminant == "done" => match inner.as_ref() {
+                Value::Enum(reason) => Some(reason.clone()),
                 _ => None,
             },
             _ => None,
@@ -1183,9 +1159,9 @@ fn check_text_expected(text: &str, expected: &toml::Value) -> VectorOutcome {
     VectorOutcome::Passed
 }
 
-fn record_u32(fields: &[(String, Val)], name: &str) -> Result<u32, String> {
+fn record_u32(fields: &[(String, Value)], name: &str) -> Result<u32, String> {
     match fields.iter().find(|(k, _)| k == name) {
-        Some((_, Val::U32(v))) => Ok(*v),
+        Some((_, Value::U32(v))) => Ok(*v),
         Some((_, other)) => Err(format!(
             "record field {name:?} expected u32, got {}",
             val_kind(other)
@@ -1194,9 +1170,9 @@ fn record_u32(fields: &[(String, Val)], name: &str) -> Result<u32, String> {
     }
 }
 
-fn record_list_len(fields: &[(String, Val)], name: &str) -> Result<usize, String> {
+fn record_list_len(fields: &[(String, Value)], name: &str) -> Result<usize, String> {
     match fields.iter().find(|(k, _)| k == name) {
-        Some((_, Val::List(items))) => Ok(items.len()),
+        Some((_, Value::List(items))) => Ok(items.len()),
         Some((_, other)) => Err(format!(
             "record field {name:?} expected list, got {}",
             val_kind(other)
@@ -1205,55 +1181,57 @@ fn record_list_len(fields: &[(String, Val)], name: &str) -> Result<usize, String
     }
 }
 
-fn option_string_val(v: Option<String>) -> Val {
-    Val::Option(v.map(|s| Box::new(Val::String(s))))
+fn option_string_val(v: Option<String>) -> Value {
+    Value::Option(v.map(|s| Box::new(Value::String(s))))
 }
 
-fn option_u32_val(v: Option<u32>) -> Val {
-    Val::Option(v.map(|n| Box::new(Val::U32(n))))
+fn option_u32_val(v: Option<u32>) -> Value {
+    Value::Option(v.map(|n| Box::new(Value::U32(n))))
 }
 
-fn option_u64_val(v: Option<u64>) -> Val {
-    Val::Option(v.map(|n| Box::new(Val::U64(n))))
+fn option_u64_val(v: Option<u64>) -> Value {
+    Value::Option(v.map(|n| Box::new(Value::U64(n))))
 }
 
-fn option_f32_val(v: Option<f32>) -> Val {
-    Val::Option(v.map(|f| Box::new(Val::Float32(f))))
+fn option_f32_val(v: Option<f32>) -> Value {
+    Value::Option(v.map(|f| Box::new(Value::F32(f))))
 }
 
-fn val_kind(v: &Val) -> &'static str {
+fn val_kind(v: &Value) -> &'static str {
     match v {
-        Val::Bool(_) => "bool",
-        Val::S8(_) => "s8",
-        Val::U8(_) => "u8",
-        Val::S16(_) => "s16",
-        Val::U16(_) => "u16",
-        Val::S32(_) => "s32",
-        Val::U32(_) => "u32",
-        Val::S64(_) => "s64",
-        Val::U64(_) => "u64",
-        Val::Float32(_) => "float32",
-        Val::Float64(_) => "float64",
-        Val::Char(_) => "char",
-        Val::String(_) => "string",
-        Val::List(_) => "list",
-        Val::Record(_) => "record",
-        Val::Tuple(_) => "tuple",
-        Val::Variant(_, _) => "variant",
-        Val::Enum(_) => "enum",
-        Val::Option(_) => "option",
-        Val::Result(_) => "result",
-        Val::Flags(_) => "flags",
-        Val::Resource(_) => "resource",
+        Value::Bool(_) => "bool",
+        Value::S8(_) => "s8",
+        Value::U8(_) => "u8",
+        Value::S16(_) => "s16",
+        Value::U16(_) => "u16",
+        Value::S32(_) => "s32",
+        Value::U32(_) => "u32",
+        Value::S64(_) => "s64",
+        Value::U64(_) => "u64",
+        Value::F32(_) => "float32",
+        Value::F64(_) => "float64",
+        Value::Char(_) => "char",
+        Value::String(_) => "string",
+        Value::List(_) => "list",
+        Value::Record(_) => "record",
+        Value::Tuple(_) => "tuple",
+        Value::Variant { .. } => "variant",
+        Value::Enum(_) => "enum",
+        Value::Option(_) => "option",
+        Value::Result(_) => "result",
+        Value::Flags(_) => "flags",
+        Value::Resource { .. } => "resource",
         // Wasmtime 48 also carries these variants — cognition-
         // verify does not project into any of them, so a WIT
         // function returning one is a well-formed but unsupported
         // shape at slice 8c.
-        Val::Map(_) => "map",
-        Val::Future(_) => "future",
-        Val::Stream(_) => "stream",
-        Val::ErrorContext(_) => "error-context",
-        Val::FixedLengthList(_) => "fixed-length-list",
+        Value::Map(_) => "map",
+        Value::Future { .. } => "future",
+        Value::Stream { .. } => "stream",
+        Value::ErrorContext { .. } => "error-context",
+        Value::FixedLengthList(_) => "fixed-length-list",
+        Value::Unit => "unit",
+        Value::Bytes(_) => "bytes",
     }
 }
 
@@ -1271,8 +1249,8 @@ mod tests {
     fn speech_input_text_only_emits_none_options() {
         let args = project_speech_input(&parse(r#"text = "hi""#)).unwrap();
         assert_eq!(args.len(), 2);
-        assert!(matches!(&args[0], Val::String(s) if s == "hi"));
-        assert!(matches!(&args[1], Val::Option(None)));
+        assert!(matches!(&args[0], Value::String(s) if s == "hi"));
+        assert!(matches!(&args[1], Value::Option(None)));
     }
 
     #[test]
@@ -1282,7 +1260,7 @@ mod tests {
 voice = "en_US-lessac-medium""#,
         ))
         .unwrap();
-        assert!(matches!(&args[1], Val::Option(Some(_))));
+        assert!(matches!(&args[1], Value::Option(Some(_))));
     }
 
     #[test]
@@ -1296,13 +1274,13 @@ voice = "en_US-lessac-medium""#,
 
     // ── SpeechRunner output ──
 
-    fn audio_val(sample_rate: u32, channels: u32, samples: usize) -> Val {
-        Val::Result(Ok(Some(Box::new(Val::Record(vec![
-            ("sample-rate".into(), Val::U32(sample_rate)),
-            ("channels".into(), Val::U32(channels)),
+    fn audio_val(sample_rate: u32, channels: u32, samples: usize) -> Value {
+        Value::Result(Ok(Some(Box::new(Value::Record(vec![
+            ("sample-rate".into(), Value::U32(sample_rate)),
+            ("channels".into(), Value::U32(channels)),
             (
                 "samples".into(),
-                Val::List(vec![Val::Float32(0.0); samples]),
+                Value::List(vec![Value::F32(0.0); samples]),
             ),
         ])))))
     }
@@ -1353,15 +1331,15 @@ samples-len = 8000"#,
         ))
         .unwrap();
         assert_eq!(args.len(), 2);
-        assert!(matches!(&args[0], Val::Record(_)));
-        assert!(matches!(&args[1], Val::Option(None)));
+        assert!(matches!(&args[0], Value::Record(_)));
+        assert!(matches!(&args[1], Value::Option(None)));
     }
 
     #[test]
     fn transcribe_output_matches_text() {
-        let transcription = Val::Result(Ok(Some(Box::new(Val::Record(vec![(
+        let transcription = Value::Result(Ok(Some(Box::new(Value::Record(vec![(
             "text".into(),
-            Val::String("hello world".into()),
+            Value::String("hello world".into()),
         )])))));
         let expected = parse(r#"text = "hello world""#);
         assert!(matches!(
@@ -1372,9 +1350,9 @@ samples-len = 8000"#,
 
     #[test]
     fn transcribe_output_contains_substring() {
-        let transcription = Val::Result(Ok(Some(Box::new(Val::Record(vec![(
+        let transcription = Value::Result(Ok(Some(Box::new(Value::Record(vec![(
             "text".into(),
-            Val::String("hello world".into()),
+            Value::String("hello world".into()),
         )])))));
         let expected = parse(r#"contains = "world""#);
         assert!(matches!(
@@ -1389,8 +1367,8 @@ samples-len = 8000"#,
     fn embed_input_default_task_and_no_target_dim() {
         let args = project_embed_input(&parse(r#"text = "hi""#)).unwrap();
         assert_eq!(args.len(), 3);
-        assert!(matches!(&args[1], Val::Enum(v) if v == "document"));
-        assert!(matches!(&args[2], Val::Option(None)));
+        assert!(matches!(&args[1], Value::Enum(v) if v == "document"));
+        assert!(matches!(&args[2], Value::Option(None)));
     }
 
     #[test]
@@ -1405,8 +1383,8 @@ task = "banana""#,
 
     #[test]
     fn embed_output_dimensions_match() {
-        let vec_val = Val::Result(Ok(Some(Box::new(Val::List(
-            (0..64).map(|_| Val::Float32(0.125)).collect(),
+        let vec_val = Value::Result(Ok(Some(Box::new(Value::List(
+            (0..64).map(|_| Value::F32(0.125)).collect(),
         )))));
         let expected = parse("dimensions = 64");
         assert!(matches!(
@@ -1417,8 +1395,8 @@ task = "banana""#,
 
     #[test]
     fn embed_output_dimensions_mismatch_fails() {
-        let vec_val = Val::Result(Ok(Some(Box::new(Val::List(
-            (0..32).map(|_| Val::Float32(0.125)).collect(),
+        let vec_val = Value::Result(Ok(Some(Box::new(Value::List(
+            (0..32).map(|_| Value::F32(0.125)).collect(),
         )))));
         let expected = parse("dimensions = 64");
         match project_embed_output(&[vec_val], &expected) {
@@ -1433,20 +1411,20 @@ task = "banana""#,
     fn text_generation_input_prompt_only() {
         let args = project_text_generation_input(&parse(r#"prompt = "once""#)).unwrap();
         assert_eq!(args.len(), 2);
-        assert!(matches!(&args[0], Val::String(s) if s == "once"));
-        assert!(matches!(&args[1], Val::Record(_)));
+        assert!(matches!(&args[0], Value::String(s) if s == "once"));
+        assert!(matches!(&args[1], Value::Record(_)));
     }
 
     #[test]
     fn text_generation_output_contains_matches() {
         // Simulate: [token("hello "), token("world"), done(stop-token)]
-        let events = Val::List(vec![
-            Val::Variant("token".into(), Some(Box::new(Val::String("hello ".into())))),
-            Val::Variant("token".into(), Some(Box::new(Val::String("world".into())))),
-            Val::Variant(
-                "done".into(),
-                Some(Box::new(Val::Enum("stop-token".into()))),
-            ),
+        let events = Value::List(vec![
+            Value::Variant { discriminant: "token".into(), payload: Some(Box::new(Value::String("hello ".into()))) },
+            Value::Variant { discriminant: "token".into(), payload: Some(Box::new(Value::String("world".into()))) },
+            Value::Variant {
+                discriminant: "done".into(),
+                payload: Some(Box::new(Value::Enum("stop-token".into()))),
+            },
         ]);
         let expected = parse(
             r#"contains = "world"
@@ -1461,11 +1439,11 @@ stop-reason = "stop-token""#,
 
     #[test]
     fn text_generation_output_wrong_stop_reason_fails() {
-        let events = Val::List(vec![
-            Val::Variant(
-                "done".into(),
-                Some(Box::new(Val::Enum("max-tokens".into()))),
-            ),
+        let events = Value::List(vec![
+            Value::Variant {
+                discriminant: "done".into(),
+                payload: Some(Box::new(Value::Enum("max-tokens".into()))),
+            },
         ]);
         let expected = parse(r#"stop-reason = "stop-token""#);
         match project_text_generation_output(&[events], &expected) {
@@ -1478,29 +1456,29 @@ stop-reason = "stop-token""#,
 
     #[test]
     fn constructors_produce_runners_with_expected_capability_tris() {
-        let engine = Engine::default();
+        let runtime = Arc::new(Mutex::new(SelectedSyncRuntime::new(RuntimeConfig::default()).unwrap()));
         assert_eq!(
-            SpeechRunner::new(engine.clone()).capability(),
+            SpeechRunner::new(Arc::clone(&runtime)).capability(),
             "tegmentum:ai/speech@0.1.0"
         );
         assert_eq!(
-            TranscribeRunner::new(engine.clone()).capability(),
+            TranscribeRunner::new(Arc::clone(&runtime)).capability(),
             "tegmentum:ai/transcribe@0.1.0"
         );
         assert_eq!(
-            EmbedRunner::new(engine.clone()).capability(),
+            EmbedRunner::new(Arc::clone(&runtime)).capability(),
             "tegmentum:ai/embed@0.1.0"
         );
         assert_eq!(
-            TextGenerationRunner::new(engine).capability(),
+            TextGenerationRunner::new(runtime).capability(),
             "tegmentum:ai/text-generation@0.1.0"
         );
     }
 
     #[test]
     fn runner_reports_errored_when_composed_wasm_is_empty() {
-        let engine = Engine::default();
-        let runner = SpeechRunner::new(engine);
+        let runtime = Arc::new(Mutex::new(SelectedSyncRuntime::new(RuntimeConfig::default()).unwrap()));
+        let runner = SpeechRunner::new(runtime);
         let vector = VerificationVector {
             name: "smoke".into(),
             capability: SpeechRunner::CAPABILITY.into(),
