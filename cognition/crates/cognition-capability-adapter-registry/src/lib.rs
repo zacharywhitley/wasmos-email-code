@@ -40,7 +40,9 @@
 //!     operation: Operation::Embed,
 //!     input_modality: Some(Modality::Text),
 //! }) {
-//!     let _ = hit.adapter.embed;
+//!     // `hit.adapter` is `&Arc<dyn Cognition + ...>` — call the
+//!     // trait method rather than reading it as a field.
+//!     let _ = &hit.adapter;
 //! }
 //! # }
 //! ```

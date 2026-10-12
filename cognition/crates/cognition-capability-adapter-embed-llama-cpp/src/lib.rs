@@ -12,7 +12,7 @@
 //!
 //! ```no_run
 //! use std::path::PathBuf;
-//! use cognition_capability_adapter_embed_llama_cpp::LlamaCppEmbedAdapter;
+//! use cognition_capability_adapter_embed_llama_cpp::{LlamaCppEmbedAdapter, LlamaCppEmbedConfig};
 //! use cognition_capability_api::prelude::*;
 //!
 //! # #[cfg(feature = "llama-cpp")]

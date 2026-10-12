@@ -94,7 +94,7 @@ pub use wasmtime_wasi_nn::wit::{WasiNnCtx, WasiNnView};
 /// `ResourceTable` and [`WasiNnCtx`].  A typical impl:
 ///
 /// ```no_run
-/// use cognition_wasi_nn_native_host::{WasiNnCtx, WasiNnView};
+/// use cognition_wasi_nn_native_host_w48::{WasiNnCtx, WasiNnView};
 /// use wasmtime::component::ResourceTable;
 ///
 /// struct MyHost { table: ResourceTable, wasi_nn: WasiNnCtx }
