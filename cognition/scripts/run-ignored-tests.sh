@@ -216,6 +216,18 @@ run_silero() {
     --test smoke -- --ignored
 }
 
+run_wasi_nn() {
+  local guest="$(pwd)/target/wasm32-wasip1/release/wasi_nn_executorch_mobilenet_smoke.wasm"
+  if [[ ! -e "$guest" ]]; then
+    echo "── building guest component via build-wasi-nn-executorch-mobilenet-smoke.sh ──"
+    bash scripts/build-wasi-nn-executorch-mobilenet-smoke.sh >/dev/null 2>&1 \
+      || { echo "FAIL wasi-nn — build-wasi-nn-executorch-mobilenet-smoke.sh failed"; return; }
+  fi
+  echo "── cognition-wasi-nn-native-host-w48 (wasi_guest_smoke — embedder + wasi:nn) ──"
+  bash scripts/native-build.sh test -p cognition-wasi-nn-native-host-w48 \
+    --test wasi_guest_smoke -- --ignored
+}
+
 case "$filter" in
   all)
     run_ort
@@ -227,6 +239,7 @@ case "$filter" in
     run_piper
     run_whisper
     run_silero
+    run_wasi_nn
     ;;
   ort)       run_ort ;;
   openvino)  run_openvino ;;
@@ -237,8 +250,9 @@ case "$filter" in
   piper)     run_piper ;;
   whisper)   run_whisper ;;
   silero)    run_silero ;;
+  wasi-nn)   run_wasi_nn ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / silero)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / silero / wasi-nn)" >&2
     exit 1
     ;;
 esac
