@@ -111,7 +111,12 @@ fn prepare_common(composed_wasm: &[u8]) -> Result<(Engine, Component, Linker<Hos
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmtime_wasi::p2::add_to_linker_async::<HostState>(&mut linker)
         .map_err(|e| anyhow::anyhow!("wasmtime_wasi::p2::add_to_linker_async: {e}"))?;
-    add_all_wasi_nn_primitives(&mut linker)?;
+    // Slice 2B signature change — `add_all_wasi_nn_primitives` now
+    // takes `(engine, component, linker)` so it can bridge the
+    // ADR-0029 `OpenVinoRuntimeHost` abstraction handler onto the
+    // raw wasmtime linker. See the plan doc for the bridge pattern
+    // rationale.
+    add_all_wasi_nn_primitives(&engine, &component, &mut linker)?;
 
     Ok((engine, component, linker))
 }
