@@ -63,20 +63,26 @@ fn fixture_path() -> PathBuf {
     PathBuf::from(manifest_dir).join("../../web/public/models/inflect-nano/encoder.onnx")
 }
 
-fn build_impl(runtime: RuntimeRequirement, tag: &str) -> ImplementationMetadata {
-    let d = Digest::sha256_of(format!("cross-engine-{tag}").as_bytes());
+fn build_impl(runtime: RuntimeRequirement, tag: &str, artifact: &[u8]) -> ImplementationMetadata {
+    // Impl digest varies by engine tag — each engine's compiled form
+    // is a different implementation of the same conceptual model.
+    let impl_digest = Digest::sha256_of(format!("cross-engine-{tag}").as_bytes());
+    // Model digest comes from the ONNX bytes, not the tag. Shared
+    // across engines because they're loading the same conceptual
+    // model; the test asserts this equality downstream.
+    let model_digest = Digest::sha256_of(artifact);
     let impl_id = ResourceId::new(
         ResourceKind::Implementation,
         "tegmentum",
         "encoder-cross",
-        Some(Revision::Digest(d.clone())),
+        Some(Revision::Digest(impl_digest)),
     )
     .unwrap();
     let model_id = ResourceId::new(
         ResourceKind::Model,
         "tegmentum",
         "encoder",
-        Some(Revision::Digest(d)),
+        Some(Revision::Digest(model_digest)),
     )
     .unwrap();
     ImplementationMetadata::new(impl_id, model_id, runtime)
@@ -90,7 +96,7 @@ fn load_or_fail(
     artifact: &[u8],
     engine_name: &str,
 ) -> Box<dyn LoadedModel> {
-    let meta = build_impl(engine.runtime(), engine_name);
+    let meta = build_impl(engine.runtime(), engine_name, artifact);
     engine
         .load(artifact, &meta)
         .unwrap_or_else(|e| panic!("[{engine_name}] load failed: {e}"))

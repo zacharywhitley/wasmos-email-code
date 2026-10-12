@@ -64,6 +64,11 @@ fi
 
 E5_ONNX="$HOME/git/cognition-models/e5-small-v2/model.onnx"
 MOBILENET_ONNX="$HOME/git/onnxruntime-wasm/tests/fixtures/mobilenetv2.onnx"
+# inflect-nano encoder ONNX (sibling checkout — not a xet fetch,
+# clone ~/git/inflect-tts/ to get it). Used by the cross-engine
+# load-parity test which digests the ONNX bytes to prove both
+# engines resolve to the same conceptual model TRI.
+INFLECT_NANO_ONNX="$HOME/git/inflect-tts/inference-nodejs/models/nano/encoder.onnx"
 TESSDATA="/opt/homebrew/share/tessdata/"
 # In-tree TinyStories GGUF (90KB — the smallest llama.cpp-
 # compatible model that's useful for the ggml-adapter smoke).
@@ -102,6 +107,7 @@ check_fixture() {
 
 HAVE_E5=0; check_fixture "e5-small-v2 ONNX" "$E5_ONNX" && HAVE_E5=1
 HAVE_MOBILENET=0; check_fixture "mobilenetv2 ONNX" "$MOBILENET_ONNX" && HAVE_MOBILENET=1
+HAVE_INFLECT_NANO=0; check_fixture "inflect-nano encoder.onnx" "$INFLECT_NANO_ONNX" && HAVE_INFLECT_NANO=1
 HAVE_TESSDATA=0; check_fixture "tessdata prefix" "${TESSDATA}eng.traineddata" && HAVE_TESSDATA=1
 HAVE_TINY_GGUF=0; check_fixture "TinyStories GGUF" "$TINY_GGUF" && HAVE_TINY_GGUF=1
 HAVE_SMOLLM_GGUF=0; check_fixture "SmolLM2-135M GGUF (optional)" "$SMOLLM_GGUF" && HAVE_SMOLLM_GGUF=1
@@ -154,6 +160,12 @@ run_cross_engine() {
   echo "── cognition-cross-engine-tests (ort_vs_openvino_planner) ──"
   bash scripts/native-build.sh test -p cognition-cross-engine-tests \
     --features ort-vs-openvino --test ort_vs_openvino_planner -- --ignored
+  if [[ "$HAVE_INFLECT_NANO" == "1" ]]; then
+    echo "── cognition-cross-engine-tests (ort_vs_openvino_load — inflect-nano parity) ──"
+    COGNITION_CROSS_ENGINE_TEST_ONNX="$INFLECT_NANO_ONNX" \
+      bash scripts/native-build.sh test -p cognition-cross-engine-tests \
+      --features ort-vs-openvino --test ort_vs_openvino_load -- --ignored
+  fi
 }
 
 run_tesseract() {
