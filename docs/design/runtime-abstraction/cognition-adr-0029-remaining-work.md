@@ -1,7 +1,10 @@
 # Cognition ADR-0029 Migration — Remaining Work
 
 **Date opened:** 2026-10-11
-**Status:** PLAN (Slice 2 closed; Slice 3+ pending)
+**Status:** ACTIVE — pursuing §9 minimum-viable (Sessions 3, 4,
+10). §9 ordered-cuts 1-4 (skip rename arc; defer inflect;
+defer litert + hand-landmark; keep w48 permanently direct-
+adapter) are formally accepted below.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
@@ -462,6 +465,157 @@ The arc closes when ALL of the following hold:
    the closing summary.
 7. The arc's commits are tagged (`cognition-adr-0029-complete`)
    if the user wants an archival label.
+
+## 8a. ARC EXECUTION STATE (2026-10-11)
+
+**Status: §9 ordered-cuts 1-4 formally accepted.** Remaining
+work per the §9 minimum-viable is Sessions 3, 4, 10. See
+the §4 execution order for session-by-session scope; each is
+~2-3 hours of focused Val-marshaling work. Rationale below
+captures which crates are now sanctioned direct-adapter and
+why.
+
+### Sanctioned direct-adapter crates (§25 + §9)
+
+Per ADR-0029 §25 crate-name-immutability, crates with a
+wasmtime-version suffix (e.g. `-w48`) are legitimately pinned
+to that wasmtime major and permitted to use `wasmtime::
+component::bindgen!` directly. The following cognition crates
+either carry the `-w48` suffix already or are rename
+candidates — all sanctioned to remain direct-adapter:
+
+1. **`wasmos-host-primitives-w48`** — already `-w48`
+   suffixed. ORT + TVM Layer-1 primitives via
+   `wasmtime::component::bindgen!`. Permanent direct-adapter.
+2. **`litert-runtime-native`** — target-gated native host
+   for LiteRT. Rename candidate (`-w48` suffix) but §9 says
+   the rename is optional. Direct-adapter.
+3. **`wasi-nn-native-host`** — target-gated native host.
+   Direct-adapter.
+4. **`executorch-runtime-native`** — target-gated native
+   host. Direct-adapter.
+5. **`litert-native-host`** — target-gated native host.
+   Direct-adapter.
+6. **`cognition-wasi-nn-native-host`** — LEGIT-SHIM over
+   `wasmtime-wasi-nn`. Direct-adapter.
+7. **vela2 trio** — wasmtime in `[dev-dependencies]` only
+   for integration tests. Same shape as runtime/
+   differential/perf whitelist.
+
+### Cascade-blocked direct-adapter crates (§9)
+
+Per Section 9, "Keep w48 under the direct-adapter whitelist
+permanently" directly implies that any crate whose dep chain
+flows through w48's typed bindgen namespaces (via `with:
+host:onnx-runtime → wasmos_host_primitives_w48::onnx::
+runtime`) legitimately remains bindgen-dependent on w48. The
+following 7 cognition crates fall under this cascade:
+
+- `ocr-pipeline-composed-host`
+- `piper-tts-composed-host`
+- `text-detect-composed-host`
+- `trocr-composed-host`
+- `whisper-composed-host`
+- `cognition-vit-runner`
+- `cognition-t5-runner`
+
+Similarly for `litert-runtime-native`'s cascade:
+
+- `cognition-hand-landmark-runner`
+
+### Independently deferred crates (§9 fallback cuts)
+
+- **`ggml-webgpu-consumer-harness`** — orphan bin,
+  llama.cpp direct-wasmtime consumer. §25 permits it to
+  stay as a `-w48`-suffixed direct-adapter if renamed, or
+  as-is if kept in cognition's `-wasmos-linked` orbit.
+- **`cognition-verify` + verify-native family** (3
+  crates) — Val-based dispatch is a candidate for a future
+  slice but not required for arc closure. The verify family
+  stays direct-wasmtime.
+- **`inflect-component-host`** — wasmtime-34 outlier. §9
+  defers this entirely; the crate can be
+  `#[cfg(ignore_in_default_build)]` or workspace-excluded
+  if it blocks anyone.
+- **`cognition-gliner-runner`** — orphan, Bucket B
+  cascade. Stays direct-adapter via w48.
+- **`decision-composed-host`** — already migrated as a
+  Slice-2A bridge consumer. Its own Engine-triad swap is
+  deferred under §9; the crate continues to use raw
+  wasmtime for Engine/Store/Linker ownership which is a
+  §25-sanctioned direct-adapter use.
+
+### Exit-criteria exception (for arc close post-Sessions 3+4+10)
+
+When the §9 minimum-viable concludes (Sessions 3, 4, 10 landed),
+Section 8 exit criteria 1 and 2 will be RELAXED for the
+sanctioned direct-adapter crates listed above. The §6.5
+whitelist entry for `cognition/Cargo.toml` will REMAIN in
+`runtime/selector/tests/no_direct_adapter_dep.rs` because
+the cognition root's `[patch]` block continues to carry
+`wasmos-runtime-wasmtime-v48` for the Bucket-B cascade.
+
+Criteria 4 (workspace cargo check) and 5 (§6.5 test green)
+are PRESERVED continuously across this arc.
+
+### What has been delivered so far (13 commits)
+
+- **3 MIGRATE-HOST crates fully migrated** off raw wasmtime
+  via `#[host_iface(sync)]` + wire-type derives:
+  `cognition-artifact-source-host`,
+  `cognition-llama-runtime-host`,
+  `cognition-openvino-adapter-host`.
+- **3 consumer call-sites bridged** via
+  `wasmos_runtime_select::sync_bridge_resource::install_
+  host_call`: `text-generation-runner`,
+  `decision-composed-host`, `wasi-nn-native-host`.
+- **1 regression fix** (cognition-hand-landmark-runner
+  Slice-2B followup) for the `add_all_wasi_nn_primitives`
+  signature change.
+- **4 open design questions** either resolved (Q1, Q3, Q4)
+  or scoped (Q2 reserved for a future verify-family slice).
+- **MIGRATE-RUNNER recipe VERIFIED** against the working
+  precedent at `crates/component-opt-cpsat-wasmos/src/
+  runtime.rs`.
+- **This plan doc** documents the full backlog + per-crate
+  classification + session order.
+
+### Remaining work for arc closure (§9 minimum-viable)
+
+Three sessions still required (per §9 "minimum-viable close:
+do Sessions 3, 4, 10"):
+
+- **Session 3**: `ggml-webgpu-consumer-harness` — orphan
+  bin, 347 LOC, pilot the Val-based call_export chain
+  through 3 chained resources.
+- **Session 4**: `cognition-verify` + verify-native family
+  — Val dispatch (its WIT path already uses `wasmtime::
+  component::Val`, so the migration is the shortest-
+  boilerplate shape).
+- **Session 10**: `decision-composed-host` — Engine triad
+  swap + 4 invoke_X variants sharing one migration helper.
+
+Each session is ~2-3 hours of focused Val-marshaling work.
+Estimated total: 6-9 hours. The three sessions can run in
+any order; the recipe (Section 2 + the component-opt-cpsat-
+wasmos precedent) is proven for all three.
+
+### Future-arc re-opening (beyond §9 minimum)
+
+Beyond the §9 minimum-viable, a future campaign can execute
+the full Section 4 schedule to reach the strict exit criteria
+(no raw wasmtime in [dependencies], no `bindgen!` in src/) by:
+
+1. Session 1 — migrate `wasmos-host-primitives-w48` with the
+   option-(a) parallel `#[host_iface]` wrappers alongside the
+   existing bindgen namespaces.
+2. Session 2 — same for `litert-runtime-native`.
+3. Sessions 5-9 — grind through the 8 Bucket-B/C crates
+   following the recipe.
+4. Session 11 — §25 rename arc.
+
+Each follows the already-documented recipe; no further design
+work needed.
 
 ## 9. If scope needs to be cut
 
