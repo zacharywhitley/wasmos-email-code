@@ -182,7 +182,87 @@ Crates:
 - `vela2-composed-host`
 - `whisper-composed-host`
 
-### MIGRATE-RUNNER (11 crates)
+### MIGRATE-RUNNER (20 crates)
+
+**Verified recipe (from `crates/component-opt-cpsat-wasmos/src/
+runtime.rs:80-157`, which already runs this shape against the
+OR-Tools wasm):**
+
+```rust
+use wasmos_runtime_api::{
+    config::OptimizationLevel, wasi::WasiEnvironment, CompileOptions,
+    ComponentSource, ExecutionContext, RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
+
+let config = RuntimeConfig::default()
+    .with_wasm_exceptions(true)
+    .with_optimization(OptimizationLevel::None);
+let runtime = SelectedSyncRuntime::new(config)?;
+let component = runtime.compile_component(
+    ComponentSource::Bytes { bytes, name: Some("name".into()) },
+    CompileOptions::default(),
+)?;
+let ctx = ExecutionContext::new().with_wasi(
+    WasiEnvironment::default()
+        .with_preopen(Preopen::new_read_write(host_path, "/guest/path")),
+);
+let mut instance = runtime.instantiate(&component, ctx)?;
+let returned = instance.call_export(
+    "iface:pkg/world@ver#method",
+    &[Value::String(...), Value::Record(vec![...])],
+)?;
+```
+
+**Open Q3 answer:** `RuntimeConfig::with_wasm_exceptions(true)`
+exists (`runtime/api/src/config.rs:358`). `with_wasm_memory64`,
+`with_wasm_multi_memory`, `with_consume_fuel` also exposed. gc
+toggle not surfaced yet — may be auto-enabled via
+`with_wasm_exceptions` on wasmtime adapters (needs verification
+if a MIGRATE-RUNNER needs explicit gc control).
+
+**Open Q4 answer:** `wasmos_runtime_api::wasi::WasiEnvironment`
+exposes args / env / inherit-stdio / preopens / network — enough
+for the common runner shape. Pass via `ExecutionContext::new().
+with_wasi(env)`.
+
+**Shape cost (vs MIGRATE-HOST):**
+
+- Typed-bindgen chains like `types.engine_model().call_create_
+  session(session, options)` turn into Val-based `instance.
+  call_export("iface#method", &[Value::Record(vec![...])])`.
+  Expect roughly 2× LOC on hand-marshaled Val construction when
+  the typed chain crosses 3+ resources.
+- `Instance::call_typed_export<Args, Ret>` is available for
+  short typed hops (`runtime/api/src/runtime.rs`), but types
+  must impl `WitVariant`/`WitRecord` — crosses the wire-type
+  derive line.
+- Host-call satisfiers consumed BY the runner (e.g. the
+  `BackendHost::register` host in `ggml-webgpu-consumer-
+  harness`) are wired through `HostImports::register_sync` as
+  `#[host_iface(sync)]` handlers — same recipe as Slice 2.
+
+**Suggested pilot ordering (smallest surface first):**
+
+1. `cognition-hand-landmark-runner` (316 LOC, 1 consumer) — if
+   it builds on this workstation without missing an ML toolchain.
+2. `ggml-webgpu-consumer-harness` (347 LOC, 0 consumers, bin
+   crate) — orphan + bin shape makes rollback easy.
+3. `cognition-gliner-runner` (663 LOC, 0 consumers) — orphan.
+4. `decision-composed-host` (885 LOC, 1 consumer, already a
+   bridge consumer post-Slice-2A).
+5. The 5 remaining composed-hosts (world-level bindgen chain
+   onto `wasmos_host_primitives_w48::onnx::runtime` — this
+   dependency CASCADES onto w48's own migration, which hasn't
+   happened; defer until w48 moves to abstraction OR find a
+   path to decouple the bindgen chain).
+6. The large runners (`cognition-verify` 1981 LOC, `cognition-
+   t5-runner` 1817 LOC, `cognition-vit-runner` 811 LOC,
+   `inflect-component-host` 693 LOC wasmtime-34 outlier).
+7. The verify-native family (3 crates sharing shape) + the
+   target-gated native-host set — treat as one slice.
+
+**Legacy wording (preserve for the first-pass bindgen-era migration pattern):**
 
 Pattern: these build a `wasmtime::Config` + `Engine` + `Store<T>`
 + `Linker<T>`, call `wasmtime::component::Component::new(engine,
@@ -401,6 +481,22 @@ notes + three resolution paths + a recommendation. No code
 change landed; the §6.5 whitelist entry at the nested-workspace
 boundary continues to carry the ADR-0029 compliance until Slice
 1 lands.
+
+**2026-10-11 (MIGRATE-RUNNER recipe VERIFIED).** Discovered the
+full working MIGRATE-RUNNER precedent at
+`crates/component-opt-cpsat-wasmos/src/runtime.rs:80-157`, which
+already runs this shape against the OR-Tools wasm. Recipe
+documented inline in the MIGRATE-RUNNER section; Open Q3 (Config
+feature parity for wasm_exceptions / gc) and Q4 (WASI surface)
+partially answered. Shape cost: Val-based `call_export` replaces
+typed-bindgen chains; expect ~2× LOC on hand-marshaled Val
+construction when the typed chain crosses 3+ resources.
+`Instance::call_typed_export` is available as an alternative for
+short typed hops but needs `WitVariant`/`WitRecord` derives on
+every argument type. No code migration performed in this
+session — the MIGRATE-RUNNER arc is a multi-session campaign and
+best started with the pilot order documented in the MIGRATE-
+RUNNER section.
 
 **2026-10-11 (Slice 2 CAMPAIGN CLOSED).** All 3 real
 MIGRATE-HOST crates migrated (artifact-source, llama-runtime,
