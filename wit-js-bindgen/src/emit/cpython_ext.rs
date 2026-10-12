@@ -1030,6 +1030,27 @@ fn marshal_py_in(
                         "({own_t}){{ .__handle = {local} }}"
                     ));
                 }
+                TypeDefKind::Variant(v) => {
+                    // Plan v0.3 §D2 — variant (incl. nested variants)
+                    // as PARAMETER. Python contract: a dict shaped
+                    // `{"tag": "<case>", "val": <payload>}`.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let variant_t = format!("{prefix}_{name}_t");
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("{variant_t} {local}_wit = {{0}};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+                    let marshal = emit_variant_from_pyobject_top_level(
+                        resolve,
+                        v,
+                        tid,
+                        &format!("{local}_obj"),
+                        &format!("{local}_wit"),
+                    )?;
+                    call_prep.push(marshal);
+                    call_args.push(format!("&{local}_wit"));
+                }
                 TypeDefKind::Tuple(tup) => {
                     // Plan v0.3 §A2 — `tuple<T0, T1, ...>` as PARAMETER.
                     //
@@ -2474,6 +2495,70 @@ fn emit_list_elem_marshal_block(
     }
 }
 
+/// Plan v0.3 §D2 — emit code that marshals Python dict `src` (shaped
+/// `{"tag": "<case>", "val": <payload>}`) into variant slot `dst`,
+/// at top-level (no `_fast` to clean up; errors `return NULL`
+/// directly). Nested-variant payloads recurse through
+/// `emit_record_field_marshal` which calls back here for inner
+/// variants. Uses fresh suffixes (`_tag0`, `_val0`, `_tag1`, …) for
+/// locals to avoid self-shadowing inside nested variant blocks:
+/// `PyObject *_val = PyDict_GetItemString(_val, …)` would otherwise
+/// read an uninitialized `_val` in its own initializer (C UB).
+fn emit_variant_from_pyobject_top_level(
+    resolve: &Resolve,
+    v: &wit_parser::Variant,
+    tid: &TypeId,
+    src: &str,
+    dst: &str,
+) -> Result<String> {
+    let td = &resolve.types[*tid];
+    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+    let prefix = iface_prefix_for_type(resolve, *tid);
+    let variant_t = format!("{prefix}_{name}_t");
+    let suffix = fresh_fv_name().trim_start_matches("_fv").to_string();
+    let tag_var = format!("_tag{suffix}");
+    let val_var = format!("_val{suffix}");
+    let tagstr_var = format!("_tagstr{suffix}");
+
+    let mut out = String::new();
+    out.push_str("do {\n");
+    out.push_str(&format!(
+        "            if (!PyDict_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"variant: expected dict\"); return NULL; }}\n\
+         \x20           PyObject *{tag_var} = PyDict_GetItemString({src}, \"tag\");\n\
+         \x20           if (!{tag_var}) {{ PyErr_SetString(PyExc_KeyError, \"variant: missing 'tag' key\"); return NULL; }}\n\
+         \x20           if (!PyUnicode_Check({tag_var})) {{ PyErr_SetString(PyExc_TypeError, \"variant: 'tag' must be str\"); return NULL; }}\n\
+         \x20           const char *{tagstr_var} = PyUnicode_AsUTF8({tag_var});\n\
+         \x20           PyObject *{val_var} = PyDict_GetItemString({src}, \"val\");\n\
+         \x20           (void) {val_var}; (void) {tagstr_var}; (void) {dst};\n"
+    ));
+    for (i, case) in v.cases.iter().enumerate() {
+        let tag_name = &case.name;
+        let case_c_name = case.name.replace('-', "_");
+        out.push_str(&format!(
+            "            if (strcmp({tagstr_var}, \"{tag_name}\") == 0) {{\n\
+             \x20               ((({variant_t} *)&{dst}))->tag = {i};\n"
+        ));
+        match &case.ty {
+            None => {
+                // No payload.
+            }
+            Some(payload_ty) => {
+                let slot = format!("((({variant_t} *)&{dst}))->val.{case_c_name}");
+                let marshal =
+                    emit_record_field_marshal(resolve, payload_ty, &val_var, &slot)?;
+                out.push_str(&format!("                {marshal}\n"));
+            }
+        }
+        out.push_str("                break;\n");
+        out.push_str("            }\n");
+    }
+    out.push_str(
+        "            PyErr_SetString(PyExc_ValueError, \"variant: unknown tag\"); return NULL;\n\
+         \x20   } while (0);"
+    );
+    Ok(out)
+}
+
 /// Emit code that marshals Python dict `_elem` (shaped
 /// `{"tag": "<case>", "val": <payload>}`) into variant `*_slot`.
 fn emit_variant_from_pyobject_to_slot(
@@ -2732,6 +2817,10 @@ fn emit_record_field_marshal(
                     }
                     out.push_str("        }");
                     Ok(out)
+                }
+                TypeDefKind::Variant(v) => {
+                    // Plan v0.3 §D2 — nested variant marshal.
+                    emit_variant_from_pyobject_top_level(resolve, v, tid, src, slot)
                 }
                 other => Err(anyhow!(
                     "cpython-ext: record field of kind {other:?} not supported (v0.2 scope)"

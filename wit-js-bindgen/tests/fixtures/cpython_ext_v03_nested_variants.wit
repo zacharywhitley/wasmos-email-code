@@ -1,0 +1,16 @@
+// Plan v0.3 §D2 — nested variants.
+//
+// `outer` has an arm `y(inner)` whose payload is itself a variant.
+// Round-trips through host echo exercise the recursive marshalling.
+
+package test:v03d2@0.1.0;
+
+interface iface {
+    variant inner { a, b(u32) }
+    variant outer { x, y(inner), z(string) }
+    echo-outer: func(o: outer) -> outer;
+}
+
+world cpython-ext-v03-nested-variants-cap-import {
+    import iface;
+}
