@@ -1,0 +1,322 @@
+// wasmos:data — the shared tabular-data foundation for the WasmOS
+// database services (design/database-api/design.md §9-17).
+//
+// Contains: typed scalar values, columns + schema, columnar batches,
+// the streaming result-set resource, and the common database-error
+// envelope with a portable error-category taxonomy.
+//
+// **Does not** contain SQL, database or connection resources, engine-
+// specific dialects, or any concept above tabular data. Engine
+// packages (wasmos:sqlite, wasmos:duckdb) build on this.
+//
+// Streaming is fundamental (design invariant §5): result-set is a
+// resource with `next-batch()`, not a materialised `list<row>`.
+// Row materialisation is convenience delivered by SDKs, not the ABI
+// (design invariant §6).
+
+package wasmos:data@1.0.0;
+
+interface types {
+    /// A calendar date (proleptic Gregorian). Year may be negative
+    /// for BCE dates; month is 1-12; day is 1-31 within the month.
+    record date-value {
+        year: s32,
+        month: u8,
+        day: u8,
+    }
+
+    /// Wall-clock time-of-day at nanosecond resolution. Hour 0-23,
+    /// minute 0-59, second 0-60 (leap seconds allowed), nanosecond
+    /// 0-999_999_999.
+    record time-value {
+        hour: u8,
+        minute: u8,
+        second: u8,
+        nanosecond: u32,
+    }
+
+    /// A naïve timestamp — date + wall-clock time with no timezone.
+    record timestamp-value {
+        date: date-value,
+        time: time-value,
+    }
+
+    /// A zoned timestamp — a `timestamp-value` plus a fixed offset
+    /// from UTC in seconds. Positive offsets are east of UTC.
+    /// Consumers requiring named-zone semantics (DST, historical
+    /// rules) resolve them above this ABI.
+    record timestamp-tz-value {
+        timestamp: timestamp-value,
+        offset-seconds: s32,
+    }
+
+    /// An arbitrary-precision decimal. `unscaled-value` is the
+    /// integer representation as a signed base-10 string (matches
+    /// SQL DECIMAL's textual form); `scale` is the number of digits
+    /// after the decimal point.
+    ///
+    /// Example: 12.345 = `{ unscaled-value: "12345", scale: 3 }`.
+    /// Consumers pick their own decimal library; this ABI just
+    /// carries the string form across the boundary.
+    record decimal-value {
+        unscaled-value: string,
+        scale: u8,
+    }
+
+    /// A tabular scalar value. The variant covers what SQLite and
+    /// DuckDB both surface plus a few types (decimal, dates, UUID)
+    /// that DuckDB needs but SQLite's dynamic types can also carry
+    /// as strings.
+    ///
+    /// **Not** engine-specific — a SQLite service that receives a
+    /// `decimal` on write stores it as `TEXT`; a DuckDB service
+    /// receives the same `decimal` and stores it in a `DECIMAL(_,_)`
+    /// column. The engine service handles the representation; the
+    /// ABI is uniform.
+    variant value {
+        %null,
+        boolean(bool),
+        %s8(s8),
+        %s16(s16),
+        %s32(s32),
+        %s64(s64),
+        %u8(u8),
+        %u16(u16),
+        %u32(u32),
+        %u64(u64),
+        %f32(f32),
+        %f64(f64),
+        decimal(decimal-value),
+        %string(string),
+        bytes(list<u8>),
+        date(date-value),
+        time(time-value),
+        timestamp(timestamp-value),
+        timestamp-tz(timestamp-tz-value),
+        uuid(string),
+    }
+
+    /// A schema-level type discriminator. One arm per `value`
+    /// variant that carries a payload; used inside `column` metadata
+    /// so a result-set consumer knows the shape of each column
+    /// without inspecting individual values.
+    enum data-type {
+        boolean,
+        %s8,
+        %s16,
+        %s32,
+        %s64,
+        %u8,
+        %u16,
+        %u32,
+        %u64,
+        %f32,
+        %f64,
+        decimal,
+        %string,
+        bytes,
+        date,
+        time,
+        timestamp,
+        timestamp-tz,
+        uuid,
+    }
+
+    /// Metadata for one column. The `nullable` flag is a semantic
+    /// hint from the engine (SQLite NOT NULL, DuckDB NOT NULL): a
+    /// nullable=false column MAY still transport a `none` in
+    /// `column-data.values` when the engine reports missing data
+    /// through the ABI (e.g. a LEFT JOIN result on a NOT NULL column
+    /// after a non-matching row). Consumers should read the
+    /// column's actual nulls, not just the flag.
+    record column {
+        name: string,
+        data-type: data-type,
+        nullable: bool,
+    }
+
+    /// Ordered set of columns describing a result-set or table.
+    /// Column names are engine-supplied and may not be unique
+    /// (SELECT a, a FROM t is legal); position is authoritative.
+    record schema {
+        columns: list<column>,
+    }
+
+    /// Values for one column across all rows in a batch, in row
+    /// order. `none` denotes SQL null; `some(v)` a non-null value.
+    /// The variant tag on `v` is expected to match the column's
+    /// declared `data-type`, but this ABI does not enforce that at
+    /// the WIT layer — engine services + SDKs check.
+    ///
+    /// Phase 3 shape: `list<option<value>>`. Phase 6 may add
+    /// typed columnar arms (e.g. dedicated `list<s64>` + null-mask
+    /// for zero-copy) as a peer type; the current shape stays as
+    /// the correctness baseline.
+    record column-data {
+        values: list<option<value>>,
+    }
+
+    /// One transferable slice of a result set. `columns.len()`
+    /// matches `schema.columns.len()`; each `column-data` in
+    /// `columns` has `values.len() == row-count`.
+    record batch {
+        columns: list<column-data>,
+        row-count: u64,
+    }
+
+    /// The portable failure taxonomy for database operations.
+    /// Consumers act on `category`; `engine-code` + `detail`
+    /// preserve engine-specific fidelity for logging and debugging.
+    ///
+    /// Do not attempt to normalize every SQLite and DuckDB error
+    /// into this taxonomy — preserve the engine's own diagnostic
+    /// through the optional fields.
+    record database-error {
+        category: error-category,
+        message: string,
+        engine-code: option<string>,
+        detail: option<string>,
+    }
+
+    /// Portable error class. Consumers pattern-match on this to
+    /// decide retry / abort / fail-fast; message strings are
+    /// engine-supplied and MUST NOT be programmatically parsed.
+    enum error-category {
+        /// SQL text couldn't be parsed by the engine.
+        syntax,
+        /// Constraint (UNIQUE / CHECK / FK / NOT NULL) violated.
+        constraint,
+        /// Optimistic-lock or state-transition conflict.
+        conflict,
+        /// Engine is momentarily unable to accept the operation
+        /// (SQLite SQLITE_BUSY). Callers MAY retry.
+        busy,
+        /// Table / row lock held by another connection.
+        locked,
+        /// Referenced table / column / schema does not exist, or
+        /// the caller cannot see it.
+        not-found,
+        /// Type mismatch or parameter binding error in the request.
+        invalid-parameter,
+        /// Operation issued against an invalid session state
+        /// (e.g. commit outside a transaction).
+        invalid-state,
+        /// Operation not supported by the engine or the current
+        /// service configuration.
+        unsupported,
+        /// Central capability authority refused the request.
+        permission-denied,
+        /// Underlying I/O error (disk full, network, etc.).
+        io,
+        /// Database file / stream is corrupted.
+        corrupt,
+        /// Engine is not currently available (starting up,
+        /// shutting down, disconnected).
+        unavailable,
+        /// Caller-requested cancellation observed.
+        cancelled,
+        /// Operation exceeded a deadline.
+        timeout,
+        /// Query-processor internal error the engine service
+        /// couldn't classify further.
+        internal,
+        /// Engine emitted a diagnostic the service couldn't map to
+        /// a portable category. `engine-code` + `detail` carry the
+        /// raw diagnostic.
+        engine,
+    }
+}
+
+/// The streaming result-set resource.
+///
+/// Semantics (design §13):
+/// - `schema()` returns the same schema for every call on this
+///   resource; it does not change across `next-batch` calls.
+/// - `next-batch()` returns `some(batch)` while more rows exist,
+///   then `none` exactly once; further calls after `none` also
+///   return `none` (idempotent end-of-stream).
+/// - Dropping the resource releases the underlying statement /
+///   query cursor.
+///
+/// Consumers stream by looping until `next-batch()` returns `none`.
+interface result-set {
+    use types.{batch, database-error, schema};
+
+    resource result-set {
+        /// The schema of every row in this result set. Stable
+        /// across `next-batch()` calls.
+        schema: func() -> schema;
+
+        /// Return the next batch of rows, or `none` at end-of-stream.
+        /// Batch size is engine-chosen; callers should not assume a
+        /// particular row count per batch.
+        next-batch: func() -> result<option<batch>, database-error>;
+
+        /// WASI 0.3 streaming shape (deferred-plan Item 4). Emits
+        /// every remaining batch through a host-produced stream.
+        /// Consumers on WASI 0.3 use `stream`; consumers on
+        /// WASI 0.2 stick with `next-batch`. Calling `stream` once
+        /// consumes the underlying cursor — subsequent `next-batch`
+        /// calls on the same result-set surface an error.
+        ///
+        /// Adapters without the `wasmos:host-stream` capability
+        /// surface a host-side `capability-unavailable` when this
+        /// method is dispatched.
+        %stream: func() -> result<stream<batch>, database-error>;
+    }
+}
+
+/// Phase 6.b — a component-exported table.
+///
+/// Any WasmOS component MAY export a `tabular-source` to expose
+/// itself as a table. Any WasmOS DuckDB service MAY import
+/// registered `tabular-source` instances and expose them via
+/// DuckDB replacement scans, enabling cross-service SQL JOINs:
+///
+/// ```sql
+/// SELECT p.npi, p.name, t.description
+/// FROM npi.providers p JOIN terminology.nucc t
+/// ON p.taxonomy = t.code;
+/// ```
+///
+/// Design §15-16. The `scan-request` carries projection, limit,
+/// and offset today; `predicate` is reserved (Phase 6.d — the WIT
+/// expression language). `order-by` is intentionally omitted —
+/// consumers wanting ordered output add an ORDER BY to their
+/// SQL layer above this interface.
+interface tabular-source {
+    use types.{database-error, schema};
+    use result-set.{result-set};
+
+    /// A projection + slicing directive over a tabular-source's
+    /// rows. Every field is optional; a `scan-request` with all
+    /// fields `none` means "give me every row and every column".
+    record scan-request {
+        /// Column-name subset to project. `none` means "all
+        /// columns in schema order"; `some([])` means "no
+        /// columns" (rare but valid — count-only queries).
+        projection: option<list<string>>,
+        /// Reserved for Phase 6.d — carries the WIT expression
+        /// language predicate. Sources that don't implement
+        /// pushdown observe `some(_)` as an unsupported request
+        /// and MAY return `unsupported` error, or ignore the
+        /// filter and let the caller filter server-side.
+        %predicate: option<string>,
+        /// Maximum rows to return across all batches. `none`
+        /// means unlimited.
+        limit: option<u64>,
+        /// Rows to skip before the first returned row. `none`
+        /// means zero.
+        offset: option<u64>,
+    }
+
+    resource tabular-source {
+        /// The table's schema — stable across scans.
+        %schema: func() -> schema;
+
+        /// Run a scan against this source. Returns a
+        /// `result-set` streaming the projected + sliced rows.
+        scan: func(request: scan-request)
+            -> result<result-set, database-error>;
+    }
+}

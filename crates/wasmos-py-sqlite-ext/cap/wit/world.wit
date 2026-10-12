@@ -1,0 +1,25 @@
+// WIT contract for the `wasmos.sqlite` Python capability component.
+//
+// Design posture (echoing [[mohabi-wasmos-sqlite-integration]]):
+//
+// * The CPython C extension in `_wasmos_sqlite_capmodule.c` calls
+//   through the generated wit-bindgen-c bindings into this world's
+//   imports.
+// * The provider for `wasmos:sqlite/session@1.0.0` and
+//   `wasmos:data/result-set@1.0.0` is the native Rust `SqliteService`
+//   registered on the host `ExecutionContext`. The CPython component
+//   does NOT embed a SQLite implementation; it is a wrapper over
+//   WasmOS's own service.
+// * WasmOS owns capability-check (via `AuthorizedHostCall` /
+//   `CapabilityPolicy` on the host side). The Python surface
+//   surfaces policy denials as idiomatic Python exceptions.
+
+package wasmos:py-sqlite-cap@0.1.0;
+
+/// Imports-only world — the cap exposes its surface to CPython via
+/// the C extension, not via WIT exports. Mirrors Sapera's
+/// `_*_cap` convention.
+world wasmos-sqlite-cap-import {
+    import wasmos:sqlite/session@1.0.0;
+    import wasmos:data/result-set@1.0.0;
+}

@@ -207,14 +207,39 @@ impl wasmos_runtime_api::HostCall for GreetHost {
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let readonly = args.iter().any(|a| a == "--readonly");
+    // Optional `--db-file PATH` points the backing SqliteService at a
+    // file instead of an in-memory DB — used by the cross-language
+    // gate 7 test to share one database across runtimes. If the file
+    // doesn't exist it is created on first write.
+    let db_file: Option<String> = {
+        let mut it = args.iter();
+        let mut found = None;
+        while let Some(a) = it.next() {
+            if a == "--db-file" {
+                found = it.next().cloned();
+                break;
+            } else if let Some(rest) = a.strip_prefix("--db-file=") {
+                found = Some(rest.to_string());
+                break;
+            }
+        }
+        found
+    };
 
     // One Mohabi instance = one bridge subprocess. Everything in
     // this process is single-threaded; the NativeDriver + the
     // ExecutionContext live for the lifetime of the subprocess.
     let driver = Arc::new(NativeDriver::new());
+    let sqlite_config = match &db_file {
+        Some(path) => {
+            eprintln!("mohabi-sqlite-bridge: file-backed SQLite at {path}");
+            SqliteConfig::file(path)
+        }
+        None => SqliteConfig::in_memory(),
+    };
     let registry = ServiceRegistry::new().register(
-        SqliteService::open(&SqliteConfig::in_memory())
-            .context("open in-memory SqliteService")?,
+        SqliteService::open(&sqlite_config)
+            .context("open SqliteService")?,
     );
     let mut ctx = ExecutionContext::new()
         .with_wasi(WasiEnvironment::sandboxed())

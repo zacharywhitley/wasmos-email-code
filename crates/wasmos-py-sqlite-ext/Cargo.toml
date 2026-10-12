@@ -1,0 +1,26 @@
+[package]
+name        = "wasmos-py-sqlite-ext"
+version     = "0.1.0"
+edition     = "2021"
+license     = "MIT OR Apache-2.0"
+description = "WasmOS SQLite capability component for Sapera's CPython. The `_wasmos_sqlite_cap` C extension + `wasmos.sqlite` Python wrapper route Python SQL calls through the native WasmOS SqliteService (wasmos:sqlite/session@1.0.0 + wasmos:data/result-set@1.0.0). This Rust crate is the host-side glue: loads a Sapera-shaped wasm component, registers the native SqliteService on its ExecutionContext, dispatches guest calls."
+
+[dependencies]
+# Runtime abstraction (ADR-0029).
+wasmos-runtime-api    = { workspace = true }
+wasmos-runtime-select = { workspace = true }
+
+# Native WasmOS SQLite service — the provider for the WIT imports
+# the Python component declares. Not a workspace dep yet — path-dep
+# through the glob workspace member.
+wasmos-sqlite         = { path = "../wasmos-sqlite" }
+
+anyhow                = { workspace = true }
+async-trait           = { workspace = true }
+bytes                 = { workspace = true }
+thiserror             = { workspace = true }
+tokio                 = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+tokio      = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "process", "io-util", "time"] }
+serde_json = { workspace = true }
