@@ -5,15 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Path A composed-host embedder for trocr-recognize-component's
-# composed artifact (`dist/trocr-ort.wasm` — the wac-plug composition
-# of trocr-recognize-component + inference-provider-ort +
-# stringcheese-tokenizer-component-trocr).  Structural sibling of
-# `crates/whisper-composed-host/`: same wasmos-runtime driver, same
-# host:onnx-runtime satisfier, same wasi + cancel wiring.  Differs
-# only in the target world (`trocr-composed` vs `whisper-composed`)
-# and the request/result shape (image bytes in / recognized text
-# out vs audio in / text out).
+# ADR-0029 abstraction-side embedder for `dist/trocr-ort.wasm` —
+# the composed artifact `scripts/compose-hf.sh` produces by
+# plugging `trocr-recognize-component` + `inference-provider-ort`
+# + `stringcheese-tokenizer-component-trocr` together via `wac`.
+#
+# Migrated 2026-10-11 off world-level `wasmtime::component::
+# bindgen!` + Engine/Store/Linker triad onto
+# `wasmos_runtime_select::SelectedSyncRuntime` +
+# `ExecutionContext` + `HostImports` + `Value`-based
+# `call_export`.  Mirrors decision-composed-host's Session-10
+# shape and detect-component-wasmos-linked's abstraction-side
+# satisfier wiring (`HostOrtRuntime::install_on` +
+# `HostArtifactServiceHost::install_on`).  The three satisfier
+# installs now sit flat on `HostImports`; no raw `wasmtime::
+# component::Linker` + `sync_bridge_resource` bridge in sight.
 
 [[bin]]
 name = "trocr-composed-host"
@@ -24,38 +30,27 @@ name = "trocr_composed_host"
 path = "src/lib.rs"
 
 [dependencies]
-# Wasmtime + WASI pinned to the wasmos-runtime version. Match the
-# sibling whisper-composed-host.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "cranelift",
-    "std",
-    "gc",
-    "gc-drc",
-    "gc-null",
-    "async",
-] }
-wasmtime-wasi = "48.0.1"
-
-# Wasmos runtime — path dep against the sibling checkout.
-wasmos-runtime = { path = "../../.." }
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value +
+# #[host_iface(sync)].  The wasmtime + wasmtime-wasi 48 pins
+# retired here; the wasmtime-LTS adapter sits inside
+# `wasmos-runtime-select` with the `wasmtime-lts` +
+# `sync-facade` features.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
 # Shared native impl of `host:onnx-runtime/runtime@0.1.0`.
+# `wasmos_host_primitives_w48::onnx` is a thin re-export of the
+# sibling `wasmos_host_primitives::onnx` abstraction — the same
+# `HostOrtRuntime::install_on(HostImports) -> HostImports` wire
+# detect-component-wasmos-linked uses.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
-# host:artifact-service@0.2.1 satisfier + wasmtime bridge.
+# host:artifact-service@0.2.1 satisfier.  Installs through its
+# abstraction-side `install_on` wire too.
 wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
-wasmos-runtime-api = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
-# not the wasmtime-tied adapter directly.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts", "sync-facade"] }
-
-# Tokio — wasmos-runtime registers async host fns via
-# add_all_to_linker; we need a multi-thread runtime for block_on().
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 
 # CLI + errors.
 anyhow = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
