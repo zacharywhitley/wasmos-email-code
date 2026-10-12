@@ -277,33 +277,25 @@ resource result {
 **Acceptance.** Chainable `builder().with-flag(true).build().value()` from Python.
 Lifetime: each returned resource is a distinct typed instance; close() on parent does not drop child.
 
-#### B2. Imported resources
+#### B2. Imported resources — RESOLVED: already covered
 
-Resources whose implementation lives in another component, called
-from Python. The emitter must emit the Python-side wrapper that
-calls into the generated C extern.
+In the cpython-ext role, every interface in the WIT world is an
+IMPORT from the component's perspective — the host provides, the
+Python extension consumes. Every resource test in v0.1/v0.2/v0.3-§B1
+has exercised the imported-resource path (`world ... { import iface; }`
+with resources defined in `iface`). The emitter generates:
 
-**Fixture.** `cpython_ext_v03_imported_resource.wit`:
-```wit
-interface host-timer {
-    resource clock {
-        now: func() -> u64;
-    }
-    make-clock: func() -> clock;
-}
-world w {
-    import host-timer;
-    export entry: func() -> u64;   // calls host-timer.make-clock().now()
-}
-```
+- Module-level static-constructor function (`host_timer_make_clock`).
+- Typed resource wrapper (`Clock`) with instance methods.
+- Drop plumbing on wrapper destruction.
 
-**Acceptance.** Python calls `clock.now()`; wit-bindgen-c-generated
-imports resolve through the component harness; counted drops when
-Python releases the `clock` reference.
+A Python-side EXPORT (the extension implementing an interface the
+host then calls into) is a different generation model — not what
+"imported resource" meant in the plan draft, and not what the
+cpython-ext role targets today.
 
-**Risk.** Imported-resource codegen in wit-bindgen-c is more
-constrained than exported. Verify against a wit-bindgen-c
-reference output before committing to an emitter shape.
+**Decision.** No emitter work. §B2 subsumed by §B1 and every
+prior resource-shaped fixture.
 
 #### B3. `list<own<T>>` / `list<borrow<T>>`
 
