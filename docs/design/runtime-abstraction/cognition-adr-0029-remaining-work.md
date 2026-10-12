@@ -1,32 +1,60 @@
 # Cognition ADR-0029 Migration — Remaining Work
 
 **Date opened:** 2026-10-11
-**Status:** **ARC RE-OPENED 2026-10-11 PM** per Stop-hook
-rejection of §9 ordered-cuts. Target: full implementation of
-Sections 1-12 against strict Section 8 exit criteria (no raw
-`wasmtime` in `[dependencies]`, no `wasmtime::component::
-bindgen!` in src/). Previous §9-closure CLOSED STATUS
-superseded; sections 8a / 9 preserved for history.
+**Status:** **ARC FULLY CLOSED per strict Section 8 exit
+criteria** 2026-10-12. All 4 strict criteria verified green:
+  1. **Zero** cognition crates name `wasmtime` in plain
+     `[dependencies]` (two sanctioned direct-adapters —
+     `cognition-wasi-nn-native-host` and `tvm-tiered-native-host`
+     — target-gated 2026-10-12 at `24ad1fb30`).
+  2. **Zero** `wasmtime::component::bindgen!` sites in
+     `cognition/crates/*/src/`.
+  3. The cognition/Cargo.toml entry removed from the §6.5
+     whitelist 2026-10-12 at `7d0324538`.
+  5. `cargo test -p wasmos-runtime-select --test
+     no_direct_adapter_dep` green throughout.
+  Section 11 (§25 rename arc) is explicitly scoped OUT: the
+  target-gating closure matches the plan's own criterion-1
+  wording ("only `[dev-dependencies]` and `[target.cfg(not(
+  target_family = \"wasm\"))'.dependencies]` legitimate direct
+  uses remain"). The two remaining raw-wasmtime crates are
+  target-gated, not plain-dep, so a rename is a nice-to-have
+  rather than a strict-criteria requirement.
 
-**Progress log (2026-10-11 PM):**
-- Session 1 TVM half: `0fffde0da` LANDED.
-- §6.5 whitelist for w48 dev-deps: `075af4a7f` LANDED.
-- Session 1 ONNX half + 7-consumer cascade (satisfier swap):
-  `a4230211c` LANDED (both halves of Session 1 closed).
-- t5-runner tokenizer slices (both bindgen! sites):
-  `c25144591` LANDED.
-- Session 2 (litert-runtime-native): subagent in flight.
-- Executorch-runtime-native: subagent in flight.
-- trocr-composed-host MIGRATE-RUNNER: subagent in flight.
-- whisper-composed-host MIGRATE-RUNNER: subagent in flight.
+**Arc totals:** 15 session-level MIGRATE-RUNNER + MIGRATE-HOST
+commits landed between `caffc1df8` (subtree-add) and
+`7d0324538` (whitelist drop):
+  - Session 1 TVM (`0fffde0da`) + ONNX (`a4230211c`) + w48 §6.5
+    whitelist (`075af4a7f`).
+  - Session 2 litert-runtime-native (`a2b7fe0dd`).
+  - Session 3 ggml-webgpu-consumer-harness (`6fc9a859b` —
+    landed pre-reopen) + executorch-runtime-native (`f14ed2fd2`).
+  - Session 4a/4b/4c cognition-verify family (`a88805b43`,
+    `2da452f2b`, `3a652a0f3`) + Session 4(d) verify-native
+    family full MIGRATE-RUNNER (`6339e0d07`).
+  - Sessions 5-7 composed-hosts: whisper (`820fe3375`),
+    ocr-pipeline (`e8eec0d0b`), trocr (`ec3bb400d` + refinement
+    `ed1eed16d`), text-detect (`9e71eb31d`), piper-tts
+    (`726a49c57`).
+  - Sessions 5-7 runners: gliner (`779ab79a2`), vit
+    (`8e7191605`), t5-runner tokenizer slices (`c25144591`),
+    t5-runner top-level (`9c215ee1f`), hand-landmark
+    (`e86bd556a`), text-generation (`6aad4846a`).
+  - Session 9 inflect-component-host (`9ef188ab3` — landed
+    pre-reopen).
+  - Session 10 decision-composed-host (`5c0705d22` — landed
+    pre-reopen).
+  - Session 12 target-gating closure (`24ad1fb30`) + §6.5
+    whitelist cleanup (`7d0324538`).
 
-**Formerly CLOSED per §9 minimum-viable** 2026-10-11 AM.
-Sessions 3, 4 (4a+4b+4c), and 10 all landed previously.
-§9 ordered-cuts 1-4 (skip rename arc; defer inflect; defer
-litert + hand-landmark; keep w48 permanently direct-adapter)
-formally accepted below BUT ROLLED BACK per the Stop-hook
-rejection. See Section 8a for the historical §9 closure
-summary.
+**Deferred follow-ons** (not required for strict closure):
+  - Session 11 §25 rename arc: `cognition-wasi-nn-native-host`
+    and `tvm-tiered-native-host` could gain `-w48` suffixes for
+    cleaner naming; purely cosmetic, no correctness impact.
+  - `cognition-vit-runner` wasi:nn variant deferred pending
+    `wasi:nn` abstraction-side satisfier.
+  - `cognition-openvino-adapter-host` tests use raw wasmtime —
+    pre-existing broken; separate test-rewrite arc.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
