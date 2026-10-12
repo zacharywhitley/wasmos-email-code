@@ -389,6 +389,7 @@ fn emit_py_wrapper(
     func: &Function,
     _is_resource_method: bool,
 ) -> Result<()> {
+    reset_loop_ix();
     c.push_str(&format!(
         "static PyObject *\n{py_fn_name}(PyObject *self, PyObject *args)\n{{\n"
     ));
@@ -651,10 +652,29 @@ fn cap_import_string_type_from_fn(_c_fn_name: &str) -> String {
 thread_local! {
     static CURRENT_WORLD_STRING_T: std::cell::RefCell<String> =
         std::cell::RefCell::new("wasmos_canvas_cap_import_string_t".to_string());
+    static NEXT_LOOP_IX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn set_world_string_type(name: String) {
     CURRENT_WORLD_STRING_T.with(|cell| *cell.borrow_mut() = name);
+}
+
+/// Allocate a fresh loop-index variable name. Each `emit_convert_c_to_py_*`
+/// call that opens a `for` loop needs a UNIQUE name — nested lists
+/// cannot share `_j` or array indexing collides.
+fn fresh_loop_ix() -> String {
+    NEXT_LOOP_IX.with(|c| {
+        let v = c.get();
+        c.set(v.wrapping_add(1));
+        format!("_i{v}")
+    })
+}
+
+/// Reset the loop counter at the top of each emitted function so
+/// identical functions get identical loop-index names (stable
+/// output).
+fn reset_loop_ix() {
+    NEXT_LOOP_IX.with(|c| c.set(0));
 }
 
 fn marshal_wit_call_and_return(
@@ -1122,17 +1142,18 @@ fn emit_list_to_pylist_return(
     var: &str,
     c: &mut String,
 ) -> Result<()> {
+    let ix = fresh_loop_ix();
     c.push_str("    {\n");
     c.push_str(&format!(
         "        PyObject *_list = PyList_New((Py_ssize_t){var}.len);\n"
     ));
     c.push_str("        if (!_list) return NULL;\n");
-    c.push_str(&format!("        for (size_t _i = 0; _i < {var}.len; _i++) {{\n"));
+    c.push_str(&format!("        for (size_t {ix} = 0; {ix} < {var}.len; {ix}++) {{\n"));
     c.push_str("            PyObject *_item = NULL;\n");
-    let item_var = format!("{var}.ptr[_i]");
+    let item_var = format!("{var}.ptr[{ix}]");
     emit_convert_c_to_py_as_pyobject(resolve, inner, &item_var, "_item", c)?;
     c.push_str("            if (!_item) { Py_DECREF(_list); return NULL; }\n");
-    c.push_str("            PyList_SET_ITEM(_list, (Py_ssize_t)_i, _item);\n");
+    c.push_str(&format!("            PyList_SET_ITEM(_list, (Py_ssize_t){ix}, _item);\n"));
     c.push_str("        }\n");
     c.push_str("        return _list;\n");
     c.push_str("    }\n");
@@ -1267,20 +1288,21 @@ fn emit_convert_c_to_py_as_pyobject(
                     c.push_str("            }\n");
                 }
                 TypeDefKind::List(inner) => {
+                    let ix = fresh_loop_ix();
                     c.push_str("            {\n");
                     c.push_str(&format!(
                         "                {out} = PyList_New((Py_ssize_t){var}.len);\n"
                     ));
                     c.push_str(&format!("                if ({out}) {{\n"));
                     c.push_str(&format!(
-                        "                    for (size_t _j = 0; _j < {var}.len; _j++) {{\n"
+                        "                    for (size_t {ix} = 0; {ix} < {var}.len; {ix}++) {{\n"
                     ));
                     c.push_str("                        PyObject *_item = NULL;\n");
-                    let item_var = format!("{var}.ptr[_j]");
+                    let item_var = format!("{var}.ptr[{ix}]");
                     emit_convert_c_to_py_as_pyobject(resolve, inner, &item_var, "_item", c)?;
                     c.push_str(&format!(
                         "                        if (!_item) {{ Py_DECREF({out}); {out} = NULL; break; }}\n\
-                         \x20                       PyList_SET_ITEM({out}, (Py_ssize_t)_j, _item);\n\
+                         \x20                       PyList_SET_ITEM({out}, (Py_ssize_t){ix}, _item);\n\
                          \x20                   }}\n\
                          \x20               }}\n"
                     ));

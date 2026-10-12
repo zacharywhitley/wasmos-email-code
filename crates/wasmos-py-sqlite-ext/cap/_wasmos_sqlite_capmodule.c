@@ -39,32 +39,32 @@ cap_result_set_schema(PyObject *self, PyObject *args)
             {
                 _v = PyList_New((Py_ssize_t)_ret.columns.len);
                 if (_v) {
-                    for (size_t _j = 0; _j < _ret.columns.len; _j++) {
+                    for (size_t _i0 = 0; _i0 < _ret.columns.len; _i0++) {
                         PyObject *_item = NULL;
             {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
-            _fv = PyUnicode_FromStringAndSize((const char *)_ret.columns.ptr[_j].name.ptr, (Py_ssize_t)_ret.columns.ptr[_j].name.len);
+            _fv = PyUnicode_FromStringAndSize((const char *)_ret.columns.ptr[_i0].name.ptr, (Py_ssize_t)_ret.columns.ptr[_i0].name.len);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "name", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.columns.ptr[_j].data_type);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.columns.ptr[_i0].data_type);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "data_type", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyBool_FromLong(_ret.columns.ptr[_j].nullable ? 1 : 0);
+            _fv = PyBool_FromLong(_ret.columns.ptr[_i0].nullable ? 1 : 0);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "nullable", _fv);
                     Py_DECREF(_fv);
                 }
             }
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
-                        PyList_SET_ITEM(_v, (Py_ssize_t)_j, _item);
+                        PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }
                 }
             }
@@ -95,88 +95,88 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
             {
                 _v = PyList_New((Py_ssize_t)_ret.val.columns.len);
                 if (_v) {
-                    for (size_t _j = 0; _j < _ret.val.columns.len; _j++) {
+                    for (size_t _i0 = 0; _i0 < _ret.val.columns.len; _i0++) {
                         PyObject *_item = NULL;
             {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
             {
-                _fv = PyList_New((Py_ssize_t)_ret.val.columns.ptr[_j].values.len);
+                _fv = PyList_New((Py_ssize_t)_ret.val.columns.ptr[_i0].values.len);
                 if (_fv) {
-                    for (size_t _j = 0; _j < _ret.val.columns.ptr[_j].values.len; _j++) {
+                    for (size_t _i1 = 0; _i1 < _ret.val.columns.ptr[_i0].values.len; _i1++) {
                         PyObject *_item = NULL;
-            if (!_ret.val.columns.ptr[_j].values.ptr[_j].is_some) { Py_INCREF(Py_None); _item = Py_None; }
+            if (!_ret.val.columns.ptr[_i0].values.ptr[_i1].is_some) { Py_INCREF(Py_None); _item = Py_None; }
             else {
             {
-                switch (_ret.val.columns.ptr[_j].values.ptr[_j].val.tag) {
+                switch (_ret.val.columns.ptr[_i0].values.ptr[_i1].val.tag) {
                     case 0: {
                         _item = Py_BuildValue("{s:s}", "tag", "null");
                         break;
                     }
                     case 1: {
                         PyObject *_vp = NULL;
-            _vp = PyBool_FromLong(_ret.val.columns.ptr[_j].values.ptr[_j].val.val.boolean ? 1 : 0);
+            _vp = PyBool_FromLong(_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.boolean ? 1 : 0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "boolean", "val", _vp);
                         break;
                     }
                     case 2: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.s8);
+            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.s8);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "s8", "val", _vp);
                         break;
                     }
                     case 3: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.s16);
+            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.s16);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "s16", "val", _vp);
                         break;
                     }
                     case 4: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.s32);
+            _vp = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.s32);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "s32", "val", _vp);
                         break;
                     }
                     case 5: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromLongLong(_ret.val.columns.ptr[_j].values.ptr[_j].val.val.s64);
+            _vp = PyLong_FromLongLong(_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.s64);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "s64", "val", _vp);
                         break;
                     }
                     case 6: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.u8);
+            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.u8);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "u8", "val", _vp);
                         break;
                     }
                     case 7: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.u16);
+            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.u16);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "u16", "val", _vp);
                         break;
                     }
                     case 8: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.u32);
+            _vp = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.u32);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "u32", "val", _vp);
                         break;
                     }
                     case 9: {
                         PyObject *_vp = NULL;
-            _vp = PyLong_FromUnsignedLongLong(_ret.val.columns.ptr[_j].values.ptr[_j].val.val.u64);
+            _vp = PyLong_FromUnsignedLongLong(_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.u64);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "u64", "val", _vp);
                         break;
                     }
                     case 10: {
                         PyObject *_vp = NULL;
-            _vp = PyFloat_FromDouble(_ret.val.columns.ptr[_j].values.ptr[_j].val.val.f32);
+            _vp = PyFloat_FromDouble(_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.f32);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "f32", "val", _vp);
                         break;
                     }
                     case 11: {
                         PyObject *_vp = NULL;
-            _vp = PyFloat_FromDouble(_ret.val.columns.ptr[_j].values.ptr[_j].val.val.f64);
+            _vp = PyFloat_FromDouble(_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.f64);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "f64", "val", _vp);
                         break;
                     }
@@ -186,13 +186,13 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
-            _fv = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.decimal.unscaled_value.ptr, (Py_ssize_t)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.decimal.unscaled_value.len);
+            _fv = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.decimal.unscaled_value.ptr, (Py_ssize_t)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.decimal.unscaled_value.len);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "unscaled_value", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.decimal.scale);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.decimal.scale);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "scale", _fv);
                     Py_DECREF(_fv);
@@ -203,20 +203,20 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     }
                     case 13: {
                         PyObject *_vp = NULL;
-            _vp = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.string.ptr, (Py_ssize_t)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.string.len);
+            _vp = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.string.ptr, (Py_ssize_t)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.string.len);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "string", "val", _vp);
                         break;
                     }
                     case 14: {
                         PyObject *_vp = NULL;
             {
-                _vp = PyList_New((Py_ssize_t)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.bytes.len);
+                _vp = PyList_New((Py_ssize_t)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.bytes.len);
                 if (_vp) {
-                    for (size_t _j = 0; _j < _ret.val.columns.ptr[_j].values.ptr[_j].val.val.bytes.len; _j++) {
+                    for (size_t _i2 = 0; _i2 < _ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.bytes.len; _i2++) {
                         PyObject *_item = NULL;
-            _item = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.bytes.ptr[_j]);
+            _item = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.bytes.ptr[_i2]);
                         if (!_item) { Py_DECREF(_vp); _vp = NULL; break; }
-                        PyList_SET_ITEM(_vp, (Py_ssize_t)_j, _item);
+                        PyList_SET_ITEM(_vp, (Py_ssize_t)_i2, _item);
                     }
                 }
             }
@@ -229,19 +229,19 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.date.year);
+            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.date.year);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "year", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.date.month);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.date.month);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "month", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.date.day);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.date.day);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "day", _fv);
                     Py_DECREF(_fv);
@@ -256,25 +256,25 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.time.hour);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.time.hour);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "hour", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.time.minute);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.time.minute);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "minute", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.time.second);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.time.second);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "second", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.time.nanosecond);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.time.nanosecond);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "nanosecond", _fv);
                     Py_DECREF(_fv);
@@ -293,19 +293,19 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.date.year);
+            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.date.year);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "year", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.date.month);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.date.month);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "month", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.date.day);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.date.day);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "day", _fv);
                     Py_DECREF(_fv);
@@ -320,25 +320,25 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.time.hour);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.time.hour);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "hour", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.time.minute);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.time.minute);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "minute", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.time.second);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.time.second);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "second", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp.time.nanosecond);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp.time.nanosecond);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "nanosecond", _fv);
                     Py_DECREF(_fv);
@@ -366,19 +366,19 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.date.year);
+            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.date.year);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "year", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.date.month);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.date.month);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "month", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.date.day);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.date.day);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "day", _fv);
                     Py_DECREF(_fv);
@@ -393,25 +393,25 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.time.hour);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.time.hour);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "hour", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.time.minute);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.time.minute);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "minute", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.time.second);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.time.second);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "second", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.timestamp.time.nanosecond);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.timestamp.time.nanosecond);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "nanosecond", _fv);
                     Py_DECREF(_fv);
@@ -427,7 +427,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.timestamp_tz.offset_seconds);
+            _fv = PyLong_FromLong((long)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.timestamp_tz.offset_seconds);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "offset_seconds", _fv);
                     Py_DECREF(_fv);
@@ -438,7 +438,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     }
                     case 19: {
                         PyObject *_vp = NULL;
-            _vp = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.uuid.ptr, (Py_ssize_t)_ret.val.columns.ptr[_j].values.ptr[_j].val.val.uuid.len);
+            _vp = PyUnicode_FromStringAndSize((const char *)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.uuid.ptr, (Py_ssize_t)_ret.val.columns.ptr[_i0].values.ptr[_i1].val.val.uuid.len);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "uuid", "val", _vp);
                         break;
                     }
@@ -447,7 +447,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
             }
             }
                         if (!_item) { Py_DECREF(_fv); _fv = NULL; break; }
-                        PyList_SET_ITEM(_fv, (Py_ssize_t)_j, _item);
+                        PyList_SET_ITEM(_fv, (Py_ssize_t)_i1, _item);
                     }
                 }
             }
@@ -457,7 +457,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 }
             }
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
-                        PyList_SET_ITEM(_v, (Py_ssize_t)_j, _item);
+                        PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }
                 }
             }
@@ -1183,32 +1183,32 @@ cap_statement_schema(PyObject *self, PyObject *args)
             {
                 _v = PyList_New((Py_ssize_t)_ret.columns.len);
                 if (_v) {
-                    for (size_t _j = 0; _j < _ret.columns.len; _j++) {
+                    for (size_t _i0 = 0; _i0 < _ret.columns.len; _i0++) {
                         PyObject *_item = NULL;
             {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
-            _fv = PyUnicode_FromStringAndSize((const char *)_ret.columns.ptr[_j].name.ptr, (Py_ssize_t)_ret.columns.ptr[_j].name.len);
+            _fv = PyUnicode_FromStringAndSize((const char *)_ret.columns.ptr[_i0].name.ptr, (Py_ssize_t)_ret.columns.ptr[_i0].name.len);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "name", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.columns.ptr[_j].data_type);
+            _fv = PyLong_FromUnsignedLong((unsigned long)_ret.columns.ptr[_i0].data_type);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "data_type", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            _fv = PyBool_FromLong(_ret.columns.ptr[_j].nullable ? 1 : 0);
+            _fv = PyBool_FromLong(_ret.columns.ptr[_i0].nullable ? 1 : 0);
                     if (!_fv) { Py_DECREF(_item); _item = NULL; break; }
                     PyDict_SetItemString(_item, "nullable", _fv);
                     Py_DECREF(_fv);
                 }
             }
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
-                        PyList_SET_ITEM(_v, (Py_ssize_t)_j, _item);
+                        PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }
                 }
             }
