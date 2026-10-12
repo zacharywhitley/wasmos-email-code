@@ -184,4 +184,12 @@ async fn edge_case_suite() {
             failures.join("\n")
         );
     }
+
+    // Per-sub-test pass line (always printed; cargo shows this
+    // under -- --nocapture). Makes individual sub-test results
+    // visible to test-log auditing.
+    for name in expected.iter() {
+        println!("[edge_case_suite] {name}: ok");
+    }
+    println!("[edge_case_suite] 24/24 sub-tests passed");
 }
