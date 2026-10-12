@@ -9217,7 +9217,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasi-nn-native-host"
+name = "wasi-nn-native-host-w48"
 version = "0.1.0"
 dependencies = [
  "anyhow",
