@@ -5,17 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Path A composed-host embedder for the OCR pipeline's composed
-# artifact (`dist/ocr-pipeline-ort.wasm` — text-detect-component +
-# trocr-recognize-component + inference-provider-ort +
-# stringcheese-tokenizer-component-hf-source, all composed
-# together).  Structural sibling of `crates/trocr-composed-host/`;
-# same wasmos-runtime driver, same host:onnx-runtime satisfier,
-# same wasi + cancel wiring.  Differs only in the target world
-# (`ocr-pipeline-composed` vs `trocr-composed`) — the request /
-# result shape is symmetric (image bytes in, Vec<Detection> out
-# where each entry has both a source-space bbox AND the
-# recognized text).
+# ADR-0029 abstraction-side embedder for the composed OCR
+# pipeline artifact. Migrated 2026-10-11 off the raw wasmtime
+# Engine/Store/Linker triad + world-level `wasmtime::component::
+# bindgen!` onto `wasmos_runtime_select::SelectedSyncRuntime` +
+# hand-marshaled `instance.call_export`. The ONNX import is
+# satisfied via `wasmos_host_primitives_w48::onnx::HostOrtRuntime::
+# install_on`; the artifact-service via its own `install_on`;
+# `tegmentum:ai/cancel` via `register_sync` on a local
+# `#[host_iface(sync)]` handler.
 
 [[bin]]
 name = "ocr-pipeline-composed-host"
@@ -26,52 +24,30 @@ name = "ocr_pipeline_composed_host"
 path = "src/lib.rs"
 
 [dependencies]
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "cranelift",
-    "std",
-    "gc",
-    "gc-drc",
-    "gc-null",
-    "async",
-] }
-wasmtime-wasi = "48.0.1"
-
-wasmos-runtime = { path = "../../.." }
-wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
-
-wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value.
+# The bindgen-era wasmtime + wasmtime-wasi + wasmos-runtime
+# deps retired in the cognition ADR-0029 MIGRATE-RUNNER slice.
 wasmos-runtime-api = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 — depend on the sanctioned facade
-# `wasmos-runtime-select`, not the wasmtime-tied
-# `wasmos-runtime-wasmtime-v48` adapter directly (which now emits
-# a compile-error via `wasmos-facade-authorized` gate).  The
-# facade re-exports `sync_bridge_resource` as of the same-day
-# wasmos change; the previous `wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`
-# call site becomes `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts", "sync-facade"] }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
 
 anyhow = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 # Used by main.rs's Slice B.2 shutdown-order workaround —
 # `libc::_exit(0)` bypasses the doomed Dawn+ORT teardown that
 # fires `libc++abi: mutex lock failed` from a background thread
-# during normal process exit.  Gated on `--execution-provider
+# during normal process exit. Gated on `--execution-provider
 # web-gpu` at runtime so pre-existing paths keep the normal
 # Rust Drop chain.
 libc = "0.2"
 
 [features]
 # Runner-side opt-in for the WebGPU execution provider on the ORT
-# satisfier (ORT slice B, 2026-09-25).  Cascades to
-# `wasmos-host-primitives-w48/webgpu` which in turn flips `ort/webgpu`.
-# See `docs/spec/host-onnx-runtime-execution-providers.md` §3.2 for
-# the platform-availability matrix.  Linux/Windows/wasm32 use
-# `webgpu` against the prebuilt ORT; macOS uses `webgpu-macos`
-# against a source-built dylib (see the Slice B.2 build recipe).
+# satisfier. Cascades to `wasmos-host-primitives-w48/webgpu`
+# which in turn flips `ort/webgpu`.
 webgpu = ["wasmos-host-primitives-w48/webgpu"]
 webgpu-macos = ["wasmos-host-primitives-w48/webgpu-macos"]

@@ -1,161 +1,79 @@
-// Wasmtime host state for `dist/ocr-pipeline-ort.wasm`, wired
-// through wasmos-runtime rather than raw wasmtime.
+// ADR-0029 abstraction-side host wiring for
+// `dist/ocr-pipeline-ort.wasm` — migrated 2026-10-11 as part of
+// the cognition ADR-0029 MIGRATE-RUNNER slice.
 //
-// Verbatim structural sibling of
-// `crates/trocr-composed-host/src/host/mod.rs`; the only diffs
-// are the bindgen world (`ocr-pipeline-composed` vs
-// `trocr-composed`) and the world type name
-// (`OcrPipelineComposed` vs `TrocrComposed`).
+// Pre-migration this crate owned a `wasmtime::component::Linker<
+// HostState>` + `WasiCtxBuilder` + bridge-installed w48::onnx
+// handler. The migration swaps that stack for
+// `ExecutionContext::new().with_wasi(WasiEnvironment).
+// with_host_imports(HostImports)`; the ONNX handler installs
+// via `install_on` (its abstraction-side wire), the
+// artifact-service via its own `install_on`, and
+// `tegmentum:ai/cancel` through a tiny local
+// `#[host_iface(sync)]` handler + `register_sync`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wasmtime::component::{Component, HasData, Linker, ResourceTable};
-use wasmtime::Engine;
-use wasmtime_wasi::{FsPerms, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmos_runtime_api::{
+    host_iface,
+    wasi::{Preopen, WasiEnvironment},
+    HostCallContext, HostImports, RuntimeResult,
+};
 
+/// Cheap-clone probe: called by the cancel satisfier to answer
+/// "should the guest stop?" Default is `|| false`.
 pub type CancelProbe = Arc<dyn Fn() -> bool + Send + Sync + 'static>;
 
-mod bindings {
-    // Session-1 ONNX slice (2026-10-11): `with:` for onnx dropped;
-    // import satisfied via the bridge pattern in `add_to_linker_composed`.
-    wasmtime::component::bindgen!({
-        path: "../../wit",
-        world: "ocr-pipeline-composed",
-        imports: { default: trappable },
-        exports: { default: async },
-    });
-}
+pub(crate) const CANCEL_IFACE: &str = "tegmentum:ai/cancel";
 
-pub use bindings::OcrPipelineComposed;
-pub use bindings::OcrPipelineComposedPre;
-pub use bindings::exports;
-
-pub struct HostState {
-    pub wasmos: wasmos_runtime::HostState,
-    pub ort_table: ResourceTable,
-    pub model_dir: PathBuf,
-    pub cancel_probe: CancelProbe,
-}
-
-impl HostState {
-    /// Build a HostState wired for the composed-plug path.
-    ///
-    /// `model_dir` is the parent dir that holds ALL sub-plug
-    /// bundles the composed pipeline needs.  For a CRAFT +
-    /// TrOCR pipeline: `model_dir/craft/model.onnx` +
-    /// `model_dir/trocr-encoder/model.onnx` +
-    /// `model_dir/trocr-decoder/model.onnx` — each with its
-    /// own preprocessor_config.json / config.json / etc.
-    /// metadata sidecars.  Preopened at `/models` inside the
-    /// wasi ctx; inference-provider-ort's `load(name)` resolves
-    /// to `${INFLECT_MODEL_DIR:-/models}/<name>/`.
-    ///
-    /// Read-only preopen — the composed pipeline never writes.
-    pub fn new_composed(model_dir: PathBuf) -> Self {
-        let mut builder = WasiCtxBuilder::new();
-        builder.inherit_stdio().inherit_env();
-        builder
-            .preopened_dir(&model_dir, "/models", FsPerms::ReadOnly)
-            .expect("preopen ocr-pipeline model dir");
-        let wasi_ctx = builder.build();
-
-        let wasmos = wasmos_runtime::HostState::with_wasi(wasi_ctx);
-
-        Self {
-            wasmos,
-            ort_table: ResourceTable::new(),
-            model_dir,
-            cancel_probe: default_probe(),
-        }
-    }
-
-    pub fn with_cancel(mut self, probe: CancelProbe) -> Self {
-        self.cancel_probe = probe;
-        self
-    }
-
-    pub fn set_cancel(&mut self, probe: CancelProbe) {
-        self.cancel_probe = probe;
-    }
-
-    pub fn clear_cancel(&mut self) {
-        self.cancel_probe = default_probe();
-    }
-}
-
-fn default_probe() -> CancelProbe {
+pub fn default_probe() -> CancelProbe {
     Arc::new(|| false)
 }
 
-impl bindings::tegmentum::ai::cancel::Host for HostState {
-    fn is_cancelled(&mut self) -> wasmtime::Result<bool> {
-        Ok((self.cancel_probe)())
+/// Satisfier for `tegmentum:ai/cancel.is-cancelled` — polls the
+/// installed probe.
+pub struct CancelHost {
+    probe: CancelProbe,
+}
+
+impl CancelHost {
+    pub fn new(probe: CancelProbe) -> Self {
+        Self { probe }
     }
 }
 
-struct CancelData;
-impl HasData for CancelData {
-    type Data<'a> = &'a mut HostState;
-}
-
-impl WasiView for HostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        self.wasmos.ctx()
+#[host_iface(sync)]
+impl CancelHost {
+    #[method("is-cancelled")]
+    fn is_cancelled(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<bool> {
+        Ok((self.probe)())
     }
 }
 
-pub fn add_to_linker_composed(
-    engine: &Engine,
-    linker: &mut Linker<HostState>,
-    component: &Component,
-    artifact_root: PathBuf,
-) -> anyhow::Result<()> {
-    wasmos_runtime::add_all_to_linker(linker, |s: &mut HostState| &mut s.wasmos)
-        .map_err(anyhow::Error::from)?;
-    wasmtime_wasi::p2::add_to_linker_async::<HostState>(linker)
-        .map_err(anyhow::Error::from)?;
-    {
-        // Session-1 ONNX slice: install `HostOrtRuntime` via the
-        // Slice-2A/2B bridge pattern.
-        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
-            Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
-        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
-            engine,
-            linker,
-            component,
-            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
-            handler,
-        )
-        .map_err(anyhow::Error::from)?;
-    }
-    install_artifact_service_abstraction(engine, linker, component, artifact_root)?;
-    bindings::tegmentum::ai::cancel::add_to_linker::<HostState, CancelData>(
-        linker,
-        |s: &mut HostState| s,
+/// Build the `HostImports` the composed OCR pipeline needs:
+///   * `host:onnx-runtime/runtime@0.1.0` via
+///     `HostOrtRuntime::install_on`.
+///   * `host:artifact-service/service@0.2.1` via
+///     `HostArtifactServiceHost::install_on`.
+///   * `tegmentum:ai/cancel` via `register_sync` on `CancelHost`.
+pub fn build_host_imports(artifact_root: PathBuf, cancel: CancelProbe) -> HostImports {
+    let imports = HostImports::new();
+    let imports = wasmos_host_primitives_w48::onnx::HostOrtRuntime::new().install_on(imports);
+    let imports = wasmos_artifact_service_host::abstraction::HostArtifactServiceHost::new(
+        wasmos_artifact_service_host::FsRootBackend::new(artifact_root),
     )
-    .map_err(anyhow::Error::from)?;
-    Ok(())
+    .install_on(imports);
+    imports.register_sync(CANCEL_IFACE, CancelHost::new(cancel))
 }
 
-pub fn install_artifact_service_abstraction(
-    engine: &Engine,
-    linker: &mut Linker<HostState>,
-    component: &Component,
-    artifact_root: PathBuf,
-) -> anyhow::Result<()> {
-    let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> = Arc::new(
-        wasmos_artifact_service_host::abstraction::HostArtifactServiceHost::new(
-            wasmos_artifact_service_host::FsRootBackend::new(artifact_root),
-        ),
-    );
-    wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
-        engine,
-        linker,
-        component,
-        wasmos_artifact_service_host::abstraction::INTERFACE_NAME,
-        handler,
-    )
-    .map_err(anyhow::Error::from)?;
-    Ok(())
+/// Build the `WasiEnvironment` the composed OCR pipeline needs:
+/// preopen `model_dir` at `/models` (read-only); inherit stdio+env.
+pub fn build_wasi(model_dir: PathBuf) -> WasiEnvironment {
+    WasiEnvironment::default()
+        .with_preopen(Preopen::read_only(model_dir, "/models"))
+        .inherit_stdin()
+        .inherit_stdout()
+        .inherit_stderr()
+        .inherit_env()
 }
