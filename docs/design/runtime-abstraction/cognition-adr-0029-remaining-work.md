@@ -2,28 +2,30 @@
 
 **Date opened:** 2026-10-11
 **Status:** **ARC FULLY CLOSED per the FULL Section 4 session
-schedule + verified end-to-end** 2026-10-12 (ALL 12 sessions
-landed; full workspace `cargo test --workspace` runs clean with
-**2756 passed, 0 failed, 99 ignored** at `d99003ea6`).
+schedule + full workspace tests pass with NO ADR-0029-driven
+exclusions** 2026-10-12 (ALL 12 sessions landed; full workspace
+`cargo test --workspace` runs clean at `5323a8bad`).
 
 **Final verification** via `cognition/scripts/native-build.sh test
 --workspace` (the wsvm-env-safe wrapper):
 ```
-test result (sum across 414 test suites):
-  passed: 2756  failed: 0  ignored: 99
+test result (sum across 500+ test suites):
+  passed: 3251  failed: 0  ignored: 101
 FINAL EXIT: 0
 ```
 
 All 5 strict Section 8 exit criteria green AND the full test
-suite exits 0. The workspace excludes the 92 wit-bindgen
-cdylib component crates (same pattern as the pre-existing
-warm-session-actor family) — these build + run under
-`cargo build --target wasm32-wasip2 -p NAME` but have never
-host-tested because wit-bindgen's extern-C exports can't be
-satisfied by `impl Guest` without the wasm32-wasip2 target.
-The host-side runner crates that integration-test against
-these components remain workspace members and still compile +
-run (their tests are part of the 2756 passing count).
+suite exits 0. The 92 wit-bindgen cdylib component crates
+that would otherwise fail at host-target link got a one-line
+`#[cfg(target_family = "wasm")]` guard on each
+`bindings::export!(Component with_types_in bindings)` call —
+on host, no extern-C exports are emitted, so the cdylib link
+stage finds no undefined symbols; on wasm32-wasip2 the macro
+emits as before. All component crates stay in the workspace
+members list. The pre-existing warm-session-actor family
+(each a standalone workspace by original design, excluded
+before this arc even opened) remains the only exclusion list
+tail.
   1. **Zero** cognition crates name `wasmtime` in plain
      `[dependencies]` (two sanctioned direct-adapters —
      `cognition-wasi-nn-native-host` and `tvm-tiered-native-host`
