@@ -2,7 +2,7 @@
 name = "cognition-gliner-runner"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime runner for gliner.composed.wasm. Wires wasi:filesystem + host:onnx-runtime satisfier, instantiates the guest, and drives predict_entities() against a real gliner_medium-v2.1 ONNX bundle. Sibling of cognition-vit-runner + cognition-t5-runner; verifies the retrofit-side tokenizer-source pipeline end-to-end natively (no wasmos-runtime dep)."
+description = "ADR-0029 abstraction-side runner for gliner.composed.wasm. Wires wasi:filesystem + host:onnx-runtime satisfier via wasmos_runtime_select::SelectedSyncRuntime + ExecutionContext, instantiates the guest, and drives predict_entities() against a real gliner_medium-v2.1 ONNX bundle. Sibling of cognition-vit-runner + cognition-t5-runner; verifies the retrofit-side tokenizer-source pipeline end-to-end natively."
 publish = false
 license = "MIT OR Apache-2.0"
 
@@ -11,27 +11,19 @@ name = "cognition_gliner_runner"
 path = "src/lib.rs"
 
 [dependencies]
-# Same wasmtime 48.0.1 pin every other cognition wasmtime runner
-# uses so the linker types line up across satisfiers.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
-wasmtime-wasi = "48.0.1"
-
-# host:onnx-runtime@0.1.0 satisfier — same one cognition-vit-runner
-# + cognition-t5-runner use, backed by the ort crate.
-wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
-
-# ADR-0029 abstraction surface + v48 bridge for installing the
-# `#[host_iface(sync)]`-based HostOrtRuntime onto a raw wasmtime
-# Linker via `sync_bridge_resource::install_host_call`.
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value.  The
+# raw wasmtime + wasmtime-wasi deps retired 2026-10-11 as part of
+# the cognition ADR-0029 §9 minimum-viable close.
 wasmos-runtime-api = { path = "../../../runtime/api" }
 wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
+# host:onnx-runtime@0.1.0 satisfier — same one cognition-vit-runner
+# + cognition-t5-runner use, backed by the ort crate.  Installs on
+# `HostImports` via its abstraction-side `install_on` wire.
+wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
+
+bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

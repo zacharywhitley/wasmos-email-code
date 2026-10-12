@@ -1,31 +1,25 @@
-//! Native wasmtime runner for `gliner.composed.wasm` — the
-//! wac-plugged composition of `gliner_component.wasm` (retrofit
-//! consumer of `tegmentum:tokenizer/tokenizer-source`),
+//! Native runner for `gliner.composed.wasm` — the wac-plugged
+//! composition of `gliner_component.wasm` (retrofit consumer of
+//! `tegmentum:tokenizer/tokenizer-source`),
 //! `stringcheese-tokenizer-component-hf-source.wasm`, and
 //! `inference_provider_ort.wasm`.
 //!
 //! Sibling of [`cognition_vit_runner`] and [`cognition_t5_runner`]:
 //! wires wasi:filesystem + host:onnx-runtime satisfier, instantiates
-//! the guest, and drives one `predict_entities()` round-trip.  Same
-//! wasmtime 48.0.1 pin so linker types line up.
+//! the guest, and drives one `predict_entities()` round-trip.
 //!
-//! Not backed by wasmos-runtime — gliner has no `-wasmos-linked`
-//! sibling because Wall-1
-//! (`docs/gliner-wall-1-runtime-block.md`) previously scoped the
-//! runtime block to the browser wasm-cm environment (adopt path),
-//! not the native wasmtime one.  This runner exists specifically to
-//! verify that the wasmtime path is unblocked after the retrofit +
-//! wasmos-runtime session-load fix, and to gate the retrofit's
-//! `words_mask_bio` heuristic against a real DeBERTa v3 fixture.
+//! # ADR-0029 migration (2026-10-11)
 //!
-//! # What gets wired
-//!
-//!   * `wasmtime_wasi::p2::add_to_linker_sync` — full wasi p2
-//!     surface.  gliner's inference-provider-ort dependency needs
-//!     `wasi:filesystem/preopens` to read `model.onnx` +
-//!     `tokenizer.json` from the mounted model dir.
-//!   * `wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker`
-//!     — the wasmtime satisfier for `host:onnx-runtime/runtime@0.1.0`.
+//! Migrated from the raw `wasmtime::{Engine, Store, Linker}` triad
+//! onto `wasmos_runtime_select::SelectedSyncRuntime` +
+//! `ExecutionContext::new().with_wasi(WasiEnvironment).with_host_
+//! imports(HostImports)` as part of the cognition ADR-0029 §9
+//! minimum-viable close.  The ONNX satisfier now installs via its
+//! abstraction-side `install_on` wire on `HostImports` rather than
+//! the Slice-2A `sync_bridge_resource::install_host_call` bridge.
+//! Guest calls now go through `SelectedSyncInstance::call_export`
+//! on `wasmos_runtime_api::Value` instead of `wasmtime::component::
+//! Func::call` on `wasmtime::component::Val`.
 //!
 //! # Model preopen
 //!
@@ -39,21 +33,21 @@
 //! WIT signature:
 //! `predict-entities: func(request-json: string, hint: ner-hint,
 //!  max-spans: option<u32>) -> result<list<f32>, string>`.
-//!
-//! Input `request-json` is a JSON blob with fields `text`,
-//! `labels-csv` (comma-separated labels), and optional `threshold`.
-//!
-//! Output `list<f32>` is a flat sequence of 4-tuples
-//! `[start, end, label_idx, score]` per detected span.  The runner
-//! reshapes them into a native `Vec<Span>` before returning.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
-use wasmtime::component::{Component, Linker, ResourceTable, Val};
-use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmos_runtime_api::{
+    config::OptimizationLevel,
+    wasi::{Preopen, WasiEnvironment},
+    CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, HostImports,
+    RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
+
+const NER_IFACE: &str = "tegmentum:ai/ner";
+const PREDICT_ENTITIES_METHOD: &str = "predict-entities";
 
 /// One entity span the runner decodes from a `predict_entities`
 /// call.  Character offsets are into the caller-supplied `text`
@@ -62,50 +56,17 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 pub struct Span {
     pub start: u32,
     pub end: u32,
-    /// Index into the `labels` slice the caller passed to
-    /// [`Runner::predict_entities`].  `u32::MAX` when the guest
-    /// could not resolve the span's label back to the caller's
-    /// list (should never happen for a well-formed call).
     pub label_idx: u32,
-    /// The label string the caller passed at `label_idx`, or an
-    /// empty string when `label_idx == u32::MAX`.  Convenience
-    /// projection — the runner already has the labels list, so it
-    /// resolves the string alongside the raw index.
     pub label: String,
-    /// Softmax probability the guest emitted for this span.
     pub score: f32,
-}
-
-/// Store state the wasmtime linker + resource table hang off.
-pub struct HostState {
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
-}
-
-impl WasiView for HostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
-    }
 }
 
 /// Native runner. Compile the component once + drive many
 /// `predict_entities` calls against it.
 pub struct Runner {
-    engine: Engine,
-    component: Component,
-    /// Host directory to mount at `/models/<model_name>`.
-    /// Must contain `model.onnx` + `tokenizer.json`.
+    runtime: SelectedSyncRuntime,
+    component: CompiledComponent,
     model_dir: Option<PathBuf>,
-    /// Model name segment the composed guest's inference-provider-
-    /// ort walks (`inf::load(model_name)` → `/models/<name>/model.
-    /// onnx`).  Defaults to `gliner_medium-v2.1` — the value
-    /// baked into cognition/crates/gliner-component/src/wasm.rs.
-    /// Override via `Runner::with_model_name` when a downstream
-    /// gliner variant (gliner-multitask-v1.0, gliner-large, …)
-    /// bakes a different `MODEL_NAME`.
     model_name: String,
 }
 
@@ -125,16 +86,28 @@ impl std::fmt::Debug for Runner {
 pub const DEFAULT_MODEL_NAME: &str = "gliner_medium-v2.1";
 
 impl Runner {
-    /// Build a runner from raw wasm bytes. Compiles the
-    /// component once with a fresh Engine.
+    /// Build a runner from raw wasm bytes.  Builds a fresh
+    /// `SelectedSyncRuntime` + compiles the component once.
     pub fn from_bytes(wasm_bytes: &[u8]) -> Result<Self> {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        let engine = Engine::new(&config).map_err(|e| anyhow!("{e:#}"))?;
-        let component = Component::from_binary(&engine, wasm_bytes)
-            .map_err(|e| anyhow!("Component::from_binary: {e:#}"))?;
+        // The composed guest routes through onnxruntime + wasi-sdk
+        // clang++ compiled C++ bits; `with_wasm_exceptions(true)` is
+        // required for the ORT crate's inner cxx lowering.
+        let config = RuntimeConfig::default()
+            .with_wasm_exceptions(true)
+            .with_optimization(OptimizationLevel::Balanced);
+        let runtime = SelectedSyncRuntime::new(config)
+            .map_err(|e| anyhow!("SelectedSyncRuntime::new: {e}"))?;
+        let component = runtime
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::copy_from_slice(wasm_bytes),
+                    name: Some("gliner".into()),
+                },
+                CompileOptions::default(),
+            )
+            .map_err(|e| anyhow!("compile_component: {e}"))?;
         Ok(Self {
-            engine,
+            runtime,
             component,
             model_dir: None,
             model_name: DEFAULT_MODEL_NAME.to_string(),
@@ -149,47 +122,35 @@ impl Runner {
     }
 
     /// Set the host directory to preopen at `/models/<model_name>`.
-    /// Must contain `model.onnx` (or a symlink to a specific ONNX
-    /// variant) + `tokenizer.json`.
     pub fn with_model_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.model_dir = Some(dir.into());
         self
     }
 
     /// Override the model-name segment the composed guest walks.
-    /// Must match the `MODEL_NAME` constant baked into whichever
-    /// gliner-component variant produced the composed wasm.
     pub fn with_model_name(mut self, name: impl Into<String>) -> Self {
         self.model_name = name.into();
         self
     }
 
-    /// Reference to the underlying wasmtime engine.
-    pub fn engine(&self) -> &Engine {
-        &self.engine
-    }
-
-    fn build_wasi_ctx(&self) -> Result<WasiCtx> {
-        let mut builder = WasiCtxBuilder::new();
+    fn build_wasi(&self) -> Result<WasiEnvironment> {
+        let mut env = WasiEnvironment::default()
+            .inherit_stdout()
+            .inherit_stderr()
+            .inherit_env();
         if let Some(dir) = &self.model_dir {
             if !dir.is_dir() {
                 anyhow::bail!(
                     "model_dir {dir:?} does not exist or isn't a directory"
                 );
             }
-            let preopen = format!("/models/{}", self.model_name);
-            builder
-                .preopened_dir(dir, &preopen, FsPerms::ReadOnly)
-                .map_err(|e| anyhow!("preopened_dir({dir:?} → {preopen:?}): {e:#}"))?;
+            let preopen_path = format!("/models/{}", self.model_name);
+            env = env.with_preopen(Preopen::read_only(dir.clone(), preopen_path));
         }
-        builder.inherit_stderr().inherit_stdout();
-        Ok(builder.build())
+        Ok(env)
     }
 
-    /// Drive one `predict_entities` call.  Returns the detected
-    /// spans in the order the guest emitted them (already
-    /// threshold-filtered; sorted by score-descending inside the
-    /// guest).
+    /// Drive one `predict_entities` call.
     pub fn predict_entities(
         &self,
         text: &str,
@@ -197,56 +158,34 @@ impl Runner {
         threshold: Option<f32>,
         max_spans: Option<u32>,
     ) -> Result<Vec<Span>> {
-        let wasi = self.build_wasi_ctx()?;
-        let state = HostState {
-            wasi,
-            table: ResourceTable::new(),
-        };
-        let mut store = Store::new(&self.engine, state);
-        // gliner_medium-v2.1's ONNX is ~495 MB (quantized) or larger;
-        // T5 already documents the same 1 GiB fuel bump this line
-        // applies here.  See [[wasmtime_hostcall_fuel_default]].
-        store.set_hostcall_fuel(1 << 30);
+        let wasi = self.build_wasi()?;
 
-        let mut linker = Linker::<HostState>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-            .map_err(|e| anyhow!("wasmtime_wasi p2 add_to_linker: {e:#}"))?;
-        {
-            // Session-1 ONNX slice: w48::onnx migrated to `#[host_iface(sync)]`;
-            // install `HostOrtRuntime` via the Slice-2A/2B bridge pattern.
-            let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
-                std::sync::Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
-            wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
-                &self.engine,
-                &mut linker,
-                &self.component,
-                wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
-                handler,
-            )
-            .map_err(|e| anyhow!("install host:onnx-runtime via bridge: {e:#}"))?;
-        }
+        // Session-1 ONNX slice: the w48 ONNX satisfier is now a
+        // `#[host_iface(sync)]` handler that installs on
+        // `HostImports` via its abstraction-side wire.
+        let imports = wasmos_host_primitives_w48::onnx::HostOrtRuntime::new()
+            .install_on(HostImports::new());
 
-        let instance = linker
-            .instantiate(&mut store, &self.component)
-            .map_err(|e| anyhow!("linker.instantiate: {e:#}"))?;
+        let ctx = ExecutionContext::new()
+            .with_wasi(wasi)
+            .with_host_imports(imports);
 
-        let iface = "tegmentum:ai/ner";
-        let func_name = "predict-entities";
-        let iface_idx = instance
-            .get_export_index(&mut store, None, iface)
-            .ok_or_else(|| anyhow!("component missing interface {iface}"))?;
-        let fn_idx = instance
-            .get_export_index(&mut store, Some(&iface_idx), func_name)
-            .ok_or_else(|| anyhow!("interface {iface} missing function {func_name}"))?;
-        let func = instance
-            .get_func(&mut store, fn_idx)
-            .ok_or_else(|| anyhow!("export {iface}.{func_name} is not a function"))?;
+        let mut instance = self
+            .runtime
+            .instantiate(&self.component, ctx)
+            .map_err(|e| anyhow!("instantiate: {e}"))?;
 
         let args = build_predict_args(text, labels, threshold, max_spans)?;
-        let mut results = vec![Val::Bool(false); 1];
-        func.call(&mut store, &args, &mut results)
-            .map_err(|e| anyhow!("predict-entities Func::call: {e:#}"))?;
-
+        let fq_name = format!("{NER_IFACE}#{PREDICT_ENTITIES_METHOD}");
+        let results = instance
+            .call_export(&fq_name, &args)
+            .map_err(|e| anyhow!("call_export({fq_name}): {e}"))?;
+        if results.len() != 1 {
+            anyhow::bail!(
+                "predict-entities expected 1 return, got {}",
+                results.len()
+            );
+        }
         decode_predict_result(&results[0], labels)
     }
 }
@@ -266,10 +205,7 @@ fn build_predict_args(
     labels: &[&str],
     threshold: Option<f32>,
     max_spans: Option<u32>,
-) -> Result<Vec<Val>> {
-    // gliner's guest splits `labels-csv` on `,` unconditionally, so
-    // a label containing a comma would be silently split into two.
-    // Reject at the boundary rather than upstream corruption.
+) -> Result<Vec<Value>> {
     if labels.iter().any(|l| l.contains(',')) {
         anyhow::bail!("gliner labels must not contain `,` (would silently split into two)");
     }
@@ -280,22 +216,20 @@ fn build_predict_args(
     };
     let request_json =
         serde_json::to_string(&body).context("serialising predict_entities request-json")?;
-    let request_json_val = Val::String(request_json);
-    // hint: ner-hint is declared as `variant` (not `enum`) in
-    // wit/ner.wit even though its single `default` case carries
-    // no payload; wasmtime's dynamic Val distinguishes the two,
-    // so a `variant`-declared type MUST marshal as
-    // `Val::Variant`, not `Val::Enum`.
-    let hint = Val::Variant("default".to_string(), None);
+    let request_json_val = Value::String(request_json);
+    let hint = Value::Variant {
+        discriminant: "default".to_string(),
+        payload: None,
+    };
     let max_spans_val = match max_spans {
-        Some(n) => Val::Option(Some(Box::new(Val::U32(n)))),
-        None => Val::Option(None),
+        Some(n) => Value::Option(Some(Box::new(Value::U32(n)))),
+        None => Value::Option(None),
     };
     Ok(vec![request_json_val, hint, max_spans_val])
 }
 
-fn decode_predict_result(val: &Val, labels: &[&str]) -> Result<Vec<Span>> {
-    let Val::Result(inner) = val else {
+fn decode_predict_result(val: &Value, labels: &[&str]) -> Result<Vec<Span>> {
+    let Value::Result(inner) = val else {
         anyhow::bail!("predict-entities return was not a result variant");
     };
     match inner {
@@ -303,7 +237,7 @@ fn decode_predict_result(val: &Val, labels: &[&str]) -> Result<Vec<Span>> {
             let payload = payload
                 .as_ref()
                 .ok_or_else(|| anyhow!("predict-entities ok payload was empty"))?;
-            let Val::List(items) = payload.as_ref() else {
+            let Value::List(items) = payload.as_ref() else {
                 anyhow::bail!("predict-entities ok payload was not a list");
             };
             if items.len() % 4 != 0 {
@@ -337,7 +271,7 @@ fn decode_predict_result(val: &Val, labels: &[&str]) -> Result<Vec<Span>> {
             let payload = payload
                 .as_ref()
                 .ok_or_else(|| anyhow!("predict-entities err payload was empty"))?;
-            let Val::String(msg) = payload.as_ref() else {
+            let Value::String(msg) = payload.as_ref() else {
                 anyhow::bail!("predict-entities err payload was not a string");
             };
             anyhow::bail!("predict-entities error: {msg}")
@@ -345,9 +279,9 @@ fn decode_predict_result(val: &Val, labels: &[&str]) -> Result<Vec<Span>> {
     }
 }
 
-fn as_f32(val: &Val, field: &str) -> Result<f32> {
+fn as_f32(val: &Value, field: &str) -> Result<f32> {
     match val {
-        Val::Float32(f) => Ok(*f),
+        Value::F32(f) => Ok(*f),
         other => anyhow::bail!("predict-entities returned {field} as non-f32: {other:?}"),
     }
 }
@@ -366,15 +300,17 @@ mod tests {
         )
         .expect("build_predict_args");
         assert_eq!(args.len(), 3);
-        let Val::String(s) = &args[0] else { panic!("arg0 not string") };
+        let Value::String(s) = &args[0] else { panic!("arg0 not string") };
         assert!(s.contains("\"text\":\"hello world\""));
         assert!(s.contains("\"labels-csv\":\"person,org\""));
         assert!(s.contains("\"threshold\":0.5"));
-        let Val::Variant(name, payload) = &args[1] else { panic!("arg1 not variant") };
-        assert_eq!(name, "default");
+        let Value::Variant { discriminant, payload } = &args[1] else {
+            panic!("arg1 not variant")
+        };
+        assert_eq!(discriminant, "default");
         assert!(payload.is_none());
-        let Val::Option(Some(inner)) = &args[2] else { panic!("arg2 not option-some") };
-        let Val::U32(n) = inner.as_ref() else { panic!("arg2 inner not u32") };
+        let Value::Option(Some(inner)) = &args[2] else { panic!("arg2 not option-some") };
+        let Value::U32(n) = inner.as_ref() else { panic!("arg2 inner not u32") };
         assert_eq!(*n, 4);
     }
 
@@ -386,17 +322,17 @@ mod tests {
 
     #[test]
     fn decode_predict_result_reshapes_flat_floats() {
-        let payload = Val::List(vec![
-            Val::Float32(0.0),
-            Val::Float32(10.0),
-            Val::Float32(0.0),
-            Val::Float32(0.99),
-            Val::Float32(19.0),
-            Val::Float32(28.0),
-            Val::Float32(1.0),
-            Val::Float32(0.97),
+        let payload = Value::List(vec![
+            Value::F32(0.0),
+            Value::F32(10.0),
+            Value::F32(0.0),
+            Value::F32(0.99),
+            Value::F32(19.0),
+            Value::F32(28.0),
+            Value::F32(1.0),
+            Value::F32(0.97),
         ]);
-        let val = Val::Result(Ok(Some(Box::new(payload))));
+        let val = Value::Result(Ok(Some(Box::new(payload))));
         let labels = ["person", "organization"];
         let spans = decode_predict_result(&val, &labels).expect("decode");
         assert_eq!(spans.len(), 2);
@@ -409,8 +345,8 @@ mod tests {
 
     #[test]
     fn decode_predict_result_surfaces_error_string() {
-        let err_payload = Val::String("inference-failed: boom".into());
-        let val = Val::Result(Err(Some(Box::new(err_payload))));
+        let err_payload = Value::String("inference-failed: boom".into());
+        let val = Value::Result(Err(Some(Box::new(err_payload))));
         let err = decode_predict_result(&val, &[]).unwrap_err();
         assert!(err.to_string().contains("inference-failed: boom"));
     }
