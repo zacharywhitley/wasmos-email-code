@@ -78,6 +78,17 @@ const WHITELIST: &[&str] = &[
     // selector-migration-arc.md.
     "tvm-wasm/Cargo.toml",
     "tvm-wasm/crates/tvm-wasmtime/Cargo.toml",
+    // wasmos-host-primitives-w48 — the `-w48` suffix is the §25
+    // crate-name-immutability marker for a designated direct-adapter
+    // crate. Post-Session-1 TVM slice (2026-10-11) the crate's
+    // `[dependencies]` names `wasmos-runtime-select` for the
+    // abstraction surface, and `[dev-dependencies]` names
+    // `wasmos-runtime-wasmtime-v48` for the bridge-pattern
+    // integration test at `tests/tvm_tiered_linker.rs`. The dev-dep
+    // use is bridge-shim coverage against the sibling
+    // `wasmos-host-primitives` crate — same shape the differential
+    // test harnesses above are whitelisted for.
+    "cognition/crates/wasmos-host-primitives-w48/Cargo.toml",
     // cognition — nested-workspace root (2026-10-11 consolidation).
     // `cognition/Cargo.toml`'s `[patch."https://github.com/
     // tegmentum/wasmos.git"]` block redirects BOTH `wasmos-runtime-
