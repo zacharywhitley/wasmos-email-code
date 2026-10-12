@@ -18,13 +18,24 @@ description = "ADR-014 CM host bindings expressed via wasmos-runtime-api's #[hos
 # ADR-0029 wasmos-runtime-api — the runtime-independent execution
 # contract. Same path-dep rationale as `hosts/wasmos/Cargo.toml`.
 wasmos-runtime-api = { path = "../../../runtime/api" }
+# Phase 2 native driver — the wire codec extracted from
+# wasmcm-runtime-guest. One codec; shared with the generated JS
+# runtime-guest.mjs. See native_driver.rs module docs.
+wasmcm-value-codec = { workspace = true }
 async-trait = "0.1"
 thiserror = { workspace = true }
+# Native driver uses Value::Bytes which wraps bytes::Bytes.
+bytes = "1"
 
 [dev-dependencies]
 # End-to-end integration tests exercise the generated HostCall impl
 # against real wasmos runtime dispatch (via HostImports.dispatch()).
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+# Phase 2 driver test uses the real SqliteService as a representative
+# resource-bearing WIT. Path-dep across workspace boundaries — the
+# nested wasm-cm workspace references the main wasmos workspace's
+# wasmos-sqlite crate directly.
+wasmos-sqlite = { path = "../../../crates/wasmos-sqlite" }
 
 [lints]
 workspace = true

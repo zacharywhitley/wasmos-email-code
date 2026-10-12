@@ -915,6 +915,31 @@ impl HostImports {
     ///
     /// Prefer [`Self::register_sync`] for handlers that don't need
     /// to `.await` — it makes the contract obvious at the call site.
+    /// Wrap the handler registered under `iface` in a
+    /// [`crate::policy::CapabilityPolicy`] decorator. Opt-in
+    /// authority gate — see the `policy` module for the rationale
+    /// and the `ExecutionContext::with_authority` shortcut.
+    /// Returns `Err(RuntimeError::MissingImport)` if no handler
+    /// is registered under `iface`.
+    pub fn protect(
+        mut self,
+        iface: &str,
+        policy: Arc<dyn crate::policy::CapabilityPolicy>,
+    ) -> RuntimeResult<Self> {
+        let existing = self.interfaces.get(iface).cloned().ok_or_else(|| {
+            RuntimeError::MissingImport(crate::error::MissingImportError::interface(
+                iface.to_string(),
+            ))
+        })?;
+        let wrapped: Arc<dyn HostCall> =
+            Arc::new(crate::policy::AuthorizedHostCall::new(existing, iface, policy));
+        self.interfaces.insert(iface.to_string(), wrapped);
+        Ok(self)
+    }
+
+    /// Register a callback for a WIT interface. Every method the
+    /// guest calls on `iface` routes to `handler.call(method, args)`.
+    /// Second registration under the same name silently overrides.
     pub fn register(mut self, iface: impl Into<String>, handler: Arc<dyn HostCall>) -> Self {
         let name: String = iface.into();
         self.shapes.insert(name.clone(), HostImportShape::Async);

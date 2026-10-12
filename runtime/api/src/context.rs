@@ -475,6 +475,24 @@ impl ExecutionContext {
         cap.grant_on(&mut self)?;
         Ok(self)
     }
+
+    /// Wrap the handler already registered under `iface` in a
+    /// [`crate::policy::CapabilityPolicy`] decorator. Call after
+    /// `with_services`. On every subsequent `HostCall::call` for
+    /// this interface, the policy's `authorize` fires first; a
+    /// denial returns `Err` and the inner handler is never
+    /// invoked — no provider-side mutation can result.
+    ///
+    /// Returns `Err` if no handler is registered under `iface`.
+    pub fn with_authority(
+        mut self,
+        iface: &str,
+        policy: ::std::sync::Arc<dyn crate::policy::CapabilityPolicy>,
+    ) -> crate::RuntimeResult<Self> {
+        let existing = ::std::mem::take(&mut self.host_imports);
+        self.host_imports = existing.protect(iface, policy)?;
+        Ok(self)
+    }
 }
 
 /// A capability package that mutates an [`ExecutionContext`] to

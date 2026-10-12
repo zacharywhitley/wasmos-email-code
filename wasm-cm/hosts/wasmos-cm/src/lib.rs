@@ -62,6 +62,11 @@
 /// (7 resources, ~15 types, 32 methods) and would drown the crate
 /// root otherwise.
 pub mod core_engine;
+/// Phase 2 native driver — service-agnostic adapter between the
+/// `wit-js-bindgen` runtime-guest `driver` object contract and
+/// `wasmos-runtime-api`'s HostImports/HostCall dispatch. See
+/// module docs for the architecture + Phase-2 scope.
+pub mod native_driver;
 pub use core_engine::{
     add_core_engine_to_wasmos_imports, CoreEngineHost, CoreInstance, CoreValType, CoreValue,
     EngineCapabilities, ExportDescriptor, ExternBinding, ExternImport, ExternalType, FuncBinding,
