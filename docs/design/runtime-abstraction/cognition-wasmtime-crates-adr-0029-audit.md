@@ -256,27 +256,86 @@ transitively through anywhere BUT the sanctioned direct-adapter
 
 ## Open design questions
 
-1. **Resource-table coexistence.** `cognition-artifact-source-
-   host`'s module doc says "any wasmtime resource type coexists
-   with ArtifactSourceEntry in the same table, so a consumer
-   that already runs another bridge (llama-runtime, openvino-
-   runtime) can share one table across all bridges." The
-   `wasmos-artifact-service-host` precedent uses a per-handler
-   side-table (`Arc<Mutex<HashMap<u32, State>>>`). Confirm
-   whether the abstraction has a shared-table primitive or
-   whether the pattern is one side-table per handler.
-2. **Dynamic Val dispatch coverage.** Verify
-   `wasmos_runtime_api::Instance::call_export` covers every
-   `wasmtime::component::Val` variant cognition-verify uses.
-3. **Config feature parity.** Each MIGRATE-RUNNER declares a
-   `wasmtime::Config` with specific features (cranelift, async,
-   component-model-bytes, etc.). Verify
-   `wasmos_runtime_api::ExecutionSpec` covers equivalent toggles,
-   or add fields where missing (the "secure + generally useful"
-   bar from the FC audit).
-4. **WASI surface.** All runners use `wasmtime_wasi::{WasiCtx,
-   WasiCtxBuilder}`. Verify the abstraction provides a WASI
-   plumbing path, or document the manual-wire alternative.
+### Q1 — Resource pre-population (BLOCKS Slice 1 as planned)
+
+**Status (2026-10-11):** investigated; answer-with-caveat below.
+
+The pilot crate `cognition-artifact-source-host`'s API shape is
+"consumer pre-populates resources before instantiation":
+
+```rust
+let resource = register_artifact(&mut app_state.table, artifact);
+// → consumer then calls a guest export with the resource as arg
+```
+
+The wasmos abstraction model mints resources through
+`HostCallContext::new_host_resource(iface, name, rep)` — which is
+only callable INSIDE a host-call (the ctx is per-call). The
+`wasmos-artifact-service-host` precedent sidesteps this by adding a
+`lookup(name, hint)` host-call that mints the resource ON the host-
+call: `Ok(Resource::<ArtifactResource>::from_raw(rep, true))` on
+`abstraction.rs:255`.
+
+Cognition's WIT has NO `lookup()` — only the resource's four
+methods (`len`, `read-range`, `read-all`, `identity`). The
+consumer-side pre-population flow is not supported by the
+abstraction without one of:
+
+1. **Add `lookup()` to the WIT** (orphan crate; zero WIT
+   consumers today — change is free). Converts the API to
+   "consumer registers a backend; guest asks for an artifact
+   by name". Matches `wasmos-artifact-service-host` 1:1.
+2. **Add a sanctioned "pre-mint resource" API to
+   `wasmos-runtime-api`** — `Instance::new_host_resource(iface,
+   name, rep) -> Value` or similar, pre-instantiation. Changes
+   the abstraction surface. "Secure + generally useful"
+   justification needed per the FC audit precedent.
+3. **Change the consumer protocol** — pass the resource bytes
+   or a resolution key as function args, let the guest open
+   its own `artifact-source` through a lookup it already has.
+
+**Recommendation:** take path 1 (add `lookup()` to WIT). The
+crate is orphan; the WIT change breaks nothing; the resulting
+shape matches the sanctioned wasmos pattern. Slice 1 then
+becomes: WIT change + full `#[host_iface]` migration + delete
+the pre-populate `register_artifact` function.
+
+**Alternative pilot:** if changing the WIT is too much scope
+for a slice-1, pick a different starter — any MIGRATE-HOST
+crate whose current WIT already has a lookup-like method
+(need to survey). Trade-off: breaking consumers vs. the
+intellectual load of a WIT change on an unused interface.
+
+### Q2 — Dynamic Val dispatch coverage
+
+Verify `wasmos_runtime_api::Instance::call_export` + the
+`Value` enum cover every `wasmtime::component::Val` variant
+`cognition-verify` uses. Low confidence this is a problem but
+needs a direct check before Slice 5.
+
+### Q3 — Config feature parity
+
+Each MIGRATE-RUNNER declares a `wasmtime::Config` with
+specific features (cranelift, async, component-model-bytes,
+etc.). Verify `wasmos_runtime_api::ExecutionSpec` covers
+equivalent toggles, or add fields where missing (the "secure
++ generally useful" bar from the FC audit).
+
+### Q4 — WASI surface
+
+All runners use `wasmtime_wasi::{WasiCtx, WasiCtxBuilder}`.
+Verify the abstraction provides a WASI plumbing path, or
+document the manual-wire alternative.
+
+## Session log
+
+**2026-10-11** — plan doc opened. Slice 1 attempted: discovered
+Q1 (resource pre-population) blocks the direct migration of
+`cognition-artifact-source-host`. Updated Q1 with investigation
+notes + three resolution paths + a recommendation. No code
+change landed; the §6.5 whitelist entry at the nested-workspace
+boundary continues to carry the ADR-0029 compliance until Slice
+1 lands.
 
 ## References
 
