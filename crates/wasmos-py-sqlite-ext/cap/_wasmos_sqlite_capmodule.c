@@ -809,10 +809,10 @@ cap_connection_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -828,92 +828,93 @@ cap_connection_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -922,152 +923,161 @@ cap_connection_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);
@@ -1144,10 +1154,10 @@ cap_connection_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1163,92 +1173,93 @@ cap_connection_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -1257,152 +1268,161 @@ cap_connection_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);
@@ -1633,10 +1653,10 @@ cap_statement_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1652,92 +1672,93 @@ cap_statement_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -1746,152 +1767,161 @@ cap_statement_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);
@@ -1964,10 +1994,10 @@ cap_statement_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1983,92 +2013,93 @@ cap_statement_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -2077,152 +2108,161 @@ cap_statement_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);
@@ -2280,10 +2320,10 @@ cap_transaction_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -2299,92 +2339,93 @@ cap_transaction_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -2393,152 +2434,161 @@ cap_transaction_execute(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);
@@ -2615,10 +2665,10 @@ cap_transaction_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
-            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
-            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -2634,92 +2684,93 @@ cap_transaction_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "s8") == 0) {
                 _v.tag = 2;
-                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s8 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s16") == 0) {
                 _v.tag = 3;
-                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s16 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s32") == 0) {
                 _v.tag = 4;
-                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s32 = (int32_t) PyLong_AsLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "s64") == 0) {
                 _v.tag = 5;
-                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.s64 = (int64_t) PyLong_AsLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u8") == 0) {
                 _v.tag = 6;
-                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u8 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u16") == 0) {
                 _v.tag = 7;
-                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u16 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u32") == 0) {
                 _v.tag = 8;
-                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u32 = (uint32_t) PyLong_AsUnsignedLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "u64") == 0) {
                 _v.tag = 9;
-                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.u64 = (uint64_t) PyLong_AsUnsignedLongLong(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f32") == 0) {
                 _v.tag = 10;
-                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f32 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "f64") == 0) {
                 _v.tag = 11;
-                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                _v.val.f64 = PyFloat_AsDouble(_val); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "decimal") == 0) {
                 _v.tag = 12;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "unscaled-value");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
-                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'unscaled-value' in record payload"); return NULL; }
+                        { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_fv, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.decimal.unscaled_value.ptr = _sp; _v.val.decimal.unscaled_value.len = (size_t)_sl; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "scale");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
-                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'scale' in record payload"); return NULL; }
+                        _v.val.decimal.scale = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "string") == 0) {
                 _v.tag = 13;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.string.ptr = _sp; _v.val.string.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "bytes") == 0) {
                 _v.tag = 14;
-                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
+                { if (!PyBytes_Check(_val) && !PyByteArray_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected bytes"); return NULL; }
                         Py_buffer _buf;
-                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); return NULL; }
+                        if (PyObject_GetBuffer(_val, &_buf, PyBUF_SIMPLE) < 0) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);
-                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }
+                        if (!_p) { PyBuffer_Release(&_buf); Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; }
                         if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);
                         _v.val.bytes.ptr = _p; _v.val.bytes.len = (size_t)_buf.len;
                         PyBuffer_Release(&_buf); }
@@ -2728,152 +2779,161 @@ cap_transaction_query(PyObject *self, PyObject *args)
             }
             if (strcmp(_tagstr, "date") == 0) {
                 _v.tag = 15;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "time") == 0) {
                 _v.tag = 16;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp") == 0) {
                 _v.tag = 17;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "timestamp-tz") == 0) {
                 _v.tag = 18;
-                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                { if (!PyDict_Check(_val)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_val, "timestamp");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'timestamp' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "date");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'date' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "year");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'year' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.year = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "month");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'month' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.month = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "day");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'day' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.date.day = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 3) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 3)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "time");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
-                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'time' in record payload"); return NULL; }
+                        { if (!PyDict_Check(_fv)) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "expected dict for record payload"); return NULL; }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "hour");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'hour' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.hour = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "minute");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'minute' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.minute = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "second");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'second' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.second = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_fv, "nanosecond");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'nanosecond' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.timestamp.time.nanosecond = (uint32_t) PyLong_AsUnsignedLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_fv) != 4) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 4)"); return NULL; }
                     }
                         }
+                        if (PyDict_Size(_fv) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                         }
                         { PyObject *_fv = PyDict_GetItemString(_val, "offset-seconds");
-                        if (!_fv) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
-                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); return NULL; }
+                        if (!_fv) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_KeyError, "missing field 'offset-seconds' in record payload"); return NULL; }
+                        _v.val.timestamp_tz.offset_seconds = (int32_t) PyLong_AsLong(_fv); if (PyErr_Occurred()) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; }
                         }
+                        if (PyDict_Size(_val) != 2) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_TypeError, "unexpected fields in record payload (expected 2)"); return NULL; }
                     }
                 *_slot = _v;
                 continue;
             }
             if (strcmp(_tagstr, "uuid") == 0) {
                 _v.tag = 19;
-                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
+                { const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize(_val, &_sl); if (!_ss) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; return NULL; } uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); if (!_sp) { Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_NoMemory(); return NULL; } if (_sl > 0) memcpy(_sp, _ss, _sl); _v.val.uuid.ptr = _sp; _v.val.uuid.len = (size_t)_sl; }
                 *_slot = _v;
                 continue;
             }
-            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
+            Py_DECREF(_fast); PyMem_Free(_arg_parameters_wit.ptr); _arg_parameters_wit.ptr = NULL; PyErr_SetString(PyExc_ValueError, "variant: unknown tag"); return NULL;
         }
         }
         Py_DECREF(_fast);

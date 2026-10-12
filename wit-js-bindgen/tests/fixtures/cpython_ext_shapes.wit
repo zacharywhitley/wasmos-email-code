@@ -1,0 +1,55 @@
+// Plan §A1 / §A2 / §A3 / §B3 shape fixtures — one WIT, four shapes.
+// Exercised by `cpython_ext_shapes_compile.rs`.
+
+package test:shapes@0.1.0;
+
+interface shapes {
+    // A1 — type alias passthrough
+    type my-str = string;
+
+    // A2 — enum echo
+    enum color {
+        red,
+        green,
+        blue,
+    }
+
+    // A3 — flags echo
+    flags perms {
+        read,
+        write,
+        execute,
+    }
+
+    // B3 — synthetic variant with the plan's four payload shapes:
+    //   no-payload, primitive-payload, string-payload, record-payload
+    record kv {
+        a: u32,
+        b: string,
+    }
+
+    variant syn {
+        none,
+        i32-case(s32),
+        str-case(string),
+        rec-case(kv),
+    }
+
+    // A1 — exercise the alias
+    echo-str: func(x: my-str) -> my-str;
+
+    // A2 — exercise the enum
+    echo-color: func(c: color) -> color;
+
+    // A3 — exercise flags
+    echo-perms: func(p: perms) -> perms;
+
+    // B3 — exercise the variant via list<syn> (matches the SQLite
+    // `parameters: list<value>` shape — variants reach the emitter
+    // through list-element marshalling + the mirror output path).
+    echo-syn-list: func(vs: list<syn>) -> syn;
+}
+
+world cpython-ext-shapes-cap-import {
+    import shapes;
+}

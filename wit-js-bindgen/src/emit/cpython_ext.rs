@@ -865,7 +865,17 @@ fn marshal_py_in(
                     parse_targets.push(format!("&{local}"));
                     call_args.push(format!("({enum_t}){local}"));
                 }
-                TypeDefKind::Flags(_) => {
+                TypeDefKind::Flags(f) => {
+                    // Plan §A3: v0.2 scopes flags to <=64 members (fits
+                    // in `unsigned long long`). Wider bitfield structs
+                    // are out of scope — emit a hard error at generation
+                    // time rather than silently truncate at runtime.
+                    if f.flags.len() > 64 {
+                        return Err(anyhow!(
+                            "cpython-ext: flags type with {} members exceeds v0.2 cap of 64 (would require a bitfield struct)",
+                            f.flags.len()
+                        ));
+                    }
                     let name = td.name.clone().unwrap_or_default().replace('-', "_");
                     let prefix = iface_prefix_for_type(resolve, *tid);
                     let flags_t = format!("{prefix}_{name}_t");
@@ -897,6 +907,24 @@ fn marshal_py_in(
                     // Build the list.
                     let elem_c = c_type_decl_name(resolve, inner);
                     let elem_marshal = emit_list_elem_marshal_block(resolve, inner, c_fn_name)?;
+                    // Plan §A5 / §D6 "Cleanup on mid-conversion failure":
+                    // Every error path inside the sub-emitter's output
+                    // contains `Py_DECREF(_fast);` immediately before
+                    // `return NULL;` (either directly or after a
+                    // `PyErr_SetString(...)`). Weave the outer-buffer
+                    // free in right after that Py_DECREF so a mid-
+                    // conversion failure doesn't leak the list ptr.
+                    //
+                    // The normal end-of-loop `Py_DECREF(_fast);` sits
+                    // OUTSIDE the elem_marshal string (emitted below),
+                    // so it is unaffected by the replacement.
+                    let cleanup = format!(
+                        "PyMem_Free({local}_wit.ptr); {local}_wit.ptr = NULL;"
+                    );
+                    let elem_marshal = elem_marshal.replace(
+                        "Py_DECREF(_fast);",
+                        &format!("Py_DECREF(_fast); {cleanup}"),
+                    );
                     call_prep.push(format!(
                         "{{\n\
                          \x20       PyObject *_fast = PySequence_Fast({local}_seq, \"expected sequence\");\n\
@@ -2050,6 +2078,12 @@ fn emit_scalar_from_pyobject(
                 TypeDefKind::Record(rec) => {
                     // PyDict → record struct. Each field is marshalled
                     // from the dict's entry of the same name.
+                    //
+                    // Plan §A6 error-class contract:
+                    //   non-dict         → TypeError
+                    //   missing field    → KeyError    (emitted per field below)
+                    //   unexpected field → TypeError   (dict size vs expected)
+                    let expected_count = rec.fields.len();
                     let mut out = String::new();
                     out.push_str("{ ");
                     out.push_str(&format!(
@@ -2066,6 +2100,13 @@ fn emit_scalar_from_pyobject(
                         let field_marshal = emit_scalar_from_pyobject(resolve, &field.ty, "_fv", &field_slot)?;
                         out.push_str(&format!("                        {field_marshal}\n                        }}\n"));
                     }
+                    // After per-field check (missing → KeyError), size
+                    // check catches EXTRA fields: dict size exceeds the
+                    // expected count only when an unexpected name is
+                    // present. Plan §A6 — strict schema.
+                    out.push_str(&format!(
+                        "                        if (PyDict_Size({src}) != {expected_count}) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"unexpected fields in record payload (expected {expected_count})\"); return NULL; }}\n"
+                    ));
                     out.push_str("                    }");
                     Ok(out)
                 }
