@@ -138,6 +138,12 @@ run_openvino() {
   COGNITION_OPENVINO_HOST_TEST_ONNX="$E5_ONNX" \
     bash scripts/native-build.sh test -p cognition-openvino-adapter-host \
     --test host_session_smoke -- --ignored
+  if [[ "$HAVE_MOBILENET" == "1" ]]; then
+    echo "── cognition-openvino-adapter (warm_inference_bench — MobileNetV2) ──"
+    COGNITION_OPENVINO_ADAPTER_TEST_ONNX="$MOBILENET_ONNX" \
+      bash scripts/native-build.sh test -p cognition-openvino-adapter \
+      --test warm_inference_bench --features real-runtime -- --ignored
+  fi
 }
 
 run_cross_engine() {
