@@ -643,6 +643,18 @@ function _encChar(x)   { return { tag: "char",   val: x }; }
 function _encString(x) { return { tag: "string", val: x }; }
 function _encOwn(h)    { return { tag: "own",    handle: h >>> 0 }; }
 function _encBorrow(h) { return { tag: "borrow", handle: h >>> 0 }; }
+// Stream handle marshaling — Path-B minimal (element type is
+// out-of-band; the codec carries only the u32 handle per Tag 23).
+// Accepts either an already-tagged `{tag:"stream", handle}` object or
+// a raw numeric handle; always emits the tagged shape so the public
+// JavaScript value is NOT an ordinary integer.
+function _encStreamHandle(v) {
+    if (v != null && v.tag === "stream" && typeof v.handle === "number") return v;
+    if (typeof v === "number") return { tag: "stream", handle: v >>> 0 };
+    throw new TypeError(
+        "runtime-guest stream: expected { tag: \"stream\", handle: number } or integer handle, got " + v
+    );
+}
 
 function _requireTag(v, expected, ctx) {
     if (v == null || v.tag !== expected) {
@@ -681,6 +693,12 @@ function _asOption(v, decodeInner) {
 }
 function _asOwn(v)    { return _requireTag(v, "own",    "own").handle; }
 function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
+// Decode a stream handle. Returns the tagged `{tag:"stream", handle}`
+// object as-is (NOT just the raw handle), so callers see a distinct
+// stream value in the public JS API — matching Tag 23 of the codec
+// and preserving stream semantics at the transport level. Consuming
+// / polling the stream is deferred (Path-B minimal: handle only).
+function _asStreamHandle(v) { return _requireTag(v, "stream", "stream"); }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
@@ -774,12 +792,17 @@ fn emit_type_helpers(
                 // encdec pair. They compose through _encOwn / _encBorrow
                 // at call sites.
             }
-            TypeDefKind::Future(_) | TypeDefKind::Stream(_) => {
-                // Path-B minimal — codec carries only the u32 handle;
-                // element type is out-of-band. Deferred to a later
-                // cadence when a general lift lands.
+            TypeDefKind::Stream(_) => {
+                // Path-B minimal — Tag 23 carries only the u32
+                // handle; element type is out-of-band. Named stream
+                // aliases emit pass-through encdec pairs.
+                emit_stream_alias_encdec(&slug, out)?;
+            }
+            TypeDefKind::Future(_) => {
+                // future<T> is still deferred — only stream<T> is in
+                // scope for the Step-1 emitter fix.
                 bail!(
-                    "runtime-guest: stream<T> / future<T> not supported yet (Path-B minimal codec; \
+                    "runtime-guest: future<T> not supported yet (Path-B minimal codec; \
                      element type is out-of-band). Declared on `{name}`."
                 );
             }
@@ -1111,6 +1134,17 @@ fn emit_type_alias_encdec(ctx: &Ctx<'_>, slug: &str, inner: &Type, out: &mut Str
     Ok(())
 }
 
+/// Pass-through encdec for a named `stream<T>` alias. Tag 23 on the
+/// wire carries only the u32 handle; the inner `T` is not inspected
+/// at the codec level. Keeps named and anonymous `stream<T>` on
+/// identical runtime shapes.
+fn emit_stream_alias_encdec(slug: &str, out: &mut String) -> Result<()> {
+    writeln!(out, "const _encode_{slug} = ((_x) => _encStreamHandle(_x));")?;
+    writeln!(out, "const _decode_{slug} = ((_v) => _asStreamHandle(_v));")?;
+    writeln!(out)?;
+    Ok(())
+}
+
 // -----------------------------------------------------------------------------
 // Encode / decode expression builders.
 // -----------------------------------------------------------------------------
@@ -1203,6 +1237,11 @@ fn encode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
                 "_encBorrow(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"
             )),
         },
+        // Mirror of the decode arm: anonymous `stream<T>` in argument
+        // position passes the tagged `{tag:"stream", handle}` through
+        // to the codec, which handles Tag 23 directly. Accepts either
+        // the tagged object or a raw numeric handle.
+        TypeDefKind::Stream(_) => Ok(format!("_encStreamHandle({val})")),
         _ => bail!(
             "runtime-guest: unsupported anonymous type in encode position: {:?}",
             td.kind.as_str()
@@ -1275,6 +1314,11 @@ fn decode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
                 "(({val}).tag === \"own\" ? ({val}).handle : _asBorrow({val}))"
             )),
         },
+        // Path-B minimal: anonymous `stream<T>` decodes to the tagged
+        // `{tag:"stream", handle}` object. Element type is out-of-band
+        // (Tag 23 carries only the u32); consumption / polling is
+        // deferred — see runtime-guest-role.md.
+        TypeDefKind::Stream(_) => Ok(format!("_asStreamHandle({val})")),
         _ => bail!(
             "runtime-guest: unsupported anonymous type in decode position: {:?}",
             td.kind.as_str()
@@ -2620,6 +2664,19 @@ fn emit_ts_types(
                     writeln!(out)?;
                 }
             }
+            TypeDefKind::Stream(inner) => {
+                // Named `stream<T>` alias — tagged handle shape,
+                // mirroring the anonymous `ts_type_id` branch.
+                let body = match inner {
+                    Some(t) => format!(
+                        "{{ tag: \"stream\"; handle: number; __elem?: {} }}",
+                        ts_type(ctx, t)
+                    ),
+                    None => "{ tag: \"stream\"; handle: number }".to_string(),
+                };
+                writeln!(out, "export type {ts_name} = {body};")?;
+                writeln!(out)?;
+            }
             TypeDefKind::Resource => {} // emitted separately
             TypeDefKind::Handle(_) => {}
             _ => {}
@@ -2975,6 +3032,15 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
                 .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
             format!("{ok} | {err}")
         }
+        // Path-B minimal: expose anonymous `stream<T>` as the tagged
+        // handle object so it's visibly distinct from `number`.
+        TypeDefKind::Stream(inner) => match inner {
+            Some(t) => format!(
+                "{{ tag: \"stream\"; handle: number; __elem?: {} }}",
+                ts_type(ctx, t)
+            ),
+            None => "{ tag: \"stream\"; handle: number }".to_string(),
+        },
         _ => "unknown".into(),
     }
 }

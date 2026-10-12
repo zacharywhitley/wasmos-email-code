@@ -1,0 +1,31 @@
+// Runtime-guest regression fixture for anonymous `stream<T>` in a
+// top-level decode position (NOT nested in an aggregate — the
+// aggregate-position preflight at `emit/mod.rs::validate_no_future_
+// stream_in_aggregates` is a separate guard outside the scope of the
+// stream-emitter fix). Non-async free function so the test does NOT
+// ride the async / asyncify path. Mirrors the shape anonymous
+// `stream<T>` takes when wit-js-bindgen's runtime-guest decoder
+// handles Tag 23 directly.
+//
+// Named-alias case is also exercised to confirm that
+// `type foo = stream<bar>;` emits consistently with anonymous
+// `stream<bar>`. Future<T> is deliberately NOT touched — only
+// stream<T> is in scope for the Step-1 fix.
+
+package local:demo;
+
+world w {
+    record batch {
+        rows: u32,
+    }
+
+    /// Anonymous `stream<T>` return — directly, not inside a result.
+    /// Exercises `decode_expr_id::TypeDefKind::Stream` + Tag 23.
+    export open-stream: func() -> stream<batch>;
+
+    /// Named `stream<T>` alias used as the return. Exercises the
+    /// `emit_type_defs` named-stream encdec path + the matching
+    /// `emit_ts_types` branch.
+    type batches = stream<batch>;
+    export open-named: func() -> batches;
+}

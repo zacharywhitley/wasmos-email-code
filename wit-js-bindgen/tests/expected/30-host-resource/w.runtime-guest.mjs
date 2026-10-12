@@ -469,6 +469,18 @@ function _encChar(x)   { return { tag: "char",   val: x }; }
 function _encString(x) { return { tag: "string", val: x }; }
 function _encOwn(h)    { return { tag: "own",    handle: h >>> 0 }; }
 function _encBorrow(h) { return { tag: "borrow", handle: h >>> 0 }; }
+// Stream handle marshaling — Path-B minimal (element type is
+// out-of-band; the codec carries only the u32 handle per Tag 23).
+// Accepts either an already-tagged `{tag:"stream", handle}` object or
+// a raw numeric handle; always emits the tagged shape so the public
+// JavaScript value is NOT an ordinary integer.
+function _encStreamHandle(v) {
+    if (v != null && v.tag === "stream" && typeof v.handle === "number") return v;
+    if (typeof v === "number") return { tag: "stream", handle: v >>> 0 };
+    throw new TypeError(
+        "runtime-guest stream: expected { tag: \"stream\", handle: number } or integer handle, got " + v
+    );
+}
 
 function _requireTag(v, expected, ctx) {
     if (v == null || v.tag !== expected) {
@@ -507,6 +519,12 @@ function _asOption(v, decodeInner) {
 }
 function _asOwn(v)    { return _requireTag(v, "own",    "own").handle; }
 function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
+// Decode a stream handle. Returns the tagged `{tag:"stream", handle}`
+// object as-is (NOT just the raw handle), so callers see a distinct
+// stream value in the public JS API — matching Tag 23 of the codec
+// and preserving stream semantics at the transport level. Consuming
+// / polling the stream is deferred (Path-B minimal: handle only).
+function _asStreamHandle(v) { return _requireTag(v, "stream", "stream"); }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
@@ -696,10 +714,20 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
         };
         const _positional = ["[constructor]session", "[method]session.log", "[method]session.end"];
         let _funcNames = null;
+        let _positionalWarned = false;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
             if (_funcNames === null) {
-                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
+                const _resolved = _resolveFuncNames ? _resolveFuncNames(_iface) : null;
+                if (_resolved) {
+                    _funcNames = _resolved;
+                } else {
+                    _funcNames = _positional;
+                    if (!_positionalWarned && typeof console !== "undefined" && console.warn) {
+                        _positionalWarned = true;
+                        console.warn("[wit-js-bindgen] " + _iface + ": falling back to WIT-declaration-order positional dispatch — pass opts.resolveFuncNames (driver.introspect-backed) for wasm-import-order authoritative dispatch. See bytecodealliance/wasm-tools#2618.");
+                    }
+                }
             }
             const _name = _funcNames[funcIdx];
             if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");

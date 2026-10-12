@@ -505,6 +505,14 @@ fn rg_primitives_all() {
 fn rg_nested_aggregates() {
     run_rg("81-nested-aggregates", None);
 }
+// Narrow regression for anonymous `stream<T>` in decode position
+// (Path-B minimal: Tag 23 carries only the u32 handle). Also
+// exercises a named `stream<T>` alias to confirm the two paths emit
+// consistent runtime shapes.
+#[test]
+fn rg_anon_stream_return() {
+    run_rg("43b-anon-stream-return", None);
+}
 
 /// Every emitted runtime-guest `.mjs` must at minimum parse in a
 /// stock Node parser (ES module + strict mode). Belt-and-braces

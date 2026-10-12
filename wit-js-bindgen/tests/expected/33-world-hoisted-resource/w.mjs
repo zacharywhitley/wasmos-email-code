@@ -659,7 +659,7 @@ const _writeElem_anon0 = (m, r, p, v) => { _writeU8(m, p, v); };
 function _lift_anon0(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon0, _elemAlign_anon0, _readElem_anon0);
+    return new Uint8Array(m.buffer, ptr, len);
 }
 function _lower_anon0(m, r, p, v) {
     const [ptr, len] = _writeList(m, r, v, _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
