@@ -500,12 +500,21 @@ pub fn add_all_wasi_nn_primitives(
     )
     .map_err(anyhow::Error::from)
     .context("wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker")?;
-    wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker::<HostState>(
-        linker,
-        |s: &mut HostState| &mut s.table,
-    )
-    .map_err(anyhow::Error::from)
-    .context("wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker")?;
+    {
+        // Session-1 TVM slice: w48::tvm migrated to `#[host_iface(sync)]`;
+        // install `TvmRuntimeHost` via the Slice-2A/2B bridge pattern.
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(wasmos_host_primitives_w48::tvm::TvmRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            wasmos_host_primitives_w48::tvm::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context("install host:tvm-runtime via bridge (Session-1 TVM slice)")?;
+    }
     litert_runtime_native::add_litert_runtime_to_linker::<HostState>(
         linker,
         |s: &mut HostState| &mut s.table,

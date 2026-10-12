@@ -22,9 +22,16 @@ name = "wasmos_host_primitives_w48"
 path = "src/lib.rs"
 
 [dependencies]
-# Wasmtime pinned to match wasmos-runtime + the three wasmos-linked
-# consumer crates. Mismatching would give two distinct
-# `wasmtime::component::Linker` types that don't interoperate.
+# ADR-0029 abstraction surface — `#[host_iface(sync)]` + wire-type
+# derives + `HostImports` + `Resource<T>` live here. The TVM half
+# migrated 2026-10-11 (Session 1 TVM slice); the ORT half still
+# uses wasmtime::component::bindgen! and keeps the raw wasmtime
+# dep live until the ONNX slice of Session 1 lands.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+
+# Wasmtime still used by the ORT half (onnx.rs) during the
+# Session-1 split migration. Retires with the ORT slice.
 wasmtime = { version = "48.0.1", default-features = false, features = [
     "component-model",
     "component-model-bytes",

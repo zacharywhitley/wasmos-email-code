@@ -50,7 +50,6 @@ use std::sync::Arc;
 
 use cognition_verify_native::{ExtraLinker, NativeHostState};
 use litert_runtime_native::add_litert_runtime_to_linker;
-use wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker;
 
 /// Return an [`ExtraLinker`] closure that registers LiteRT +
 /// TVM + OpenVINO on a linker parameterized by
@@ -70,11 +69,20 @@ pub fn wire_extra_engines() -> ExtraLinker {
             |s: &mut NativeHostState| &mut s.llama_table,
         )
         .map_err(|e| format!("add_litert_runtime_to_linker: {e:#}"))?;
-        add_tvm_runtime_to_linker::<NativeHostState>(
+        // Session-1 TVM slice: w48::tvm migrated to `#[host_iface(sync)]`.
+        // Install `TvmRuntimeHost` via the sync-bridge-resource escape
+        // hatch — same pattern as the openvino bridge below.
+        let tvm_handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(wasmos_host_primitives_w48::tvm::TvmRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+            engine,
             linker,
-            |s: &mut NativeHostState| &mut s.llama_table,
+            component,
+            wasmos_host_primitives_w48::tvm::INTERFACE_NAME,
+            tvm_handler,
         )
-        .map_err(|e| format!("add_tvm_runtime_to_linker: {e:#}"))?;
+        .map(|_| ())
+        .map_err(|e| format!("install host:tvm-runtime bridge: {e:#}"))?;
         // ADR-0029 Slice 2B — `cognition_openvino_adapter_host`
         // migrated off bindgen. Install `OpenVinoRuntimeHost` on
         // the raw wasmtime Linker via the sync-bridge-resource

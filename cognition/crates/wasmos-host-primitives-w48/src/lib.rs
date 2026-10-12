@@ -62,4 +62,4 @@ pub mod onnx;
 pub mod tvm;
 
 pub use onnx::{add_onnx_runtime_to_linker, OrtSession};
-pub use tvm::{add_tvm_runtime_to_linker, TvmHostSession};
+pub use tvm::{TvmHostSession, TvmRuntimeHost, INTERFACE_NAME as TVM_RUNTIME_IFACE};
