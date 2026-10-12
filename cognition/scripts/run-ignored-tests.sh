@@ -232,6 +232,17 @@ run_whisper_ort() {
     --test smoke -- --ignored
 }
 
+run_tooling() {
+  # ffmpeg + espeak-ng ignored smokes — both brew-installable
+  # tools, each unlocked by its presence on $PATH; the test
+  # body probes and skips cleanly otherwise. No extra fixture
+  # staging needed.
+  echo "── cognition-ffmpeg-encoder (encode_pcm_to_mp3_end_to_end) ──"
+  bash scripts/native-build.sh test -p cognition-ffmpeg-encoder --lib -- --ignored
+  echo "── cognition-phonemize (espeak_ng_phonemizes_hello_to_nonempty_ipa) ──"
+  bash scripts/native-build.sh test -p cognition-phonemize --lib -- --ignored
+}
+
 run_wasi_nn() {
   local guest="$(pwd)/target/wasm32-wasip1/release/wasi_nn_executorch_mobilenet_smoke.wasm"
   if [[ ! -e "$guest" ]]; then
@@ -257,6 +268,7 @@ case "$filter" in
     run_whisper_ort
     run_silero
     run_wasi_nn
+    run_tooling
     ;;
   ort)         run_ort ;;
   openvino)    run_openvino ;;
@@ -269,8 +281,9 @@ case "$filter" in
   whisper-ort) run_whisper_ort ;;
   silero)      run_silero ;;
   wasi-nn)     run_wasi_nn ;;
+  tooling)     run_tooling ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn / tooling)" >&2
     exit 1
     ;;
 esac
