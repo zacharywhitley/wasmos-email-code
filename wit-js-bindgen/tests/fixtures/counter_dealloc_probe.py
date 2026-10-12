@@ -103,6 +103,42 @@ assert drop_count.value == baseline + N, (
 )
 assert live_count.value == 0
 
+# ─── Plan §C6 method_takes_own: own<T> transfer semantics ───────
+# The WIT: `into-value: static func(c: counter) -> u32`. Caller
+# passes a typed Counter instance; emitter marks `_closed=1` after
+# the call (consume_own=1 in _cap_extract_handle), and the stub
+# provider's drop counter advances exactly once per transfer.
+baseline = drop_count.value
+c6 = _cap.counter_new()
+assert live_count.value == 1
+assert c6.closed is False
+v = _cap.counter_into_value(c6)
+assert v == 777
+assert drop_count.value == baseline + 1, (
+    f"expected +1 drop after own<T> transfer, got +{drop_count.value - baseline}"
+)
+assert c6.closed is True, (
+    "Python instance should be _closed after passing as own<T> arg"
+)
+assert live_count.value == 0
+
+# Subsequent method call on the consumed instance must raise.
+try:
+    c6.increment()
+except _cap.Error:
+    pass
+else:
+    raise AssertionError("expected _cap.Error after ownership transfer")
+
+# `del c6` after transfer must NOT drop again — tp_dealloc sees
+# _closed==1 and skips.
+baseline2 = drop_count.value
+del c6
+gc.collect()
+assert drop_count.value == baseline2, (
+    "tp_dealloc double-dropped after ownership transfer"
+)
+
 # ─── Introspection fields ────────────────────────────────────────
 c5 = _cap.counter_new()
 assert isinstance(c5.handle, int)

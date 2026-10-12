@@ -54,6 +54,68 @@ void test_shapes_shapes_echo_perms(
     *ret = p;
 }
 
+void test_shapes_shapes_echo_u32s(
+    test_shapes_shapes_list_u32_t *xs,
+    test_shapes_shapes_list_u32_t *ret
+) {
+    ret->len = xs->len;
+    if (xs->len == 0) { ret->ptr = NULL; return; }
+    ret->ptr = (uint32_t *) malloc(sizeof(uint32_t) * xs->len);
+    if (ret->ptr) memcpy(ret->ptr, xs->ptr, sizeof(uint32_t) * xs->len);
+    else ret->len = 0;
+}
+
+void test_shapes_shapes_echo_opt_u32s(
+    test_shapes_shapes_list_opt_u32_t *xs,
+    test_shapes_shapes_list_opt_u32_t *ret
+) {
+    ret->len = xs->len;
+    if (xs->len == 0) { ret->ptr = NULL; return; }
+    ret->ptr = (test_shapes_shapes_opt_u32_t *)
+        malloc(sizeof(test_shapes_shapes_opt_u32_t) * xs->len);
+    if (ret->ptr) {
+        memcpy(ret->ptr, xs->ptr, sizeof(test_shapes_shapes_opt_u32_t) * xs->len);
+    } else {
+        ret->len = 0;
+    }
+}
+
+void test_shapes_shapes_echo_points(
+    test_shapes_shapes_list_point_t *ps,
+    test_shapes_shapes_list_point_t *ret
+) {
+    ret->len = ps->len;
+    if (ps->len == 0) { ret->ptr = NULL; return; }
+    ret->ptr = (test_shapes_shapes_point_t *)
+        malloc(sizeof(test_shapes_shapes_point_t) * ps->len);
+    if (ret->ptr) {
+        memcpy(ret->ptr, ps->ptr, sizeof(test_shapes_shapes_point_t) * ps->len);
+    } else {
+        ret->len = 0;
+    }
+}
+
+void test_shapes_shapes_echo_strings(
+    test_shapes_shapes_list_string_t *ss,
+    test_shapes_shapes_list_string_t *ret
+) {
+    ret->len = ss->len;
+    if (ss->len == 0) { ret->ptr = NULL; return; }
+    ret->ptr = (cpython_ext_shapes_cap_import_string_t *)
+        malloc(sizeof(cpython_ext_shapes_cap_import_string_t) * ss->len);
+    if (!ret->ptr) { ret->len = 0; return; }
+    for (size_t i = 0; i < ss->len; i++) {
+        dup_string(&ss->ptr[i], &ret->ptr[i]);
+    }
+}
+
+void test_shapes_shapes_echo_line(
+    test_shapes_shapes_line_t *l,
+    test_shapes_shapes_line_t *ret
+) {
+    *ret = *l;
+}
+
 /* Return the FIRST element of the input list, deeply copied so the
  * list buffer the caller frees doesn't dangle for the returned
  * variant's inner heap bits.

@@ -99,7 +99,7 @@ cap_result_set_schema(PyObject *self, PyObject *args)
                 if (_v) {
                     for (size_t _i0 = 0; _i0 < _ret.columns.len; _i0++) {
                         PyObject *_item = NULL;
-            {
+            do {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
@@ -120,7 +120,7 @@ cap_result_set_schema(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_item, "nullable", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
                         PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }
@@ -176,7 +176,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                 if (_v) {
                     for (size_t _i0 = 0; _i0 < _ret.val.columns.len; _i0++) {
                         PyObject *_item = NULL;
-            {
+            do {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
@@ -261,7 +261,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     }
                     case 12: {
                         PyObject *_vp = NULL;
-            {
+            do {
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
@@ -276,7 +276,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_vp, "scale", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "decimal", "val", _vp);
                         break;
                     }
@@ -304,7 +304,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     }
                     case 15: {
                         PyObject *_vp = NULL;
-            {
+            do {
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
@@ -325,13 +325,13 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_vp, "day", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "date", "val", _vp);
                         break;
                     }
                     case 16: {
                         PyObject *_vp = NULL;
-            {
+            do {
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
@@ -358,17 +358,17 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_vp, "nanosecond", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "time", "val", _vp);
                         break;
                     }
                     case 17: {
                         PyObject *_vp = NULL;
-            {
+            do {
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
-            {
+            do {
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
@@ -389,13 +389,13 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_fv, "day", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "date", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            {
+            do {
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
@@ -422,26 +422,26 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_fv, "nanosecond", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "time", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "timestamp", "val", _vp);
                         break;
                     }
                     case 18: {
                         PyObject *_vp = NULL;
-            {
+            do {
                 _vp = PyDict_New();
                 if (!_vp) break;
                 { PyObject *_fv = NULL;
-            {
+            do {
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
-            {
+            do {
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
@@ -462,13 +462,13 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_fv, "day", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "date", _fv);
                     Py_DECREF(_fv);
                 }
                 { PyObject *_fv = NULL;
-            {
+            do {
                 _fv = PyDict_New();
                 if (!_fv) break;
                 { PyObject *_fv = NULL;
@@ -495,12 +495,12 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_fv, "nanosecond", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                     if (!_fv) { Py_DECREF(_fv); _fv = NULL; break; }
                     PyDict_SetItemString(_fv, "time", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                     if (!_fv) { Py_DECREF(_vp); _vp = NULL; break; }
                     PyDict_SetItemString(_vp, "timestamp", _fv);
                     Py_DECREF(_fv);
@@ -511,7 +511,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_vp, "offset_seconds", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (_vp) _item = Py_BuildValue("{s:s,s:N}", "tag", "timestamp-tz", "val", _vp);
                         break;
                     }
@@ -534,7 +534,7 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_item, "values", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
                         PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }
@@ -1578,7 +1578,7 @@ cap_statement_schema(PyObject *self, PyObject *args)
                 if (_v) {
                     for (size_t _i0 = 0; _i0 < _ret.columns.len; _i0++) {
                         PyObject *_item = NULL;
-            {
+            do {
                 _item = PyDict_New();
                 if (!_item) break;
                 { PyObject *_fv = NULL;
@@ -1599,7 +1599,7 @@ cap_statement_schema(PyObject *self, PyObject *args)
                     PyDict_SetItemString(_item, "nullable", _fv);
                     Py_DECREF(_fv);
                 }
-            }
+            } while (0);
                         if (!_item) { Py_DECREF(_v); _v = NULL; break; }
                         PyList_SET_ITEM(_v, (Py_ssize_t)_i0, _item);
                     }

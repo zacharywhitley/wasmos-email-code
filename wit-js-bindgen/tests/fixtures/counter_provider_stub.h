@@ -30,4 +30,12 @@ void test_counter_counter_counter_drop_own(
     test_counter_counter_own_counter_t self
 );
 
+/* Plan §C6 method_takes_own: consumes `own<counter>` and returns u32.
+ * The stub increments the drop counter (component-model semantics:
+ * giving an own<T> to a method transfers ownership, which drops at
+ * the end of the called function's scope). */
+uint32_t test_counter_counter_static_counter_into_value(
+    test_counter_counter_own_counter_t c
+);
+
 #endif

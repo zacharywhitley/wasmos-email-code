@@ -56,3 +56,17 @@ void test_counter_counter_counter_drop_own(
         _wasmos_test_live_count_counter--;
     }
 }
+
+/* Plan §C6 method_takes_own: own<counter> arg is consumed; this
+ * provider stub increments the drop counter so the Python-side
+ * probe can assert the host saw EXACTLY ONE drop per transfer. */
+uint32_t test_counter_counter_static_counter_into_value(
+    test_counter_counter_own_counter_t c
+) {
+    (void) c;
+    _wasmos_test_drop_count_counter++;
+    if (_wasmos_test_live_count_counter > 0) {
+        _wasmos_test_live_count_counter--;
+    }
+    return 777;
+}

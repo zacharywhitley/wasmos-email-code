@@ -44,6 +44,54 @@ for mask in [0, READ, WRITE, EXEC, READ | WRITE, READ | WRITE | EXEC, (1 << 63)]
     r = _cap.shapes_echo_perms(mask)
     assert r == mask, f"echo-perms round-trip failed for {bin(mask)} → {bin(r)}"
 
+# ─── §A4 list OUTPUTS: list<u32> + list<option<u32>> + list<point>
+#          plus empty + boundary + nested + 1000-element cases ────
+# list<u32>
+assert _cap.shapes_echo_u32s([]) == []
+assert _cap.shapes_echo_u32s([42]) == [42]
+big = list(range(1000))
+assert _cap.shapes_echo_u32s(big) == big
+
+# list<option<u32>>
+assert _cap.shapes_echo_opt_u32s([]) == []
+assert _cap.shapes_echo_opt_u32s([None]) == [None]
+assert _cap.shapes_echo_opt_u32s([None, 42, None, 7]) == [None, 42, None, 7]
+# 1000-element with mixed presence
+mixed = [None if i % 3 == 0 else i for i in range(1000)]
+assert _cap.shapes_echo_opt_u32s(mixed) == mixed
+
+# list<record> (list<point>) — nested record inside list
+assert _cap.shapes_echo_points([]) == []
+assert _cap.shapes_echo_points([{"x": 1, "y": 2}]) == [{"x": 1, "y": 2}]
+points = [{"x": i, "y": i * 2} for i in range(100)]
+assert _cap.shapes_echo_points(points) == points
+
+# ─── §A5 list<string> input stand-in ─────────────────────────────
+assert _cap.shapes_echo_strings([]) == []
+assert _cap.shapes_echo_strings(["one"]) == ["one"]
+assert _cap.shapes_echo_strings(["", "αβ", "longer-string"]) == ["", "αβ", "longer-string"]
+
+# ─── §A6 nested record: record line { start: point, end: point } ─
+line = {"start": {"x": 1, "y": 2}, "end": {"x": 3, "y": 4}}
+out = _cap.shapes_echo_line(line)
+assert out == line, f"nested-record round-trip failed: {out}"
+
+# A6 nested-record strict schema: missing field in nested record
+try:
+    _cap.shapes_echo_line({"start": {"x": 1}, "end": {"x": 3, "y": 4}})
+except KeyError:
+    pass
+else:
+    raise AssertionError("expected KeyError on missing nested field")
+
+# A6 nested-record strict schema: unexpected field in nested record
+try:
+    _cap.shapes_echo_line({"start": {"x": 1, "y": 2, "z": 3}, "end": {"x": 3, "y": 4}})
+except TypeError:
+    pass
+else:
+    raise AssertionError("expected TypeError on unexpected nested field")
+
 # ─── §B3 synthetic variant: each arm round-trips ─────────────────
 cases = [
     ({"tag": "none"},                                                       {"tag": "none"}),

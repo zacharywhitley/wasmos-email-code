@@ -7,6 +7,7 @@
 #ifndef CPYTHON_EXT_SHAPES_CAP_IMPORT_H
 #define CPYTHON_EXT_SHAPES_CAP_IMPORT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -53,6 +54,30 @@ typedef struct {
     size_t len;
 } test_shapes_shapes_list_syn_t;
 
+/* §A6 — point + nested line.
+ * The emitter uses `record point { x: u32, y: u32 }` and
+ * `record line { start: point, end: point }` (field names chosen
+ * to avoid WIT reserved keywords).
+ */
+typedef struct {
+    uint32_t x;
+    uint32_t y;
+} test_shapes_shapes_point_t;
+
+typedef struct {
+    test_shapes_shapes_point_t start;
+    test_shapes_shapes_point_t end;
+} test_shapes_shapes_line_t;
+
+/* §A4 — list<u32> + list<point> + list<string> + list<option<u32>> */
+typedef struct { uint32_t *ptr; size_t len; } test_shapes_shapes_list_u32_t;
+typedef struct { test_shapes_shapes_point_t *ptr; size_t len; } test_shapes_shapes_list_point_t;
+typedef struct { cpython_ext_shapes_cap_import_string_t *ptr; size_t len; } test_shapes_shapes_list_string_t;
+
+/* §A4 — option<u32> via named alias `opt-u32` */
+typedef struct { bool is_some; uint32_t val; } test_shapes_shapes_opt_u32_t;
+typedef struct { test_shapes_shapes_opt_u32_t *ptr; size_t len; } test_shapes_shapes_list_opt_u32_t;
+
 /* Host-call prototypes exactly as the generator references them. */
 void test_shapes_shapes_echo_str(
     cpython_ext_shapes_cap_import_string_t *x,
@@ -65,6 +90,26 @@ void test_shapes_shapes_echo_color(
 void test_shapes_shapes_echo_perms(
     test_shapes_shapes_perms_t p,
     test_shapes_shapes_perms_t *ret
+);
+void test_shapes_shapes_echo_u32s(
+    test_shapes_shapes_list_u32_t *xs,
+    test_shapes_shapes_list_u32_t *ret
+);
+void test_shapes_shapes_echo_opt_u32s(
+    test_shapes_shapes_list_opt_u32_t *xs,
+    test_shapes_shapes_list_opt_u32_t *ret
+);
+void test_shapes_shapes_echo_points(
+    test_shapes_shapes_list_point_t *ps,
+    test_shapes_shapes_list_point_t *ret
+);
+void test_shapes_shapes_echo_strings(
+    test_shapes_shapes_list_string_t *ss,
+    test_shapes_shapes_list_string_t *ret
+);
+void test_shapes_shapes_echo_line(
+    test_shapes_shapes_line_t *l,
+    test_shapes_shapes_line_t *ret
 );
 void test_shapes_shapes_echo_syn_list(
     test_shapes_shapes_list_syn_t *vs,

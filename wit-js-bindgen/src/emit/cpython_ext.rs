@@ -216,6 +216,11 @@ fn emit_interface(
     >,
 ) -> Result<()> {
     let iface: &Interface = &resolve.interfaces[iid];
+    // Seed the thread-local fallback so anonymous aggregates in this
+    // interface's function signatures (e.g. a top-level `list<u32>`
+    // return) resolve to this interface's wit-bindgen-c prefix
+    // instead of the historical "unknown_prefix" fallback.
+    set_current_iface_prefix(c_iface_prefix(resolve, iface));
     c.push_str(&format!("/* --- interface {display_name} --- */\n\n"));
 
     // Collect resources first so method functions know their resource.
@@ -884,6 +889,28 @@ fn marshal_py_in(
                     parse_targets.push(format!("&{local}"));
                     call_args.push(format!("({flags_t}){local}"));
                 }
+                TypeDefKind::Record(rec) => {
+                    // Top-level record arg (plan §A6): PyDict → C
+                    // struct. Field-by-field marshal, strict schema
+                    // (missing → KeyError, extra → TypeError, non-dict
+                    // → TypeError). Nested records recurse through
+                    // emit_record_field_marshal.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let rec_t = format!("{prefix}_{name}_t");
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("{rec_t} {local}_wit = {{0}};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+                    let marshal = emit_record_from_pyobject_top_level(
+                        resolve,
+                        rec,
+                        &format!("{local}_obj"),
+                        &format!("{local}_wit"),
+                    )?;
+                    call_prep.push(marshal);
+                    call_args.push(format!("&{local}_wit"));
+                }
                 TypeDefKind::List(inner) => {
                     // Python sequence → heap-allocated list_T_t { ptr, len }.
                     // The WIT call takes ownership and frees it.
@@ -1031,10 +1058,31 @@ thread_local! {
     static CURRENT_WORLD_STRING_T: std::cell::RefCell<String> =
         std::cell::RefCell::new("wasmos_canvas_cap_import_string_t".to_string());
     static NEXT_LOOP_IX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static NEXT_FV_IX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    // Fallback prefix for ANONYMOUS aggregate types whose owner is
+    // not an interface (list<primitive>, option<primitive>, etc.).
+    // Set at `emit_interface` entry; read by `iface_prefix_for_type`.
+    static CURRENT_IFACE_PREFIX: std::cell::RefCell<String> =
+        std::cell::RefCell::new(String::new());
 }
 
 fn set_world_string_type(name: String) {
     CURRENT_WORLD_STRING_T.with(|cell| *cell.borrow_mut() = name);
+}
+
+fn set_current_iface_prefix(name: String) {
+    CURRENT_IFACE_PREFIX.with(|cell| *cell.borrow_mut() = name);
+}
+
+fn current_iface_prefix_fallback() -> Option<String> {
+    CURRENT_IFACE_PREFIX.with(|cell| {
+        let s = cell.borrow().clone();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    })
 }
 
 /// Allocate a fresh loop-index variable name. Each `emit_convert_c_to_py_*`
@@ -1053,6 +1101,20 @@ fn fresh_loop_ix() -> String {
 /// output).
 fn reset_loop_ix() {
     NEXT_LOOP_IX.with(|c| c.set(0));
+    NEXT_FV_IX.with(|c| c.set(0));
+}
+
+/// Allocate a fresh field-value variable name. Nested-record marshal
+/// shadows `_fv` in C — a declaration `PyObject *_fv = fn(_fv, ...)`
+/// is UB because the identifier comes into scope at the declarator
+/// including inside its initializer. Fresh names (`_fv0`, `_fv1`, …)
+/// avoid the collision.
+fn fresh_fv_name() -> String {
+    NEXT_FV_IX.with(|c| {
+        let v = c.get();
+        c.set(v.wrapping_add(1));
+        format!("_fv{v}")
+    })
 }
 
 fn marshal_wit_call_and_return(
@@ -1232,22 +1294,34 @@ fn iface_prefix_for_type(resolve: &Resolve, tid: TypeId) -> String {
     }
     // Fallback: for anonymous aggregates, derive the prefix from an
     // inner element with a known owner.
-    match &td.kind {
+    let candidate = match &td.kind {
         TypeDefKind::Option(inner) | TypeDefKind::List(inner) => {
             iface_prefix_for_inner(resolve, inner)
         }
         TypeDefKind::Result(res) => {
             if let Some(ok) = &res.ok {
                 let p = iface_prefix_for_inner(resolve, ok);
-                if p != "unknown_prefix" { return p; }
+                if p != "unknown_prefix" {
+                    p
+                } else if let Some(err) = &res.err {
+                    iface_prefix_for_inner(resolve, err)
+                } else {
+                    "unknown_prefix".to_string()
+                }
+            } else if let Some(err) = &res.err {
+                iface_prefix_for_inner(resolve, err)
+            } else {
+                "unknown_prefix".to_string()
             }
-            if let Some(err) = &res.err {
-                return iface_prefix_for_inner(resolve, err);
-            }
-            "unknown_prefix".to_string()
         }
         _ => "unknown_prefix".to_string(),
+    };
+    if candidate == "unknown_prefix" {
+        if let Some(fallback) = current_iface_prefix_fallback() {
+            return fallback;
+        }
     }
+    candidate
 }
 
 fn iface_prefix_from_iface(resolve: &Resolve, iid: InterfaceId) -> String {
@@ -1662,7 +1736,11 @@ fn emit_convert_c_to_py_as_pyobject(
                     emit_convert_c_to_py_as_pyobject(resolve, inner, var, out, c)?;
                 }
                 TypeDefKind::Record(rec) => {
-                    c.push_str("            {\n");
+                    // Wrap in `do { ... } while(0);` so inner `break;`
+                    // statements have a valid loop target when this
+                    // record is nested in a non-loop context (e.g. a
+                    // top-level record return).
+                    c.push_str("            do {\n");
                     c.push_str(&format!("                {out} = PyDict_New();\n"));
                     c.push_str(&format!(
                         "                if (!{out}) break;\n"
@@ -1679,7 +1757,7 @@ fn emit_convert_c_to_py_as_pyobject(
                              \x20               }}\n"
                         ));
                     }
-                    c.push_str("            }\n");
+                    c.push_str("            } while (0);\n");
                 }
                 TypeDefKind::List(inner) => {
                     let ix = fresh_loop_ix();
@@ -1968,15 +2046,56 @@ fn emit_list_elem_marshal_block(
             match &td.kind {
                 TypeDefKind::Type(inner) => emit_list_elem_marshal_block(resolve, inner, _c_fn_name),
                 TypeDefKind::Variant(v) => emit_variant_from_pyobject_to_slot(resolve, v, tid),
-                TypeDefKind::Record(_) => {
-                    // Record input in a list — needs field-by-field
-                    // marshal. For v0.2 scope driven by SQLite's
-                    // list<value>, this specific path isn't exercised
-                    // (value is a variant, not a record). Record-in-
-                    // list stays unsupported with a clear error.
-                    Err(anyhow!(
-                        "cpython-ext: list<record> input not yet supported (v0.2 scope: variants-in-list)"
-                    ))
+                TypeDefKind::Record(rec) => {
+                    // list<record> input (plan §A4): dict-per-element
+                    // → record struct. Strict schema per §A6: non-dict
+                    // → TypeError, missing field → KeyError, extra →
+                    // TypeError.
+                    let mut out = String::new();
+                    out.push_str("{\n");
+                    out.push_str(
+                        "            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"expected dict for list<record> element\"); return NULL; }\n"
+                    );
+                    for field in &rec.fields {
+                        let fname = &field.name;
+                        let fname_c = field.name.replace('-', "_");
+                        let field_slot = format!("(*_slot).{fname_c}");
+                        out.push_str(&format!(
+                            "            {{ PyObject *_fv = PyDict_GetItemString(_elem, \"{fname}\");\n\
+                             \x20              if (!_fv) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, \"missing field '{fname}' in list<record> element\"); return NULL; }}\n"
+                        ));
+                        let field_marshal =
+                            emit_scalar_from_pyobject(resolve, &field.ty, "_fv", &field_slot)?;
+                        out.push_str(&format!(
+                            "              {field_marshal}\n            }}\n"
+                        ));
+                    }
+                    let expected_count = rec.fields.len();
+                    out.push_str(&format!(
+                        "            if (PyDict_Size(_elem) != {expected_count}) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"unexpected fields in list<record> element (expected {expected_count})\"); return NULL; }}\n"
+                    ));
+                    out.push_str("        }");
+                    Ok(out)
+                }
+                TypeDefKind::Option(inner) => {
+                    // list<option<T>> input (plan §A4): None → is_some=0;
+                    // else recurse on inner type.
+                    //
+                    // The option_T struct the C side uses has `is_some`
+                    // + `val` fields; wit-bindgen-c names it based on
+                    // the inner type. We only support an inner type
+                    // the recursive emit_scalar_from_pyobject accepts.
+                    let mut out = String::new();
+                    out.push_str("{\n");
+                    out.push_str(
+                        "            if (_elem == Py_None) { (*_slot).is_some = false; }\n            else {\n              (*_slot).is_some = true;\n",
+                    );
+                    let inner_slot = "(*_slot).val".to_string();
+                    let inner_marshal =
+                        emit_scalar_from_pyobject(resolve, inner, "_elem", &inner_slot)?;
+                    out.push_str(&format!("              {inner_marshal}\n            }}\n"));
+                    out.push_str("        }");
+                    Ok(out)
                 }
                 other => Err(anyhow!(
                     "cpython-ext: list element of kind {other:?} not supported (v0.2 scope)"
@@ -2137,6 +2256,103 @@ fn emit_scalar_from_pyobject(
         }
         _ => Err(anyhow!(
             "cpython-ext: variant payload Type {ty:?} not yet supported (v0.2 scope)"
+        )),
+    }
+}
+
+/// Top-level record arg (plan §A6): emits a code block that
+/// marshals a PyDict `src` into a record struct `slot_lhs` with
+/// strict schema (missing field → KeyError, extra → TypeError,
+/// non-dict → TypeError). No `_fast` cleanup — this is a top-level
+/// arg path, not a list-element path.
+fn emit_record_from_pyobject_top_level(
+    resolve: &Resolve,
+    rec: &wit_parser::Record,
+    src: &str,
+    slot_lhs: &str,
+) -> Result<String> {
+    let expected_count = rec.fields.len();
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "        if (!PyDict_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"expected dict for record arg\"); return NULL; }}\n"
+    ));
+    for field in &rec.fields {
+        let fname = &field.name;
+        let fname_c = field.name.replace('-', "_");
+        let field_slot = format!("{slot_lhs}.{fname_c}");
+        // Fresh name avoids C's "declaration shadows outer _fv inside
+        // its initializer" UB when records nest.
+        let fv = fresh_fv_name();
+        out.push_str(&format!(
+            "        {{ PyObject *{fv} = PyDict_GetItemString({src}, \"{fname}\");\n\
+             \x20          if (!{fv}) {{ PyErr_SetString(PyExc_KeyError, \"missing field '{fname}' in record arg\"); return NULL; }}\n"
+        ));
+        let field_marshal = emit_record_field_marshal(resolve, &field.ty, &fv, &field_slot)?;
+        out.push_str(&format!("          {field_marshal}\n        }}\n"));
+    }
+    out.push_str(&format!(
+        "        if (PyDict_Size({src}) != {expected_count}) {{ PyErr_SetString(PyExc_TypeError, \"unexpected fields in record arg (expected {expected_count})\"); return NULL; }}\n"
+    ));
+    out.push_str("    }");
+    Ok(out)
+}
+
+/// Marshal a single Python field value into a record field slot.
+/// Supports primitives, strings, and nested records (recursive).
+/// No `_fast` state — this is top-level record context.
+fn emit_record_field_marshal(
+    resolve: &Resolve,
+    ty: &Type,
+    src: &str,
+    slot: &str,
+) -> Result<String> {
+    match ty {
+        Type::Bool => Ok(format!("{slot} = (PyObject_IsTrue({src}) == 1);")),
+        Type::S8 | Type::S16 | Type::S32 => Ok(format!(
+            "{slot} = (int32_t) PyLong_AsLong({src}); if (PyErr_Occurred()) return NULL;"
+        )),
+        Type::S64 => Ok(format!(
+            "{slot} = (int64_t) PyLong_AsLongLong({src}); if (PyErr_Occurred()) return NULL;"
+        )),
+        Type::U8 | Type::U16 | Type::U32 => Ok(format!(
+            "{slot} = (uint32_t) PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL;"
+        )),
+        Type::U64 => Ok(format!(
+            "{slot} = (uint64_t) PyLong_AsUnsignedLongLong({src}); if (PyErr_Occurred()) return NULL;"
+        )),
+        Type::F32 | Type::F64 => Ok(format!(
+            "{slot} = PyFloat_AsDouble({src}); if (PyErr_Occurred()) return NULL;"
+        )),
+        Type::String => Ok(format!(
+            "{{ const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize({src}, &_sl); \
+             if (!_ss) return NULL; \
+             uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); \
+             if (!_sp) {{ PyErr_NoMemory(); return NULL; }} \
+             if (_sl > 0) memcpy(_sp, _ss, _sl); \
+             {slot}.ptr = _sp; {slot}.len = (size_t)_sl; }}"
+        )),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => emit_record_field_marshal(resolve, inner, src, slot),
+                TypeDefKind::Enum(_) => Ok(format!(
+                    "{slot} = (unsigned) PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL;"
+                )),
+                TypeDefKind::Record(rec) => {
+                    // Nested record (plan §A6: record of records) —
+                    // recurse on the inner record using the same
+                    // top-level helper so the strict schema contract
+                    // holds at every depth.
+                    emit_record_from_pyobject_top_level(resolve, rec, src, slot)
+                }
+                other => Err(anyhow!(
+                    "cpython-ext: record field of kind {other:?} not supported (v0.2 scope)"
+                )),
+            }
+        }
+        other => Err(anyhow!(
+            "cpython-ext: record field Type {other:?} not supported (v0.2 scope)"
         )),
     }
 }

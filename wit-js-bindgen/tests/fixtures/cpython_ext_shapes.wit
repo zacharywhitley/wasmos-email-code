@@ -1,4 +1,4 @@
-// Plan §A1 / §A2 / §A3 / §B3 shape fixtures — one WIT, four shapes.
+// Plan §A1 / §A2 / §A3 / §A4 / §A5 / §A6 / §B3 shape fixtures.
 // Exercised by `cpython_ext_shapes_compile.rs`.
 
 package test:shapes@0.1.0;
@@ -19,6 +19,17 @@ interface shapes {
         read,
         write,
         execute,
+    }
+
+    // A6 — nested record (plan asks for `record line { from: point,
+    // to: point }` to exercise record→record recursion).
+    record point {
+        x: u32,
+        y: u32,
+    }
+    record line {
+        start: point,
+        end: point,
     }
 
     // B3 — synthetic variant with the plan's four payload shapes:
@@ -43,6 +54,21 @@ interface shapes {
 
     // A3 — exercise flags
     echo-perms: func(p: perms) -> perms;
+
+    // A4 — list OUTPUTS: list<u32>, list<option<u32>> (via a named
+    // alias to give the inner option<u32> a stable typedef name),
+    // list<point>. Empty + boundary + nested exercised in the probe.
+    type opt-u32 = option<u32>;
+    echo-u32s:     func(xs: list<u32>)     -> list<u32>;
+    echo-opt-u32s: func(xs: list<opt-u32>) -> list<opt-u32>;
+    echo-points:   func(ps: list<point>)   -> list<point>;
+
+    // A5 — list<string> input (plan: simpler stand-in validating
+    // the list-input pattern independent of variants).
+    echo-strings: func(ss: list<string>) -> list<string>;
+
+    // A6 — nested-record round-trip (point inside line).
+    echo-line: func(l: line) -> line;
 
     // B3 — exercise the variant via list<syn> (matches the SQLite
     // `parameters: list<value>` shape — variants reach the emitter

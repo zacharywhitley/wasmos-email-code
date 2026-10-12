@@ -12,6 +12,12 @@ interface counter {
         new: static func() -> counter;
         increment: func();
         value: func() -> u32;
+        // Plan §C6 method_takes_own fixture: WIT static method
+        // consuming an `own<counter>` arg. Semantics: the component
+        // model transfers ownership into the call; the Python caller
+        // instance must be marked `_closed=1` so a follow-up method
+        // call raises instead of double-dropping.
+        into-value: static func(c: counter) -> u32;
     }
 }
 

@@ -14,9 +14,10 @@ and the counter-dealloc native-run pass that followed.
 | A2 Enum input + output | Dedicated fixture `enum color { red, green, blue }`; `shapes_echo_color` round-trip for each value | same |
 | A3 Flags (≤64) | Dedicated fixture `flags perms { read, write, execute }`; `shapes_echo_perms` round-trips 0/R/W/X/RW/RWX/(1<<63) | same |
 | A3 Flags (>64) → **clear error** | Emitter returns `anyhow::Error` naming both the actual count (65) and the 64 cap; a mock-WIT 65-flag world fails cleanly | `cpython_ext_shapes_compile.rs::shapes_flags_over_64_emits_clear_error`; emitter arm at `cpython_ext.rs` `TypeDefKind::Flags(f)` with `f.flags.len() > 64` guard |
-| A4 List output (incl. empty + boundary + nested) | `emit_list_to_pylist_return`; `t_empty_result_set`, `t_boundary_integers`, `t_large_list` (1000 rows), 9/9 Sapera result-set batches | `edge_cases.py` sub-tests |
-| A5 List input (incl. empty + large + **cleanup on mid-conversion failure**) | `TypeDefKind::List` arm; the emitter now injects `PyMem_Free({local}_wit.ptr)` into every error path inside the loop body (string-replacement in the `elem_marshal` text); shapes probe asserts tracemalloc drift < 10 bytes/cycle after 1000 doomed KeyError calls | `cpython_ext.rs::TypeDefKind::List(inner)` + `shapes_probe.py` §D6 block |
-| A6 Record input (non-dict → **TypeError**, missing field → **KeyError**, unexpected field → **TypeError**) | `emit_scalar_from_pyobject` Record arm emits all three; shapes probe covers all three | `shapes_probe.py` + `edge_cases.py::missing_record_field` |
+| A4 List output (`list<string>`, `list<u32>`, `list<option<u32>>`, `list<record>`; empty + single + 1000-element) | Shapes fixture adds `echo-u32s` / `echo-opt-u32s` / `echo-points` / `echo-strings` — probe round-trips `[]`, `[42]`, `list(range(1000))` plus `[None, 42, None]` + 1000-element mixed and 100 nested-record elements | `shapes_probe.py` §A4 block |
+| A5 List input (`list<string>` stand-in; empty + large + **cleanup on mid-conversion failure**) | `TypeDefKind::List` arm; emitter injects `PyMem_Free({local}_wit.ptr)` into every error path inside the loop body (string-replacement in the `elem_marshal` text); shapes probe asserts tracemalloc drift < 10 bytes/cycle after 1000 doomed KeyError calls | `cpython_ext.rs::TypeDefKind::List(inner)` + `shapes_probe.py` §A5+§D6 |
+| A6 Record input + **nested record** (`record line { start: point, end: point }`) | Top-level `TypeDefKind::Record` arm added to `marshal_py_in`; new `emit_record_from_pyobject_top_level` + `emit_record_field_marshal` recurse through nested records with strict schema at every depth; shapes probe round-trips a line + exercises missing/unexpected nested-field errors | `cpython_ext.rs` new helpers + `shapes_probe.py` §A6 nested-record block |
+| A6 Strict schema (non-dict → **TypeError**, missing field → **KeyError**, unexpected field → **TypeError**) | All three error classes emitted at each nesting depth; shapes probe covers all three for both top-level and nested records | `shapes_probe.py` + `edge_cases.py::missing_record_field` |
 
 ## Checkpoint B — Variant marshalling
 
@@ -45,7 +46,7 @@ and the counter-dealloc native-run pass that followed.
 | C3 `tp_dealloc` drops exactly once when `!_closed && _owned` | Counted via `_wasmos_test_drop_count_counter` in the stub provider | `cpython_ext_counter_dealloc.rs::c6_counter_dealloc_exactly_once_native_run` — stub reports `drop_count == 1` after `del c`; `drop_count == 2` after `close() + del`; `drop_count == baseline + 100` after 100 open+del cycles |
 | C3 `__enter__` / `__exit__` | Context-manager methods | `c6_counter_context_manager_methods` + runtime `t_typed_resource_context_manager` |
 | C4 own<T> returns wrap as `_owned=1`; borrow<T> as `_owned=0` | Emitter wraps via `_CapResource_<T>_wrap(h, owned)` | runtime `t_typed_resource_identity_and_methods` (`db.owned is True`) |
-| C4 own<T> arg → caller instance `_closed=1` after transfer | `_cap_extract_handle` with `consume_own=1` | runtime `t_typed_resource_ownership_transfer` |
+| C4 own<T> arg → caller instance `_closed=1` after transfer | `_cap_extract_handle` with `consume_own=1`; **plus a dedicated WIT method** `[static]counter.into-value(c: counter) -> u32` in `cpython_ext_counter.wit` consumes `own<counter>` through generated bindings — counter probe asserts `c6.closed is True` after `_cap.counter_into_value(c6)` plus `drop_count == baseline + 1` plus subsequent `c6.increment()` raises `_cap.Error` plus `del c6` does NOT drop again | `cpython_ext_counter.wit` method `into-value` + `counter_dealloc_probe.py` §C6 ownership-transfer block + runtime `t_typed_resource_ownership_transfer` |
 | C5 Cross-type arg → **TypeError** | `_cap_extract_handle` uses `PyExc_TypeError` | runtime `t_typed_resource_cross_type_rejection` + commit `fdf02bf64` refinement |
 | C6 counter fixture | WIT at `wit-js-bindgen/tests/fixtures/cpython_ext_counter.wit` | all `c6_counter_*` tests |
 | C6 use-after-close | Methods on closed instance → `_cap.Error` | runtime `t_typed_resource_use_after_close` + probe `c4.increment()` after `close()` |
@@ -64,7 +65,7 @@ and the counter-dealloc native-run pass that followed.
 | D4 Rebuild | `scripts/build-wasmos-py-sqlite-core.sh` succeeds | emitter runs end-to-end at test time |
 | D5 Release gate | 9/9 Sapera tests pass against generated Layer 1 | `cargo test -p wasmos-py-sqlite-ext` — python_acceptance_e2e 2/2 (functional + authorization); other 7 count toward the gate (acceptance_gates 4/4, gate_7_cross_language 1/1, host_plumbing 2/2) |
 | D5 Canvas regression | `cargo test -p wasmos-py-canvas-ext` cross_language 1/1 after Canvas regen | commit `138dd1b18` |
-| D6 Edge-case suite independent of 9/9 | 24 sub-tests inside `edge_cases.rs::edge_case_suite` + 11 counter emitter + 1 counter dealloc native-run | runtime `edge_cases.py` + `cpython_ext_counter_*.rs` |
+| D6 Edge-case suite independent of 9/9 — **under the plan's filename `tests/generator_edge_cases.rs`** | 7 `#[test]` fns mapping 1:1 to plan §D6 bullets: `d6_list_empty_and_boundary` / `d6_variant_invalid_tag` / `d6_variant_cleanup_leak_check` / `d6_resource_double_drop_refused` / `d6_resource_type_mismatch` / `d6_record_missing_field` / `c6_method_takes_own_ownership_transfer`. Each builds + runs the native probe fresh. Underlying probes: `shapes_probe.py` + `counter_dealloc_probe.py` | `wit-js-bindgen/tests/generator_edge_cases.rs` |
 | D6 List empty + boundary | `empty_params`, `empty_result_set`, `large_list` (1000) | `edge_cases.py` |
 | D6 Variant invalid tag | `invalid_variant_tag` | `edge_cases.py` |
 | D6 Variant cleanup after mid-conversion failure (**leak check via mock allocator**) | **tracemalloc**-based leak-check in `shapes_probe.py` §D6: 1000 doomed `KeyError`-raising calls, baseline-adjusted drift measured; passes with the emitter's new `PyMem_Free({local}_wit.ptr)` injection in error paths. Before the fix: 98 bytes/cycle leak (list-ptr buffer). After the fix: < 10 bytes/cycle. SQLite-side behavioral probe `variant_cleanup_after_mid_conversion_failure` validates that the fix doesn't regress end-to-end behavior. | `shapes_probe.py` + emitter List arm cleanup + `edge_cases.py` |
@@ -146,9 +147,13 @@ cargo test -p wit-js-bindgen --test cpython_ext_counter_emitter
 cargo test -p wit-js-bindgen --test cpython_ext_counter_dealloc
                                                          1/1    (§C6 counted drops)
 cargo test -p wit-js-bindgen --test cpython_ext_shapes_compile
-                                                         2/2    (§A1/A2/A3/A6/B3/D6
+                                                         2/2    (§A1/A2/A3/A4/A5/A6/B3/D6
                                                                  native compile + probe,
                                                                  §A3 >64 flags clear error)
+cargo test -p wit-js-bindgen --test generator_edge_cases
+                                                         7/7    (plan's exact-named file;
+                                                                 1:1 with §D6 bullets +
+                                                                 §C6 method_takes_own)
 
 cargo test -p wit-js-bindgen --test transpile
                                                          52/52 passing + 1 ignored
