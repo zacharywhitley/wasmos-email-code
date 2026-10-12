@@ -376,18 +376,18 @@ produces identical C bytes.
 
 ### Checkpoint D — Edge-case closure
 
-#### D1. Flags > 64 bits
+#### D1. Flags > 64 bits — RESOLVED: upstream wit-bindgen-c limit
 
-Currently returns `anyhow::Error` at emit time. v0.3 extends to
-128 and 256 bit flags using a Python-side view backed by multiple
-`u64` fields.
+Verified at v0.3-authorization time (wit-bindgen 0.62): wit-bindgen-c
+itself panics on flags > 64 members with
+`unimplemented flags U32(3)` before any emitter work could run. The
+emitter cannot provide a 128-bit flags surface because there is no
+C-level typedef to marshal to.
 
-**Fixture.** 72-flag enum. **Acceptance.** All bits round-trip;
-set/get by name; invalid name → `KeyError`.
-
-**Risk.** wit-bindgen-c may itself not support flags > 64 cleanly
-on all targets. If so, retain `anyhow::Error` behavior and
-document as a wit-bindgen-c upstream gap, not a cpython-ext gap.
+**Decision.** Retain the emitter's current `anyhow::Error` and
+emit-time warning. The existing `shapes_flags_over_64_emits_clear_error`
+test validates the error path. Lifting the cap is tracked as an
+upstream wit-bindgen gap, not a cpython-ext gap.
 
 #### D2. Nested variants
 
