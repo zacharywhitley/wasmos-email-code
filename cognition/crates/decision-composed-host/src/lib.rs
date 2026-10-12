@@ -1,29 +1,35 @@
 // Phase 4 wasmos-linked embedder for `dist/decision-llama.wasm`.
 //
-// Loads the composed decision-guest-llama artifact (produced by
-// `cargo build -p cognition-decision-guest --features
-// real-backend --target wasm32-wasip2 --release` + a wasmos
-// compose step), wires
-// `cognition-llama-runtime-host::add_llama_runtime_to_linker`
-// into the linker, and dispatches the four decision ops
-// (evaluate / choose / score / judge) plus batch `decide` to
-// the guest.
+// Migrated 2026-10-11 from world-level `wasmtime::component::
+// bindgen!` + Engine/Store/Linker triad onto
+// `wasmos_runtime_select::SelectedSyncRuntime` as Session 10 of
+// the cognition ADR-0029 §9 minimum-viable close. The llama-
+// runtime handler now installs on `HostImports::new()` via its
+// Slice-2A abstraction-side wire (`install_on`) rather than
+// through the `sync_bridge_resource::install_host_call` bridge
+// used in Slice 2A.
 //
-// The guest's real-backend lane self-loads a GGUF from
-// `${MODEL_PATH:-/models/llm/model.gguf}` — the preopen we
-// mount at `/models` decides which model responds.  Same
-// contract `cognition-text-generation-component-llama` uses.
+// Public API preserved: `run_choose` / `run_score` / `run_judge`
+// / `run_decide` + their `invoke_X` / `invoke_X_pre` variants
+// still take the same Request types + return the same Outcome
+// types. The `Pre` type is now a `CompiledComponent` + a
+// cached `HostImports` builder; `invoke_X_pre` instantiates a
+// fresh `SyncInstance` per call (matching the pre-migration
+// fresh-Store-per-call discipline).
 
 pub mod host;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
-use wasmtime::component::Component;
-use wasmtime::{Config, Engine, Store};
+use anyhow::{anyhow, Context, Result};
+use wasmos_runtime_api::{
+    config::OptimizationLevel, CompileOptions, CompiledComponent, ComponentSource,
+    ExecutionContext, RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
 
-use host::exports::tegmentum::cognition_decision::decision as wit;
+const DECISION_IFACE: &str = "tegmentum:cognition-decision/decision@0.1.0";
 
 /// State variant — mirrors the WIT `state` shape.
 #[derive(Debug, Clone)]
@@ -48,19 +54,14 @@ pub struct Rung {
     pub description: String,
 }
 
-/// One evaluate-shape request the runner accepts.  Maps to
-/// the WIT `evaluate` / `choose` verbs.
 pub struct ChoiceRequest {
     pub component_wasm: PathBuf,
     pub model_dir: PathBuf,
     pub state: State,
     pub instructions: String,
-    /// (id, optional description) tuples.  Runner builds a
-    /// `wit::Question` internally.
     pub candidates: Vec<(String, Option<String>)>,
 }
 
-/// Runner-side echo of the WIT `choice-result`.
 #[derive(Debug, Clone)]
 pub struct ChoiceOutcome {
     pub winner: String,
@@ -69,7 +70,6 @@ pub struct ChoiceOutcome {
     pub inference_seconds: f64,
 }
 
-/// Score request — instructions + ordered rungs.
 pub struct ScoreRequest {
     pub component_wasm: PathBuf,
     pub model_dir: PathBuf,
@@ -78,7 +78,6 @@ pub struct ScoreRequest {
     pub rungs: Vec<Rung>,
 }
 
-/// Runner-side echo of the WIT `score-result`.
 #[derive(Debug, Clone)]
 pub struct ScoreOutcome {
     pub expected_value: f64,
@@ -87,8 +86,6 @@ pub struct ScoreOutcome {
     pub inference_seconds: f64,
 }
 
-/// Judge request — proposition over a `{false, true}`
-/// implicit candidate set.
 pub struct JudgeRequest {
     pub component_wasm: PathBuf,
     pub model_dir: PathBuf,
@@ -96,7 +93,6 @@ pub struct JudgeRequest {
     pub proposition: String,
 }
 
-/// Runner-side echo of the WIT `judge-result`.
 #[derive(Debug, Clone)]
 pub struct JudgeOutcome {
     pub p_true: f64,
@@ -105,11 +101,6 @@ pub struct JudgeOutcome {
     pub inference_seconds: f64,
 }
 
-/// One entry in a batch request (mirrors WIT `decision-spec`).
-///
-/// Op-kind decides which projection the guest runs — the
-/// `Question` / `(instructions, rungs)` / `proposition`
-/// payload lives inside the variant.
 #[derive(Debug, Clone)]
 pub enum DecideOp {
     Choose {
@@ -129,14 +120,12 @@ pub enum DecideOp {
     },
 }
 
-/// One entry in a batch — caller-supplied key + op.
 #[derive(Debug, Clone)]
 pub struct DecideSpec {
     pub key: String,
     pub op: DecideOp,
 }
 
-/// Batch request — one shared state, N specs.
 pub struct DecideRequest {
     pub component_wasm: PathBuf,
     pub model_dir: PathBuf,
@@ -144,7 +133,6 @@ pub struct DecideRequest {
     pub specs: Vec<DecideSpec>,
 }
 
-/// Per-spec outcome — variants echo the four op-kinds.
 #[derive(Debug, Clone)]
 pub enum DecideOutcome {
     Choose(ChoiceOutcome),
@@ -155,73 +143,49 @@ pub enum DecideOutcome {
     },
 }
 
-/// Batch result — one entry per input spec, plus total time.
 #[derive(Debug, Clone)]
 pub struct DecideResult {
     pub entries: Vec<(String, DecideOutcome)>,
     pub inference_seconds: f64,
 }
 
-/// End-to-end helper — load the wasm, wire the linker, and
-/// run `choose` against the guest.  Callers that want to reuse
-/// the parsed Component across many calls should invoke
-/// [`invoke_choose`] directly.
+/// Cached pre-compiled `CompiledComponent` + the runtime that
+/// compiled it. `instantiate` builds a fresh `SyncInstance` per
+/// `invoke_X_pre` call.
+pub struct DecisionPre {
+    runtime: SelectedSyncRuntime,
+    component: CompiledComponent,
+}
+
+// ── choose ─────────────────────────────────────────────────────
+
 pub fn run_choose(req: &ChoiceRequest) -> Result<ChoiceOutcome> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_choose(&engine, &component, req)
+    let pre = make_pre(&req.component_wasm)?;
+    invoke_choose_pre(&pre, req)
 }
 
-pub fn invoke_choose(
-    engine: &Engine,
-    component: &Component,
-    req: &ChoiceRequest,
-) -> Result<ChoiceOutcome> {
-    invoke_choose_pre(engine, &make_pre(engine, component)?, req)
+pub fn invoke_choose(req: &ChoiceRequest) -> Result<ChoiceOutcome> {
+    invoke_choose_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_choose_pre(
-    engine: &Engine,
-    pre: &host::DecisionComposedLlamaPre<host::HostState>,
-    req: &ChoiceRequest,
-) -> Result<ChoiceOutcome> {
-    let mut store = new_store(engine, req.model_dir.clone());
-
-    let guest = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate decision-composed-llama under wasmos-runtime")?;
-
-    let decision = guest.tegmentum_cognition_decision_decision();
-
-    let wit_state = state_to_wit(&req.state);
-    let wit_question = wit::Question {
-        instructions: req.instructions.clone(),
-        candidates: req
-            .candidates
-            .iter()
-            .map(|(id, desc)| wit::Candidate {
-                id: id.clone(),
-                description: desc.clone(),
-            })
-            .collect(),
-    };
-
+pub fn invoke_choose_pre(pre: &DecisionPre, req: &ChoiceRequest) -> Result<ChoiceOutcome> {
+    let mut instance = instantiate(pre, &req.model_dir)?;
+    let state_val = val_state(&req.state);
+    let question_val = val_question(&req.instructions, &req.candidates);
     let t = Instant::now();
-    let result = block_on(async {
-        decision.call_choose(&mut store, &wit_state, &wit_question).await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.decision.call_choose")?;
+    let out = instance
+        .call_export(
+            &method_name("choose"),
+            &[state_val, question_val],
+        )
+        .map_err(|e| anyhow!("call_export(choose): {e}"))?;
     let elapsed = t.elapsed();
-
-    let choice = result
-        .map_err(|e| anyhow::anyhow!("guest returned decision-error: {e:?}"))?;
+    let inner = unwrap_result_ok(single_return(out, "choose")?, "choose")?;
+    let (winner, dist, conf) = parse_choice_result(&inner)?;
     Ok(ChoiceOutcome {
-        winner: choice.winner,
-        distribution: wit_dist_to_out(choice.distribution),
-        confidence: choice.confidence,
+        winner,
+        distribution: dist,
+        confidence: conf,
         inference_seconds: elapsed.as_secs_f64(),
     })
 }
@@ -229,57 +193,31 @@ pub fn invoke_choose_pre(
 // ── score ──────────────────────────────────────────────────────
 
 pub fn run_score(req: &ScoreRequest) -> Result<ScoreOutcome> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_score(&engine, &component, req)
+    invoke_score_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_score(
-    engine: &Engine,
-    component: &Component,
-    req: &ScoreRequest,
-) -> Result<ScoreOutcome> {
-    invoke_score_pre(engine, &make_pre(engine, component)?, req)
+pub fn invoke_score(req: &ScoreRequest) -> Result<ScoreOutcome> {
+    invoke_score_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_score_pre(
-    engine: &Engine,
-    pre: &host::DecisionComposedLlamaPre<host::HostState>,
-    req: &ScoreRequest,
-) -> Result<ScoreOutcome> {
-    let mut store = new_store(engine, req.model_dir.clone());
-    let guest = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate decision-composed-llama under wasmos-runtime")?;
-    let decision = guest.tegmentum_cognition_decision_decision();
-
-    let wit_state = state_to_wit(&req.state);
-    let wit_rungs: Vec<wit::ScoreLevel> = req
-        .rungs
-        .iter()
-        .map(|r| wit::ScoreLevel {
-            id: r.id.clone(),
-            description: r.description.clone(),
-        })
-        .collect();
-
+pub fn invoke_score_pre(pre: &DecisionPre, req: &ScoreRequest) -> Result<ScoreOutcome> {
+    let mut instance = instantiate(pre, &req.model_dir)?;
+    let state_val = val_state(&req.state);
+    let rungs_val = Value::List(req.rungs.iter().map(val_rung).collect());
     let t = Instant::now();
-    let result = block_on(async {
-        decision
-            .call_score(&mut store, &wit_state, &req.instructions, &wit_rungs)
-            .await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.decision.call_score")?;
+    let out = instance
+        .call_export(
+            &method_name("score"),
+            &[state_val, Value::String(req.instructions.clone()), rungs_val],
+        )
+        .map_err(|e| anyhow!("call_export(score): {e}"))?;
     let elapsed = t.elapsed();
-
-    let score = result.map_err(|e| anyhow::anyhow!("guest returned decision-error: {e:?}"))?;
+    let inner = unwrap_result_ok(single_return(out, "score")?, "score")?;
+    let (expected_value, dist, conf) = parse_score_result(&inner)?;
     Ok(ScoreOutcome {
-        expected_value: score.expected_value,
-        distribution: wit_dist_to_out(score.distribution),
-        confidence: score.confidence,
+        expected_value,
+        distribution: dist,
+        confidence: conf,
         inference_seconds: elapsed.as_secs_f64(),
     })
 }
@@ -287,47 +225,30 @@ pub fn invoke_score_pre(
 // ── judge ──────────────────────────────────────────────────────
 
 pub fn run_judge(req: &JudgeRequest) -> Result<JudgeOutcome> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_judge(&engine, &component, req)
+    invoke_judge_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_judge(
-    engine: &Engine,
-    component: &Component,
-    req: &JudgeRequest,
-) -> Result<JudgeOutcome> {
-    invoke_judge_pre(engine, &make_pre(engine, component)?, req)
+pub fn invoke_judge(req: &JudgeRequest) -> Result<JudgeOutcome> {
+    invoke_judge_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_judge_pre(
-    engine: &Engine,
-    pre: &host::DecisionComposedLlamaPre<host::HostState>,
-    req: &JudgeRequest,
-) -> Result<JudgeOutcome> {
-    let mut store = new_store(engine, req.model_dir.clone());
-    let guest = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate decision-composed-llama under wasmos-runtime")?;
-    let decision = guest.tegmentum_cognition_decision_decision();
-
-    let wit_state = state_to_wit(&req.state);
-
+pub fn invoke_judge_pre(pre: &DecisionPre, req: &JudgeRequest) -> Result<JudgeOutcome> {
+    let mut instance = instantiate(pre, &req.model_dir)?;
+    let state_val = val_state(&req.state);
     let t = Instant::now();
-    let result = block_on(async {
-        decision.call_judge(&mut store, &wit_state, &req.proposition).await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.decision.call_judge")?;
+    let out = instance
+        .call_export(
+            &method_name("judge"),
+            &[state_val, Value::String(req.proposition.clone())],
+        )
+        .map_err(|e| anyhow!("call_export(judge): {e}"))?;
     let elapsed = t.elapsed();
-
-    let judge = result.map_err(|e| anyhow::anyhow!("guest returned decision-error: {e:?}"))?;
+    let inner = unwrap_result_ok(single_return(out, "judge")?, "judge")?;
+    let (p_true, dist, conf) = parse_judge_result(&inner)?;
     Ok(JudgeOutcome {
-        p_true: judge.p_true,
-        distribution: wit_dist_to_out(judge.distribution),
-        confidence: judge.confidence,
+        p_true,
+        distribution: dist,
+        confidence: conf,
         inference_seconds: elapsed.as_secs_f64(),
     })
 }
@@ -335,81 +256,27 @@ pub fn invoke_judge_pre(
 // ── decide (batch) ─────────────────────────────────────────────
 
 pub fn run_decide(req: &DecideRequest) -> Result<DecideResult> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_decide(&engine, &component, req)
+    invoke_decide_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_decide(
-    engine: &Engine,
-    component: &Component,
-    req: &DecideRequest,
-) -> Result<DecideResult> {
-    invoke_decide_pre(engine, &make_pre(engine, component)?, req)
+pub fn invoke_decide(req: &DecideRequest) -> Result<DecideResult> {
+    invoke_decide_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-pub fn invoke_decide_pre(
-    engine: &Engine,
-    pre: &host::DecisionComposedLlamaPre<host::HostState>,
-    req: &DecideRequest,
-) -> Result<DecideResult> {
-    let mut store = new_store(engine, req.model_dir.clone());
-    let guest = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate decision-composed-llama under wasmos-runtime")?;
-    let decision = guest.tegmentum_cognition_decision_decision();
-
-    let wit_state = state_to_wit(&req.state);
-    let wit_specs: Vec<wit::DecisionSpec> = req
-        .specs
-        .iter()
-        .map(|s| wit::DecisionSpec {
-            key: s.key.clone(),
-            op: decide_op_to_wit(&s.op),
-        })
-        .collect();
-
+pub fn invoke_decide_pre(pre: &DecisionPre, req: &DecideRequest) -> Result<DecideResult> {
+    let mut instance = instantiate(pre, &req.model_dir)?;
+    let state_val = val_state(&req.state);
+    let specs_val = Value::List(req.specs.iter().map(val_decision_spec).collect());
     let t = Instant::now();
-    let result = block_on(async {
-        decision.call_decide(&mut store, &wit_state, &wit_specs).await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.decision.call_decide")?;
+    let out = instance
+        .call_export(
+            &method_name("decide"),
+            &[state_val, specs_val],
+        )
+        .map_err(|e| anyhow!("call_export(decide): {e}"))?;
     let elapsed = t.elapsed();
-
-    let entries = result.map_err(|e| anyhow::anyhow!("guest returned decision-error: {e:?}"))?;
-    let entries: Vec<(String, DecideOutcome)> = entries
-        .into_iter()
-        .map(|e| {
-            let outcome = match e.outcome {
-                wit::DecisionOutcome::Choose(c) => DecideOutcome::Choose(ChoiceOutcome {
-                    winner: c.winner,
-                    distribution: wit_dist_to_out(c.distribution),
-                    confidence: c.confidence,
-                    inference_seconds: 0.0,
-                }),
-                wit::DecisionOutcome::Score(s) => DecideOutcome::Score(ScoreOutcome {
-                    expected_value: s.expected_value,
-                    distribution: wit_dist_to_out(s.distribution),
-                    confidence: s.confidence,
-                    inference_seconds: 0.0,
-                }),
-                wit::DecisionOutcome::Judge(j) => DecideOutcome::Judge(JudgeOutcome {
-                    p_true: j.p_true,
-                    distribution: wit_dist_to_out(j.distribution),
-                    confidence: j.confidence,
-                    inference_seconds: 0.0,
-                }),
-                wit::DecisionOutcome::Evaluate(d) => DecideOutcome::Evaluate {
-                    distribution: wit_dist_to_out(d),
-                },
-            };
-            (e.key, outcome)
-        })
-        .collect();
-
+    let inner = unwrap_result_ok(single_return(out, "decide")?, "decide")?;
+    let entries = parse_decide_entries(&inner)?;
     Ok(DecideResult {
         entries,
         inference_seconds: elapsed.as_secs_f64(),
@@ -418,106 +285,294 @@ pub fn invoke_decide_pre(
 
 // ── shared helpers ─────────────────────────────────────────────
 
-/// Build a linker + register every host satisfier + turn the
-/// component into a `Pre`.  Shared by every `invoke_*` entry
-/// point so linker registration lives in exactly one place.
-fn make_pre(
-    engine: &Engine,
-    component: &Component,
-) -> Result<host::DecisionComposedLlamaPre<host::HostState>> {
-    let mut linker = wasmtime::component::Linker::<host::HostState>::new(engine);
-    host::add_to_linker_composed(engine, component, &mut linker)?;
-    host::DecisionComposedLlamaPre::new(
-        linker
-            .instantiate_pre(component)
-            .map_err(anyhow::Error::from)?,
-    )
-    .map_err(anyhow::Error::from)
+pub fn make_pre(component_wasm: &PathBuf) -> Result<DecisionPre> {
+    let bytes = std::fs::read(component_wasm)
+        .with_context(|| format!("reading component {}", component_wasm.display()))?;
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(OptimizationLevel::Balanced);
+    let runtime = SelectedSyncRuntime::new(config)
+        .map_err(|e| anyhow!("SelectedSyncRuntime::new: {e}"))?;
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: bytes::Bytes::from(bytes),
+                name: Some("decision-composed-llama".into()),
+            },
+            CompileOptions::default(),
+        )
+        .map_err(|e| anyhow!("compile_component: {e}"))?;
+    Ok(DecisionPre { runtime, component })
 }
 
-fn new_store(engine: &Engine, model_dir: PathBuf) -> Store<host::HostState> {
-    let state = host::HostState::new_composed(model_dir);
-    let mut store = Store::new(engine, state);
-    // Default hostcall fuel is 128 MiB; a ≥128MB GGUF trips
-    // "too much data is being copied between the host and the
-    // guest" when the guest reads the model file. Same fix
-    // pattern as wasi-nn native lanes' 1 GiB bump.
-    store.set_hostcall_fuel(1 << 30);
-    store
+fn instantiate(
+    pre: &DecisionPre,
+    model_dir: &PathBuf,
+) -> Result<wasmos_runtime_select::SelectedSyncInstance> {
+    let imports = host::build_host_imports();
+    let wasi = host::build_wasi(model_dir.clone());
+    let ctx = ExecutionContext::new().with_wasi(wasi).with_host_imports(imports);
+    pre.runtime
+        .instantiate(&pre.component, ctx)
+        .map_err(|e| anyhow!("instantiate: {e}"))
 }
 
-fn state_to_wit(state: &State) -> wit::State {
-    match state {
-        State::Text(t) => wit::State::Text(t.clone()),
-        State::Texts(ts) => wit::State::Texts(ts.clone()),
-        State::Json(j) => wit::State::Json(j.clone()),
-        State::Bytes(b) => wit::State::Bytes(b.clone()),
+// ── Val constructors ──────────────────────────────────────────
+
+fn method_name(verb: &str) -> String {
+    format!("{DECISION_IFACE}#{verb}")
+}
+
+fn val_state(state: &State) -> Value {
+    let (disc, payload) = match state {
+        State::Text(s) => ("text", Some(Box::new(Value::String(s.clone())))),
+        State::Texts(ts) => (
+            "texts",
+            Some(Box::new(Value::List(
+                ts.iter().map(|s| Value::String(s.clone())).collect(),
+            ))),
+        ),
+        State::Json(j) => ("json", Some(Box::new(Value::String(j.clone())))),
+        State::Bytes(b) => (
+            "bytes",
+            Some(Box::new(Value::List(b.iter().map(|&byte| Value::U8(byte)).collect()))),
+        ),
+    };
+    Value::Variant {
+        discriminant: disc.into(),
+        payload,
     }
 }
 
-fn wit_dist_to_out(dist: Vec<wit::DistributionEntry>) -> Vec<DistributionEntry> {
-    dist.into_iter()
-        .map(|e| DistributionEntry {
-            id: e.id,
-            probability: e.probability,
+fn val_candidate(id: &str, description: &Option<String>) -> Value {
+    let desc_val = description
+        .as_ref()
+        .map(|s| Box::new(Value::String(s.clone())));
+    Value::Record(vec![
+        ("id".into(), Value::String(id.into())),
+        ("description".into(), Value::Option(desc_val)),
+    ])
+}
+
+fn val_question(instructions: &str, candidates: &[(String, Option<String>)]) -> Value {
+    Value::Record(vec![
+        ("instructions".into(), Value::String(instructions.into())),
+        (
+            "candidates".into(),
+            Value::List(candidates.iter().map(|(id, d)| val_candidate(id, d)).collect()),
+        ),
+    ])
+}
+
+fn val_rung(rung: &Rung) -> Value {
+    Value::Record(vec![
+        ("id".into(), Value::String(rung.id.clone())),
+        ("description".into(), Value::String(rung.description.clone())),
+    ])
+}
+
+fn val_decision_op(op: &DecideOp) -> Value {
+    let (disc, payload): (&str, Option<Box<Value>>) = match op {
+        DecideOp::Choose { instructions, candidates } => (
+            "choose",
+            Some(Box::new(val_question(instructions, candidates))),
+        ),
+        DecideOp::Score { instructions, rungs } => (
+            "score",
+            Some(Box::new(Value::Tuple(vec![
+                Value::String(instructions.clone()),
+                Value::List(rungs.iter().map(val_rung).collect()),
+            ]))),
+        ),
+        DecideOp::Judge { proposition } => (
+            "judge",
+            Some(Box::new(Value::String(proposition.clone()))),
+        ),
+        DecideOp::Evaluate { instructions, candidates } => (
+            "evaluate",
+            Some(Box::new(val_question(instructions, candidates))),
+        ),
+    };
+    Value::Variant {
+        discriminant: disc.into(),
+        payload,
+    }
+}
+
+fn val_decision_spec(spec: &DecideSpec) -> Value {
+    Value::Record(vec![
+        ("key".into(), Value::String(spec.key.clone())),
+        ("op".into(), val_decision_op(&spec.op)),
+    ])
+}
+
+// ── Val extractors ────────────────────────────────────────────
+
+fn single_return(mut vs: Vec<Value>, where_: &str) -> Result<Value> {
+    if vs.len() != 1 {
+        return Err(anyhow!("{where_}: expected 1 return, got {}", vs.len()));
+    }
+    Ok(vs.remove(0))
+}
+
+fn unwrap_result_ok(v: Value, where_: &str) -> Result<Value> {
+    match v {
+        Value::Result(Ok(Some(inner))) => Ok(*inner),
+        Value::Result(Ok(None)) => {
+            Err(anyhow!("{where_}: result<ok=()> returned ok but harness expected a payload"))
+        }
+        Value::Result(Err(Some(err))) => {
+            Err(anyhow!("{where_}: wit error variant: {err:?}"))
+        }
+        Value::Result(Err(None)) => Err(anyhow!("{where_}: wit error (payload-less)")),
+        other => Err(anyhow!("{where_}: expected Value::Result, got {other:?}")),
+    }
+}
+
+fn as_record<'a>(v: &'a Value, where_: &str) -> Result<&'a Vec<(String, Value)>> {
+    match v {
+        Value::Record(fields) => Ok(fields),
+        other => Err(anyhow!("{where_}: expected Value::Record, got {other:?}")),
+    }
+}
+
+fn get_field<'a>(fields: &'a [(String, Value)], name: &str, where_: &str) -> Result<&'a Value> {
+    fields
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v)
+        .ok_or_else(|| anyhow!("{where_}: missing field `{name}`"))
+}
+
+fn as_string(v: &Value, where_: &str) -> Result<String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        other => Err(anyhow!("{where_}: expected Value::String, got {other:?}")),
+    }
+}
+
+fn as_f64(v: &Value, where_: &str) -> Result<f64> {
+    match v {
+        Value::F64(f) => Ok(*f),
+        other => Err(anyhow!("{where_}: expected Value::F64, got {other:?}")),
+    }
+}
+
+fn as_option_f64(v: &Value, where_: &str) -> Result<Option<f64>> {
+    match v {
+        Value::Option(None) => Ok(None),
+        Value::Option(Some(inner)) => Ok(Some(as_f64(inner, where_)?)),
+        other => Err(anyhow!("{where_}: expected Value::Option(f64), got {other:?}")),
+    }
+}
+
+fn as_distribution(v: &Value, where_: &str) -> Result<Vec<DistributionEntry>> {
+    match v {
+        Value::List(items) => items
+            .iter()
+            .map(|item| {
+                let fields = as_record(item, where_)?;
+                let id = as_string(get_field(fields, "id", where_)?, where_)?;
+                let probability = as_f64(get_field(fields, "probability", where_)?, where_)?;
+                Ok(DistributionEntry { id, probability })
+            })
+            .collect(),
+        other => Err(anyhow!("{where_}: expected Value::List, got {other:?}")),
+    }
+}
+
+fn parse_choice_result(v: &Value) -> Result<(String, Vec<DistributionEntry>, Option<f64>)> {
+    let fields = as_record(v, "choice-result")?;
+    let winner = as_string(get_field(fields, "winner", "choice-result")?, "choice-result")?;
+    let distribution = as_distribution(
+        get_field(fields, "distribution", "choice-result")?,
+        "choice-result",
+    )?;
+    let confidence =
+        as_option_f64(get_field(fields, "confidence", "choice-result")?, "choice-result")?;
+    Ok((winner, distribution, confidence))
+}
+
+fn parse_score_result(v: &Value) -> Result<(f64, Vec<DistributionEntry>, Option<f64>)> {
+    let fields = as_record(v, "score-result")?;
+    let expected_value = as_f64(get_field(fields, "expected-value", "score-result")?, "score-result")?;
+    let distribution = as_distribution(
+        get_field(fields, "distribution", "score-result")?,
+        "score-result",
+    )?;
+    let confidence =
+        as_option_f64(get_field(fields, "confidence", "score-result")?, "score-result")?;
+    Ok((expected_value, distribution, confidence))
+}
+
+fn parse_judge_result(v: &Value) -> Result<(f64, Vec<DistributionEntry>, Option<f64>)> {
+    let fields = as_record(v, "judge-result")?;
+    let p_true = as_f64(get_field(fields, "p-true", "judge-result")?, "judge-result")?;
+    let distribution = as_distribution(
+        get_field(fields, "distribution", "judge-result")?,
+        "judge-result",
+    )?;
+    let confidence =
+        as_option_f64(get_field(fields, "confidence", "judge-result")?, "judge-result")?;
+    Ok((p_true, distribution, confidence))
+}
+
+fn parse_decide_entries(v: &Value) -> Result<Vec<(String, DecideOutcome)>> {
+    let items = match v {
+        Value::List(items) => items,
+        other => return Err(anyhow!("decide: expected Value::List, got {other:?}")),
+    };
+    items
+        .iter()
+        .map(|item| {
+            let fields = as_record(item, "decide-entry")?;
+            let key = as_string(get_field(fields, "key", "decide-entry")?, "decide-entry")?;
+            let outcome_val = get_field(fields, "outcome", "decide-entry")?;
+            let outcome = parse_decide_outcome(outcome_val)?;
+            Ok((key, outcome))
         })
         .collect()
 }
 
-fn decide_op_to_wit(op: &DecideOp) -> wit::DecisionOp {
-    match op {
-        DecideOp::Choose { instructions, candidates } => {
-            wit::DecisionOp::Choose(wit::Question {
-                instructions: instructions.clone(),
-                candidates: candidates
-                    .iter()
-                    .map(|(id, desc)| wit::Candidate {
-                        id: id.clone(),
-                        description: desc.clone(),
-                    })
-                    .collect(),
+fn parse_decide_outcome(v: &Value) -> Result<DecideOutcome> {
+    let (disc, payload) = match v {
+        Value::Variant { discriminant, payload } => (discriminant.as_str(), payload),
+        other => return Err(anyhow!("decide-outcome: expected Value::Variant, got {other:?}")),
+    };
+    let payload = payload
+        .as_deref()
+        .ok_or_else(|| anyhow!("decide-outcome: variant {disc} missing payload"))?;
+    Ok(match disc {
+        "choose" => {
+            let (winner, distribution, confidence) = parse_choice_result(payload)?;
+            DecideOutcome::Choose(ChoiceOutcome {
+                winner,
+                distribution,
+                confidence,
+                inference_seconds: 0.0,
             })
         }
-        DecideOp::Score { instructions, rungs } => wit::DecisionOp::Score((
-            instructions.clone(),
-            rungs
-                .iter()
-                .map(|r| wit::ScoreLevel {
-                    id: r.id.clone(),
-                    description: r.description.clone(),
-                })
-                .collect(),
-        )),
-        DecideOp::Judge { proposition } => wit::DecisionOp::Judge(proposition.clone()),
-        DecideOp::Evaluate { instructions, candidates } => {
-            wit::DecisionOp::Evaluate(wit::Question {
-                instructions: instructions.clone(),
-                candidates: candidates
-                    .iter()
-                    .map(|(id, desc)| wit::Candidate {
-                        id: id.clone(),
-                        description: desc.clone(),
-                    })
-                    .collect(),
+        "score" => {
+            let (expected_value, distribution, confidence) = parse_score_result(payload)?;
+            DecideOutcome::Score(ScoreOutcome {
+                expected_value,
+                distribution,
+                confidence,
+                inference_seconds: 0.0,
             })
         }
-    }
-}
-
-pub fn build_engine() -> Result<Engine> {
-    let mut cfg = Config::new();
-    cfg.wasm_component_model(true);
-    cfg.wasm_gc(true);
-    Engine::new(&cfg).map_err(anyhow::Error::from)
-}
-
-fn block_on<F, T>(fut: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("build tokio runtime for block_on");
-    rt.block_on(fut)
+        "judge" => {
+            let (p_true, distribution, confidence) = parse_judge_result(payload)?;
+            DecideOutcome::Judge(JudgeOutcome {
+                p_true,
+                distribution,
+                confidence,
+                inference_seconds: 0.0,
+            })
+        }
+        "evaluate" => DecideOutcome::Evaluate {
+            distribution: as_distribution(payload, "evaluate")?,
+        },
+        other => return Err(anyhow!("decide-outcome: unknown variant {other}")),
+    })
 }

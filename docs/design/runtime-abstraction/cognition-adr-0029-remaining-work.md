@@ -580,6 +580,54 @@ are PRESERVED continuously across this arc.
 - **This plan doc** documents the full backlog + per-crate
   classification + session order.
 
+### Session 10 LANDED (2026-10-11)
+
+`decision-composed-host` migrated end-to-end:
+
+- World-level `wasmtime::component::bindgen!` deleted from
+  `host/mod.rs`. `host::DecisionComposedLlama` + `::Pre` +
+  `::HostState` + `::WasiView` all gone.
+- `host/mod.rs` reduced to two tiny builders:
+  `build_host_imports()` installs the Slice-2A
+  `cognition_llama_runtime_host::LlamaRuntimeHost` on
+  `HostImports::new()` via its abstraction-side wire
+  (`install_on`) — the `sync_bridge_resource::install_host_call`
+  bridge from Slice 2A disappears here. `build_wasi(model_dir)`
+  returns a `WasiEnvironment` with the `/models` preopen.
+- `lib.rs` reshape: 4 shared `invoke_X_pre` entry points keep
+  their public signatures but drop the `(engine, pre)` prefix
+  arg — a new `DecisionPre { runtime, component }` owns the
+  compiled component + runtime handle.
+- `make_pre(component_wasm: &PathBuf) -> DecisionPre` replaces
+  `build_engine` + `Component::from_file` + `make_pre`
+  (wasmtime-flavoured) with one `SelectedSyncRuntime::new +
+  compile_component` sequence.
+- `instantiate(pre, model_dir)` builds `ExecutionContext::new().
+  with_wasi(wasi).with_host_imports(imports)` and calls
+  `pre.runtime.instantiate(&pre.component, ctx)` — fresh
+  `SelectedSyncInstance` per call-site, preserving the
+  pre-migration fresh-Store-per-call discipline.
+- Each verb (`choose`, `score`, `judge`, `decide`) hand-marshals
+  its WIT record / variant arguments via `val_state`,
+  `val_question`, `val_rung`, `val_decision_spec`, etc. and
+  parses the result via `parse_choice_result`,
+  `parse_score_result`, `parse_judge_result`,
+  `parse_decide_entries`.
+- `wasmtime::Config::wasm_gc(true)` disappears — the v48 adapter
+  configures gc when `wasm_exceptions(true)` is on.
+- `store.set_hostcall_fuel(1 << 30)` disappears — the adapter
+  auto-sets hostcall-fuel to `usize::MAX`.
+- `block_on` + tokio helpers disappear — `SelectedSyncRuntime`
+  owns its own private tokio.
+
+Cargo.toml: raw `wasmtime` + `wasmtime-wasi` + `wasmos-runtime` +
+`tokio` deps retired. New deps: `wasmos-runtime-api` +
+`wasmos-runtime-select = {features = ["wasmtime-lts",
+"sync-facade"]}` + `bytes`.
+
+`cargo check -p decision-composed-host` (lib + bin) ✓; §6.5
+enforcement test stays green.
+
 ### Session 3 LANDED (2026-10-11)
 
 `ggml-webgpu-consumer-harness` migrated end-to-end. Delete the
@@ -618,7 +666,7 @@ per-slice gates.
 
 ### Remaining work for arc closure (§9 minimum-viable)
 
-Two sessions still required (per §9 "minimum-viable close:
+One session still required (per §9 "minimum-viable close:
 do Sessions 3, 4, 10"):
 
 - **Session 3**: `ggml-webgpu-consumer-harness` — orphan
