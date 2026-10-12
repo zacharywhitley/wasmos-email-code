@@ -1,0 +1,291 @@
+# Cognition `-wasmtime` crates: ADR-0029 audit + migration plan
+
+**Date opened:** 2026-10-11 (same day as the cognition subtree import).
+**Status:** **PLAN** — no code migration performed yet. The §6.5
+whitelist entry at the nested-workspace boundary unblocks the
+import; per-crate work is the real backlog.
+**Anchors:** ADR-0029 §Phase 6.6 (`#[host_iface]` macro),
+`docs/design/runtime-abstraction/fortunecookie-wasmtime-crates-adr-0029-audit.md`
+(the directly analogous migration — 4 crates / 6 slices / closed
+2026-09-23), `docs/design/runtime-abstraction/api-surface-discipline.md`,
+`crates/wasmos-artifact-service-host/src/abstraction.rs` (closest
+precedent for a host-call satisfier in `wasmos:` namespace).
+
+## Background
+
+Cognition — the on-device ML inference substrate consolidated into
+`wasmos/cognition/` on 2026-10-11 — ships 262 crates. 30 of them
+name the raw `wasmtime` crate (strict `^\s*wasmtime(-\w+)?\s*=`
+dep-line match in some Cargo.toml section):
+
+- **23 in `[dependencies]`** — real ADR-0029 migration backlog.
+- **3 in `[dev-dependencies]`** — integration-test harnesses that
+  pin to wasmtime 48 to drive a specific `.wasm` artifact under
+  a deterministic host. Legitimate per the same precedent that
+  whitelists `runtime/differential/Cargo.toml` + `runtime/perf/
+  Cargo.toml` + `wasm-cm/tests/differential/Cargo.toml` in
+  `runtime/selector/tests/no_direct_adapter_dep.rs`.
+- **4 in `[target.'cfg(not(target_family = "wasm"))'.dependencies]`**
+  — target-gated native hosts whose purpose is to BE the
+  wasmtime-backed host for an ML runtime. Legitimate.
+
+Separately, `wasmos-runtime-wasmtime-v48` appears in two cognition
+Cargo.tomls, both in sections the strict rule accepts:
+
+- `cognition/Cargo.toml` line 125 — in a
+  `[patch."https://github.com/tegmentum/wasmos.git"]` block,
+  redirecting a transitive git dep to the local checkout. Same
+  shape as `tvm-wasm/Cargo.toml`'s whitelisted entry.
+- `cognition/crates/wasmos-host-primitives-w48/Cargo.toml` line 89
+  — in `[dev-dependencies]`, wiring the ADR-0029 escape-hatch
+  bridge in an integration test. Legitimate dev-dep use.
+
+No cognition member declares `wasmos-runtime-wasmtime-v48` in a
+runtime `[dependencies]` section.
+
+## Per-crate audit
+
+Classification key:
+
+- **MIGRATE-HOST** — host-call satisfier using `wasmtime::
+  component::bindgen!`. Migration pattern: replace `bindgen!` with
+  `#[host_iface]`, impls go on a backend trait, install via
+  `HostImports`. Precedent: `crates/wasmos-artifact-service-host/
+  src/abstraction.rs`.
+- **MIGRATE-RUNNER** — owns a `wasmtime::Engine` + `Store` +
+  `Linker` and dispatches a component. Migration pattern: swap
+  the Engine/Store/Linker triad for `SelectedSyncRuntime` from
+  `wasmos-runtime-select`. Precedent: the §6.5 migration note in
+  `runtime/selector/tests/no_direct_adapter_dep.rs` points at
+  commit `331c1338d` ("the 2026-09-26 migration" in that test's
+  error message) as a worked example.
+- **MIGRATE-DECISION** — architecture question has to be
+  answered before migration can proceed (e.g. does the abstraction
+  cover dynamic `Val` dispatch? resource-table coexistence across
+  multiple bridges?). Flag + resolve before coding.
+- **LEGIT-DEV-DEP** — raw wasmtime in `[dev-dependencies]` for an
+  integration test. Analogous to the §6.5 differential/perf
+  whitelist. No migration.
+- **LEGIT-TARGET-GATED** — raw wasmtime in `[target.cfg(not(
+  target_family = "wasm"))'.dependencies]`. The crate IS the
+  native wasmtime-backed host for an ML runtime; direct wasmtime
+  dep is the whole point. No migration (but the ADR-0029 §25
+  naming convention would suggest renaming to a `-w48` suffix;
+  defer that as its own slice).
+- **DIRECT-ADAPTER** — a `-w48`-suffixed crate deliberately
+  pinned to the wasmtime 48 ABI per ADR-0029 §25 crate-name-
+  immutability. The naming marks it as a direct consumer by
+  design. No migration.
+
+### MIGRATE-HOST (12 crates)
+
+Pattern: these implement a WIT interface's host side via
+`wasmtime::component::bindgen!`. Each gets:
+
+1. Delete `wasmtime::component::bindgen!({ … })`.
+2. Add `#[host_iface(…)]` trait, driving the same WIT.
+3. Rewrite `impl types::Host*` on a backend trait.
+4. Replace `add_to_linker::<T, Marker>(linker, getter)` with
+   `install_on(&mut host_imports: HostImports)` matching
+   `wasmos-artifact-service-host::install_on`.
+5. If the WIT names a resource, swap `wasmtime::component::
+   Resource<T>` for `wasmos_runtime_api::Resource<T>` and the
+   `wasmtime::component::ResourceTable` for an `Arc<Mutex<HashMap<
+   u32, State>>>` side-table (per the `wasmos-artifact-service-host`
+   recipe) OR a `wasmos_runtime_api::ResourceTable` if available.
+6. Return type: `wasmtime::Result<T>` → `RuntimeResult<T>`.
+
+Crates:
+
+- `cognition-artifact-source-host` — 358 LOC, 1 WIT iface, 1
+  resource, 8 unit tests, **zero consumers today** (orphan — the
+  cleanest pilot candidate; migration can land without updating
+  downstream code).
+- `cognition-llama-runtime-host` — need per-crate line count;
+  likely similar shape.
+- `cognition-openvino-adapter-host` — ditto.
+- `cognition-wasi-nn-native-host` — ditto.
+- `decision-composed-host` — composed-host variant; may own an
+  Engine too (bordering on MIGRATE-RUNNER).
+- `inflect-component-host` — **wasmtime 34 outlier**. See the
+  "Wasmtime 34 drift" section below; migration goes with a
+  version bump that is itself a 14-major-version API migration.
+- `ocr-pipeline-composed-host`
+- `piper-tts-composed-host`
+- `text-detect-composed-host`
+- `trocr-composed-host`
+- `vela2-composed-host`
+- `whisper-composed-host`
+
+### MIGRATE-RUNNER (11 crates)
+
+Pattern: these build a `wasmtime::Config` + `Engine` + `Store<T>`
++ `Linker<T>`, call `wasmtime::component::Component::new(engine,
+bytes)`, instantiate, and dispatch typed WIT exports. Migration:
+
+1. Replace `Engine::new(&Config::new().config_bits(…))` with
+   `SelectedSyncRuntime::new(…)` — the selector factory. Keep
+   feature parity by passing config via `wasmos_runtime_api::
+   ExecutionSpec`.
+2. Replace raw `Store::new(&engine, state)` with the Store surface
+   the selected `SelectedSyncRuntime` returns.
+3. Replace `Linker::new(&engine)` with the HostImports-based
+   wiring from `wasmos_runtime_api`.
+4. Replace `linker.component_linker().instantiate(&mut store,
+   &component)` with `runtime.instantiate(bytes, host_imports)`.
+5. For typed export dispatch, use `Instance::call_typed_export`
+   (per `runtime/api/src/runtime.rs`).
+
+Crates:
+
+- `cognition-gliner-runner`
+- `cognition-hand-landmark-runner`
+- `cognition-t5-runner`
+- `cognition-vit-runner`
+- `cognition-verify-native` — probably has host-side wiring too;
+  classification refinement needed.
+- `cognition-verify-native-all` — ditto.
+- `cognition-verify-native-all-executorch` — ditto.
+- `executorch-runtime-native` — note this is also LEGIT-TARGET-
+  GATED; may actually stay direct per the native-host rationale.
+- `ggml-webgpu-consumer-harness`
+- `text-generation-runner`
+- `tvm-tiered-native-host`
+
+### MIGRATE-DECISION (1 crate)
+
+- `cognition-verify` — uses `wasmtime::component::Val` + `Func::
+  call` for dynamic dispatch (confirmed by grep: this is the only
+  cognition crate with `Val`/`Func::call` sites). Decision point:
+  does `wasmos_runtime_api::Instance::call_export(name, args:
+  &[Value]) -> Vec<Value>` cover the shape? It appears so (per
+  `runtime/api/src/runtime.rs:408` + `runtime/api/src/value.rs`'s
+  `Value` which mirrors `wasmtime::component::Val`). Confirm the
+  one-to-one coverage before coding.
+
+### LEGIT-DEV-DEP (3 crates — no migration)
+
+- `vela2-component` — integration tests in `tests/wasmtime_
+  integration.rs`.
+- `vela2-composed-host` — ditto + `tests/browser_composed_
+  wasmtime.rs`.
+- `vela2-decoder-component` — ditto in `tests/wasmtime_
+  integration.rs`.
+
+**Follow-on:** these should get an `[allow(wasmtime_dev_dep)]` or
+similar annotation (or just a comment on each `wasmtime` line)
+documenting that the dev-dep is intentional per this audit. Low-
+priority.
+
+### LEGIT-TARGET-GATED (4 crates — no migration, maybe rename)
+
+- `executorch-runtime-native`
+- `litert-native-host`
+- `litert-runtime-native`
+- `wasi-nn-native-host`
+
+**Follow-on:** ADR-0029 §25 crate-name-immutability would prefer
+these be named with a `-w48` suffix (precedent:
+`fc-runtime-wasmtime-v48`). Deferred as a cross-cutting rename
+slice.
+
+### DIRECT-ADAPTER (1 crate — no migration)
+
+- `wasmos-host-primitives-w48` — the `-w48` naming is the
+  ADR-0029 §25 sanctioned marker. The dev-dep on
+  `wasmos-runtime-wasmtime-v48` wires the escape-hatch bridge
+  integration test. This crate's shape is the sanctioned
+  pattern.
+
+## Wasmtime 34 drift (`inflect-component-host`)
+
+Only one cognition crate pins a wasmtime version other than
+48.0.1: `inflect-component-host` pins `wasmtime = "34"` and uses
+raw `wasmtime::{Config, Engine, Store}` + `wasmtime::component::
+Component`.
+
+Bumping 34 → 48 is NOT a one-line Cargo.toml change — the API
+drifted substantially across 14 majors (Config/WasiCtx shape,
+Linker signature, bindgen! options, async surface, Component
+interface loading, etc.). The migration is better handled by
+rolling the version bump WITH the ADR-0029 host-iface migration
+in one slice: delete the raw-wasmtime code path entirely rather
+than fixing it twice.
+
+Classification: MIGRATE-HOST, done in its own slice because of
+the API-surface cost. Place it last in the migration order.
+
+## Suggested slice order
+
+1. **Slice 1 — Pilot: `cognition-artifact-source-host`.** Orphan
+   crate (no consumers), host-only shape, builds cleanly without
+   engine toolchains, direct precedent at
+   `wasmos-artifact-service-host`. Lands the pattern.
+2. **Slice 2 — The 4 straightforward host-call satisfiers:**
+   `cognition-llama-runtime-host`, `cognition-openvino-adapter-
+   host`, `cognition-wasi-nn-native-host`, `decision-composed-
+   host`. Classify each in detail first (consumer count, LOC,
+   resource shape) and migrate in a batch.
+3. **Slice 3 — The 6 composed-hosts:** `ocr-pipeline-composed-
+   host`, `piper-tts-composed-host`, `text-detect-composed-host`,
+   `trocr-composed-host`, `vela2-composed-host`, `whisper-
+   composed-host`. These likely share more wiring boilerplate; a
+   shared helper may fall out.
+4. **Slice 4 — The runners:** 11 crates. Each has an Engine of
+   its own; migration is the Engine-triad swap. Model execution
+   is engine-toolchain-bound (ORT/LiteRT/OpenVINO/ExecuTorch) —
+   if those aren't available on the dev workstation, carry over
+   the current tests under `#[ignore]` on the migrated binding
+   until a toolchain host runs them.
+5. **Slice 5 — `cognition-verify`:** needs the MIGRATE-DECISION
+   check done first, then follows MIGRATE-HOST but with dynamic-
+   Val dispatch.
+6. **Slice 6 — `inflect-component-host`:** carries the wasmtime
+   34 → 48 bump in the host-iface migration.
+7. **Slice 7 — rename LEGIT-TARGET-GATED crates with the `-w48`
+   suffix per §25.** Breaks every consumer name; coordinate
+   across cognition and any external consumer that re-emerges.
+
+Each slice ends with the `runtime/selector/tests/no_direct_
+adapter_dep.rs` test staying green AND `cd cognition && cargo
+check --workspace --exclude <engine-bound-crates>` passing. The
+whitelist entry on `cognition/Cargo.toml` can be retired as the
+last step of the arc (once no member's dep tree pulls v48
+transitively through anywhere BUT the sanctioned direct-adapter
++ dev-dep slots).
+
+## Open design questions
+
+1. **Resource-table coexistence.** `cognition-artifact-source-
+   host`'s module doc says "any wasmtime resource type coexists
+   with ArtifactSourceEntry in the same table, so a consumer
+   that already runs another bridge (llama-runtime, openvino-
+   runtime) can share one table across all bridges." The
+   `wasmos-artifact-service-host` precedent uses a per-handler
+   side-table (`Arc<Mutex<HashMap<u32, State>>>`). Confirm
+   whether the abstraction has a shared-table primitive or
+   whether the pattern is one side-table per handler.
+2. **Dynamic Val dispatch coverage.** Verify
+   `wasmos_runtime_api::Instance::call_export` covers every
+   `wasmtime::component::Val` variant cognition-verify uses.
+3. **Config feature parity.** Each MIGRATE-RUNNER declares a
+   `wasmtime::Config` with specific features (cranelift, async,
+   component-model-bytes, etc.). Verify
+   `wasmos_runtime_api::ExecutionSpec` covers equivalent toggles,
+   or add fields where missing (the "secure + generally useful"
+   bar from the FC audit).
+4. **WASI surface.** All runners use `wasmtime_wasi::{WasiCtx,
+   WasiCtxBuilder}`. Verify the abstraction provides a WASI
+   plumbing path, or document the manual-wire alternative.
+
+## References
+
+- The §6.5 enforcement test:
+  `runtime/selector/tests/no_direct_adapter_dep.rs`.
+- Memory `project_cognition_consolidation` for the strict-audit
+  counts.
+- Memory `project_adr0029_fc_wasmtime_arc` for the FC migration
+  closing summary.
+- `crates/wasmos-artifact-service-host/src/abstraction.rs` for
+  the `#[host_iface]` precedent that cognition-side crates will
+  closely mirror.
