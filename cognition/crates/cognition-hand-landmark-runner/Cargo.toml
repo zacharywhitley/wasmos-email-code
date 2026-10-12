@@ -6,20 +6,16 @@ rust-version.workspace = true
 publish = false
 license = "MIT OR Apache-2.0"
 description = """
-Wasmtime host for the composed §18 hand-landmark ML nodes
-(`palm-detect-composed` + `landmarks-model-composed`).  Structural
-sibling of `text-generation-runner::host::ComposedGuestHost` on the
-LLM side — same shared-Engine + shared-Component + fresh-Store-per-
-call discipline, same wasmos-runtime linker + wasmtime-wasi p2
-wiring.  Adds `wasi-nn-native-host::add_all_wasi_nn_primitives` on
-the linker so the composed guests' `host:litert-runtime@0.1.0`
-import resolves natively.
-
-Drops in as the replacement for `stub_palm_detect` /
-`stub_landmarks_model` in the
-`hand_tracker_via_typed_plan` example — same shape, real weights
-loaded from the wasi:filesystem preopen of
-`cognition-models/hand-landmark/`.
+ADR-0029 abstraction-side embedder for the composed §18
+hand-landmark ML nodes (`palm-detect-composed` +
+`landmarks-model-composed`).  Migrated 2026-10-11 (Session 8 of the
+cognition ADR-0029 arc) from world-level
+`wasmtime::component::bindgen!` + the Engine/Store/Linker triad onto
+`wasmos_runtime_select::SelectedSyncRuntime`; the LiteRT Layer-1
+primitive handler installs on `HostImports` via its Session-2
+abstraction wire (`LitertRuntimeHost::install_on`) rather than the
+raw-wasmtime `wasi-nn-native-host` bridge the pre-migration code
+reached.
 """
 
 [lib]
@@ -29,36 +25,23 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+bytes = "1"
 
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "cranelift",
-    "std",
-    "async",
-] }
-wasmtime-wasi = "48.0.1"
-
-# Wasmos runtime — same pin the LLM composed host uses.
-wasmos-runtime = { path = "../../.." }
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value. The
+# bindgen-era wasmtime + wasmtime-wasi + wasmos-runtime deps retired
+# in Session 8 of the cognition ADR-0029 arc.
 wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
-# Shared wasi:nn Layer-1 primitives (host:litert-runtime, host:onnx-
-# runtime, host:tvm-runtime; palm-detect + landmarks-model composed
-# guests import only host:litert-runtime).  Registered without the
-# executorch feature to avoid its native dep chain — LiteRT is
-# statically compiled in wasmos-host-primitives-w48 which
-# wasi-nn-native-host pulls in.
-wasi-nn-native-host = { path = "../wasi-nn-native-host", default-features = false }
-# The bindgen `with:` clause references
-# `litert_runtime_native::runtime` directly for the
-# `host:litert-runtime@0.1.0` import — direct dep so the
-# path resolves at macro-expansion time.
+# ADR-0029 handler for host:litert-runtime/runtime@0.1.0 — the
+# Layer-1 primitive both composed guests import. Installs on
+# HostImports via its install_on wire (added in Session 2 of this
+# same arc).
 litert-runtime-native = { path = "../litert-runtime-native" }
 
-# Rust-side types for the exports — the wasmtime bindgen types
-# convert to these on the way out.
+# Rust-side types for the exports — the WIT bindgen types convert
+# to these on the way out via hand-marshalled Value lifting.
 cognition-vision = { path = "../cognition-vision" }
 
 [dev-dependencies]
