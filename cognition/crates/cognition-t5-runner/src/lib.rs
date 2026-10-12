@@ -214,6 +214,11 @@ impl Runner {
         wire_native_tokenizer: bool,
     ) -> Result<Vec<GenerationEvent>> {
         let wasi = self.build_wasi_ctx()?;
+        // Clone the Option<Arc> for the handler install below;
+        // the state consumes the original to keep HostState shape
+        // backwards-compatible (the field is still read by the
+        // composed-path check below).
+        let state_tokenizer = tokenizer.clone();
         let state = HostState {
             wasi,
             table: ResourceTable::new(),
@@ -244,8 +249,20 @@ impl Runner {
             .map_err(|e| anyhow!("install host:onnx-runtime via bridge: {e:#}"))?;
         }
         if wire_native_tokenizer {
-            t5_tokenizer::add_to_linker(&mut linker)
-                .map_err(|e| anyhow!("t5_tokenizer::add_to_linker: {e:#}"))?;
+            if let Some(tok) = state_tokenizer.as_ref() {
+                // ADR-0029 migration: install `T5TokenizerHost` via the
+                // bridge pattern (replaces the retired bindgen path).
+                let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+                    std::sync::Arc::new(t5_tokenizer::T5TokenizerHost::new(tok.clone()));
+                wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+                    &self.engine,
+                    &mut linker,
+                    &self.component,
+                    t5_tokenizer::INTERFACE_NAME,
+                    handler,
+                )
+                .map_err(|e| anyhow!("install tegmentum:tokenizer via bridge: {e:#}"))?;
+            }
         }
 
         let instance = linker

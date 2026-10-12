@@ -1,47 +1,76 @@
-//! Native wasmtime satisfier for `tegmentum:tokenizer/tokenizer@0.1.0`.
+//! ADR-0029 abstraction-side satisfier for
+//! `tegmentum:tokenizer/tokenizer@0.1.0`.
 //!
-//! Backs the WIT's four verbs (get-capabilities, encode,
-//! decode, count) against `tokenizers::Tokenizer` loaded from
-//! a HuggingFace `tokenizer.json` blob. Same shape
-//! cognition-llama-runtime-host uses for host:llama-runtime,
-//! but the resource state is a shared `Arc<NativeTokenizer>`
-//! (one tokenizer per Runner instance, N generate() calls
-//! reuse the same handle).
+//! Migrated 2026-10-11 from `wasmtime::component::bindgen!` to
+//! `wasmos_runtime_api`'s `#[host_iface(sync)]` seam. The host
+//! installs on a wasmtime linker via
+//! `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
 //!
-//! # Why a native satisfier instead of a wac-plugged
-//! stringcheese pack?
-//!
-//! Stringcheese doesn't ship a T5 pack yet. This runner
-//! satisfies the WIT natively so the T5 slice-4 stack can be
-//! proven end-to-end today. A follow-on can swap this for the
-//! wasmos-compose plan-v1 flow (compose T5 + stringcheese-T5-
-//! pack, instantiate the composed wasm) once a stringcheese T5
-//! pack lands.
+//! Backs the WIT's four verbs (get-capabilities, encode, decode,
+//! count) against `tokenizers::Tokenizer` loaded from a
+//! HuggingFace `tokenizer.json` blob. The handler owns an
+//! `Arc<NativeTokenizer>`; one tokenizer per Runner instance, N
+//! generate() calls reuse the same handle.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use wasmtime::component::{HasData, Linker};
+use wasmos_runtime_api::{
+    host_iface, HostCallContext, HostImports, RuntimeResult, WitRecord, WitVariant,
+};
 
-// bindgen against wit/deps/tegmentum-tokenizer/tokenizer.wit.
-// Path is workspace-relative from this crate's Cargo.toml.
-wasmtime::component::bindgen!({
-    path: "../../wit",
-    interfaces: "import tegmentum:tokenizer/tokenizer@0.1.0;",
-    imports: { default: trappable },
-});
+pub const INTERFACE_NAME: &str = "tegmentum:tokenizer/tokenizer@0.1.0";
 
-pub use tegmentum::tokenizer::tokenizer as wit;
+// ── WIT mirror types ────────────────────────────────────────────
 
-/// Wraps a `tokenizers::Tokenizer` behind Send+Sync so the
-/// satisfier can share one handle across the linker's
-/// dispatch closure.
+/// Mirror of the WIT `tegmentum:tokenizer/tokenizer.capabilities`
+/// record.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Capabilities {
+    pub model_type: String,
+    pub variant_id: String,
+    pub version: String,
+    pub vocab_size: u32,
+    pub has_byte_fallback: bool,
+    pub has_special_tokens: bool,
+}
+
+/// Mirror of the WIT `tegmentum:tokenizer/tokenizer.range` record
+/// — one per-token character-span start/end pair.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Range {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Mirror of the WIT `tegmentum:tokenizer/tokenizer.encoding`
+/// record — the full per-token metadata payload.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Encoding {
+    pub ids: Vec<u32>,
+    pub offsets: Vec<Range>,
+    pub special_mask: Vec<bool>,
+    pub type_ids: Vec<u32>,
+    pub attention_mask: Vec<bool>,
+}
+
+/// Mirror of the WIT `tegmentum:tokenizer/tokenizer.tokenizer-error`
+/// variant.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum TokenizerError {
+    Other(String),
+}
+
+// ── Native tokenizer carrier ────────────────────────────────────
+
+/// Wraps a `tokenizers::Tokenizer` behind Send+Sync so the handler
+/// can share one tokenizer across dispatch calls.
 pub struct NativeTokenizer {
     inner: tokenizers::Tokenizer,
-    /// Cached vocab size (WIT `capabilities.vocab-size` is a
-    /// u32 — the inner call to `get_vocab_size(true)` is
-    /// cheap but stashing it lets get-capabilities be a
-    /// one-shot read).
+    /// Cached vocab size (WIT `capabilities.vocab-size` is a u32 —
+    /// the inner call to `get_vocab_size(true)` is cheap but
+    /// stashing it lets get-capabilities be a one-shot read).
     vocab_size: u32,
 }
 
@@ -71,50 +100,57 @@ impl std::fmt::Debug for NativeTokenizer {
     }
 }
 
-/// Register `tegmentum:tokenizer/tokenizer@0.1.0` on the
-/// linker. The runner's HostState carries the
-/// `Arc<NativeTokenizer>` via the `tokenizer` field the
-/// generated getter fetches.
-pub fn add_to_linker(
-    linker: &mut Linker<crate::HostState>,
-) -> Result<()> {
-    // Impl the wit::Host trait on HostState so the generated
-    // dispatch layer can call it.
-    wit::add_to_linker::<crate::HostState, HostMarker>(linker, |s| s)
-        .map_err(|e| anyhow!("wit::add_to_linker: {e:#}"))
+// ── Host handler ────────────────────────────────────────────────
+
+/// `#[host_iface(sync)]` satisfier for
+/// [`INTERFACE_NAME`]. Owns the `Arc<NativeTokenizer>`.
+///
+/// When the handler is constructed without a tokenizer (`None`),
+/// every method surfaces `TokenizerError::Other` — matches the
+/// pre-migration shape where the composed path didn't register
+/// the satisfier at all.
+pub struct T5TokenizerHost {
+    tokenizer: Option<Arc<NativeTokenizer>>,
 }
 
-struct HostMarker;
+impl T5TokenizerHost {
+    pub fn new(tokenizer: Arc<NativeTokenizer>) -> Self {
+        Self {
+            tokenizer: Some(tokenizer),
+        }
+    }
 
-impl HasData for HostMarker {
-    type Data<'a> = &'a mut crate::HostState;
+    #[allow(dead_code)]
+    pub fn new_empty() -> Self {
+        Self { tokenizer: None }
+    }
+
+    /// Register `self` on `imports` under [`INTERFACE_NAME`].
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync(INTERFACE_NAME, self)
+    }
+
+    fn require(&self) -> Result<&NativeTokenizer, TokenizerError> {
+        self.tokenizer.as_deref().ok_or_else(|| {
+            TokenizerError::Other(
+                "cognition-t5-runner: native tokenizer satisfier called but no \
+                 NativeTokenizer is loaded"
+                    .into(),
+            )
+        })
+    }
 }
 
-// Helper — every wit::Host method needs a tokenizer. In the
-// composed path (Runner::generate_composed) this satisfier
-// isn't registered on the linker, so these methods are never
-// called + the None branch below is only defensive.
-fn require_tokenizer(
-    state: &crate::HostState,
-) -> Result<&NativeTokenizer, wit::TokenizerError> {
-    state.tokenizer.as_deref().ok_or_else(|| {
-        wit::TokenizerError::Other(
-            "cognition-t5-runner: native tokenizer satisfier called but no \
-             NativeTokenizer is loaded — Runner::generate_composed must not \
-             register this satisfier"
-                .into(),
-        )
-    })
-}
-
-impl wit::Host for crate::HostState {
-    fn get_capabilities(&mut self) -> wasmtime::Result<wit::Capabilities> {
+#[host_iface(sync)]
+impl T5TokenizerHost {
+    #[method("get-capabilities")]
+    fn get_capabilities(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Capabilities> {
         let vocab_size = self
             .tokenizer
             .as_ref()
             .map(|t| t.vocab_size())
             .unwrap_or(0);
-        Ok(wit::Capabilities {
+        Ok(Capabilities {
             model_type: "hf-tokenizers".into(),
             variant_id: "native-t5".into(),
             version: "0.1.0".into(),
@@ -124,28 +160,25 @@ impl wit::Host for crate::HostState {
         })
     }
 
+    #[method("encode")]
     fn encode(
-        &mut self,
+        &self,
+        _ctx: &mut HostCallContext<'_>,
         text: String,
-    ) -> wasmtime::Result<Result<wit::Encoding, wit::TokenizerError>> {
-        let tokenizer = match require_tokenizer(self) {
+    ) -> RuntimeResult<Result<Encoding, TokenizerError>> {
+        let tok = match self.require() {
             Ok(t) => t,
             Err(e) => return Ok(Err(e)),
         };
-        let encoded = match tokenizer.inner().encode(text.as_str(), true) {
+        let encoded = match tok.inner().encode(text.as_str(), true) {
             Ok(e) => e,
-            Err(e) => {
-                return Ok(Err(wit::TokenizerError::Other(format!("encode: {e}"))))
-            }
+            Err(e) => return Ok(Err(TokenizerError::Other(format!("encode: {e}")))),
         };
         let ids = encoded.get_ids().to_vec();
-        // Populate the metadata arrays the WIT declares. Every
-        // populated per-token array has the same length as
-        // ids; empty is documented as "not tracked".
         let offsets = encoded
             .get_offsets()
             .iter()
-            .map(|(start, end)| wit::Range {
+            .map(|(start, end)| Range {
                 start: *start as u32,
                 end: *end as u32,
             })
@@ -161,7 +194,7 @@ impl wit::Host for crate::HostState {
             .iter()
             .map(|v| *v == 1)
             .collect();
-        Ok(Ok(wit::Encoding {
+        Ok(Ok(Encoding {
             ids,
             offsets,
             special_mask,
@@ -170,31 +203,35 @@ impl wit::Host for crate::HostState {
         }))
     }
 
+    #[method("decode")]
     fn decode(
-        &mut self,
+        &self,
+        _ctx: &mut HostCallContext<'_>,
         tokens: Vec<u32>,
-    ) -> wasmtime::Result<Result<String, wit::TokenizerError>> {
-        let tokenizer = match require_tokenizer(self) {
+    ) -> RuntimeResult<Result<String, TokenizerError>> {
+        let tok = match self.require() {
             Ok(t) => t,
             Err(e) => return Ok(Err(e)),
         };
-        match tokenizer.inner().decode(&tokens, true) {
+        match tok.inner().decode(&tokens, true) {
             Ok(s) => Ok(Ok(s)),
-            Err(e) => Ok(Err(wit::TokenizerError::Other(format!("decode: {e}")))),
+            Err(e) => Ok(Err(TokenizerError::Other(format!("decode: {e}")))),
         }
     }
 
+    #[method("count")]
     fn count(
-        &mut self,
+        &self,
+        _ctx: &mut HostCallContext<'_>,
         text: String,
-    ) -> wasmtime::Result<Result<u32, wit::TokenizerError>> {
-        let tokenizer = match require_tokenizer(self) {
+    ) -> RuntimeResult<Result<u32, TokenizerError>> {
+        let tok = match self.require() {
             Ok(t) => t,
             Err(e) => return Ok(Err(e)),
         };
-        match tokenizer.inner().encode(text.as_str(), true) {
+        match tok.inner().encode(text.as_str(), true) {
             Ok(e) => Ok(Ok(e.get_ids().len() as u32)),
-            Err(e) => Ok(Err(wit::TokenizerError::Other(format!("count: {e}")))),
+            Err(e) => Ok(Err(TokenizerError::Other(format!("count: {e}")))),
         }
     }
 }
@@ -205,11 +242,6 @@ mod tests {
 
     #[test]
     fn synthetic_tokenizer_round_trip() {
-        // Small WordLevel tokenizer.json fixture — same shape
-        // cognition-tokenizer-huggingface used in its tests.
-        // Written to a tempfile since Tokenizer::from_file
-        // reads from a path (matching how the runner sees the
-        // model dir's tokenizer.json).
         let fixture = r###"{
           "version": "1.0",
           "truncation": null,
@@ -232,7 +264,7 @@ mod tests {
         std::fs::write(&path, fixture).unwrap();
 
         let tok = NativeTokenizer::from_file(&path).unwrap();
-        assert_eq!(tok.vocab_size(), 3); // hello + world + [UNK] added
+        assert_eq!(tok.vocab_size(), 3);
         let enc = tok.inner().encode("hello world", true).unwrap();
         assert_eq!(enc.get_ids(), &[1u32, 2u32]);
         let s = tok.inner().decode(&[1, 2], true).unwrap();
