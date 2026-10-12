@@ -265,23 +265,25 @@ fn d6_resource_double_drop_refused() {
 }
 
 /// §D6 bullet: Resource type-mismatch at call site.
+///
+/// The counter WIT fixture carries TWO resources — `counter` and
+/// `token`. The counter probe constructs a `_cap.Token` instance
+/// and passes it to `_cap.counter_into_value` (which expects
+/// `own<counter>`). The emitter's `_cap_extract_handle` helper
+/// MUST raise TypeError BEFORE any host dispatch — the drop
+/// counter must not advance, and the probe asserts both the
+/// exception class AND the no-advance invariant.
 #[test]
 fn d6_resource_type_mismatch() {
     if !python3_14_available() {
         return;
     }
-    let (stdout, _) = run_shapes_probe();
-    assert!(stdout.contains("SHAPES_PROBE_OK"));
-    // Additionally hit the SQLite-side cross-type rejection (shapes
-    // does not have multiple resource types, but SQLite does). This
-    // check mirrors the `t_typed_resource_cross_type_rejection`
-    // sub-test in `crates/wasmos-py-sqlite-ext/python/tests/edge_cases.py`.
-    //
-    // We don't re-run pylon here; the SQLite-side test is already
-    // part of the arc's green matrix. The emitter-level evidence
-    // for this plan bullet is the `_cap_extract_handle` helper's
-    // PyExc_TypeError branch, exercised at runtime by shapes AND
-    // SQLite probes.
+    let (stdout, stderr) = run_counter_probe();
+    assert!(
+        stdout.contains("COUNTER_DEALLOC_OK"),
+        "counter probe exercises counter_into_value(_cap.Token()) and asserts \
+         TypeError + unchanged drop counter; probe output:\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}"
+    );
 }
 
 /// §D6 bullet: Record with missing field.

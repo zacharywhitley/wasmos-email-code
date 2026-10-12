@@ -881,7 +881,15 @@ fn shape_cross_scope_variant_trampoline_emitted() {
 }
 
 #[test]
-#[ignore = "pre-existing wit-js-bindgen JS-emit bug (cross-scope variant tag misroute): classify(10, 5) returns {tag:'medium', val:10} instead of {tag:'small', val:5}. Reproduces at prior commit fffd7a0f5 (confirmed via stash+checkout). Lives in the Node.js transpile backend's variant trampoline; architecturally orthogonal to the cpython-ext role tracked in docs/design/cpython-ext-emitter-v02-plan.md. Un-ignore once the JS emit path is fixed."]
+// DEFERRED (not fixed by the cpython-ext v0.2 arc). The failure
+// lives in the Node.js transpile backend's cross-scope variant
+// trampoline — architecturally orthogonal to the cpython-ext role
+// tracked in docs/design/cpython-ext-emitter-v02-plan.md. The arc
+// does not touch src/emit/transpile.rs's variant emission; a
+// focused fix is scoped as a separate workstream whose plan +
+// diagnostic live at docs/design/transpile-cross-scope-variant-deferral.md.
+// This is `#[ignore]`, not resolved.
+#[ignore = "DEFERRED, not resolved — see docs/design/transpile-cross-scope-variant-deferral.md"]
 fn round_trip_cross_scope_variant_boundary() {
     if !node_available() {
         eprintln!("skipping: node not on PATH");

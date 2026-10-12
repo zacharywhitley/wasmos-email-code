@@ -19,6 +19,13 @@ interface counter {
         // call raises instead of double-dropping.
         into-value: static func(c: counter) -> u32;
     }
+    // Second resource type for the plan §D6 "resource type-mismatch
+    // at call site" bullet — passing a `_cap.Token` where a
+    // `_cap.Counter` is expected must raise TypeError at the call
+    // site, before any host dispatch happens.
+    resource token {
+        new: static func() -> token;
+    }
 }
 
 world cpython-ext-counter-cap-import {

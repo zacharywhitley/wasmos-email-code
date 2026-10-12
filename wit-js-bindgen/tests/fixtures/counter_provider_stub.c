@@ -70,3 +70,19 @@ uint32_t test_counter_counter_static_counter_into_value(
     }
     return 777;
 }
+
+/* Second resource type for the cross-type rejection check. */
+static uint32_t _token_next = 1000;
+
+test_counter_counter_own_token_t
+test_counter_counter_static_token_new(void) {
+    test_counter_counter_own_token_t h;
+    h.__handle = (int32_t) _token_next++;
+    return h;
+}
+
+void test_counter_counter_token_drop_own(
+    test_counter_counter_own_token_t self
+) {
+    (void) self;
+}

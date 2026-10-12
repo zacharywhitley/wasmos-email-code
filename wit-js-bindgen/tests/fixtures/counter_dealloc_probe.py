@@ -103,6 +103,28 @@ assert drop_count.value == baseline + N, (
 )
 assert live_count.value == 0
 
+# ─── Plan §D6 "resource type-mismatch at call site" ─────────────
+# A second resource `Token` lives in the counter WIT precisely so
+# this bullet has an executed cross-type assertion. Passing a
+# `_cap.Token` instance where a `_cap.Counter` is expected must
+# raise TypeError at `_cap_extract_handle` BEFORE any host call
+# runs — the drop counter must NOT advance.
+assert isinstance(_cap.Token, type)
+tok = _cap.token_new()
+assert isinstance(tok, _cap.Token)
+baseline_cross = drop_count.value
+try:
+    _cap.counter_into_value(tok)   # expects own<counter>, got Token
+except TypeError:
+    pass
+else:
+    raise AssertionError("expected TypeError on cross-type arg")
+assert drop_count.value == baseline_cross, (
+    "cross-type rejection should fire BEFORE host dispatch; "
+    "drop counter must not advance"
+)
+tok.close()
+
 # ─── Plan §C6 method_takes_own: own<T> transfer semantics ───────
 # The WIT: `into-value: static func(c: counter) -> u32`. Caller
 # passes a typed Counter instance; emitter marks `_closed=1` after

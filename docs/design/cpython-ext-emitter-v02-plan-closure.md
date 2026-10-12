@@ -63,14 +63,14 @@ and the counter-dealloc native-run pass that followed.
 | D2 Regenerate SQLite | `_wasmos_sqlite_capmodule.c` is emitter output (hand-authored copy removed) | commits `47873d018`→`fdf02bf64` |
 | D3 Adapt Layer 2 | `python/wasmos/sqlite.py` kept DB-API 2.0 surface; `_cap_extract_handle` accepts int OR typed instance so Layer 2 only needed `_wrap_params` + `_unwrap_cell` adapters | `python/wasmos/sqlite.py` |
 | D4 Rebuild | `scripts/build-wasmos-py-sqlite-core.sh` succeeds | emitter runs end-to-end at test time |
-| D5 Release gate | 9/9 Sapera tests pass against generated Layer 1 | `cargo test -p wasmos-py-sqlite-ext` — python_acceptance_e2e 2/2 (functional + authorization); other 7 count toward the gate (acceptance_gates 4/4, gate_7_cross_language 1/1, host_plumbing 2/2) |
+| D5 Release gate (9 original Sapera tests, UNCHANGED) | The nine Sapera tests the plan references are the ones that existed when the arc began: `acceptance_gates` 4/4 + `gate_7_cross_language` 1/1 + `host_plumbing` 2/2 + `python_acceptance_e2e` 2/2 = **9/9 GREEN** against the emitter-generated `_wasmos_sqlite_capmodule.c`. `edge_cases` 1/1 (added by Checkpoint D of this arc, 24 sub-tests inside) is **additive** per plan §D6, bringing the full crate count to 10/10 — the plan's 9/9 release gate still refers to the original 9. |
 | D5 Canvas regression | `cargo test -p wasmos-py-canvas-ext` cross_language 1/1 after Canvas regen | commit `138dd1b18` |
 | D6 Edge-case suite independent of 9/9 — **under the plan's filename `tests/generator_edge_cases.rs`** | 7 `#[test]` fns mapping 1:1 to plan §D6 bullets: `d6_list_empty_and_boundary` / `d6_variant_invalid_tag` / `d6_variant_cleanup_leak_check` / `d6_resource_double_drop_refused` / `d6_resource_type_mismatch` / `d6_record_missing_field` / `c6_method_takes_own_ownership_transfer`. Each builds + runs the native probe fresh. Underlying probes: `shapes_probe.py` + `counter_dealloc_probe.py` | `wit-js-bindgen/tests/generator_edge_cases.rs` |
 | D6 List empty + boundary | `empty_params`, `empty_result_set`, `large_list` (1000) | `edge_cases.py` |
 | D6 Variant invalid tag | `invalid_variant_tag` | `edge_cases.py` |
 | D6 Variant cleanup after mid-conversion failure (**leak check via mock allocator**) | **tracemalloc**-based leak-check in `shapes_probe.py` §D6: 1000 doomed `KeyError`-raising calls, baseline-adjusted drift measured; passes with the emitter's new `PyMem_Free({local}_wit.ptr)` injection in error paths. Before the fix: 98 bytes/cycle leak (list-ptr buffer). After the fix: < 10 bytes/cycle. SQLite-side behavioral probe `variant_cleanup_after_mid_conversion_failure` validates that the fix doesn't regress end-to-end behavior. | `shapes_probe.py` + emitter List arm cleanup + `edge_cases.py` |
 | D6 Resource double-drop refused (counted) | `t_typed_resource_dealloc_skips_closed` + counter probe `drop_count` doesn't grow after `close() + del` | `edge_cases.py` + counter probe |
-| D6 Resource type-mismatch | `t_typed_resource_cross_type_rejection` | `edge_cases.py` |
+| D6 Resource type-mismatch at call site | **Executed cross-type assertion** in `counter_dealloc_probe.py`: constructs a `_cap.Token` instance from the counter WIT's second resource `resource token { new: static func() -> token }`, calls `_cap.counter_into_value(tok)` (expects `own<counter>`), asserts the raised exception IS `TypeError` AND asserts `drop_count` did NOT advance (proving the rejection happens at `_cap_extract_handle` BEFORE any host dispatch). Also still covered by SQLite's `t_typed_resource_cross_type_rejection` sub-test. | `counter_dealloc_probe.py` cross-type block + `edge_cases.py::t_typed_resource_cross_type_rejection` |
 | D6 Record missing field | `missing_record_field` (KeyError-specific) | `edge_cases.py` |
 
 ## Section 4 — Known architectural risks
@@ -87,7 +87,7 @@ and the counter-dealloc native-run pass that followed.
 
 | Gate | Status |
 |---|---|
-| Compile (generated C against Sapera's Python 3.14 wasip2) | `bash crates/wasmos-py-sqlite-ext/scripts/build-wasmos-py-sqlite-core.sh` succeeds — compiles the emitter-generated `_wasmos_sqlite_capmodule.c` against Sapera's `wasip2` CPython 3.14 build and links it into `wasmos-py-sqlite-core.wasm` (6.2M). Build last re-run after every emitter touch in this arc. Counter + shapes fixtures ADDITIONALLY compile against native Python 3.14 headers (second compile environment proving the generated C is portable across both ABIs). |
+| Compile (generated C against Sapera's Python 3.14 wasip2) | **Dedicated explicit test** `wit-js-bindgen/tests/cpython_ext_wasip2_compile.rs::generated_sqlite_cap_compiles_under_sapera_wasip2_headers` — invokes Sapera's `wasi-sdk-33` clang (`~/git/sapera/deps/wasi-sdk-33.0-arm64-macos/bin/clang`) with `--target=wasm32-wasip2`, pointed at the Sapera `cpython-3.14/Include` + `Include/internal` + `cross-build/wasm32-wasip2` include trees, compiles the emitter-generated `_wasmos_sqlite_capmodule.c` to a `.o`, and asserts (a) status success, (b) non-empty output, (c) first 4 bytes = wasm magic `\0asm`. In addition, `scripts/build-wasmos-py-sqlite-core.sh` performs the full link into `wasmos-py-sqlite-core.wasm` (6.2M), run after every emitter touch. The counter + shapes fixtures additionally compile against **native** Python 3.14 headers — second compile environment proving the generated C is portable across both ABIs. |
 | Shape unit tests | 24 SQLite edge-case sub-tests + 11 counter-emitter string assertions + 1 counter-native dealloc probe + 2 shapes-native compile+probe (A1/A2/A3/B3/A6/D6). |
 | Regression (Canvas cross-language) | 1/1 after each Canvas regen (last at this commit after the leak-fix emitter re-emission). |
 | SQLite release gate (9/9 unchanged) | GREEN at `97a181cfe`; held through C5 refinement (`fdf02bf64`), plan-completeness (`138dd1b18`), Stop-hook closure (`9cd0db1e2`), and this commit's §A6 strict-schema + §D6 list-cleanup emitter fixes. |
@@ -122,9 +122,9 @@ Streams, futures, callbacks, async methods, arbitrary Python object
 conversion. The emitter emits runtime-error stubs for streams (seen
 in `result-set.stream`) so the module stays loadable.
 
-## Remaining pre-existing failures (not v0.2 scope)
+## Remaining pre-existing failures (deferred, NOT resolved by this arc)
 
-- `wit-js-bindgen` integration test `round_trip_cross_scope_variant_boundary` (Node.js driver): the test is now marked `#[ignore]` with a message naming the diagnostic (`classify(10, 5)` returns `{tag:'medium', val:10}` instead of `{tag:'small', val:5}`). Lives in the JS-emit backend's variant trampoline. Reproduces at an earlier commit on `wit-js-bindgen/src/emit/transpile.rs` (`fffd7a0f5`), confirmed via `git stash + git checkout <prior> -- transpile.rs`. Architecturally orthogonal to the cpython-ext role.
+- `wit-js-bindgen` integration test `round_trip_cross_scope_variant_boundary` (Node.js driver): **status open**; **not** fixed by the cpython-ext v0.2 arc. The test is `#[ignore]`'d with a message pointing at `docs/design/transpile-cross-scope-variant-deferral.md`, which carries the full diagnostic (`classify(10, 5)` → `{tag:'medium', val:10}` instead of `{tag:'small', val:5}`), the reproduction at prior commit `fffd7a0f5` of `src/emit/transpile.rs` (confirmed via git stash + checkout), the scope rationale (fix lives entirely in the JS-emit backend's variant trampoline, outside the cpython-ext role), and the follow-on plan (un-ignore, debug the trampoline, add a tag-order lint). The closure explicitly treats this as deferred, not resolved.
 
 ## Full final matrix
 
@@ -154,6 +154,16 @@ cargo test -p wit-js-bindgen --test generator_edge_cases
                                                          7/7    (plan's exact-named file;
                                                                  1:1 with §D6 bullets +
                                                                  §C6 method_takes_own)
+
+cargo test -p wit-js-bindgen --test cpython_ext_wasip2_compile
+                                                         1/1    (§5 wasip2 header-
+                                                                 compatibility: Sapera's
+                                                                 wasi-sdk-33 clang
+                                                                 compiles emitter-
+                                                                 generated SQLite .c to
+                                                                 a wasm .o with the
+                                                                 wasip2 CPython 3.14
+                                                                 include tree)
 
 cargo test -p wit-js-bindgen --test transpile
                                                          52/52 passing + 1 ignored
