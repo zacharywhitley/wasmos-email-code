@@ -1022,6 +1022,50 @@ fn marshal_py_in(
                         "({own_t}){{ .__handle = {local} }}"
                     ));
                 }
+                TypeDefKind::Tuple(tup) => {
+                    // Plan v0.3 §A2 — `tuple<T0, T1, ...>` as PARAMETER.
+                    //
+                    // wit-bindgen-c shape: `struct { T0 f0; T1 f1; ... }`.
+                    // Public API: `void fn(TupleT *p, TupleT *ret)`.
+                    //
+                    // Python contract: a tuple of the correct arity. Each
+                    // element marshals into the matching f<i> slot.
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let n = tup.types.len();
+                    let parts: Vec<String> = tup
+                        .types
+                        .iter()
+                        .map(|t| c_type_tag_for_inner(resolve, t))
+                        .collect();
+                    let tuple_t =
+                        format!("{prefix}_tuple{n}_{tag}_t", tag = parts.join("_"));
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("{tuple_t} {local}_wit = {{0}};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+
+                    let mut per_elem = String::new();
+                    for (i, t) in tup.types.iter().enumerate() {
+                        let elem_src = format!("_e{i}");
+                        let elem_slot = format!("{local}_wit.f{i}");
+                        let elem_marshal =
+                            emit_py_value_to_c_slot(resolve, t, &elem_src, &elem_slot, c_fn_name)?;
+                        per_elem.push_str(&format!(
+                            "            {{ PyObject *{elem_src} = PyTuple_GET_ITEM({local}_obj, {i}); {elem_marshal} }}\n"
+                        ));
+                    }
+
+                    call_prep.push(format!(
+                        "{{\n\
+                         \x20       if (!PyTuple_Check({local}_obj) || PyTuple_GET_SIZE({local}_obj) != {n}) {{\n\
+                         \x20           PyErr_SetString(PyExc_TypeError, \"expected {n}-tuple for tuple parameter\");\n\
+                         \x20           return NULL;\n\
+                         \x20       }}\n\
+                         {per_elem}\
+                         \x20   }}"
+                    ));
+                    call_args.push(format!("&{local}_wit"));
+                }
                 TypeDefKind::Option(inner) => {
                     // Plan v0.3 §A3 — `option<T>` as PARAMETER.
                     //
@@ -1410,6 +1454,20 @@ fn c_type_decl(resolve: &Resolve, ty: &Type, var: &str) -> String {
                         format!("{prefix}_{name}_t {var};")
                     }
                 }
+                TypeDefKind::Tuple(tup) => {
+                    // Plan v0.3 §A2 — tuples are always anonymous.
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let n = tup.types.len();
+                    let parts: Vec<String> = tup
+                        .types
+                        .iter()
+                        .map(|t| c_type_tag_for_inner(resolve, t))
+                        .collect();
+                    format!(
+                        "{prefix}_tuple{n}_{tag}_t {var};",
+                        tag = parts.join("_")
+                    )
+                }
                 other => format!("/* unsupported {other:?} */ int {var};"),
             }
         }
@@ -1441,6 +1499,15 @@ fn iface_prefix_for_type(resolve: &Resolve, tid: TypeId) -> String {
     let candidate = match &td.kind {
         TypeDefKind::Option(inner) | TypeDefKind::List(inner) => {
             iface_prefix_for_inner(resolve, inner)
+        }
+        TypeDefKind::Tuple(tup) => {
+            // Walk the tuple's elements for the first one owned by an
+            // interface. Primitives/strings fall through to the fallback.
+            tup.types
+                .iter()
+                .map(|t| iface_prefix_for_inner(resolve, t))
+                .find(|p| p != "unknown_prefix")
+                .unwrap_or_else(|| "unknown_prefix".to_string())
         }
         TypeDefKind::Result(res) => {
             if let Some(ok) = &res.ok {
@@ -1689,6 +1756,29 @@ fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String)
                     let inner_var = format!("{var}.val");
                     emit_convert_c_to_py(resolve, inner, &inner_var, c)?;
                 }
+                TypeDefKind::Tuple(tup) => {
+                    // Plan v0.3 §A2 — tuple return.
+                    //
+                    // Build a Python tuple with each f<i> converted via
+                    // emit_convert_c_to_py_as_pyobject.
+                    let n = tup.types.len();
+                    c.push_str("    {\n");
+                    c.push_str(&format!("        PyObject *_t = PyTuple_New({n});\n"));
+                    c.push_str("        if (!_t) return NULL;\n");
+                    for (i, elem_ty) in tup.types.iter().enumerate() {
+                        let fvar = format!("{var}.f{i}");
+                        c.push_str("        {\n");
+                        c.push_str("            PyObject *_v = NULL;\n");
+                        emit_convert_c_to_py_as_pyobject(resolve, elem_ty, &fvar, "_v", c)?;
+                        c.push_str(&format!(
+                            "            if (!_v) {{ Py_DECREF(_t); return NULL; }}\n\
+                             \x20           PyTuple_SET_ITEM(_t, {i}, _v);\n\
+                             \x20       }}\n"
+                        ));
+                    }
+                    c.push_str("        return _t;\n");
+                    c.push_str("    }\n");
+                }
                 TypeDefKind::Record(rec) => {
                     // Build a Python dict mirroring the record's fields.
                     c.push_str("    {\n");
@@ -1927,6 +2017,33 @@ fn emit_convert_c_to_py_as_pyobject(
                 TypeDefKind::Variant(v) => {
                     emit_variant_to_pydict_nested(resolve, v, var, out, c)?;
                 }
+                TypeDefKind::Tuple(tup) => {
+                    // Plan v0.3 §A2 — nested tuple conversion.
+                    //
+                    // Wrap in `do { ... } while(0)` so inner `break;` on
+                    // conversion failure has a valid target when this
+                    // tuple is nested in a non-loop context.
+                    let n = tup.types.len();
+                    c.push_str("            do {\n");
+                    c.push_str(&format!(
+                        "                {out} = PyTuple_New({n});\n"
+                    ));
+                    c.push_str(&format!(
+                        "                if (!{out}) break;\n"
+                    ));
+                    for (i, elem_ty) in tup.types.iter().enumerate() {
+                        let fvar = format!("{var}.f{i}");
+                        c.push_str("                {\n");
+                        c.push_str("                    PyObject *_tv = NULL;\n");
+                        emit_convert_c_to_py_as_pyobject(resolve, elem_ty, &fvar, "_tv", c)?;
+                        c.push_str(&format!(
+                            "                    if (!_tv) {{ Py_DECREF({out}); {out} = NULL; break; }}\n\
+                             \x20                   PyTuple_SET_ITEM({out}, {i}, _tv);\n\
+                             \x20               }}\n"
+                        ));
+                    }
+                    c.push_str("            } while (0);\n");
+                }
                 other => {
                     return Err(anyhow!(
                         "cpython-ext: unsupported nested conversion kind {other:?} (v0.2 scope)"
@@ -2153,11 +2270,23 @@ fn c_type_tag_for_inner(resolve: &Resolve, ty: &Type) -> String {
         Type::F32 => "f32".to_string(),
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
-        Type::Id(tid) => resolve.types[*tid]
-            .name
-            .clone()
-            .unwrap_or_else(|| "anon".into())
-            .replace('-', "_"),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            if let TypeDefKind::Tuple(tup) = &td.kind {
+                // Nested anonymous tuple: `tuple<N>_<tag0>_<tag1>_...`
+                let n = tup.types.len();
+                let parts: Vec<String> = tup
+                    .types
+                    .iter()
+                    .map(|t| c_type_tag_for_inner(resolve, t))
+                    .collect();
+                return format!("tuple{n}_{}", parts.join("_"));
+            }
+            td.name
+                .clone()
+                .unwrap_or_else(|| "anon".into())
+                .replace('-', "_")
+        }
         Type::Char => "char".to_string(),
         Type::ErrorContext => "errctx".to_string(),
     }
@@ -2489,6 +2618,27 @@ fn emit_record_field_marshal(
                     // top-level helper so the strict schema contract
                     // holds at every depth.
                     emit_record_from_pyobject_top_level(resolve, rec, src, slot)
+                }
+                TypeDefKind::Tuple(tup) => {
+                    // Plan v0.3 §A2 — tuple as nested value in a slot
+                    // (record field, result arm, option inner).
+                    let n = tup.types.len();
+                    let mut out = String::new();
+                    out.push_str("{\n");
+                    out.push_str(&format!(
+                        "            if (!PyTuple_Check({src}) || PyTuple_GET_SIZE({src}) != {n}) {{ PyErr_SetString(PyExc_TypeError, \"expected {n}-tuple\"); return NULL; }}\n"
+                    ));
+                    for (i, elem_ty) in tup.types.iter().enumerate() {
+                        let elem_src = format!("_te{i}");
+                        let elem_slot = format!("{slot}.f{i}");
+                        let elem_marshal =
+                            emit_record_field_marshal(resolve, elem_ty, &elem_src, &elem_slot)?;
+                        out.push_str(&format!(
+                            "            {{ PyObject *{elem_src} = PyTuple_GET_ITEM({src}, {i}); {elem_marshal} }}\n"
+                        ));
+                    }
+                    out.push_str("        }");
+                    Ok(out)
                 }
                 other => Err(anyhow!(
                     "cpython-ext: record field of kind {other:?} not supported (v0.2 scope)"

@@ -1,0 +1,17 @@
+// Plan v0.3 §A2 — tuple<...> at every arity.
+//
+// Covers tuple<u32, string>, tuple<u8, u8, u8, u8> (ipv4), and nested
+// tuple<u32, tuple<string, bool>>. All round-trip through host-stub
+// echo functions.
+
+package test:v03a2@0.1.0;
+
+interface iface {
+    echo-pair: func(p: tuple<u32, string>) -> tuple<u32, string>;
+    ipv4: func(a: tuple<u8, u8, u8, u8>) -> tuple<u8, u8, u8, u8>;
+    nested: func(p: tuple<u32, tuple<string, bool>>) -> tuple<u32, tuple<string, bool>>;
+}
+
+world cpython-ext-v03-tuple-cap-import {
+    import iface;
+}
