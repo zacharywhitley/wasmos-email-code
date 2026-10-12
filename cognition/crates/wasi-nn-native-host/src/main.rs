@@ -20,8 +20,10 @@
 //!
 //! 3. Wires WASI via `wasmtime_wasi::p2::add_to_linker_sync` and the
 //!    [`host:executorch-runtime@0.1.0`] primitive via
-//!    [`add_executorch_runtime_to_linker`] — both onto the same
-//!    linker. The composed artifact's remaining imports (see
+//!    `ExecutorchRuntimeHost` bridged onto the raw-wasmtime linker
+//!    through `wasmos_runtime_select::sync_bridge_resource::
+//!    install_host_call` — both onto the same linker. The composed
+//!    artifact's remaining imports (see
 //!    `wac plug` output of `compose-wasi-nn-executorch-cpu.sh`) are
 //!    then all satisfied.
 //!
@@ -46,7 +48,6 @@
 //! rather than routing through wgpu / browser:webgpu).
 //!
 //! [`host:executorch-runtime@0.1.0`]: https://github.com/tegmentum/cognition/blob/main/wit/deps/host-executorch-runtime/executorch-runtime.wit
-//! [`add_executorch_runtime_to_linker`]: executorch_runtime_native::add_executorch_runtime_to_linker
 //! [`ExecutorchSession`]: executorch_runtime_native::ExecutorchSession
 
 // Native-only binary. The whole implementation is gated so a

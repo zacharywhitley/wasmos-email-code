@@ -56,9 +56,7 @@
 use std::sync::{Arc, OnceLock};
 
 use cognition_verify_native::{ExtraLinker, NativeHostState};
-use executorch_runtime_native::{
-    add_executorch_runtime_to_linker, ExecutorchRuntimeCtx, SessionCache,
-};
+use executorch_runtime_native::{ExecutorchRuntimeHost, SessionCache};
 use tvm_wasmtime::SharedTvmHost;
 
 /// Process-wide `SharedTvmHost` + `SessionCache` pair the
@@ -86,13 +84,27 @@ fn executorch_shared() -> &'static ExecutorchShared {
     })
 }
 
-fn executorch_getter(s: &mut NativeHostState) -> ExecutorchRuntimeCtx<'_> {
+fn install_executorch_bridge(
+    engine: &wasmtime::Engine,
+    component: &wasmtime::component::Component,
+    linker: &mut wasmtime::component::Linker<NativeHostState>,
+) -> Result<(), String> {
     let shared = executorch_shared();
-    ExecutorchRuntimeCtx {
-        table: &mut s.llama_table,
-        tvm_host: Some(&shared.tvm_host),
-        cache: Some(&shared.session_cache),
-    }
+    let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> = Arc::new(
+        ExecutorchRuntimeHost::with_tvm_and_cache(
+            shared.tvm_host.clone(),
+            shared.session_cache.clone(),
+        ),
+    );
+    wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+        engine,
+        linker,
+        component,
+        ExecutorchRuntimeHost::INTERFACE_NAME,
+        handler,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("install host:executorch-runtime via bridge: {e:#}"))
 }
 
 /// Return an [`ExtraLinker`] closure that registers
@@ -106,11 +118,7 @@ fn executorch_getter(s: &mut NativeHostState) -> ExecutorchRuntimeCtx<'_> {
 /// call — one ExtraLinker per runner. Use
 /// [`wire_extra_engines_with_executorch`] to get both.
 pub fn wire_executorch_engine() -> ExtraLinker {
-    Arc::new(|_engine, _component, linker| {
-        add_executorch_runtime_to_linker::<NativeHostState>(linker, executorch_getter)
-            .map_err(|e| format!("add_executorch_runtime_to_linker: {e:#}"))?;
-        Ok(())
-    })
+    Arc::new(|engine, component, linker| install_executorch_bridge(engine, component, linker))
 }
 
 /// Return an [`ExtraLinker`] closure that registers slice 8f's
@@ -121,9 +129,7 @@ pub fn wire_extra_engines_with_executorch() -> ExtraLinker {
     let base = cognition_verify_native_all::wire_extra_engines();
     Arc::new(move |engine, component, linker| {
         base(engine, component, linker)?;
-        add_executorch_runtime_to_linker::<NativeHostState>(linker, executorch_getter)
-            .map_err(|e| format!("add_executorch_runtime_to_linker: {e:#}"))?;
-        Ok(())
+        install_executorch_bridge(engine, component, linker)
     })
 }
 

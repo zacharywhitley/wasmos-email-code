@@ -39,11 +39,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wasmtime::component::ResourceTable;
-
-use executorch_runtime_native::{
-    runtime::HostSession, ExecutorchRuntimeCtx, SessionCache,
-};
+use executorch_runtime_native::{ExecutorchRuntimeHost, SessionCache};
 
 /// Fixture root under `~/git/cognition-models/mobilenet-v2-executorch/`.
 /// Mirrors `crates/executorch-bench-native/src/main.rs::fixture_dir()`.
@@ -100,19 +96,13 @@ fn gate() -> bool {
 /// path runs. Returns nothing — the test asserts on `cache` state
 /// directly.
 fn load_and_drop(cache: &SessionCache, bytes: Vec<u8>) {
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: Some(cache),
+    let host = ExecutorchRuntimeHost::with_cache(cache.clone());
+    let rep = match host.load_bytes(bytes, None) {
+        Ok(r) => r,
+        Err(e) => panic!("load_bytes returned domain error: {e:?}"),
     };
-    let res = match ctx.load(bytes, None) {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => panic!("HostSession::load returned domain error: {e:?}"),
-        Err(trap) => panic!("wasmtime trap during HostSession::load: {trap:?}"),
-    };
-    // Drop the session (removes from table, returns module to cache).
-    ctx.drop(res).expect("HostSession::drop must not trap");
+    // Drop the session (removes from side-table, returns module to cache).
+    host.drop_session(rep);
 }
 
 #[test]
@@ -222,16 +212,11 @@ fn cache_none_preserves_uncached_load_path() {
     let cache = SessionCache::new();
     let hash = SessionCache::hash_bytes(&bytes);
 
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: None,
-    };
-    let res = ctx.load(bytes, None).expect("no trap").expect("load ok");
-    ctx.drop(res).expect("drop no trap");
+    let host = ExecutorchRuntimeHost::new();
+    let rep = host.load_bytes(bytes, None).expect("load ok");
+    host.drop_session(rep);
 
-    // Cache we created was never passed to ctx — must stay empty.
+    // Cache we created was never passed to the host — must stay empty.
     assert_eq!(
         cache.len(),
         0,

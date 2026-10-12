@@ -46,16 +46,16 @@ path = "src/lib.rs"
 
 # ── Native target: real deps ─────────────────────────────────────────
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-# wasmtime pinned to 48.0.1 — matches the version wasmos-runtime uses
-# and the pin cognition's `wasmos-host-primitives` tracks. Mismatch
-# would give two distinct `wasmtime::component::Linker` types that don't
-# interoperate.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-] }
+# ADR-0029 abstraction surface — `#[host_iface(sync)]` + wire-type
+# derives + `HostImports` + `Resource<T>` live here. Migrated 2026-10-11
+# off `wasmtime::component::bindgen!`; raw `wasmtime` is no longer a
+# dependency of this crate.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+# `wasmos-runtime-select` is NOT added here — this crate owns the
+# abstraction handler. Downstream consumers that need the raw-wasmtime
+# bridge add the select crate on their side and install via
+# `sync_bridge_resource::install_host_call`. Keeping select off this
+# crate's dep graph preserves the §6.5 "no direct adapter dep" test.
 
 # The ExecuTorch Rust bindings. Version 0.12.0 is the current head
 # (2026-08-10), wraps ExecuTorch C++ 1.4.0, Apache-2.0 licensed.

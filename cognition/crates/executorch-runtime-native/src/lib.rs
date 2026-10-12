@@ -64,9 +64,11 @@ pub mod native;
 
 #[cfg(not(target_family = "wasm"))]
 pub use native::{
-    add_executorch_runtime_to_linker, runtime, stream_model_into_region,
-    stream_model_into_regions, ExecutorchRuntimeCtx, ExecutorchSession, LoadedRegion,
-    RunElementType, RunTensor, SessionOpenError, StreamModelError, DEFAULT_REGION_CAPACITY,
+    runtime, stream_model_into_region, stream_model_into_regions, Delegate, Dim, ElementType,
+    ExecutorchRuntimeError, ExecutorchRuntimeHost, ExecutorchSession, ExecutorchSessionResource,
+    LoadedRegion, NamedTensor, RunElementType, RunTensor, SessionOpenError, StreamModelError,
+    Tensor, TensorData, TensorSchema, DEFAULT_REGION_CAPACITY,
+    INTERFACE_NAME as EXECUTORCH_RUNTIME_IFACE,
 };
 
 // v0.3 graph-handle retention — top-level re-export so consumers say
@@ -75,13 +77,13 @@ pub use native::{
 #[cfg(not(target_family = "wasm"))]
 pub use session_cache::{ContentHash, SessionCache};
 
-// Phase 3.B.2 re-exports so callers say `executorch_runtime_native::
-// add_graph_loader_to_linker` instead of the deeper path. Same
-// discipline as the sibling primitive re-exports above.
+// Phase 3.B.2 re-exports so callers say
+// `executorch_runtime_native::GraphLoaderHost` instead of the deeper
+// path. Same discipline as the sibling primitive re-exports above.
 #[cfg(not(target_family = "wasm"))]
 pub use graph_loader::{
-    add_graph_loader_to_linker, loader as graph_loader_iface, map_stream_model_error,
-    GraphLoaderCtx,
+    loader as graph_loader_iface, map_stream_model_error, GraphLoaderHost,
+    GRAPH_LOADER_IFACE,
 };
 
 // ── wasm target: empty crate ─────────────────────────────────────────

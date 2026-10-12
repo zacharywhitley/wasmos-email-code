@@ -47,9 +47,7 @@
 
 use std::path::PathBuf;
 
-use wasmtime::component::ResourceTable;
-
-use executorch_runtime_native::{runtime, ExecutorchRuntimeCtx};
+use executorch_runtime_native::{runtime, ExecutorchRuntimeHost};
 
 fn fixture_dir() -> PathBuf {
     let home = std::env::var("HOME").expect("$HOME must be set");
@@ -94,31 +92,18 @@ fn multi_io_pte_round_trips_two_inputs_and_two_outputs() {
         return;
     };
 
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: None,
+    let host = ExecutorchRuntimeHost::new();
+
+    let rep = match host.load_bytes(bytes, None) {
+        Ok(r) => r,
+        Err(e) => panic!("load_bytes returned a domain error: {e:?}"),
     };
 
-    use runtime::HostSession;
-    let session = match ctx.load(bytes, None) {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => panic!("HostSession::load returned a domain error: {e:?}"),
-        Err(trap) => panic!("wasmtime trap during HostSession::load: {trap:?}"),
-    };
-
-    let methods = ctx
-        .method_names(wasmtime::component::Resource::new_borrow(session.rep()))
-        .expect("method_names must not trap");
+    let methods = host.method_names(rep);
     assert_eq!(methods, vec!["forward".to_string()]);
 
-    let inputs = ctx
-        .input_names(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-        )
-        .expect("input_names must not trap")
+    let inputs = host
+        .input_names(rep, "forward")
         .expect("forward is a real method");
     assert_eq!(
         inputs,
@@ -127,12 +112,8 @@ fn multi_io_pte_round_trips_two_inputs_and_two_outputs() {
          native/names.rs::synth_input_names_zero_indexed)"
     );
 
-    let outputs = ctx
-        .output_names(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-        )
-        .expect("output_names must not trap")
+    let outputs = host
+        .output_names(rep, "forward")
         .expect("forward is a real method");
     assert_eq!(
         outputs,
@@ -169,13 +150,8 @@ fn multi_io_pte_round_trips_two_inputs_and_two_outputs() {
             },
         },
     ];
-    let result = ctx
-        .run(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-            inputs,
-        )
-        .expect("no wasmtime trap")
+    let result = host
+        .run_named(rep, "forward", inputs)
         .expect("forward on two 1x4 f32 inputs must succeed");
 
     assert_eq!(
@@ -224,5 +200,5 @@ fn multi_io_pte_round_trips_two_inputs_and_two_outputs() {
         ),
     }
 
-    ctx.drop(session).expect("HostSession::drop must not trap");
+    host.drop_session(rep);
 }

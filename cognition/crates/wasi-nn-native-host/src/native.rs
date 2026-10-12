@@ -16,25 +16,7 @@ use wasmtime_wasi::p2::add_to_linker_sync;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 #[cfg(feature = "executorch")]
-use executorch_runtime_native::{
-    add_executorch_runtime_to_linker, ExecutorchRuntimeCtx, SessionCache,
-};
-// Phase 5.1 — tiered wire. The graph-loader primitive stages the
-// `.pte` file into a Tiered VM (tvm-wasm, NOT Apache TVM) region on
-// the host; the wasm side then hands the packed `(handle, len)` list
-// to `wasi:nn/graph::load` as a TIER header, which the satisfier
-// decodes and dispatches through `host:executorch-runtime.session::
-// load-by-handle(s)`. Both primitives MUST share the same
-// `SharedTvmHost` or the region handle decodes to a dead region on
-// the other side (silent-corruption bug the loud-fail discipline
-// exists to prevent).
-//
-// Gated on the `executorch` feature because both primitives are
-// re-exported from `executorch-runtime-native`; without executorch
-// there is no graph-loader consumer to satisfy and no
-// executorch-runtime session to hand handles into.
-#[cfg(feature = "executorch")]
-use executorch_runtime_native::graph_loader::{add_graph_loader_to_linker, GraphLoaderCtx};
+use executorch_runtime_native::{ExecutorchRuntimeHost, GraphLoaderHost, SessionCache};
 #[cfg(feature = "executorch")]
 use tvm_wasmtime::SharedTvmHost;
 
@@ -479,17 +461,45 @@ pub fn add_all_wasi_nn_primitives(
     linker: &mut Linker<HostState>,
 ) -> Result<()> {
     #[cfg(feature = "executorch")]
+    let shared_tvm_host: SharedTvmHost = {
+        // Process-wide SharedTvmHost shared between the Executorch
+        // runtime handler and the graph-loader handler. Both bridge
+        // installs below take their own clone; graph-loader's
+        // `load-into-tvm` writes bytes under this host, executorch's
+        // `session.load-by-handle(s)` reads them back out — a
+        // different clone-set would decode to a dead region.
+        use std::sync::OnceLock;
+        static SHARED: OnceLock<SharedTvmHost> = OnceLock::new();
+        SHARED.get_or_init(SharedTvmHost::new).clone()
+    };
+    #[cfg(feature = "executorch")]
+    let shared_session_cache: SessionCache = {
+        use std::sync::OnceLock;
+        static CACHE: OnceLock<SessionCache> = OnceLock::new();
+        CACHE.get_or_init(SessionCache::new).clone()
+    };
+    #[cfg(feature = "executorch")]
     {
-        fn ctx_getter(s: &mut HostState) -> ExecutorchRuntimeCtx<'_> {
-            ExecutorchRuntimeCtx {
-                table: &mut s.table,
-                tvm_host: Some(&s.tvm_host),
-                cache: Some(&s.session_cache),
-            }
-        }
-        add_executorch_runtime_to_linker::<HostState>(linker, ctx_getter)
-            .map_err(anyhow::Error::from)
-            .context("add_executorch_runtime_to_linker")?;
+        // Session-3 ExecuTorch slice: executorch-runtime-native migrated
+        // to `#[host_iface(sync)]`; install `ExecutorchRuntimeHost`
+        // via the Slice-2A/2B bridge pattern. The handler owns the
+        // Tiered-VM wire + v0.3 SessionCache; prior per-store ctx-
+        // getter is retired (the handler holds the shared pieces
+        // internally).
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(ExecutorchRuntimeHost::with_tvm_and_cache(
+                shared_tvm_host.clone(),
+                shared_session_cache.clone(),
+            ));
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            ExecutorchRuntimeHost::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context("install host:executorch-runtime via bridge (Session-3 ExecuTorch slice)")?;
     }
     wasmos_image_host::add_to_linker(linker, |s: &mut HostState| &mut s.image)
         .map_err(anyhow::Error::from)
@@ -580,14 +590,22 @@ pub fn add_all_wasi_nn_primitives(
     }
     #[cfg(feature = "executorch")]
     {
-        fn graph_loader_ctx_getter(s: &mut HostState) -> GraphLoaderCtx<'_> {
-            GraphLoaderCtx {
-                tvm_host: &s.tvm_host,
-            }
-        }
-        add_graph_loader_to_linker::<HostState>(linker, graph_loader_ctx_getter)
-            .map_err(anyhow::Error::from)
-            .context("add_graph_loader_to_linker")?;
+        // Session-3 ExecuTorch slice: graph-loader primitive also
+        // migrated to `#[host_iface(sync)]`. Install `GraphLoaderHost`
+        // against the SAME `SharedTvmHost` the executorch handler
+        // above owns — a different clone would decode to a dead
+        // region on load-by-handle.
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(GraphLoaderHost::new(shared_tvm_host.clone()));
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            GraphLoaderHost::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context("install host:graph-loader via bridge (Session-3 ExecuTorch slice)")?;
     }
     Ok(())
 }

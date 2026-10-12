@@ -357,40 +357,36 @@ impl std::error::Error for StreamModelError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{runtime, ExecutorchRuntimeCtx};
+    use super::super::{runtime, ExecutorchRuntimeHost};
     use super::{
         stream_model_into_region, stream_model_into_regions, LoadedRegion, StreamModelError,
         DEFAULT_REGION_CAPACITY,
     };
     use tvm_wasmtime::SharedTvmHost;
-    use wasmtime::component::ResourceTable;
 
     // ── Tiered VM (Phase 3.A') failure-mode coverage ────────────────────
     //
     // These four tests exercise the error branches of `load_by_handle`
     // that don't need a real ExecuTorch install to reach — a null
     // handle, a len that overflows u32, and the "no tvm host wired"
-    // legacy path. The happy path (allocate region → write .pte bytes
-    // → load_by_handle) requires an ExecuTorch install and a real
-    // fixture; that lands as an end-to-end integration test alongside
-    // the eventual bench harness.
+    // legacy path.
+
+    fn make_host(tvm_host: Option<&SharedTvmHost>) -> ExecutorchRuntimeHost {
+        match tvm_host {
+            Some(h) => ExecutorchRuntimeHost::with_tvm_host(h.clone()),
+            None => ExecutorchRuntimeHost::new(),
+        }
+    }
 
     fn call_load_by_handle(
         tvm_host: Option<&SharedTvmHost>,
         region_handle: u64,
         len: u64,
     ) -> Result<(), runtime::RuntimeError> {
-        use runtime::HostSession;
-        let mut table = ResourceTable::new();
-        let mut ctx = ExecutorchRuntimeCtx {
-            table: &mut table,
-            tvm_host,
-            cache: None,
-        };
-        match ctx.load_by_handle(region_handle, len, None) {
-            Ok(Ok(_res)) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(trap) => panic!("wasmtime trap during load_by_handle: {trap:?}"),
+        let host = make_host(tvm_host);
+        match host.load_by_handle(region_handle, len, None) {
+            Ok(_rep) => Ok(()),
+            Err(e) => Err(e),
         }
     }
 
@@ -742,17 +738,10 @@ mod tests {
         handles: Vec<u64>,
         lens: Vec<u64>,
     ) -> Result<(), runtime::RuntimeError> {
-        use runtime::HostSession;
-        let mut table = wasmtime::component::ResourceTable::new();
-        let mut ctx = ExecutorchRuntimeCtx {
-            table: &mut table,
-            tvm_host,
-            cache: None,
-        };
-        match ctx.load_by_handles(handles, lens, None) {
-            Ok(Ok(_res)) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(trap) => panic!("wasmtime trap during load_by_handles: {trap:?}"),
+        let host = make_host(tvm_host);
+        match host.load_by_handles(handles, lens, None) {
+            Ok(_rep) => Ok(()),
+            Err(e) => Err(e),
         }
     }
 

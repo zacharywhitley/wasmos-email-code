@@ -1,17 +1,17 @@
 //! `native` — the `#[cfg(not(target_family = "wasm"))]` host binding
 //! for `host:executorch-runtime/runtime@0.1.0`.
 //!
-//! This module carries:
-//!   - The `bindgen!` invocation that generates the WIT trait shapes
-//!     (kept here rather than pushed down into a submodule so it can
-//!     reference [`ExecutorchSession`] via the crate-local
-//!     `crate::native::ExecutorchSession` path).
-//!   - The `ExecutorchSession` resource-table carrier.
-//!   - The `ExecutorchRuntimeCtx` / `ExecutorchRuntimeData` HasData
-//!     plumbing and [`add_executorch_runtime_to_linker`].
+//! Migrated 2026-10-11 off `wasmtime::component::bindgen!` onto
+//! `wasmos-runtime-api`'s `#[host_iface(sync)]` abstraction (cognition
+//! ADR-0029 arc, Session 3). The handler lives on
+//! [`ExecutorchRuntimeHost`]; raw-wasmtime consumers install it via
+//! `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
+//! A legacy [`runtime`] module alias (types only) stays alive so
+//! downstream crates that referenced `runtime::Tensor` / `::NamedTensor`
+//! / `::Delegate` / `::RuntimeError` continue to compile without
+//! change.
 //!
-//! Everything else lives in a topically-cohesive submodule with its
-//! own colocated tests:
+//! Sub-modules:
 //!
 //!   - [`errors`] — `map_et_error` (ExecuTorch → WIT error mapping).
 //!   - [`backend_options`] — `build_backend_options` (delegate →
@@ -20,15 +20,14 @@
 //!     `resolve_input_index`.
 //!   - [`tensor`] — WIT ↔ EValue tensor conversion + the f16 bit-cast
 //!     helpers.
-//!   - [`session`] — `runtime::Host` + `runtime::HostSession` impls
-//!     (load / load_by_handle / load_by_handles / method_names /
-//!     input_names / output_names / run / drop).
+//!   - [`session`] — the plain-Rust implementation of the `[static]`,
+//!     `[method]` and `[resource-drop]` verbs; `ExecutorchRuntimeHost`
+//!     dispatches into these.
 //!   - [`tiered`] — Tiered-VM (tvm-wasm) file-loading helpers
-//!     `stream_model_into_region` + `stream_model_into_regions` and
-//!     the `StreamModelError` / `LoadedRegion` / `DEFAULT_REGION_CAPACITY`
-//!     surface.
+//!     `stream_model_into_region` + `stream_model_into_regions`.
 
-use wasmtime::component::{HasData, Linker, ResourceTable};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use tempfile::NamedTempFile;
 
@@ -36,38 +35,12 @@ use executorch::module::Module;
 
 use tvm_wasmtime::SharedTvmHost;
 
-// v0.3 graph-handle retention (see src/session_cache.rs).
-use std::sync::Arc;
+use wasmos_runtime_api::{
+    host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeResult,
+    WitEnum, WitRecord, WitVariant,
+};
+
 use crate::session_cache::{CachedEntry, SessionCache};
-
-// ── bindgen! ─────────────────────────────────────────────────────
-//
-// Point at the shared repo-root WIT tree. Same shape as
-// `wasmos-host-primitives::onnx` / `::tvm` (see
-// `crates/wasmos-host-primitives/src/{onnx,tvm}.rs`) — cognition's
-// `wit/` has `world.wit` at the root so `../../wit` resolves the
-// whole dep graph via `wit/deps/*` without a `deps/…` suffix.
-//
-// `imports: { default: trappable }` — wasmtime 47's replacement
-// for the wasmtime 34 `trappable_imports: true` short-hand.
-// Interface functions return `wasmtime::Result<_>` so a host impl
-// can trap (we return trap-free `Ok(Err(runtime_error))` for the
-// domain-error paths — traps are reserved for wasmtime-side
-// failures like a broken resource handle).
-//
-// `with:` substitutes the imported `session` resource with our
-// own [`ExecutorchSession`] carrier so the generated trait methods
-// take/return `Resource<ExecutorchSession>` directly.
-wasmtime::component::bindgen!({
-    path: "../../wit",
-    interfaces: "import host:executorch-runtime/runtime@0.1.0;",
-    with: {
-        "host:executorch-runtime/runtime.session": crate::native::ExecutorchSession,
-    },
-    imports: { default: trappable },
-});
-
-pub use host::executorch_runtime::runtime;
 
 mod backend_options;
 mod errors;
@@ -77,10 +50,7 @@ mod tensor;
 mod tiered;
 
 // Re-export the surface that the crate-root `pub use native::{...}`
-// line at `src/lib.rs` expects. `runtime` is already `pub use`'d
-// above; `ExecutorchSession`, `ExecutorchRuntimeCtx`,
-// `add_executorch_runtime_to_linker`, and `ExecutorchRuntimeData`
-// live in this file directly.
+// line at `src/lib.rs` expects.
 pub use backend_options::build_backend_options;
 pub use names::{resolve_input_index, synth_input_names, synth_output_names};
 pub use tensor::{f16_bits_from_wit, f16_bits_to_wit};
@@ -89,30 +59,145 @@ pub use tiered::{
     DEFAULT_REGION_CAPACITY,
 };
 
-// ── session carrier ──────────────────────────────────────────────
+/// Canonical interface name the guest imports and this handler
+/// registers under.
+pub const INTERFACE_NAME: &str = "host:executorch-runtime/runtime@0.1.0";
 
-/// Backing store for one imported `host:executorch-runtime/runtime.session`
+// ── WIT mirror types ────────────────────────────────────────────────
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.tensor-data`
+/// variant. Six element-type arms matching the wire.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum TensorData {
+    Float32(Vec<f32>),
+    /// WIT: `float16(list<u16>)` — bit-repr; no native f16.
+    Float16(Vec<u16>),
+    Int32(Vec<i32>),
+    Int64(Vec<i64>),
+    Uint8(Vec<u8>),
+    Int8(Vec<i8>),
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.tensor` record.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Tensor {
+    pub shape: Vec<u32>,
+    pub data: TensorData,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.named-tensor`
+/// record.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct NamedTensor {
+    pub name: String,
+    pub value: Tensor,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.dim` variant.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum Dim {
+    Fixed(u32),
+    Symbolic,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.element-type`
+/// enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+pub enum ElementType {
+    Float32,
+    Float16,
+    Int32,
+    Int64,
+    Uint8,
+    Int8,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.tensor-schema`
+/// record.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct TensorSchema {
+    pub name: String,
+    pub dtype: ElementType,
+    pub shape: Vec<Dim>,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.delegate` enum.
+/// PyTorch-flavoured delegate selector; see the canonical WIT for
+/// the semantics of each arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+pub enum Delegate {
+    Xnnpack,
+    Coreml,
+    Metal,
+    Mps,
+    Vulkan,
+    GpuAuto,
+    Cpu,
+}
+
+/// Mirror of the WIT `host:executorch-runtime/runtime.runtime-error`
+/// variant. Same five arms as the ORT / TVM siblings — joint
+/// contract.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum ExecutorchRuntimeError {
+    InvalidModel(String),
+    InvalidInput(String),
+    ExecutionFailed(String),
+    Unsupported(String),
+    InternalError(String),
+}
+
+// Legacy types-only module alias. Downstream code still writes
+// `runtime::RuntimeError::InvalidInput(...)` or
+// `runtime::Delegate::Xnnpack` through the pre-migration import
+// surface. The alias exports every mirror type under its WIT name
+// (so `runtime::RuntimeError` maps to `ExecutorchRuntimeError`).
+pub mod runtime {
+    pub use super::{
+        Delegate, Dim, ElementType, NamedTensor, Tensor, TensorData, TensorSchema,
+    };
+    pub use super::ExecutorchRuntimeError as RuntimeError;
+}
+
+/// `HostResourceType` marker for the WIT `session` resource.
+/// The real [`ExecutorchSession`] carrier lives in the handler's
+/// side-table keyed by rep.
+#[derive(Debug, HostResourceType)]
+#[wit_resource(interface = "host:executorch-runtime/runtime", name = "session")]
+pub struct ExecutorchSessionResource;
+
+// ── Plain-Rust session carrier (preserved from pre-migration) ─────
+
+/// Backing store for one `host:executorch-runtime/runtime.session`
 /// resource. Owns the [`executorch::module::Module`] plus the
 /// `NamedTempFile` the .pte bytes were spooled to.
-///
-/// Dropping the guest handle runs [`runtime::HostSession::drop`],
-/// which removes this entry from the resource table, which drops
-/// the Module (releases C++ Program + Method allocations) and then
-/// the tempfile (which unlinks it).
 ///
 /// v0.3 graph-handle retention: if `cached_owner` is `Some`, the
 /// module was borrowed from a [`SessionCache`] entry and will be
 /// returned on drop instead of freed. `_backing_file` is `None` in
 /// that case because the cache entry owns the backing file (it
 /// outlives every session that borrowed the module).
+pub struct ExecutorchSession {
+    /// `Option` so `run` can take `&mut Module` without moving. Put
+    /// back before returning.
+    pub(super) module: Option<Module<'static>>,
+    /// The tempfile backing `module` when this session OWNS its
+    /// program (uncached path). `None` when the module was borrowed
+    /// from `cached_owner`.
+    pub(super) _backing_file: Option<NamedTempFile>,
+    /// v0.3 cache back-pointer. `Some(entry)` iff `module` was
+    /// taken from `entry` on load; on drop the module is returned
+    /// to the entry's mutex slot.
+    pub(super) cached_owner: Option<Arc<CachedEntry>>,
+    /// The delegate the caller asked for on `load`, kept for
+    /// diagnostics only.
+    #[allow(dead_code)]
+    pub(super) requested_delegate: Option<Delegate>,
+}
+
 /// Error type returned by the Rust-native constructors
 /// [`ExecutorchSession::open`] and
-/// [`ExecutorchSession::open_from_path`].  Distinct from the
-/// WIT `runtime-error` type on the guest boundary — kept as a
-/// plain string so consumers (the sibling
-/// `cognition-executorch-adapter`) can lift into their own
-/// error taxonomy without pulling in the wasmtime-bindgen'd
-/// enum.
+/// [`ExecutorchSession::open_from_path`].
 #[derive(Clone, Debug)]
 pub struct SessionOpenError(pub String);
 
@@ -136,11 +221,8 @@ impl From<&str> for SessionOpenError {
     }
 }
 
-/// Element type for a Rust-native input / output tensor
-/// passed to [`ExecutorchSession::run`].  Matches the six
-/// scalar types the WIT-side session accepts.  Kept as a
-/// plain enum so this crate's Rust API doesn't force
-/// consumers to depend on cognition-runtime.
+/// Element type for a Rust-native input / output tensor passed to
+/// [`ExecutorchSession::run`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RunElementType {
     F32,
@@ -152,10 +234,6 @@ pub enum RunElementType {
 }
 
 /// One input / output tensor for the Rust-native run path.
-/// `shape` is the tensor's dimensions in the ExecuTorch
-/// convention (row-major, BHWC or BHWDC depending on op).
-/// `data` is the raw byte payload — length must be
-/// `shape.iter().product() * sizeof(element_type)`.
 #[derive(Clone, Debug)]
 pub struct RunTensor {
     pub element_type: RunElementType,
@@ -197,24 +275,12 @@ impl RunTensor {
 
 impl ExecutorchSession {
     /// Construct a session by writing `.pte` bytes to a
-    /// temporary file and calling `Module::new` +
-    /// `module.load`.  The Rust-native counterpart to the WIT
-    /// `runtime::HostSession::load` verb — same wiring, no
-    /// wasmtime dependency.
-    ///
-    /// Sibling to [`Self::open_from_path`] which skips the
-    /// tempfile spool when the caller already has the `.pte`
-    /// on disk.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SessionOpenError` on tempfile creation /
-    /// write / sync / `Module::load` failure.  The underlying
-    /// ExecuTorch error text is preserved.
+    /// temporary file and calling `Module::new` + `module.load`.
     pub fn open(
         program_bytes: &[u8],
-        delegate: Option<runtime::Delegate>,
+        delegate: Option<Delegate>,
     ) -> Result<Self, SessionOpenError> {
+        use executorch::program::ProgramVerification;
         use std::io::Write;
         let mut tmp = NamedTempFile::new().map_err(|e| {
             SessionOpenError(format!("tempfile creation for .pte spool: {e}"))
@@ -231,7 +297,7 @@ impl ExecutorchSession {
         let mut module = Module::new(&path);
         module
             .load(
-                Some(executorch::program::ProgramVerification::InternalConsistency),
+                Some(ProgramVerification::InternalConsistency),
                 backend_opts.as_ref(),
             )
             .map_err(|e| SessionOpenError(format!("Module::load: {e:?}")))?;
@@ -243,24 +309,36 @@ impl ExecutorchSession {
         })
     }
 
-    /// Execute a method on the loaded program.  The Rust-
-    /// native counterpart to the WIT `runtime::HostSession::run`
-    /// verb — same wiring, plain-Rust types.
-    ///
-    /// `method` is typically `"forward"` (the default entry
-    /// on most exported .pte files).  `inputs` MUST be in
-    /// declared-input order; the ExecuTorch method's own
-    /// arity gates any mismatch.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SessionOpenError` on:
-    /// - Input arity mismatch (module expects N inputs, caller supplied M).
-    /// - Malformed `RunTensor` (data length not matching shape × element size).
-    /// - `Module::execute` failure (backend rejects op, delegate not found).
-    /// - Output EValue that isn't a tensor (rare — some methods
-    ///   return scalar / tuple EValues; only tensor outputs are
-    ///   supported today).
+    /// Zero-copy path load — the caller supplies a `.pte` on disk.
+    pub fn open_from_path(
+        path: &std::path::Path,
+        delegate: Option<Delegate>,
+    ) -> Result<Self, SessionOpenError> {
+        use executorch::program::ProgramVerification;
+        let backend_opts = backend_options::build_backend_options(delegate)
+            .map_err(|e| SessionOpenError(format!("build_backend_options: {e:?}")))?;
+        let mut module = Module::new(path);
+        module
+            .load(
+                Some(ProgramVerification::InternalConsistency),
+                backend_opts.as_ref(),
+            )
+            .map_err(|e| {
+                SessionOpenError(format!(
+                    "Module::load {}: {e:?}",
+                    path.display()
+                ))
+            })?;
+        Ok(Self {
+            module: Some(module),
+            _backing_file: None,
+            cached_owner: None,
+            requested_delegate: delegate,
+        })
+    }
+
+    /// Execute a method on the loaded program.  Rust-native
+    /// counterpart to the WIT `[method]session.run` verb.
     pub fn run(
         &mut self,
         method: &str,
@@ -270,8 +348,6 @@ impl ExecutorchSession {
             SessionOpenError("session module missing — invariant broken".into())
         })?;
 
-        // Discover the expected input count from the method's
-        // metadata and reject a caller-supplied mismatch.
         let meta = module
             .method_meta(method)
             .map_err(|e| SessionOpenError(format!("method_meta({method}): {e:?}")))?;
@@ -283,10 +359,6 @@ impl ExecutorchSession {
             )));
         }
 
-        // Validate each input tensor + build the TypedTensorPtr
-        // vec.  Two-phase construction: build the ptrs first,
-        // then borrow them into EValues in a second pass so the
-        // EValues' lifetimes tie to the ptr Vec.
         let mut tptrs: Vec<crate::native::tensor::TypedTensorPtrPlain> =
             Vec::with_capacity(inputs.len());
         for input in inputs {
@@ -298,9 +370,6 @@ impl ExecutorchSession {
             .map(crate::native::tensor::plain_tensor_ptr_to_evalue)
             .collect();
 
-        // Execute.  Convert outputs back to plain-Rust
-        // RunTensors before the ExecuTorch-owned storage is
-        // invalidated on the next call.
         let outputs = module
             .execute(method, &evalues)
             .map_err(|e| SessionOpenError(format!("Module::execute({method}): {e:?}")))?;
@@ -313,166 +382,340 @@ impl ExecutorchSession {
         }
         Ok(result)
     }
+}
 
-    /// Zero-copy path load — the caller supplies a `.pte` on
-    /// disk, this constructor calls `Module::new(&path)` +
-    /// `module.load` directly.  Skips the tempfile spool
-    /// [`Self::open`] requires, so multi-hundred-MiB programs
-    /// don't cross the trait boundary as bytes.
-    ///
-    /// The caller owns the file's lifetime.  ExecuTorch mmaps
-    /// the file on `Module::load` and keeps the mapping alive
-    /// for the module's lifetime — the file must exist until
-    /// this `ExecutorchSession` drops.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SessionOpenError` on `Module::load` failure.
-    pub fn open_from_path(
-        path: &std::path::Path,
-        delegate: Option<runtime::Delegate>,
-    ) -> Result<Self, SessionOpenError> {
-        let backend_opts = backend_options::build_backend_options(delegate)
-            .map_err(|e| SessionOpenError(format!("build_backend_options: {e:?}")))?;
-        let mut module = Module::new(path);
-        module
-            .load(
-                Some(executorch::program::ProgramVerification::InternalConsistency),
-                backend_opts.as_ref(),
-            )
-            .map_err(|e| {
-                SessionOpenError(format!(
-                    "Module::load {}: {e:?}",
-                    path.display()
-                ))
-            })?;
-        Ok(Self {
-            module: Some(module),
-            // Caller-owned file — no tempfile to hold onto.
-            _backing_file: None,
-            cached_owner: None,
-            requested_delegate: delegate,
-        })
+// ── Side-table state ─────────────────────────────────────────────
+
+pub(super) struct SessionEntry {
+    pub(super) session: ExecutorchSession,
+}
+
+pub(super) struct Inner {
+    pub(super) next_rep: u32,
+    pub(super) sessions: HashMap<u32, SessionEntry>,
+    /// Tiered-VM host handle when the handler was constructed via
+    /// [`ExecutorchRuntimeHost::with_tvm_host`] or
+    /// [`ExecutorchRuntimeHost::with_tvm_and_cache`]. `load-by-handle`
+    /// / `load-by-handles` return a loud internal-error when this
+    /// is `None` (same as pre-migration shape).
+    pub(super) tvm_host: Option<SharedTvmHost>,
+    /// v0.3 graph-handle retention cache — `Some(cache)` opts the
+    /// `session::load` path into content-hash caching. `None`
+    /// preserves the v0.1/v0.2 spool-to-tempfile-per-load behavior.
+    pub(super) cache: Option<SessionCache>,
+}
+
+/// Abstraction-side satisfier for [`INTERFACE_NAME`]. Owns the
+/// per-instance side table of loaded ExecuTorch sessions.
+///
+/// Construct one via [`Self::new`], [`Self::with_tvm_host`],
+/// [`Self::with_cache`], or [`Self::with_tvm_and_cache`], then
+/// register via [`Self::install_on`] or install directly on a
+/// raw-wasmtime linker through
+/// `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
+pub struct ExecutorchRuntimeHost {
+    pub(super) inner: Mutex<Inner>,
+}
+
+impl Default for ExecutorchRuntimeHost {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-pub struct ExecutorchSession {
-    /// `Option` so `run` can take `&mut Module` without moving. Put
-    /// back before returning; same idiom as `OrtSession::inner` /
-    /// `TvmHostSession::inner`.
-    pub(super) module: Option<Module<'static>>,
-    /// The tempfile backing `module` when this session OWNS its
-    /// program (uncached path). `None` when the module was borrowed
-    /// from `cached_owner` — the cache entry owns the tempfile in
-    /// that case so the mmap stays live for every future cache hit.
-    pub(super) _backing_file: Option<NamedTempFile>,
-    /// v0.3 cache back-pointer. `Some(entry)` iff `module` was
-    /// taken from `entry` on load; on drop the module is returned
-    /// to the entry's mutex slot for the next cache hit to reuse.
-    /// `None` for legacy uncached loads (no `SessionCache` wired,
-    /// or first-load populate that didn't hydrate from cache).
-    pub(super) cached_owner: Option<Arc<CachedEntry>>,
-    /// The delegate the caller asked for on `load`, kept for
-    /// diagnostics only. The actual delegate the program uses is
-    /// baked into the .pte's partitioning at export time; this is
-    /// a hint the host honored to whatever extent it could.
-    #[allow(dead_code)]
-    pub(super) requested_delegate: Option<runtime::Delegate>,
+impl ExecutorchRuntimeHost {
+    /// Canonical interface name this handler satisfies —
+    /// associated-const form of [`crate::native::INTERFACE_NAME`]
+    /// for ergonomic use at bridge call-sites
+    /// (`ExecutorchRuntimeHost::INTERFACE_NAME`).
+    pub const INTERFACE_NAME: &'static str = INTERFACE_NAME;
+
+    /// Fresh handler without the Tiered-VM path and without a
+    /// SessionCache. `load-by-handle` / `load-by-handles` return
+    /// a loud internal-error pointing at [`Self::with_tvm_host`]
+    /// as the opt-in.
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                next_rep: 1,
+                sessions: HashMap::new(),
+                tvm_host: None,
+                cache: None,
+            }),
+        }
+    }
+
+    /// Fresh handler wired to a Tiered-VM host (tvm-wasm's
+    /// `SharedTvmHost`), enabling the handle-based load paths.
+    pub fn with_tvm_host(tvm_host: SharedTvmHost) -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                next_rep: 1,
+                sessions: HashMap::new(),
+                tvm_host: Some(tvm_host),
+                cache: None,
+            }),
+        }
+    }
+
+    /// Fresh handler wired to a [`SessionCache`] for v0.3 graph-
+    /// handle retention. The Tiered-VM path remains unavailable.
+    pub fn with_cache(cache: SessionCache) -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                next_rep: 1,
+                sessions: HashMap::new(),
+                tvm_host: None,
+                cache: Some(cache),
+            }),
+        }
+    }
+
+    /// Fresh handler wired to BOTH a Tiered-VM host and a
+    /// `SessionCache`.
+    pub fn with_tvm_and_cache(tvm_host: SharedTvmHost, cache: SessionCache) -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                next_rep: 1,
+                sessions: HashMap::new(),
+                tvm_host: Some(tvm_host),
+                cache: Some(cache),
+            }),
+        }
+    }
+
+    /// Register `self` on `imports` under [`INTERFACE_NAME`].
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync(INTERFACE_NAME, self)
+    }
+
+    pub(super) fn push_session(&self, session: ExecutorchSession) -> u32 {
+        let mut g = self.inner.lock().unwrap();
+        let rep = g.next_rep;
+        g.next_rep = g.next_rep.wrapping_add(1);
+        g.sessions.insert(rep, SessionEntry { session });
+        rep
+    }
 }
 
-// ── public linker helper ─────────────────────────────────────────
+#[host_iface(sync)]
+impl ExecutorchRuntimeHost {
+    /// `[static]session.load(program-bytes, delegate) -> result<session,
+    /// runtime-error>`.
+    #[method("[static]session.load")]
+    fn session_load_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        program_bytes: Vec<u8>,
+        delegate: Option<Delegate>,
+    ) -> RuntimeResult<Result<Resource<ExecutorchSessionResource>, ExecutorchRuntimeError>> {
+        match self.load_bytes_impl(program_bytes, delegate) {
+            Ok(rep) => Ok(Ok(Resource::<ExecutorchSessionResource>::from_raw(rep, true))),
+            Err(e) => Ok(Err(e)),
+        }
+    }
 
-/// Wrapper the `bindgen!` [`HasData`] layer sees as
-/// `Data<'a>`. Bundles the session [`ResourceTable`] with an
-/// optional reference to a [`SharedTvmHost`] (Tiered VM — NOT
-/// Apache TVM, per the naming discipline in the plan doc). The
-/// optional `tvm_host` is `None` for callers that don't need the
-/// `load-by-handle` path; on those, `load_by_handle` returns a
-/// loud `internal-error` naming the missing wire.
-///
-/// The lifetime `'a` is the wasmtime borrow of the host state; the
-/// wrapper is re-built on every call by the getter fn pointer the
-/// linker holds.
-pub struct ExecutorchRuntimeCtx<'a> {
-    pub table: &'a mut ResourceTable,
-    pub tvm_host: Option<&'a SharedTvmHost>,
-    /// v0.3 graph-handle retention. `Some(&cache)` opts the
-    /// `session::load` path into content-hash caching (see
-    /// `session_cache.rs` for the design). `None` preserves the
-    /// v0.1/v0.2 spool-to-tempfile-per-load behavior byte-for-
-    /// byte — callers who don't need the warm-path speedup pay
-    /// no runtime cost for the extra `Option` check.
-    ///
-    /// The cache itself is `Clone` + `Send + Sync`, so a
-    /// consumer typically stores one `SessionCache` on its host
-    /// state and passes `Some(&s.cache)` here on every getter
-    /// call. See `executorch-native-host/src/native.rs` for the
-    /// canonical wiring.
-    pub cache: Option<&'a SessionCache>,
+    /// `[static]session.load-by-handle(region-handle, len, delegate)
+    ///   -> result<session, runtime-error>`.
+    #[method("[static]session.load-by-handle")]
+    fn session_load_by_handle_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        region_handle: u64,
+        len: u64,
+        delegate: Option<Delegate>,
+    ) -> RuntimeResult<Result<Resource<ExecutorchSessionResource>, ExecutorchRuntimeError>> {
+        match self.load_by_handle_impl(region_handle, len, delegate) {
+            Ok(rep) => Ok(Ok(Resource::<ExecutorchSessionResource>::from_raw(rep, true))),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// `[static]session.load-by-handles(handles, lens, delegate)
+    ///   -> result<session, runtime-error>`.
+    #[method("[static]session.load-by-handles")]
+    fn session_load_by_handles_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        handles: Vec<u64>,
+        lens: Vec<u64>,
+        delegate: Option<Delegate>,
+    ) -> RuntimeResult<Result<Resource<ExecutorchSessionResource>, ExecutorchRuntimeError>> {
+        match self.load_by_handles_impl(handles, lens, delegate) {
+            Ok(rep) => Ok(Ok(Resource::<ExecutorchSessionResource>::from_raw(rep, true))),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// `[method]session.method-names() -> list<string>`.
+    #[method("[method]session.method-names")]
+    fn session_method_names_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+    ) -> RuntimeResult<Vec<String>> {
+        Ok(self.method_names_impl(self_.handle()))
+    }
+
+    /// `[method]session.input-names(method) -> result<list<string>, runtime-error>`.
+    #[method("[method]session.input-names")]
+    fn session_input_names_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+        method: String,
+    ) -> RuntimeResult<Result<Vec<String>, ExecutorchRuntimeError>> {
+        Ok(self.input_names_impl(self_.handle(), &method))
+    }
+
+    /// `[method]session.output-names(method) -> result<list<string>, runtime-error>`.
+    #[method("[method]session.output-names")]
+    fn session_output_names_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+        method: String,
+    ) -> RuntimeResult<Result<Vec<String>, ExecutorchRuntimeError>> {
+        Ok(self.output_names_impl(self_.handle(), &method))
+    }
+
+    /// `[method]session.input-schemas(method) -> result<list<tensor-schema>, runtime-error>`.
+    #[method("[method]session.input-schemas")]
+    fn session_input_schemas_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+        method: String,
+    ) -> RuntimeResult<Result<Vec<TensorSchema>, ExecutorchRuntimeError>> {
+        Ok(self.input_schemas_impl(self_.handle(), &method))
+    }
+
+    /// `[method]session.output-schemas(method) -> result<list<tensor-schema>, runtime-error>`.
+    #[method("[method]session.output-schemas")]
+    fn session_output_schemas_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+        method: String,
+    ) -> RuntimeResult<Result<Vec<TensorSchema>, ExecutorchRuntimeError>> {
+        Ok(self.output_schemas_impl(self_.handle(), &method))
+    }
+
+    /// `[method]session.run(method, inputs) -> result<list<named-tensor>, runtime-error>`.
+    #[method("[method]session.run")]
+    fn session_run_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<ExecutorchSessionResource>,
+        method: String,
+        inputs: Vec<NamedTensor>,
+    ) -> RuntimeResult<Result<Vec<NamedTensor>, ExecutorchRuntimeError>> {
+        Ok(self.run_impl(self_.handle(), &method, inputs))
+    }
+
+    /// `[resource-drop]session(rep)` — release the side-table entry.
+    #[method("[resource-drop]session")]
+    fn session_drop_wit(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        rep: Resource<ExecutorchSessionResource>,
+    ) -> RuntimeResult<()> {
+        self.drop_session_impl(rep.handle());
+        Ok(())
+    }
 }
 
-/// Private marker used to plumb [`ExecutorchRuntimeCtx`] through
-/// `bindgen!`'s [`HasData`] layer. Not exposed to consumers — they
-/// call [`add_executorch_runtime_to_linker`], which hides the
-/// marker.
-pub struct ExecutorchRuntimeData;
+// ── Public plain-Rust helpers (test / direct-dispatch friendly) ──
+//
+// These bypass the `HostCallContext` indirection; the actual
+// `#[host_iface(sync)]` methods above are thin dispatchers over the
+// same `*_impl` logic in `session.rs`.  Downstream integration tests
+// (`tests/*.rs`, `tiered.rs` unit tests) use these directly rather
+// than reaching for the dispatch surface.
+impl ExecutorchRuntimeHost {
+    /// Load `.pte` bytes and return the fresh session's rep (u32).
+    pub fn load_bytes(
+        &self,
+        program_bytes: Vec<u8>,
+        delegate: Option<Delegate>,
+    ) -> Result<u32, ExecutorchRuntimeError> {
+        self.load_bytes_impl(program_bytes, delegate)
+    }
 
-impl HasData for ExecutorchRuntimeData {
-    type Data<'a> = ExecutorchRuntimeCtx<'a>;
-}
+    /// Tiered-VM single-region load; see [`Self::with_tvm_host`].
+    pub fn load_by_handle(
+        &self,
+        region_handle: u64,
+        len: u64,
+        delegate: Option<Delegate>,
+    ) -> Result<u32, ExecutorchRuntimeError> {
+        self.load_by_handle_impl(region_handle, len, delegate)
+    }
 
-/// Register `host:executorch-runtime/runtime@0.1.0` on `linker`.
-///
-/// `getter` is a bare `fn` pointer returning an
-/// [`ExecutorchRuntimeCtx`] borrowed from the caller's host state.
-/// The wasmtime `HasData` layer requires a fn pointer (no
-/// closures / no captures), which is why the ctx carries `Option`
-/// rather than being two overloads.
-///
-/// Common shapes callers write:
-/// ```ignore
-/// // Legacy — no Tiered VM, no v0.3 session cache. session::
-/// // load-by-handle returns a loud internal-error pointing here.
-/// fn ctx(s: &mut HostState) -> ExecutorchRuntimeCtx<'_> {
-///     ExecutorchRuntimeCtx {
-///         table: &mut s.table,
-///         tvm_host: None,
-///         cache: None,
-///     }
-/// }
-///
-/// // v0.3 SessionCache wired — session::load reuses hydrated
-/// // `Module`s across calls, keyed by content-hash of the .pte
-/// // bytes. See executorch_runtime_native::SessionCache docs +
-/// // docs/executorch-adopt-v03-graph-retention.md for the design.
-/// fn ctx(s: &mut HostState) -> ExecutorchRuntimeCtx<'_> {
-///     ExecutorchRuntimeCtx {
-///         table: &mut s.table,
-///         tvm_host: None,
-///         cache: Some(&s.session_cache),
-///     }
-/// }
-///
-/// // Tiered VM enabled — session::load-by-handle reads bytes out
-/// // of a tvm-wasm region and spools into Module::load. Composes
-/// // with `cache` above (both fields are independent options).
-/// fn ctx(s: &mut HostState) -> ExecutorchRuntimeCtx<'_> {
-///     ExecutorchRuntimeCtx {
-///         table: &mut s.table,
-///         tvm_host: Some(&s.tvm_host),
-///         cache: Some(&s.session_cache),
-///     }
-/// }
-/// ```
-///
-/// The `tvm-wasm` (Tiered VM) `SharedTvmHost` here is NOT Apache
-/// TVM — see the plan doc's "Naming — read this first" section.
-///
-/// Mirrors `add_onnx_runtime_to_linker` /
-/// `add_tvm_runtime_to_linker` in `wasmos-host-primitives`.
-pub fn add_executorch_runtime_to_linker<T: 'static>(
-    linker: &mut Linker<T>,
-    getter: fn(&mut T) -> ExecutorchRuntimeCtx<'_>,
-) -> wasmtime::Result<()> {
-    runtime::add_to_linker::<T, ExecutorchRuntimeData>(linker, getter)
+    /// Tiered-VM multi-region load; see [`Self::with_tvm_host`].
+    pub fn load_by_handles(
+        &self,
+        handles: Vec<u64>,
+        lens: Vec<u64>,
+        delegate: Option<Delegate>,
+    ) -> Result<u32, ExecutorchRuntimeError> {
+        self.load_by_handles_impl(handles, lens, delegate)
+    }
+
+    /// Enumerate declared method names on the loaded program at `rep`.
+    pub fn method_names(&self, rep: u32) -> Vec<String> {
+        self.method_names_impl(rep)
+    }
+
+    /// Enumerate declared input names on the named method.
+    pub fn input_names(
+        &self,
+        rep: u32,
+        method: &str,
+    ) -> Result<Vec<String>, ExecutorchRuntimeError> {
+        self.input_names_impl(rep, method)
+    }
+
+    /// Enumerate declared output names on the named method.
+    pub fn output_names(
+        &self,
+        rep: u32,
+        method: &str,
+    ) -> Result<Vec<String>, ExecutorchRuntimeError> {
+        self.output_names_impl(rep, method)
+    }
+
+    /// Declared shape + dtype for each input in the named method.
+    pub fn input_schemas(
+        &self,
+        rep: u32,
+        method: &str,
+    ) -> Result<Vec<TensorSchema>, ExecutorchRuntimeError> {
+        self.input_schemas_impl(rep, method)
+    }
+
+    /// Declared shape + dtype for each output in the named method.
+    pub fn output_schemas(
+        &self,
+        rep: u32,
+        method: &str,
+    ) -> Result<Vec<TensorSchema>, ExecutorchRuntimeError> {
+        self.output_schemas_impl(rep, method)
+    }
+
+    /// Execute the named method with WIT-shaped named inputs; mirror
+    /// of the `[method]session.run` dispatch target.
+    pub fn run_named(
+        &self,
+        rep: u32,
+        method: &str,
+        inputs: Vec<NamedTensor>,
+    ) -> Result<Vec<NamedTensor>, ExecutorchRuntimeError> {
+        self.run_impl(rep, method, inputs)
+    }
+
+    /// Release the side-table entry (idempotent — no-op on an unknown rep).
+    pub fn drop_session(&self, rep: u32) {
+        self.drop_session_impl(rep);
+    }
 }

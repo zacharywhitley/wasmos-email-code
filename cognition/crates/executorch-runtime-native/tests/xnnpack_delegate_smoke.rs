@@ -38,9 +38,7 @@
 
 use std::path::PathBuf;
 
-use wasmtime::component::ResourceTable;
-
-use executorch_runtime_native::{runtime, ExecutorchRuntimeCtx};
+use executorch_runtime_native::{runtime, ExecutorchRuntimeHost};
 
 fn fixture_dir() -> PathBuf {
     let home = std::env::var("HOME").expect("$HOME must be set");
@@ -88,16 +86,9 @@ fn load_fixture(rel: &str) -> Option<Vec<u8>> {
 /// on any load/run failure so the caller can compare byte-identical
 /// against the sibling call.
 fn run_identity(bytes: Vec<u8>, delegate: Option<runtime::Delegate>) -> Vec<f32> {
-    use runtime::HostSession;
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: None,
-    };
-    let session = ctx
-        .load(bytes, delegate)
-        .expect("no wasmtime trap")
+    let host = ExecutorchRuntimeHost::new();
+    let rep = host
+        .load_bytes(bytes, delegate)
         .expect("identity fixture loads under either delegate arm");
     let payload: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0];
     let input = runtime::NamedTensor {
@@ -107,15 +98,10 @@ fn run_identity(bytes: Vec<u8>, delegate: Option<runtime::Delegate>) -> Vec<f32>
             data: runtime::TensorData::Float32(payload),
         },
     };
-    let outputs = ctx
-        .run(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-            vec![input],
-        )
-        .expect("no trap")
+    let outputs = host
+        .run_named(rep, "forward", vec![input])
         .expect("identity run succeeds under either delegate arm");
-    ctx.drop(session).expect("HostSession::drop must not trap");
+    host.drop_session(rep);
     match &outputs[0].value.data {
         runtime::TensorData::Float32(v) => v.clone(),
         other => panic!("identity output must be f32, got {other:?}"),
@@ -129,16 +115,9 @@ fn run_identity(bytes: Vec<u8>, delegate: Option<runtime::Delegate>) -> Vec<f32>
 /// `build.rs` head comment), execution against a partitioned
 /// fixture succeeds.
 fn run_mobilenet(bytes: Vec<u8>, delegate: Option<runtime::Delegate>) -> Vec<f32> {
-    use runtime::HostSession;
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: None,
-    };
-    let session = ctx
-        .load(bytes, delegate)
-        .expect("no wasmtime trap")
+    let host = ExecutorchRuntimeHost::new();
+    let rep = host
+        .load_bytes(bytes, delegate)
         .expect("mobilenet_v2 fixture loads under either delegate arm");
     // ImageNet-standard shape [1, 3, 224, 224], all zeros. Any two
     // invocations with the same input and same partitioning must
@@ -152,15 +131,10 @@ fn run_mobilenet(bytes: Vec<u8>, delegate: Option<runtime::Delegate>) -> Vec<f32
             data: runtime::TensorData::Float32(payload),
         },
     };
-    let outputs = ctx
-        .run(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-            vec![input],
-        )
-        .expect("no trap")
+    let outputs = host
+        .run_named(rep, "forward", vec![input])
         .expect("mobilenet_v2 forward on a well-shaped zero tensor succeeds");
-    ctx.drop(session).expect("HostSession::drop must not trap");
+    host.drop_session(rep);
     match &outputs[0].value.data {
         runtime::TensorData::Float32(v) => v.clone(),
         other => panic!("mobilenet_v2 output must be f32 logits, got {other:?}"),

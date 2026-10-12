@@ -45,9 +45,7 @@
 
 use std::path::PathBuf;
 
-use wasmtime::component::ResourceTable;
-
-use executorch_runtime_native::{runtime, ExecutorchRuntimeCtx};
+use executorch_runtime_native::{runtime, ExecutorchRuntimeHost};
 
 fn fixture_dir() -> PathBuf {
     let home = std::env::var("HOME").expect("$HOME must be set");
@@ -94,27 +92,18 @@ fn identity_pte_round_trips_a_1x4_f32_tensor() {
         return;
     };
 
-    // Fresh table + ctx (no SessionCache — this test doesn't care
+    // Fresh handler (no SessionCache — this test doesn't care
     // about cache behaviour; see session_cache_hit.rs for that).
-    let mut table = ResourceTable::new();
-    let mut ctx = ExecutorchRuntimeCtx {
-        table: &mut table,
-        tvm_host: None,
-        cache: None,
-    };
+    let host = ExecutorchRuntimeHost::new();
 
     // ── load ───────────────────────────────────────────────────────
-    use runtime::HostSession;
-    let session = match ctx.load(bytes, None) {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => panic!("HostSession::load returned a domain error: {e:?}"),
-        Err(trap) => panic!("wasmtime trap during HostSession::load: {trap:?}"),
+    let rep = match host.load_bytes(bytes, None) {
+        Ok(r) => r,
+        Err(e) => panic!("load_bytes returned a domain error: {e:?}"),
     };
 
     // ── method + input/output name discovery ───────────────────────
-    let methods = ctx
-        .method_names(wasmtime::component::Resource::new_borrow(session.rep()))
-        .expect("method_names must not trap");
+    let methods = host.method_names(rep);
     assert_eq!(
         methods,
         vec!["forward".to_string()],
@@ -122,12 +111,8 @@ fn identity_pte_round_trips_a_1x4_f32_tensor() {
          convention for `nn.Module.forward`)"
     );
 
-    let inputs = ctx
-        .input_names(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-        )
-        .expect("input_names must not trap")
+    let inputs = host
+        .input_names(rep, "forward")
         .expect("forward is a real method");
     assert_eq!(
         inputs,
@@ -136,12 +121,8 @@ fn identity_pte_round_trips_a_1x4_f32_tensor() {
          (see native/names.rs)"
     );
 
-    let outputs = ctx
-        .output_names(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-        )
-        .expect("output_names must not trap")
+    let outputs = host
+        .output_names(rep, "forward")
         .expect("forward is a real method");
     assert_eq!(
         outputs,
@@ -162,13 +143,8 @@ fn identity_pte_round_trips_a_1x4_f32_tensor() {
             data: runtime::TensorData::Float32(payload.clone()),
         },
     };
-    let result = ctx
-        .run(
-            wasmtime::component::Resource::new_borrow(session.rep()),
-            "forward".to_string(),
-            vec![input],
-        )
-        .expect("run must not trap")
+    let result = host
+        .run_named(rep, "forward", vec![input])
         .expect("identity forward on a well-shaped input must succeed");
 
     assert_eq!(
@@ -204,5 +180,5 @@ fn identity_pte_round_trips_a_1x4_f32_tensor() {
     }
 
     // ── cleanup ────────────────────────────────────────────────────
-    ctx.drop(session).expect("HostSession::drop must not trap");
+    host.drop_session(rep);
 }
