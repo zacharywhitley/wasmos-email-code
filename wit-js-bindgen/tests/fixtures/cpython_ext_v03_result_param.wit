@@ -1,0 +1,32 @@
+// Plan v0.3 §A1 — result<T, E> as parameter.
+//
+// Exercised by `cpython_ext_v03_result_param_compile.rs`. The host-call
+// signatures use primitive returns so the test can observe which arm
+// of the input result arrived via plain Python values (the result-as-
+// return path is already covered by v0.2 and routes errors through
+// Python exceptions, so we cannot use it for straight observation).
+
+package test:v03a1@0.1.0;
+
+interface iface {
+    // Full result<T, E> — returns the ok value doubled when ok,
+    // (string length * 100) when err. The caller distinguishes the
+    // two by magnitude.
+    sum-if-ok: func(x: result<u32, string>) -> u32;
+
+    // 1 if is_err, 0 if ok.
+    is-err-flag: func(x: result<u32, string>) -> u32;
+
+    // Unit result (both arms void).
+    unit-is-err: func(x: result) -> u32;
+
+    // ok-only variant (no err payload). Returns the u32 doubled, or 0.
+    ok-only-sum: func(x: result<u32>) -> u32;
+
+    // err-only variant (no ok payload). Returns err length, or 0.
+    err-only-len: func(x: result<_, string>) -> u32;
+}
+
+world cpython-ext-v03-result-param-cap-import {
+    import iface;
+}

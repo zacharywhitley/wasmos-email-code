@@ -1022,6 +1022,96 @@ fn marshal_py_in(
                         "({own_t}){{ .__handle = {local} }}"
                     ));
                 }
+                TypeDefKind::Result(res) => {
+                    // Plan v0.3 §A1 — `result<T, E>` as PARAMETER.
+                    //
+                    // Python contract: a 2-tuple `(bool, value)` where
+                    // `True` ⇒ ok arm, `False` ⇒ err arm. The value is
+                    // the inner payload (ignored, must be None, when
+                    // that arm is void).
+                    //
+                    // wit-bindgen-c struct shape:
+                    //     struct { bool is_err; union { Ok ok; Err err; } val; }
+                    // with the union field omitted entirely when BOTH
+                    // arms are void (`result`): `struct { bool is_err; }`.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let result_t = if name.is_empty() {
+                        let ok_tag = res
+                            .ok
+                            .as_ref()
+                            .map(|t| c_type_tag_for_inner(resolve, t))
+                            .unwrap_or_else(|| "void".to_string());
+                        let err_tag = res
+                            .err
+                            .as_ref()
+                            .map(|t| c_type_tag_for_inner(resolve, t))
+                            .unwrap_or_else(|| "void".to_string());
+                        format!("{prefix}_result_{ok_tag}_{err_tag}_t")
+                    } else {
+                        format!("{prefix}_{name}_t")
+                    };
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("{result_t} {local}_wit = {{0}};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+
+                    // Build the per-arm marshal blocks (if present).
+                    let ok_arm = match &res.ok {
+                        None => "".to_string(),
+                        Some(t) => emit_py_value_to_c_slot(
+                            resolve,
+                            t,
+                            "_val",
+                            &format!("{local}_wit.val.ok"),
+                            c_fn_name,
+                        )?,
+                    };
+                    let err_arm = match &res.err {
+                        None => "".to_string(),
+                        Some(t) => emit_py_value_to_c_slot(
+                            resolve,
+                            t,
+                            "_val",
+                            &format!("{local}_wit.val.err"),
+                            c_fn_name,
+                        )?,
+                    };
+                    let ok_block = if ok_arm.is_empty() {
+                        "/* ok arm is void */".to_string()
+                    } else {
+                        ok_arm
+                    };
+                    let err_block = if err_arm.is_empty() {
+                        "/* err arm is void */".to_string()
+                    } else {
+                        err_arm
+                    };
+
+                    call_prep.push(format!(
+                        "{{\n\
+                         \x20       if (!PyTuple_Check({local}_obj) || PyTuple_GET_SIZE({local}_obj) != 2) {{\n\
+                         \x20           PyErr_SetString(PyExc_TypeError, \"expected 2-tuple (bool, value) for result<...>\");\n\
+                         \x20           return NULL;\n\
+                         \x20       }}\n\
+                         \x20       PyObject *_tag = PyTuple_GET_ITEM({local}_obj, 0);\n\
+                         \x20       PyObject *_val = PyTuple_GET_ITEM({local}_obj, 1);\n\
+                         \x20       (void) _val;\n\
+                         \x20       if (!PyBool_Check(_tag)) {{\n\
+                         \x20           PyErr_SetString(PyExc_TypeError, \"expected bool as result tag (True=ok, False=err)\");\n\
+                         \x20           return NULL;\n\
+                         \x20       }}\n\
+                         \x20       if (_tag == Py_True) {{\n\
+                         \x20           {local}_wit.is_err = false;\n\
+                         \x20           {ok_block}\n\
+                         \x20       }} else {{\n\
+                         \x20           {local}_wit.is_err = true;\n\
+                         \x20           {err_block}\n\
+                         \x20       }}\n\
+                         \x20   }}"
+                    ));
+                    call_args.push(format!("&{local}_wit"));
+                }
                 other => {
                     return Err(anyhow!(
                         "cpython-ext: unsupported arg type kind {other:?} (v0.1 scope)"
@@ -2486,4 +2576,67 @@ fn emit_variant_to_pydict_nested(
     c.push_str("                }\n");
     c.push_str("            }\n");
     Ok(())
+}
+
+/// Plan v0.3 §A1 helper — convert a Python PyObject `src` into the C
+/// slot `dst` for a value of WIT type `ty`. Unlike `emit_scalar_from_pyobject`
+/// (which runs inside list-element loops and decrefs `_fast` on error),
+/// this helper is called at parameter-top-level, so error paths just
+/// `return NULL` with the Python exception set.
+///
+/// Supports primitives, `string`, `TypeDefKind::Type` aliases (recursive).
+/// More complex types return an error so the emitter falls back to the
+/// unsupported-stub for the whole method; follow-on slices extend this.
+fn emit_py_value_to_c_slot(
+    resolve: &Resolve,
+    ty: &Type,
+    src: &str,
+    dst: &str,
+    c_fn_name: &str,
+) -> Result<String> {
+    match ty {
+        Type::Bool => Ok(format!(
+            "{dst} = (PyObject_IsTrue({src}) == 1);"
+        )),
+        Type::S8 | Type::S16 | Type::S32 => Ok(format!(
+            "{{ long _v = PyLong_AsLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (int32_t)_v; }}"
+        )),
+        Type::S64 => Ok(format!(
+            "{{ long long _v = PyLong_AsLongLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (int64_t)_v; }}"
+        )),
+        Type::U8 | Type::U16 | Type::U32 => Ok(format!(
+            "{{ unsigned long _v = PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (uint32_t)_v; }}"
+        )),
+        Type::U64 => Ok(format!(
+            "{{ unsigned long long _v = PyLong_AsUnsignedLongLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (uint64_t)_v; }}"
+        )),
+        Type::F32 | Type::F64 => Ok(format!(
+            "{{ double _v = PyFloat_AsDouble({src}); if (PyErr_Occurred()) return NULL; {dst} = _v; }}"
+        )),
+        Type::String => Ok(format!(
+            "{{ const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize({src}, &_sl); \
+             if (!_ss) return NULL; \
+             uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); \
+             if (!_sp) {{ PyErr_NoMemory(); return NULL; }} \
+             if (_sl > 0) memcpy(_sp, _ss, _sl); \
+             {dst}.ptr = _sp; {dst}.len = (size_t)_sl; }}"
+        )),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => {
+                    emit_py_value_to_c_slot(resolve, inner, src, dst, c_fn_name)
+                }
+                TypeDefKind::Enum(_) => Ok(format!(
+                    "{{ unsigned long _v = PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (unsigned)_v; }}"
+                )),
+                other => Err(anyhow!(
+                    "cpython-ext v0.3 §A1: result-arm payload kind {other:?} not supported yet; add handling in emit_py_value_to_c_slot"
+                )),
+            }
+        }
+        other => Err(anyhow!(
+            "cpython-ext v0.3 §A1: result-arm payload type {other:?} not supported yet"
+        )),
+    }
 }
