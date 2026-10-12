@@ -261,6 +261,33 @@ run_tooling() {
   bash scripts/native-build.sh test -p cognition-phonemize --lib -- --ignored
 }
 
+run_openvino_composed() {
+  local build_dir="$(pwd)/crates/openvino-runtime-wasm-component/build"
+  local need=0
+  for name in composed_openvino_wasi_nn.wasm composed_openvino_inference.wasm openvino_runtime_component.wasm; do
+    if [[ ! -e "$build_dir/$name" ]]; then need=1; fi
+  done
+  if [[ "$need" == "1" ]]; then
+    if [[ ! -d "$HOME/git/openvino-wasi-spike/openvino/bin/ia32/Release" ]]; then
+      echo "SKIP openvino-composed — ~/git/openvino-wasi-spike/ not built (clone + build before using this filter)"
+      return
+    fi
+    if [[ ! -d "$HOME/.tegmentum/wsvm/34" ]]; then
+      echo "SKIP openvino-composed — wasi-sdk 34 not at ~/.tegmentum/wsvm/34"
+      return
+    fi
+    echo "── building composed OpenVINO wasm artifacts (one-time, ~5min) ──"
+    bash scripts/build-openvino-composed.sh >/dev/null 2>&1 \
+      || { echo "FAIL openvino-composed — build-openvino-composed.sh failed"; return; }
+  fi
+  echo "── cognition-openvino-adapter-host (composed_wasm_invoke — wasi:nn graph.load) ──"
+  bash scripts/native-build.sh test -p cognition-openvino-adapter-host \
+    --test composed_wasm_invoke -- --ignored
+  echo "── cognition-openvino-adapter-host (composed_wasm_instantiate — 3 variants) ──"
+  bash scripts/native-build.sh test -p cognition-openvino-adapter-host \
+    --test composed_wasm_instantiate -- --ignored
+}
+
 run_wasi_nn() {
   local guest="$(pwd)/target/wasm32-wasip1/release/wasi_nn_executorch_mobilenet_smoke.wasm"
   if [[ ! -e "$guest" ]]; then
@@ -286,22 +313,24 @@ case "$filter" in
     run_whisper_ort
     run_silero
     run_wasi_nn
+    run_openvino_composed
     run_tooling
     ;;
-  ort)         run_ort ;;
-  openvino)    run_openvino ;;
-  cross)       run_cross_engine ;;
-  tesseract)   run_tesseract ;;
-  ggml)        run_ggml ;;
-  llama)       run_llama_e2e ;;
-  piper)       run_piper ;;
-  whisper)     run_whisper ;;
-  whisper-ort) run_whisper_ort ;;
-  silero)      run_silero ;;
-  wasi-nn)     run_wasi_nn ;;
-  tooling)     run_tooling ;;
+  ort)               run_ort ;;
+  openvino)          run_openvino ;;
+  cross)             run_cross_engine ;;
+  tesseract)         run_tesseract ;;
+  ggml)              run_ggml ;;
+  llama)             run_llama_e2e ;;
+  piper)             run_piper ;;
+  whisper)           run_whisper ;;
+  whisper-ort)       run_whisper_ort ;;
+  silero)            run_silero ;;
+  wasi-nn)           run_wasi_nn ;;
+  openvino-composed) run_openvino_composed ;;
+  tooling)           run_tooling ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn / tooling)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn / openvino-composed / tooling)" >&2
     exit 1
     ;;
 esac

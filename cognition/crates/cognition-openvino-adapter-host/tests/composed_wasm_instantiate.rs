@@ -110,5 +110,11 @@ fn instantiate_composed_tegmentum_ai_inference() {
 #[test]
 #[ignore = "requires built composed wasm artifacts"]
 fn instantiate_openvino_adapter_component() {
-    try_instantiate("openvino-adapter.wasm");
+    // "The OpenVINO adapter as a wasi:nn-exporting component" IS
+    // composed_openvino_wasi_nn.wasm (openvino_runtime_component +
+    // wasi-nn-openvino-component via wac plug). The migration commit
+    // kept the three test shapes but left this one pointing at an
+    // aspirational `openvino-adapter.wasm` output that no compose
+    // recipe ever produced.
+    try_instantiate("composed_openvino_wasi_nn.wasm");
 }

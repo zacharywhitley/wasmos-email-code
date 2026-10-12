@@ -56,7 +56,8 @@ mod component {
     }
 
     use bindings::exports::tegmentum::ai::inference::{
-        self as inf, GraphSchema, Guest, GuestModel, InferenceError, ModelManifest, NamedTensor,
+        self as inf, ExecutionProviderConfig, GraphSchema, Guest, GuestModel, InferenceError,
+        ModelManifest, NamedTensor,
     };
     use bindings::host::openvino_runtime::runtime as ov;
 
@@ -209,6 +210,20 @@ mod component {
                 name,
                 sessions: vec![("default".to_string(), session)],
             }))
+        }
+
+        fn load_with_options(
+            name: String,
+            _config: Option<ExecutionProviderConfig>,
+        ) -> Result<inf::Model, InferenceError> {
+            // OpenVINO's device selection is env-driven
+            // (COGNITION_OPENVINO_DEVICE, see crate doc-comment);
+            // the inference-level execution-provider vocabulary is
+            // ONNX-oriented and doesn't currently map to OpenVINO
+            // plugin names. For now `load_with_options` is a
+            // straight alias — a follow-on slice can thread
+            // specific config values through.
+            Self::load(name)
         }
 
         fn invoke(
