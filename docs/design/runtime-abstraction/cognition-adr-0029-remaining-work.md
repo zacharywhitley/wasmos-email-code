@@ -92,16 +92,39 @@ commits landed between `caffc1df8` (subtree-add) and
   - cognition-openai-server: `chat_composed_ggml_webgpu` test
     gated to the `composed-guest` feature.
 
-**Deferred follow-ons** (not required for strict closure):
-  - `cognition-vit-runner` wasi:nn variant deferred pending
-    `wasi:nn` abstraction-side satisfier.
-  - `cognition-verify-native-all-executorch` build (needs
-    `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` + unrelated
-    `cognition-ggml-adapter` llama-cpp API drift).
-  - 106 wit-bindgen component crates (cdylib) link-fail on host
-    target by design — the host-side `cargo test --workspace`
-    naturally skips these; they build under
-    `cargo build --target wasm32-wasip2 ...`.
+**Deferred follow-ons** (resolved + verified 2026-10-12):
+  - ✅ `cognition-vit-runner` wasi:nn variant: BOTH Path B
+    (sibling `cognition-vit-runner-wasi-nn-w48` raw-wasmtime
+    runner, `56ed681a6`) AND Path A (full abstraction
+    satisfier `cognition-wasi-nn-abstraction-host`,
+    `e44d5e9b9`) landed. See wasi-nn-abstraction-satisfier-plan.md.
+  - ✅ `cognition-verify-native-all-executorch` build
+    unblocked via `[patch]` block inheritance for llama-cpp-rs
+    + wasmos.git (`d99003ea6`).
+  - ✅ 86 wit-bindgen cdylib component crates host-build
+    unlocked via `#[cfg(target_family = "wasm")]` guard on
+    `bindings::export!(Component with_types_in ...)`
+    (`5323a8bad`). All cdylib components now in workspace
+    members list; no ADR-0029-driven workspace excludes.
+  - ✅ OCR region test drift fixed (`d7e890aa4`).
+
+**#[ignore]-gated tests — spot-verified runnable with
+fixtures:**
+
+Setting `COGNITION_ORT_ADAPTER_TEST_ONNX=~/git/cognition-models/
+e5-small-v2/model.onnx` + `COGNITION_OPENVINO_ADAPTER_TEST_ONNX`
++ `COGNITION_OPENVINO_HOST_TEST_ONNX` + `--features real-runtime`:
+
+- `cognition-ort-adapter::full_stack_round_trip` — 1 passing
+- `cognition-openvino-adapter::integration_smoke` — 2 passing
+- `cognition-openvino-adapter-host::openvino_host_dispatch_
+  round_trip` — 1 passing (via the Path B abstraction surface)
+- `cognition-openvino-adapter::conformance::real_*` — 17 passing
+
+21 ignored tests become runnable with available cognition-models
+fixtures. The remaining ignored tests gate on specific fixtures
+not in the workspace (GGUF weights, Mask2Former bundle,
+MobileNetV2 ONNX, etc.) — operator-staged, not code work.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
