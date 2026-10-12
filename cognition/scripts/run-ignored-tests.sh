@@ -92,9 +92,14 @@ filter="${1:-all}"
 
 run_ort() {
   [[ "$HAVE_E5" == "1" ]] || { echo "SKIP ort — no e5 ONNX fixture"; return; }
-  echo "── cognition-ort-adapter ──"
+  echo "── cognition-ort-adapter (end_to_end_round_trip) ──"
   COGNITION_ORT_ADAPTER_TEST_ONNX="$E5_ONNX" \
-    bash scripts/native-build.sh test -p cognition-ort-adapter -- --ignored
+    bash scripts/native-build.sh test -p cognition-ort-adapter \
+    --test end_to_end_round_trip -- --ignored
+  echo "── cognition-ort-adapter (integration_smoke) ──"
+  COGNITION_ORT_ADAPTER_TEST_ONNX="$E5_ONNX" \
+    bash scripts/native-build.sh test -p cognition-ort-adapter \
+    --test integration_smoke -- --ignored
 }
 
 run_openvino() {
@@ -118,6 +123,9 @@ run_cross_engine() {
   echo "── cognition-cross-engine-tests (mobilenet_argmax) ──"
   bash scripts/native-build.sh test -p cognition-cross-engine-tests \
     --features ort-vs-openvino --test ort_vs_openvino_mobilenet_argmax -- --ignored
+  echo "── cognition-cross-engine-tests (ort_vs_openvino_planner) ──"
+  bash scripts/native-build.sh test -p cognition-cross-engine-tests \
+    --features ort-vs-openvino --test ort_vs_openvino_planner -- --ignored
 }
 
 run_tesseract() {
