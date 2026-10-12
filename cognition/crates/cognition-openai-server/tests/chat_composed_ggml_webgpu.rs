@@ -1,6 +1,11 @@
 //! End-to-end integration test for /v1/chat/completions
 //! routed through the composed ggml-webgpu-consumer.
 //!
+//! Only compiles under `--features composed-guest` — the
+//! `ComposedGuestChatState` + `ServerState::with_composed_guest`
+//! surface is behind that feature gate on the library.
+#![cfg(feature = "composed-guest")]
+//!
 //! # What runs
 //!
 //! 1. Loads

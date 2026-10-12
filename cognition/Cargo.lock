@@ -1932,6 +1932,8 @@ version = "0.1.0"
 dependencies = [
  "cognition-openvino-adapter",
  "wasmos-runtime-api",
+ "wasmtime",
+ "wasmtime-wasi",
 ]
 
 [[package]]
@@ -9097,6 +9099,8 @@ dependencies = [
  "cognition-llama-runtime-host",
  "serde_json",
  "wasi-preview1-component-adapter-provider",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
  "wasmtime",
  "wasmtime-wasi",
  "wit-bindgen 0.44.0",

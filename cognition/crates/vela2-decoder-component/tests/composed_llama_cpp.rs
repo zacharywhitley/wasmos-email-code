@@ -179,9 +179,20 @@ fn instantiate() -> Option<(Store<HostState>, W)> {
     store.set_hostcall_fuel(1 * 1024 * 1024 * 1024);  // 1 GiB for small GGUFs
     let mut linker = Linker::<HostState>::new(&engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("wasi");
-    cognition_llama_runtime_host::add_llama_runtime_to_linker::<HostState>(
-        &mut linker, |s: &mut HostState| &mut s.llama_table)
-        .expect("llama-runtime satisfier");
+    {
+        // Session-2A ADR-0029 migration: `add_llama_runtime_to_linker`
+        // retired; install `LlamaRuntimeHost` via the Slice-2A bridge.
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(cognition_llama_runtime_host::LlamaRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            &engine,
+            &mut linker,
+            &component,
+            cognition_llama_runtime_host::INTERFACE_NAME,
+            handler,
+        )
+        .expect("llama-runtime satisfier via bridge");
+    }
     bindings::tegmentum::tokenizer::tokenizer_source::add_to_linker::<_, LinkerDataT>(
         &mut linker, |s| s).expect("tokenizer null");
     let b = W::instantiate(&mut store, &component, &linker)

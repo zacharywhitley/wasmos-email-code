@@ -20,3 +20,20 @@ wasmos-runtime-api = { path = "../../../runtime/api" }
 # surface as `cognition_openvino_adapter::real::ffi` (feature-gated).
 # `real-runtime` is required; this satisfier IS a real runtime.
 cognition-openvino-adapter = { path = "../cognition-openvino-adapter", features = ["real-runtime"] }
+
+[dev-dependencies]
+# Raw wasmtime: dev-only — the integration tests in `tests/*.rs`
+# (composed_wasm_instantiate / composed_wasm_invoke / host_session_smoke)
+# build their own `Linker<T>` + `Store<T>` to exercise an actual wasm
+# component through the composed OpenVINO runtime wasm artifact. Not
+# in [dependencies] — the crate itself runs on the ADR-0029
+# abstraction surface since Slice 2B. Same shape as the vela2 trio
+# in the §6.5 whitelist.
+wasmtime = { version = "48.0.1", features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"

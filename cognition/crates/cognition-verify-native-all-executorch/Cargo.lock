@@ -503,7 +503,7 @@ dependencies = [
 name = "cognition-verify-native"
 version = "0.1.0"
 dependencies = [
- "anyhow",
+ "bytes",
  "cognition-llama-runtime-host",
  "cognition-manifest",
  "cognition-verify",
@@ -511,22 +511,17 @@ dependencies = [
  "wasmos-host-primitives-w48",
  "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-select",
- "wasmtime",
- "wasmtime-wasi",
 ]
 
 [[package]]
 name = "cognition-verify-native-all"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "cognition-openvino-adapter-host",
  "cognition-verify-native",
  "litert-runtime-native",
  "wasmos-host-primitives-w48",
  "wasmos-runtime-api 0.1.0",
- "wasmos-runtime-select",
- "wasmtime",
 ]
 
 [[package]]
@@ -538,8 +533,6 @@ dependencies = [
  "executorch-runtime-native",
  "tvm-wasmtime",
  "wasmos-runtime-api 0.1.0",
- "wasmos-runtime-select",
- "wasmtime",
 ]
 
 [[package]]

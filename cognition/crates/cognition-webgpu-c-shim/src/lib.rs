@@ -2536,6 +2536,21 @@ fn wit_feature_ordinal_from_wgpu(f: u32) -> Option<u32> {
     })
 }
 
+/// Non-wasm32 / non-ggml-backend-export stub for the WIT ordinal
+/// mapper.  The WIT feature-name enum only lives in the composed
+/// component via `wit_bindgen` imports, which only compile under
+/// `target_arch = "wasm32"` + the `ggml-backend-export` feature.
+/// On other builds (host-side rust lint, `cargo check` on native),
+/// this stub makes `wgpuAdapterHasFeature` compile — it always
+/// returns `None`, so the C shim's `has-feature` entry point
+/// returns 0 (false) uniformly.  The native build of this shim is
+/// not reachable from a running guest, so this stub never fires at
+/// runtime.
+#[cfg(not(all(target_arch = "wasm32", feature = "ggml-backend-export")))]
+fn wit_feature_ordinal_from_wgpu(_: u32) -> Option<u32> {
+    None
+}
+
 // ── Device ─────────────────────────────────────────────────
 
 /// `wgpuDeviceGetLimits` — populate a caller-provided
