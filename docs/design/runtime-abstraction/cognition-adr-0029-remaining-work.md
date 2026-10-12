@@ -580,9 +580,45 @@ are PRESERVED continuously across this arc.
 - **This plan doc** documents the full backlog + per-crate
   classification + session order.
 
+### Session 3 LANDED (2026-10-11)
+
+`ggml-webgpu-consumer-harness` migrated end-to-end. Delete the
+`wasmtime::component::bindgen!` world; replace Config/Engine/
+Store/Linker with `SelectedSyncRuntime::new` +
+`compile_component` + `ExecutionContext::new().with_wasi(
+WasiEnvironment).with_host_imports(HostImports)`; wire the
+`cognition:ggml-webgpu-consumer/backend@0.1.0#register`
+host-call through `#[host_iface(sync)]` on a tiny
+`BackendRegisterHost` struct; thread the 4-call resource chain
+(`load → engine-model.create-session → session.generate →
+generation.next`) via `instance.call_export` with
+`Value::Record`/`Value::Variant`/`Value::Resource`
+hand-marshaling. `cargo check -p ggml-webgpu-consumer-harness`
+clean; §6.5 enforcement test stays green.
+
+**Pattern validations:**
+- `RuntimeConfig::default().with_wasm_exceptions(true).
+  with_optimization(OptimizationLevel::Balanced)` works for a
+  llama.cpp-via-wasm32-wasip2 component.
+- `WasiEnvironment::default().with_preopen(Preopen::read_write
+  (host, "/guest")).inherit_stderr().inherit_stdout()` covers
+  the staging-dir shape.
+- `#[host_iface(sync)]` on a unit struct + `HostImports::new().
+  register_sync(iface, handler)` wires one host-call cleanly.
+- `Value::Resource` cloning across call_export calls threads
+  the resource chain correctly (per `runtime/api/src/value.rs`
+  Phase 5.2 id-mediated indirection).
+- `wasmos-runtime-select` needs `features = ["wasmtime-lts",
+  "sync-facade"]` for `SelectedSyncRuntime` + `SelectedSync
+  Instance` to be visible.
+
+**End-to-end runtime verification deferred** — requires a GGUF
+model + the composed wasm build; `cargo check` + §6.5 are the
+per-slice gates.
+
 ### Remaining work for arc closure (§9 minimum-viable)
 
-Three sessions still required (per §9 "minimum-viable close:
+Two sessions still required (per §9 "minimum-viable close:
 do Sessions 3, 4, 10"):
 
 - **Session 3**: `ggml-webgpu-consumer-harness` — orphan
