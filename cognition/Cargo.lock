@@ -2312,6 +2312,7 @@ name = "cognition-t5-runner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "cognition-manifest",
  "cognition-perfdb",
  "cognition-xet",
@@ -2325,8 +2326,6 @@ dependencies = [
  "wasmos-host-primitives-w48",
  "wasmos-runtime-api",
  "wasmos-runtime-select",
- "wasmtime",
- "wasmtime-wasi",
 ]
 
 [[package]]

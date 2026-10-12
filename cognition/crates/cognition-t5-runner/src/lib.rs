@@ -1,8 +1,26 @@
-//! Native wasmtime runner for the T5 encoder-decoder guest
+//! Native runner for the T5 encoder-decoder guest
 //! (`cognition-t5-component-ort`). Proves the slice-4 stack
 //! works end-to-end by wiring the guest against a real ORT
 //! satisfier + a native `tegmentum:tokenizer` satisfier backed
 //! by the HuggingFace `tokenizers` crate.
+//!
+//! # Migrated 2026-10-11 to `wasmos-runtime-select`
+//!
+//! Pre-migration this crate owned a raw `wasmtime::Engine` + per-call
+//! `Store` + `Linker<HostState>` and dispatched the generate export
+//! via `wasmtime::component::Val`. The migration swaps that stack for
+//! `wasmos_runtime_select::SelectedSyncRuntime` + `ExecutionContext`
+//! + `wasmos_runtime_api::HostImports`; both the
+//! `host:onnx-runtime@0.1.0` and `tegmentum:tokenizer/tokenizer@0.1.0`
+//! satisfiers install on `HostImports` via their abstraction-side
+//! `install_on` wires + the generate export is dispatched via
+//! [`wasmos_runtime_select::SelectedSyncInstance::call_export`] with
+//! `wasmos_runtime_api::Value` arguments.
+//!
+//! Public API preserved: [`Runner`] + [`GenerationEvent`] +
+//! [`StopReason`] + `from_bytes` / `from_file` / `with_model_dir` /
+//! `with_tokenizer_file` / `generate` / `generate_composed` still
+//! match the pre-migration shape.
 //!
 //! # Composition shortcut
 //!
@@ -10,8 +28,9 @@
 //! component-satisfied WIT that stringcheese normally provides
 //! via a wac-plugged wasm tokenizer-provider. Stringcheese
 //! doesn't ship a T5 pack yet, so this runner takes a shortcut:
-//! it satisfies the WIT NATIVELY via a wasmtime linker adapter
-//! backed by `tokenizers::Tokenizer::from_file(tokenizer.json)`.
+//! it satisfies the WIT NATIVELY via a `#[host_iface(sync)]`
+//! handler ([`t5_tokenizer::T5TokenizerHost`]) backed by
+//! `tokenizers::Tokenizer::from_file(tokenizer.json)`.
 //!
 //! Same architectural intent (one WIT, many backends), just
 //! served in-process rather than via a composed sibling
@@ -22,23 +41,29 @@
 //!
 //! # What gets wired
 //!
-//!   * `wasmtime_wasi::p2::add_to_linker_sync` — wasi p2 surface
-//!     for the guest's model reading (wasi:filesystem preopen
-//!     of the model dir).
-//!   * `wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker`
-//!     — the wasmtime satisfier for `host:onnx-runtime@0.1.0`.
-//!     Same one cognition-vit-runner + wasi-nn-native-host use.
-//!   * `t5_tokenizer::add_to_linker` — native satisfier for
-//!     `tegmentum:tokenizer/tokenizer@0.1.0`. Backed by HF's
-//!     tokenizers crate.
+//!   * `WasiEnvironment` — wasi p2 surface with the host-side
+//!     `model_dir` preopened at `/models/t5` (read-only), plus
+//!     inherited stdio for diagnostics.
+//!   * `wasmos_host_primitives_w48::onnx::HostOrtRuntime::install_on`
+//!     — the ADR-0029 abstraction-side handler for
+//!     `host:onnx-runtime/runtime@0.1.0`. Same one
+//!     cognition-vit-runner + cognition-gliner-runner use.
+//!   * [`t5_tokenizer::T5TokenizerHost::install_on`] — native
+//!     satisfier for `tegmentum:tokenizer/tokenizer@0.1.0`.
+//!     Backed by HF's tokenizers crate.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use wasmtime::component::{Component, Linker, ResourceTable, Val};
-use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmos_host_primitives_w48::onnx::HostOrtRuntime;
+use wasmos_runtime_api::{
+    config::OptimizationLevel,
+    wasi::{Preopen, WasiEnvironment},
+    CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, HostImports,
+    RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
 
 pub mod compose;
 mod t5_tokenizer;
@@ -51,6 +76,9 @@ mod t5_tokenizer;
 /// bindgen coverage before an embed / embed-e5 / gliner
 /// retrofit commits to it.
 pub mod tokenizer_source;
+
+const GENERATE_IFACE: &str = "tegmentum:ai/text-generation";
+const GENERATE_FN: &str = "generate";
 
 /// One decoded event a single generate() call produces.
 /// Matches the WIT `variant event` shape.
@@ -70,39 +98,25 @@ pub enum StopReason {
     OutOfCache,
 }
 
-/// Store state the wasmtime linker + resource table hang off.
-///
-/// `tokenizer` is `Option` so the composed path can leave it
-/// unset — a composed guest satisfies its own
-/// tegmentum:tokenizer import via the plugged-in stringcheese
-/// pack, so no native satisfier fires + no `NativeTokenizer`
-/// needs to be loaded.
-pub struct HostState {
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
-    pub tokenizer: Option<Arc<t5_tokenizer::NativeTokenizer>>,
-}
-
-impl WasiView for HostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
-    }
-}
-
 /// Native runner. Compile the component + load the tokenizer
 /// once + drive many generate() calls against them.
+///
+/// Owns a `SelectedSyncRuntime` for the lifetime of the runner. Each
+/// `generate()` call builds a fresh `ExecutionContext` + instantiates
+/// the pre-compiled component, matching the pre-migration
+/// fresh-Store-per-call discipline.
 pub struct Runner {
-    engine: Engine,
-    component: Component,
+    runtime: SelectedSyncRuntime,
+    component: CompiledComponent,
     /// Host directory containing encoder_model.onnx +
     /// decoder_model.onnx. Preopened to the guest as
     /// `/models/t5`.
     model_dir: Option<PathBuf>,
     /// Tokenizer loaded from a HuggingFace `tokenizer.json`.
-    /// Shared across every classify() call.
+    /// Shared across every generate() call. Used to construct
+    /// the per-call `T5TokenizerHost` on the raw-generate path;
+    /// the composed-generate path leaves it unset (the composed
+    /// wasm brings its own tokenizer).
     tokenizer: Option<Arc<t5_tokenizer::NativeTokenizer>>,
 }
 
@@ -118,13 +132,25 @@ impl std::fmt::Debug for Runner {
 impl Runner {
     /// Build from raw wasm bytes.
     pub fn from_bytes(wasm_bytes: &[u8]) -> Result<Self> {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        let engine = Engine::new(&config).map_err(|e| anyhow!("{e:#}"))?;
-        let component = Component::from_binary(&engine, wasm_bytes)
-            .map_err(|e| anyhow!("Component::from_binary: {e:#}"))?;
+        // The T5 ORT guest routes through onnxruntime + wasi-sdk
+        // clang++ compiled C++ bits; `with_wasm_exceptions(true)` is
+        // required for the ORT crate's inner cxx lowering.
+        let config = RuntimeConfig::default()
+            .with_wasm_exceptions(true)
+            .with_optimization(OptimizationLevel::Balanced);
+        let runtime = SelectedSyncRuntime::new(config)
+            .map_err(|e| anyhow!("SelectedSyncRuntime::new: {e}"))?;
+        let component = runtime
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::copy_from_slice(wasm_bytes),
+                    name: Some("cognition-t5".into()),
+                },
+                CompileOptions::default(),
+            )
+            .map_err(|e| anyhow!("compile_component: {e}"))?;
         Ok(Self {
-            engine,
+            runtime,
             component,
             model_dir: None,
             tokenizer: None,
@@ -152,31 +178,29 @@ impl Runner {
         Ok(self)
     }
 
-    pub fn engine(&self) -> &Engine {
-        &self.engine
-    }
-
-    fn build_wasi_ctx(&self) -> Result<WasiCtx> {
-        let mut builder = WasiCtxBuilder::new();
+    /// Build the per-call `WasiEnvironment` — stdio inherited plus
+    /// the host-side model directory preopened read-only at
+    /// `/models/t5` when one is wired.
+    fn build_wasi(&self) -> Result<WasiEnvironment> {
+        let mut env = WasiEnvironment::default()
+            .inherit_stdout()
+            .inherit_stderr();
         if let Some(dir) = &self.model_dir {
             if !dir.is_dir() {
                 anyhow::bail!(
                     "model_dir {dir:?} does not exist or isn't a directory"
                 );
             }
-            builder
-                .preopened_dir(dir, "/models/t5", FsPerms::ReadOnly)
-                .map_err(|e| anyhow!("preopened_dir({dir:?}): {e:#}"))?;
+            env = env.with_preopen(Preopen::read_only(dir.clone(), "/models/t5"));
         }
-        builder.inherit_stderr().inherit_stdout();
-        Ok(builder.build())
+        Ok(env)
     }
 
     /// Drive one generate() round-trip against the RAW T5
     /// guest (imports tegmentum:tokenizer). Requires a
     /// tokenizer to have been wired via
     /// [`Self::with_tokenizer_file`]. Registers the native
-    /// tokenizer satisfier on the linker.
+    /// tokenizer satisfier on the host-imports surface.
     pub fn generate(
         &self,
         prompt: &str,
@@ -187,7 +211,7 @@ impl Runner {
             .as_ref()
             .ok_or_else(|| anyhow!("no tokenizer wired — call with_tokenizer_file first"))?
             .clone();
-        self.generate_inner(prompt, max_tokens, Some(tokenizer), true)
+        self.generate_inner(prompt, max_tokens, Some(tokenizer))
     }
 
     /// Drive one generate() round-trip against a COMPOSED T5
@@ -203,7 +227,7 @@ impl Runner {
         prompt: &str,
         max_tokens: Option<u32>,
     ) -> Result<Vec<GenerationEvent>> {
-        self.generate_inner(prompt, max_tokens, None, false)
+        self.generate_inner(prompt, max_tokens, None)
     }
 
     fn generate_inner(
@@ -211,117 +235,81 @@ impl Runner {
         prompt: &str,
         max_tokens: Option<u32>,
         tokenizer: Option<Arc<t5_tokenizer::NativeTokenizer>>,
-        wire_native_tokenizer: bool,
     ) -> Result<Vec<GenerationEvent>> {
-        let wasi = self.build_wasi_ctx()?;
-        // Clone the Option<Arc> for the handler install below;
-        // the state consumes the original to keep HostState shape
-        // backwards-compatible (the field is still read by the
-        // composed-path check below).
-        let state_tokenizer = tokenizer.clone();
-        let state = HostState {
-            wasi,
-            table: ResourceTable::new(),
-            tokenizer,
-        };
-        let mut store = Store::new(&self.engine, state);
-        // T5 ONNX bundles (encoder ~141 MB + decoder ~166 MB) far
-        // exceed wasmtime's 128 MiB default hostcall-fuel budget;
-        // graph::load traps on the copy. 1 GiB matches the
-        // wasi-nn-native-host convention.
-        store.set_hostcall_fuel(1 << 30);
+        let wasi = self.build_wasi()?;
 
-        let mut linker = Linker::<HostState>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-            .map_err(|e| anyhow!("wasmtime_wasi p2 add_to_linker: {e:#}"))?;
-        {
-            // Session-1 ONNX slice: w48::onnx migrated to `#[host_iface(sync)]`;
-            // install `HostOrtRuntime` via the Slice-2A/2B bridge pattern.
-            let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
-                std::sync::Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
-            wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
-                &self.engine,
-                &mut linker,
-                &self.component,
-                wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
-                handler,
-            )
-            .map_err(|e| anyhow!("install host:onnx-runtime via bridge: {e:#}"))?;
-        }
-        if wire_native_tokenizer {
-            if let Some(tok) = state_tokenizer.as_ref() {
-                // ADR-0029 migration: install `T5TokenizerHost` via the
-                // bridge pattern (replaces the retired bindgen path).
-                let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
-                    std::sync::Arc::new(t5_tokenizer::T5TokenizerHost::new(tok.clone()));
-                wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
-                    &self.engine,
-                    &mut linker,
-                    &self.component,
-                    t5_tokenizer::INTERFACE_NAME,
-                    handler,
-                )
-                .map_err(|e| anyhow!("install tegmentum:tokenizer via bridge: {e:#}"))?;
-            }
+        // Session-1 ONNX slice: the w48 ONNX satisfier is a
+        // `#[host_iface(sync)]` handler that installs on
+        // `HostImports` via its abstraction-side wire.
+        let mut imports = HostOrtRuntime::new().install_on(HostImports::new());
+
+        // When a native tokenizer is wired, install the
+        // `T5TokenizerHost` handler too so the raw T5 guest's
+        // `tegmentum:tokenizer` import is satisfied in-process.
+        // The composed path leaves `tokenizer` as `None` — the
+        // composed wasm brings its own tokenizer and no satisfier
+        // fires on the host side.
+        if let Some(tok) = tokenizer {
+            imports = t5_tokenizer::T5TokenizerHost::new(tok).install_on(imports);
         }
 
-        let instance = linker
-            .instantiate(&mut store, &self.component)
-            .map_err(|e| anyhow!("linker.instantiate: {e:#}"))?;
+        let ctx = ExecutionContext::new()
+            .with_wasi(wasi)
+            .with_host_imports(imports);
 
-        let iface = "tegmentum:ai/text-generation";
-        let func_name = "generate";
-        let iface_idx = instance
-            .get_export_index(&mut store, None, iface)
-            .ok_or_else(|| anyhow!("component missing interface {iface}"))?;
-        let fn_idx = instance
-            .get_export_index(&mut store, Some(&iface_idx), func_name)
-            .ok_or_else(|| anyhow!("interface {iface} missing function {func_name}"))?;
-        let func = instance
-            .get_func(&mut store, fn_idx)
-            .ok_or_else(|| anyhow!("export {iface}.{func_name} is not a function"))?;
+        let mut instance = self
+            .runtime
+            .instantiate(&self.component, ctx)
+            .map_err(|e| anyhow!("instantiate: {e}"))?;
 
         let args = build_generate_args(prompt, max_tokens);
-        let mut results = vec![Val::Bool(false); 1];
-        func.call(&mut store, &args, &mut results)
-            .map_err(|e| anyhow!("generate Func::call: {e:#}"))?;
+        let export_name = format!("{GENERATE_IFACE}#{GENERATE_FN}");
+        let results = instance
+            .call_export(&export_name, &args)
+            .map_err(|e| anyhow!("call_export({export_name}): {e}"))?;
 
+        if results.len() != 1 {
+            anyhow::bail!(
+                "generate: expected 1 return value, got {}",
+                results.len()
+            );
+        }
         decode_generate_result(&results[0])
     }
 }
 
-/// Build the two Val args the WIT `generate(prompt, options)`
+/// Build the two Value args the WIT `generate(prompt, options)`
 /// declares. `options` is a record with six fields — most
 /// left None; only max-tokens gets populated when set.
-fn build_generate_args(prompt: &str, max_tokens: Option<u32>) -> Vec<Val> {
+fn build_generate_args(prompt: &str, max_tokens: Option<u32>) -> Vec<Value> {
     let max_tokens_field = match max_tokens {
-        Some(v) => Val::Option(Some(Box::new(Val::U32(v)))),
-        None => Val::Option(None),
+        Some(v) => Value::Option(Some(Box::new(Value::U32(v)))),
+        None => Value::Option(None),
     };
-    let options = Val::Record(vec![
+    let options = Value::Record(vec![
         ("max-tokens".to_string(), max_tokens_field),
-        ("temperature".to_string(), Val::Option(None)),
-        ("top-p".to_string(), Val::Option(None)),
-        ("top-k".to_string(), Val::Option(None)),
-        ("seed".to_string(), Val::Option(None)),
-        ("stop-sequences".to_string(), Val::Option(None)),
+        ("temperature".to_string(), Value::Option(None)),
+        ("top-p".to_string(), Value::Option(None)),
+        ("top-k".to_string(), Value::Option(None)),
+        ("seed".to_string(), Value::Option(None)),
+        ("stop-sequences".to_string(), Value::Option(None)),
     ]);
-    vec![Val::String(prompt.to_string()), options]
+    vec![Value::String(prompt.to_string()), options]
 }
 
 /// Decode `list<event>` into `Vec<GenerationEvent>`.
-fn decode_generate_result(val: &Val) -> Result<Vec<GenerationEvent>> {
-    let Val::List(items) = val else {
+fn decode_generate_result(val: &Value) -> Result<Vec<GenerationEvent>> {
+    let Value::List(items) = val else {
         anyhow::bail!("generate return was not a list");
     };
     items.iter().map(decode_event).collect()
 }
 
-fn decode_event(val: &Val) -> Result<GenerationEvent> {
-    let Val::Variant(name, payload) = val else {
+fn decode_event(val: &Value) -> Result<GenerationEvent> {
+    let Value::Variant { discriminant, payload } = val else {
         anyhow::bail!("event was not a variant");
     };
-    match name.as_str() {
+    match discriminant.as_str() {
         "token" => {
             let s = payload_string(payload)?;
             Ok(GenerationEvent::Token(s))
@@ -340,18 +328,18 @@ fn decode_event(val: &Val) -> Result<GenerationEvent> {
     }
 }
 
-fn payload_string(payload: &Option<Box<Val>>) -> Result<String> {
+fn payload_string(payload: &Option<Box<Value>>) -> Result<String> {
     let val = payload
         .as_ref()
         .ok_or_else(|| anyhow!("variant had no payload"))?;
-    let Val::String(s) = val.as_ref() else {
+    let Value::String(s) = val.as_ref() else {
         anyhow::bail!("variant payload was not a string");
     };
     Ok(s.clone())
 }
 
-fn decode_stop_reason(val: &Val) -> Result<StopReason> {
-    let Val::Enum(name) = val else {
+fn decode_stop_reason(val: &Value) -> Result<StopReason> {
+    let Value::Enum(name) = val else {
         anyhow::bail!("stop-reason payload was not an enum");
     };
     Ok(match name.as_str() {
@@ -371,12 +359,12 @@ mod tests {
     fn build_generate_args_shape() {
         let args = build_generate_args("hello", Some(10));
         assert_eq!(args.len(), 2);
-        assert!(matches!(&args[0], Val::String(s) if s == "hello"));
+        assert!(matches!(&args[0], Value::String(s) if s == "hello"));
         match &args[1] {
-            Val::Record(fields) => {
+            Value::Record(fields) => {
                 assert_eq!(fields.len(), 6);
                 assert_eq!(fields[0].0, "max-tokens");
-                assert!(matches!(&fields[0].1, Val::Option(Some(_))));
+                assert!(matches!(&fields[0].1, Value::Option(Some(_))));
             }
             _ => panic!("options not a record"),
         }
@@ -386,8 +374,8 @@ mod tests {
     fn build_generate_args_none_max_tokens() {
         let args = build_generate_args("hi", None);
         match &args[1] {
-            Val::Record(fields) => {
-                assert!(matches!(&fields[0].1, Val::Option(None)));
+            Value::Record(fields) => {
+                assert!(matches!(&fields[0].1, Value::Option(None)));
             }
             _ => panic!("options not a record"),
         }
@@ -395,27 +383,30 @@ mod tests {
 
     #[test]
     fn decode_event_token() {
-        let val = Val::Variant("token".into(), Some(Box::new(Val::String("hello".into()))));
+        let val = Value::Variant {
+            discriminant: "token".into(),
+            payload: Some(Box::new(Value::String("hello".into()))),
+        };
         let e = decode_event(&val).unwrap();
         assert_eq!(e, GenerationEvent::Token("hello".into()));
     }
 
     #[test]
     fn decode_event_done_stop_token() {
-        let val = Val::Variant(
-            "done".into(),
-            Some(Box::new(Val::Enum("stop-token".into()))),
-        );
+        let val = Value::Variant {
+            discriminant: "done".into(),
+            payload: Some(Box::new(Value::Enum("stop-token".into()))),
+        };
         let e = decode_event(&val).unwrap();
         assert_eq!(e, GenerationEvent::Done(StopReason::StopToken));
     }
 
     #[test]
     fn decode_event_done_max_tokens() {
-        let val = Val::Variant(
-            "done".into(),
-            Some(Box::new(Val::Enum("max-tokens".into()))),
-        );
+        let val = Value::Variant {
+            discriminant: "done".into(),
+            payload: Some(Box::new(Value::Enum("max-tokens".into()))),
+        };
         assert_eq!(
             decode_event(&val).unwrap(),
             GenerationEvent::Done(StopReason::MaxTokens)
@@ -424,7 +415,10 @@ mod tests {
 
     #[test]
     fn decode_event_error() {
-        let val = Val::Variant("error".into(), Some(Box::new(Val::String("oom".into()))));
+        let val = Value::Variant {
+            discriminant: "error".into(),
+            payload: Some(Box::new(Value::String("oom".into()))),
+        };
         assert_eq!(
             decode_event(&val).unwrap(),
             GenerationEvent::Error("oom".into())
@@ -433,19 +427,28 @@ mod tests {
 
     #[test]
     fn decode_event_unknown_variant_errors() {
-        let val = Val::Variant("garbage".into(), None);
+        let val = Value::Variant {
+            discriminant: "garbage".into(),
+            payload: None,
+        };
         assert!(decode_event(&val).is_err());
     }
 
     #[test]
     fn decode_generate_result_full_stream() {
-        let val = Val::List(vec![
-            Val::Variant("token".into(), Some(Box::new(Val::String("a".into())))),
-            Val::Variant("token".into(), Some(Box::new(Val::String("b".into())))),
-            Val::Variant(
-                "done".into(),
-                Some(Box::new(Val::Enum("stop-token".into()))),
-            ),
+        let val = Value::List(vec![
+            Value::Variant {
+                discriminant: "token".into(),
+                payload: Some(Box::new(Value::String("a".into()))),
+            },
+            Value::Variant {
+                discriminant: "token".into(),
+                payload: Some(Box::new(Value::String("b".into()))),
+            },
+            Value::Variant {
+                discriminant: "done".into(),
+                payload: Some(Box::new(Value::Enum("stop-token".into()))),
+            },
         ]);
         let events = decode_generate_result(&val).unwrap();
         assert_eq!(events.len(), 3);
@@ -455,7 +458,7 @@ mod tests {
 
     #[test]
     fn decode_generate_result_empty_list() {
-        let val = Val::List(vec![]);
+        let val = Value::List(vec![]);
         let events = decode_generate_result(&val).unwrap();
         assert!(events.is_empty());
     }
@@ -463,6 +466,10 @@ mod tests {
     #[test]
     fn from_bytes_rejects_garbage() {
         let err = Runner::from_bytes(b"not wasm bytes at all").unwrap_err();
-        assert!(format!("{err:#}").contains("Component"));
+        let s = format!("{err:#}");
+        assert!(
+            s.contains("compile_component") || s.contains("Component") || s.contains("wasm"),
+            "unexpected: {s}"
+        );
     }
 }

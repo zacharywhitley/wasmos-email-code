@@ -11,17 +11,6 @@ name = "cognition_t5_runner"
 path = "src/lib.rs"
 
 [dependencies]
-# Same wasmtime 48.0.1 pin every other cognition wasmtime
-# consumer uses so the linker types line up across satisfiers.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
-wasmtime-wasi = "48.0.1"
-
 # wasmos-compose lets us build a text-generation.t5.composed.wasm
 # by wiring cognition-t5-component-ort's tegmentum:tokenizer
 # import against stringcheese-tokenizer-component-t5's export.
@@ -35,11 +24,14 @@ sha2 = "0.10"
 # uses, backed by the ort crate.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
-# ADR-0029 abstraction surface + v48 bridge for installing the
-# `#[host_iface(sync)]`-based HostOrtRuntime onto a raw wasmtime
-# Linker via `sync_bridge_resource::install_host_call`.
+# ADR-0029 abstraction surface + selector. Post-migration this crate
+# no longer owns a raw `wasmtime::Engine`; it goes through
+# `SelectedSyncRuntime` + `ExecutionContext` + `HostImports`.
 wasmos-runtime-api = { path = "../../../runtime/api" }
 wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+
+# For `ComponentSource::Bytes { bytes: bytes::Bytes, ... }`.
+bytes = "1"
 
 # Backs the native tegmentum:tokenizer satisfier. Same 0.20 pin
 # cognition-whisper-ort + cognition-tokenizer-huggingface use so
