@@ -75,6 +75,13 @@ SMOLLM_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/SmolLM2-135M-Instru
 # `hf download ggerganov/whisper.cpp ggml-tiny.en.bin
 # --local-dir cognition/fixtures/whisper`.
 WHISPER_GGML="$(cd "$(dirname "$0")/.." && pwd)/fixtures/whisper/ggml-tiny.en.bin"
+# optimum-exported whisper. `hf download onnx-community/whisper-tiny.en
+# onnx/encoder_model.onnx onnx/decoder_model.onnx tokenizer.json
+# generation_config.json preprocessor_config.json config.json
+# --local-dir cognition/fixtures/whisper-ort` then flatten:
+# `cp fixtures/whisper-ort/onnx/{encoder,decoder}_model.onnx
+# fixtures/whisper-ort/`.
+WHISPER_ORT_DIR="$(cd "$(dirname "$0")/.." && pwd)/fixtures/whisper-ort"
 # `hf download onnx-community/silero-vad onnx/model.onnx
 # --local-dir cognition/fixtures/silero`.
 SILERO_ONNX="$(cd "$(dirname "$0")/.." && pwd)/fixtures/silero/onnx/model.onnx"
@@ -101,6 +108,7 @@ HAVE_SMOLLM_GGUF=0; check_fixture "SmolLM2-135M GGUF (optional)" "$SMOLLM_GGUF" 
 HAVE_WHISPER_GGML=0; check_fixture "whisper.cpp ggml-tiny.en.bin" "$WHISPER_GGML" && HAVE_WHISPER_GGML=1
 HAVE_SILERO=0; check_fixture "silero-vad ONNX" "$SILERO_ONNX" && HAVE_SILERO=1
 HAVE_PIPER_STEM=0; check_fixture "piper native voice stem .onnx+.onnx.json" "${PIPER_STEM}.onnx" && check_fixture "piper native voice stem .onnx.json" "${PIPER_STEM}.onnx.json" && HAVE_PIPER_STEM=1
+HAVE_WHISPER_ORT=0; check_fixture "whisper-ort encoder.onnx (optimum export)" "${WHISPER_ORT_DIR}/encoder_model.onnx" && check_fixture "whisper-ort tokenizer.json" "${WHISPER_ORT_DIR}/tokenizer.json" && HAVE_WHISPER_ORT=1
 
 filter="${1:-all}"
 
@@ -216,6 +224,14 @@ run_silero() {
     --test smoke -- --ignored
 }
 
+run_whisper_ort() {
+  [[ "$HAVE_WHISPER_ORT" == "1" ]] || { echo "SKIP whisper-ort — no optimum-exported dir"; return; }
+  echo "── cognition-whisper-ort (smoke — encoder + decoder on silence) ──"
+  COGNITION_WHISPER_ORT_MODEL_DIR="$WHISPER_ORT_DIR" \
+    bash scripts/native-build.sh test -p cognition-whisper-ort \
+    --test smoke -- --ignored
+}
+
 run_wasi_nn() {
   local guest="$(pwd)/target/wasm32-wasip1/release/wasi_nn_executorch_mobilenet_smoke.wasm"
   if [[ ! -e "$guest" ]]; then
@@ -238,21 +254,23 @@ case "$filter" in
     run_llama_e2e
     run_piper
     run_whisper
+    run_whisper_ort
     run_silero
     run_wasi_nn
     ;;
-  ort)       run_ort ;;
-  openvino)  run_openvino ;;
-  cross)     run_cross_engine ;;
-  tesseract) run_tesseract ;;
-  ggml)      run_ggml ;;
-  llama)     run_llama_e2e ;;
-  piper)     run_piper ;;
-  whisper)   run_whisper ;;
-  silero)    run_silero ;;
-  wasi-nn)   run_wasi_nn ;;
+  ort)         run_ort ;;
+  openvino)    run_openvino ;;
+  cross)       run_cross_engine ;;
+  tesseract)   run_tesseract ;;
+  ggml)        run_ggml ;;
+  llama)       run_llama_e2e ;;
+  piper)       run_piper ;;
+  whisper)     run_whisper ;;
+  whisper-ort) run_whisper_ort ;;
+  silero)      run_silero ;;
+  wasi-nn)     run_wasi_nn ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / silero / wasi-nn)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn)" >&2
     exit 1
     ;;
 esac

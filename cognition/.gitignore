@@ -110,6 +110,11 @@ fixtures/gguf/vlm/*.gguf
 # `hf download ggerganov/whisper.cpp ggml-tiny.en.bin
 # --local-dir cognition/fixtures/whisper`.
 fixtures/whisper/
+# whisper-ort optimum export (encoder + decoder ONNX + tokenizer /
+# generation / preprocessor configs, ~200 MB total). See
+# scripts/run-ignored-tests.sh WHISPER_ORT_DIR comment for the
+# fetch recipe.
+fixtures/whisper-ort/
 # Silero VAD ONNX (~2 MB) + Piper native voice (model.onnx + .onnx.json,
 # ~60 MB total) — fetched on demand via scripts/run-ignored-tests.sh
 # comments.
