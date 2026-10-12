@@ -818,5 +818,6 @@ mod component {
         type Error = WasiNnError;
     }
 
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 } // mod component

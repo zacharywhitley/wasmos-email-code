@@ -455,5 +455,6 @@ mod wasm_export {
         }
     }
 
+    #[cfg(target_family = "wasm")]
     crate::bindings::export!(Component with_types_in crate::bindings);
 }

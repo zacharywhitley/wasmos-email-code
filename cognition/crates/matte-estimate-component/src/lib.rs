@@ -334,4 +334,5 @@ fn err_display(e: &InferenceError) -> String {
     }
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);

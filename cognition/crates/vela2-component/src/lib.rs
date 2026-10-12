@@ -1931,5 +1931,6 @@ fn slice_chars(text: &str, start_char: u32, end_char: u32) -> String {
     out
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
 } // mod component

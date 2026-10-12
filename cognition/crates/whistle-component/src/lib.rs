@@ -232,5 +232,6 @@ fn map_tr_error(e: &str) -> TranscribeError {
     }
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
 } // mod component

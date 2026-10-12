@@ -77,5 +77,6 @@ fn cactus_err(f: cactus::Failure) -> String {
     }
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
 } // mod component

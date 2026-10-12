@@ -116,5 +116,6 @@ mod component {
         let _ = streams::OutputStream::blocking_write_and_flush(&out, b"\n");
     }
 
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 }

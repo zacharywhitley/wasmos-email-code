@@ -212,4 +212,5 @@ fn read_dims(data: &[u8], format: ImageFormat) -> Result<(u32, u32), TrackError>
         .map_err(|e| TrackError::InvalidInput(format!("read dims: {e}")))
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);

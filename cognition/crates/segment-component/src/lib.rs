@@ -727,7 +727,9 @@ fn flood_fill_bitmap_visited(
 /// Example: 2×2 mask with only (0, 0) = 1 (col-major traversal
 /// visits (0,0), (0,1), (1,0), (1,1)):
 ///
-///     runs = [0, 1, 3]        (0 leading zeros, one 1, three 0s)
+/// ```text
+/// runs = [0, 1, 3]        (0 leading zeros, one 1, three 0s)
+/// ```
 ///
 /// Empty bitmap → `[]` (a valid empty-RLE).
 fn encode_rle_coco(bitmap: &[u8], width: u32, height: u32) -> Vec<u8> {
@@ -880,6 +882,7 @@ fn err_display(e: &InferenceError) -> String {
     }
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
 
 #[cfg(test)]

@@ -536,5 +536,6 @@ mod component {
         Ok((scheme, authority, path))
     }
 
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 }

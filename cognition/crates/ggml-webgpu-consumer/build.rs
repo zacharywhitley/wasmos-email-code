@@ -23,6 +23,18 @@ fn main() {
     // "unexpected cfg(llama_linked)" lint on the stub build.
     println!("cargo:rustc-check-cfg=cfg(llama_linked)");
 
+    // The wasm32-wasip2 libraries this script wires in are
+    // not valid link targets on the host (macOS / Linux) — the
+    // Mach-O / ELF linker refuses the .a files as `archive
+    // member '/' not a mach-o file`.  Early-return on non-wasm
+    // targets so `cargo test --workspace` on the host passes
+    // without needing LLAMA_LIB_DIR or the vendor dir.  The
+    // wasm32-wasip2 build still runs this full link path.
+    let target = env::var("TARGET").unwrap_or_default();
+    if !target.starts_with("wasm32") {
+        return;
+    }
+
     // Default LLAMA_LIB_DIR to the committed `vendor/llama-cpp-wasm/`
     // path if the env var isn't set.  CARGO_MANIFEST_DIR is the
     // ggml-webgpu-consumer crate root (crates/ggml-webgpu-consumer/);

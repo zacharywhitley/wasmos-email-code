@@ -285,4 +285,5 @@ fn encode_pcm_reply(pcm: &[f32]) -> Vec<u8> {
     out
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);

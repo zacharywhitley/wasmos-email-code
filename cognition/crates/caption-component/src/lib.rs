@@ -253,4 +253,5 @@ fn err_display(e: &InferenceError) -> String {
 #[allow(dead_code)]
 const _ENSURE_LINKED: &str = DECODER_WITH_PAST_MODEL;
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);

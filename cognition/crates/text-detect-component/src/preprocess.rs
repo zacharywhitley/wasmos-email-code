@@ -287,8 +287,10 @@ pub fn resize_bilinear_rgb(
 /// Rescale + normalize + HWC → CHW.  Same shape trocr's
 /// preprocess uses; formulaically:
 ///
-///     pixel_f32[c][y][x] = ((rgb[y][x][c] as f32) / 255.0
-///                           - mean[c]) / std[c]
+/// ```text
+/// pixel_f32[c][y][x] = ((rgb[y][x][c] as f32) / 255.0
+///                       - mean[c]) / std[c]
+/// ```
 pub fn normalize_to_chw(
     rgb_hwc: &[u8],
     height: u32,

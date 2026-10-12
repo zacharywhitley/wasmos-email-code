@@ -264,6 +264,7 @@ mod component {
     // ── Guest impl ──────────────────────────────────────────────────
 
     struct Component;
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 
     impl Guest for Component {

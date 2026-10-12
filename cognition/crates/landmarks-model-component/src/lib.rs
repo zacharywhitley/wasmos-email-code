@@ -344,5 +344,6 @@ mod component {
         writeln!(std::io::stderr(), "{msg}")
     }
 
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 }

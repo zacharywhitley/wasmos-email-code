@@ -1604,5 +1604,6 @@ mod component {
     // bindings` tells wit-bindgen to find the resource
     // associated-types (Session / Generation / EngineModel) in
     // the generated bindings module.
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 }

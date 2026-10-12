@@ -370,5 +370,6 @@ mod component {
     #[allow(dead_code)]
     const _KEEP_SOFTMAX: fn(&[f32]) -> Vec<f32> = softmax;
 
+    #[cfg(target_family = "wasm")]
     bindings::export!(Component with_types_in bindings);
 }

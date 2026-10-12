@@ -319,6 +319,7 @@ fn err_display(e: &InferenceError) -> String {
 #[allow(dead_code)]
 fn _touch_image_input(_: &ImageInput) {}
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
 
 #[cfg(test)]

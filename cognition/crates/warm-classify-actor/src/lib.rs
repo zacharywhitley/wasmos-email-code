@@ -235,4 +235,5 @@ fn encode_classify_reply(top: &[(u32, f32)]) -> Vec<u8> {
     out
 }
 
+#[cfg(target_family = "wasm")]
 bindings::export!(Component with_types_in bindings);
