@@ -67,6 +67,24 @@ def t_boundary_integers():
         assert got == sorted(bounds), f"expected {sorted(bounds)}, got {got}"
 
 
+def t_large_list():
+    """1000-element parameter list — list marshalling must handle it."""
+    from wasmos import sqlite
+    N = 1000
+    with sqlite.connect("shared") as db:
+        db.execute("DROP TABLE IF EXISTS t_large")
+        db.execute("CREATE TABLE t_large (v INTEGER)")
+        # Hit list-marshalling with a 1000-element batch of inserts.
+        total = db.executemany(
+            "INSERT INTO t_large VALUES (?1)",
+            [(i,) for i in range(N)],
+        )
+        assert total == N, f"expected {N} inserts, got {total}"
+        rs = db.query("SELECT COUNT(*) FROM t_large")
+        rows = rs.fetchall()
+        assert rows == [(N,)], f"expected [({N},)], got {rows}"
+
+
 def t_null_value():
     """NULL round-trip via None parameter."""
     from wasmos import sqlite
@@ -247,6 +265,78 @@ def t_typed_resource_ownership_transfer():
     raise AssertionError("expected _cap.Error after ownership transfer")
 
 
+def t_typed_resource_dealloc_exactly_once():
+    """tp_dealloc drops owned handle exactly once (no double-drop panic).
+
+    If tp_dealloc double-dropped, the SECOND drop_own would surface
+    as a service panic / wasm trap on `del`. A clean `del` + `gc`
+    cycle followed by continued service health proves the drop
+    fired once (not zero, not twice).
+
+    Plan §Checkpoint-C §C6 "tp_dealloc drops exactly once".
+    """
+    import _wasmos_sqlite_cap as _cap
+    import gc
+    db = _cap.session_open()
+    assert db.owned is True
+    assert db.closed is False
+    del db                 # trigger tp_dealloc → drop_own
+    gc.collect()
+    # Prove the service is still healthy after the implicit drop.
+    db2 = _cap.session_open()
+    assert db2.handle >= 0
+    db2.close()
+
+
+def t_typed_resource_dealloc_skips_closed():
+    """tp_dealloc must NOT drop again after close() already dropped.
+
+    close() drops the owned handle; _closed=1. tp_dealloc then
+    sees _closed==1 and skips the drop. If it called drop a second
+    time, the service would surface a double-drop error.
+
+    Plan §Checkpoint-C §C3 "close() calls _drop_own exactly once"
+    + §C "borrowed resources must never be dropped as owned".
+    """
+    import _wasmos_sqlite_cap as _cap
+    import gc
+    db = _cap.session_open()
+    db.close()                     # first drop
+    assert db.closed is True
+    # Capture stderr diversion is not easily done inside pylon;
+    # instead rely on dealloc not raising. If it double-dropped,
+    # the second drop_own would error-out and poison the service,
+    # breaking subsequent opens.
+    del db
+    gc.collect()
+    # Prove the service is still healthy.
+    db2 = _cap.session_open()
+    db2.close()
+
+
+def t_typed_resource_many_dealloc_no_leak():
+    """1000 open+dealloc cycles must not leak handles.
+
+    If tp_dealloc leaked, after N cycles the service would either
+    exhaust its handle table or accumulate open databases. 1000
+    cycles is enough to make the leak visible in either dimension.
+
+    Plan §Checkpoint-C §C6 "tp_dealloc drops exactly once"
+    (equivalence check: 1000 opens with dealloc-only cleanup →
+    1000 implicit drops → service still accepts new opens).
+    """
+    import _wasmos_sqlite_cap as _cap
+    import gc
+    N = 1000
+    for _ in range(N):
+        db = _cap.session_open()
+        del db
+    gc.collect()
+    # One final open must still succeed.
+    final = _cap.session_open()
+    final.close()
+
+
 def t_typed_resource_int_handle_backcompat():
     """Legacy int-handle call site still works (accepts int OR typed instance)."""
     import _wasmos_sqlite_cap as _cap
@@ -264,7 +354,12 @@ def t_typed_resource_int_handle_backcompat():
 
 
 def t_missing_record_field():
-    """Missing field in a record-shaped variant payload must raise."""
+    """Missing field in a record-shaped variant payload must raise KeyError.
+
+    Plan §Checkpoint-B §B5 / §C6 cleanup: specifically KeyError, not
+    the generic _cap.Error — this is a Python-shape mismatch (bad
+    caller data), not a WIT-level error from the service.
+    """
     from wasmos import sqlite
     with sqlite.connect("shared") as db:
         import _wasmos_sqlite_cap as _cap
@@ -276,17 +371,49 @@ def t_missing_record_field():
                 "SELECT ?1",
                 [{"tag": "decimal", "val": {"unscaled_value": "123"}}],
             )
-        except Exception as e:
-            if "missing field" in str(e) or isinstance(e, (KeyError, sqlite.Error)):
-                return
-            raise AssertionError(f"unexpected: {type(e).__name__}: {e}")
-        raise AssertionError("expected missing-field error")
+        except KeyError as e:
+            assert "scale" in str(e), f"expected 'scale' in KeyError message, got {e}"
+            return
+        raise AssertionError("expected KeyError for missing record field")
+
+
+def t_variant_cleanup_after_mid_conversion_failure():
+    """A list with ONE good variant followed by a BAD variant payload
+    must not leak the already-converted entries. We can't observe
+    the C-side malloc arena from Python, but we CAN observe:
+      1. The call fails (KeyError or _cap.Error).
+      2. The connection is still usable after — a leaked ParseTuple
+         state or a dangling buffer would corrupt a subsequent call.
+
+    Plan §Checkpoint-B §B4 "cleanup after conversion failures".
+    """
+    from wasmos import sqlite
+    with sqlite.connect("shared") as db:
+        import _wasmos_sqlite_cap as _cap
+        bad_params = [
+            {"tag": "s64", "val": 1},
+            {"tag": "s64", "val": 2},
+            {"tag": "decimal", "val": {"unscaled_value": "7"}},  # missing scale
+        ]
+        raised = False
+        try:
+            _cap.connection_execute(db._conn, "SELECT ?1", bad_params)
+        except (KeyError, _cap.Error):
+            raised = True
+        assert raised, "expected error on malformed param"
+        # Subsequent, correct call must succeed — proves no corruption.
+        db.execute("CREATE TABLE IF NOT EXISTS t_leak (v INTEGER)")
+        db.execute("INSERT INTO t_leak VALUES (?1)", [99])
+        rs = db.query("SELECT v FROM t_leak ORDER BY ROWID DESC LIMIT 1")
+        rows = rs.fetchall()
+        assert rows == [(99,)], f"state corrupted after failed call: {rows}"
 
 
 def main() -> int:
     _run("empty_params", t_empty_params)
     _run("empty_result_set", t_empty_result_set)
     _run("boundary_integers", t_boundary_integers)
+    _run("large_list", t_large_list)
     _run("null_value", t_null_value)
     _run("string_params", t_string_params)
     _run("use_after_close", t_use_after_close)
@@ -294,6 +421,7 @@ def main() -> int:
     _run("executemany_sum", t_executemany_sum)
     _run("invalid_variant_tag", t_invalid_variant_tag)
     _run("missing_record_field", t_missing_record_field)
+    _run("variant_cleanup_after_mid_conversion_failure", t_variant_cleanup_after_mid_conversion_failure)
     _run("typed_resource_classes_exposed", t_typed_resource_classes_exposed)
     _run("typed_resource_no_direct_construction", t_typed_resource_no_direct_construction)
     _run("typed_resource_identity_and_methods", t_typed_resource_identity_and_methods)
@@ -302,6 +430,9 @@ def main() -> int:
     _run("typed_resource_context_manager", t_typed_resource_context_manager)
     _run("typed_resource_cross_type_rejection", t_typed_resource_cross_type_rejection)
     _run("typed_resource_ownership_transfer", t_typed_resource_ownership_transfer)
+    _run("typed_resource_dealloc_exactly_once", t_typed_resource_dealloc_exactly_once)
+    _run("typed_resource_dealloc_skips_closed", t_typed_resource_dealloc_skips_closed)
+    _run("typed_resource_many_dealloc_no_leak", t_typed_resource_many_dealloc_no_leak)
     _run("typed_resource_int_handle_backcompat", t_typed_resource_int_handle_backcompat)
     return 0
 

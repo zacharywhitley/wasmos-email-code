@@ -21,6 +21,52 @@ static void raise_cap_error(const char *msg) {
     PyErr_SetString(CapError, msg ? msg : "(no message)");
 }
 
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResourceCommon;
+
+static int _cap_extract_handle(
+    PyObject *obj, PyTypeObject *expect, int32_t *out,
+    const char *res_name, int consume_own
+) {
+    if (!obj) {
+        PyErr_SetString(PyExc_TypeError, "missing resource argument");
+        return -1;
+    }
+    if (PyLong_Check(obj)) {
+        long v = PyLong_AsLong(obj);
+        if (v == -1 && PyErr_Occurred()) return -1;
+        *out = (int32_t) v;
+        return 0;
+    }
+    /* Cross-type rejection per Checkpoint C5: TypeError. */
+    if (!PyObject_IsInstance(obj, (PyObject *) expect)) {
+        PyErr_Format(PyExc_TypeError,
+                     "expected %s instance (or int handle), got %s",
+                     res_name, Py_TYPE(obj)->tp_name);
+        return -1;
+    }
+    _CapResourceCommon *self = (_CapResourceCommon *) obj;
+    if (self->_closed) {
+        PyErr_Format(CapError, "%s is closed", res_name);
+        return -1;
+    }
+    *out = self->__handle;
+    if (consume_own) {
+        if (!self->_owned) {
+            PyErr_Format(PyExc_TypeError,
+                         "%s: own<T> arg requires an owned instance",
+                         res_name);
+            return -1;
+        }
+        self->_closed = 1;
+    }
+    return 0;
+}
+
 /* --- interface browser:canvas-min/canvas@0.1.0 --- */
 
 /* --- resource type: context --- */
@@ -39,19 +85,21 @@ cap_context_open(PyObject *self, PyObject *args)
     (void)args;
     browser_canvas_min_canvas_own_context_t _ret;
     _ret = browser_canvas_min_canvas_static_context_open();
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_context_wrap(_ret.__handle, 1);
 }
 
 static PyObject *
 cap_context_set_fill_style(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_value_s;
     Py_ssize_t _arg_value_slen;
     wasmos_canvas_cap_import_string_t _arg_value_wit;
-    if (!PyArg_ParseTuple(args, "ls#:context_set_fill_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#:context_set_fill_style", &_arg_self_obj, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_value_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_value_s, _l); _arg_value_wit.ptr = _p; _arg_value_wit.len = _l; }
-    browser_canvas_min_canvas_method_context_set_fill_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, &_arg_value_wit);
+    browser_canvas_min_canvas_method_context_set_fill_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, &_arg_value_wit);
     Py_RETURN_NONE;
 }
 
@@ -77,13 +125,15 @@ _CapType_context_set_fill_style(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_set_stroke_style(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_value_s;
     Py_ssize_t _arg_value_slen;
     wasmos_canvas_cap_import_string_t _arg_value_wit;
-    if (!PyArg_ParseTuple(args, "ls#:context_set_stroke_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#:context_set_stroke_style", &_arg_self_obj, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_value_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_value_s, _l); _arg_value_wit.ptr = _p; _arg_value_wit.len = _l; }
-    browser_canvas_min_canvas_method_context_set_stroke_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, &_arg_value_wit);
+    browser_canvas_min_canvas_method_context_set_stroke_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, &_arg_value_wit);
     Py_RETURN_NONE;
 }
 
@@ -109,10 +159,12 @@ _CapType_context_set_stroke_style(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_set_line_width(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_value;
-    if (!PyArg_ParseTuple(args, "ld:context_set_line_width", &_arg_self, &_arg_value)) return NULL;
-    browser_canvas_min_canvas_method_context_set_line_width((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_value);
+    if (!PyArg_ParseTuple(args, "Od:context_set_line_width", &_arg_self_obj, &_arg_value)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_set_line_width((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_value);
     Py_RETURN_NONE;
 }
 
@@ -138,13 +190,15 @@ _CapType_context_set_line_width(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_clear_rect(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:context_clear_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
-    browser_canvas_min_canvas_method_context_clear_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
+    if (!PyArg_ParseTuple(args, "Odddd:context_clear_rect", &_arg_self_obj, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_clear_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
@@ -170,13 +224,15 @@ _CapType_context_clear_rect(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_fill_rect(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:context_fill_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
-    browser_canvas_min_canvas_method_context_fill_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
+    if (!PyArg_ParseTuple(args, "Odddd:context_fill_rect", &_arg_self_obj, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_fill_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
@@ -202,13 +258,15 @@ _CapType_context_fill_rect(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_stroke_rect(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:context_stroke_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
-    browser_canvas_min_canvas_method_context_stroke_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
+    if (!PyArg_ParseTuple(args, "Odddd:context_stroke_rect", &_arg_self_obj, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_stroke_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
@@ -234,9 +292,11 @@ _CapType_context_stroke_rect(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_begin_path(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:context_begin_path", &_arg_self)) return NULL;
-    browser_canvas_min_canvas_method_context_begin_path((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self });
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:context_begin_path", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_begin_path((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self });
     Py_RETURN_NONE;
 }
 
@@ -262,11 +322,13 @@ _CapType_context_begin_path(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_move_to(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_x;
     double _arg_y;
-    if (!PyArg_ParseTuple(args, "ldd:context_move_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
-    browser_canvas_min_canvas_method_context_move_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y);
+    if (!PyArg_ParseTuple(args, "Odd:context_move_to", &_arg_self_obj, &_arg_x, &_arg_y)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_move_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_x, _arg_y);
     Py_RETURN_NONE;
 }
 
@@ -292,11 +354,13 @@ _CapType_context_move_to(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_line_to(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     double _arg_x;
     double _arg_y;
-    if (!PyArg_ParseTuple(args, "ldd:context_line_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
-    browser_canvas_min_canvas_method_context_line_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y);
+    if (!PyArg_ParseTuple(args, "Odd:context_line_to", &_arg_self_obj, &_arg_x, &_arg_y)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_line_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self }, _arg_x, _arg_y);
     Py_RETURN_NONE;
 }
 
@@ -322,9 +386,11 @@ _CapType_context_line_to(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_stroke(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:context_stroke", &_arg_self)) return NULL;
-    browser_canvas_min_canvas_method_context_stroke((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self });
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:context_stroke", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_context_Type, &_arg_self, "context", 0) < 0) return NULL;
+    browser_canvas_min_canvas_method_context_stroke((browser_canvas_min_canvas_borrow_context_t){ .__handle = _arg_self });
     Py_RETURN_NONE;
 }
 
@@ -350,9 +416,11 @@ _CapType_context_stroke(PyObject *self_obj, PyObject *args)
 static PyObject *
 cap_context_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:context_drop", &_handle)) return NULL;
-    browser_canvas_min_canvas_own_context_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:context_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_context_Type, &_handle, "context", 1) < 0) return NULL;
+    browser_canvas_min_canvas_own_context_t own = { .__handle = _handle };
     browser_canvas_min_canvas_context_drop_own(own);
     Py_RETURN_NONE;
 }

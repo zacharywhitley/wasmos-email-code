@@ -150,6 +150,7 @@ async fn edge_case_suite() {
         "empty_params",
         "empty_result_set",
         "boundary_integers",
+        "large_list",
         "null_value",
         "string_params",
         "use_after_close",
@@ -157,6 +158,7 @@ async fn edge_case_suite() {
         "executemany_sum",
         "invalid_variant_tag",
         "missing_record_field",
+        "variant_cleanup_after_mid_conversion_failure",
         "typed_resource_classes_exposed",
         "typed_resource_no_direct_construction",
         "typed_resource_identity_and_methods",
@@ -165,6 +167,9 @@ async fn edge_case_suite() {
         "typed_resource_context_manager",
         "typed_resource_cross_type_rejection",
         "typed_resource_ownership_transfer",
+        "typed_resource_dealloc_exactly_once",
+        "typed_resource_dealloc_skips_closed",
+        "typed_resource_many_dealloc_no_leak",
         "typed_resource_int_handle_backcompat",
     ];
     for name in expected.iter() {

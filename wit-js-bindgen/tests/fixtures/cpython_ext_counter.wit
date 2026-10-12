@@ -1,0 +1,20 @@
+// Plan §Checkpoint-C §C6 counter fixture.
+//
+// Minimal resource lifecycle fixture — used by the Rust test
+// cpython_ext_counter_emitter.rs to validate that the cpython-ext
+// emitter produces the right typed-wrapper shape for a tiny WIT
+// resource, independent of SQLite / Canvas scope.
+
+package test:counter@0.1.0;
+
+interface counter {
+    resource counter {
+        new: static func() -> counter;
+        increment: func();
+        value: func() -> u32;
+    }
+}
+
+world cpython-ext-counter-cap-import {
+    import counter;
+}
