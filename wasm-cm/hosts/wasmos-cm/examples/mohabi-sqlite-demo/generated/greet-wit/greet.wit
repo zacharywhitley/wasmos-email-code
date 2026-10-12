@@ -1,0 +1,15 @@
+package wasmos:greet@0.1.0;
+
+interface greeter {
+  /// Return a canned greeting for `name`.
+  greet: func(name: string) -> string;
+
+  /// Count occurrences of a byte in a string. Exercises both an
+  /// integer argument and an integer return — proves parametric
+  /// shape works beyond strings.
+  count-byte: func(s: string, byte: u8) -> u32;
+}
+
+world greet {
+  export greeter;
+}

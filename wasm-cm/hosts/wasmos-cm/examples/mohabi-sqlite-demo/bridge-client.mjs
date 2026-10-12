@@ -31,8 +31,8 @@ function b64ToU8(b64) {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
-export function startBridge() {
-  const child = spawn(BRIDGE_BIN, [], {
+export function startBridge(bridgeArgs = []) {
+  const child = spawn(BRIDGE_BIN, bridgeArgs, {
     stdio: ["pipe", "pipe", "inherit"],
   });
 

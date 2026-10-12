@@ -130,8 +130,84 @@ fn classify(err: &DriverError) -> &'static str {
     }
 }
 
+/// Policy that denies any mutating SQL on `connection.execute`
+/// (identified by SQL prefix). Shallow heuristic — this is a
+/// mechanism-level demonstration, not a production SQL analyzer.
+struct ReadOnlySqlPolicy;
+
+fn is_read_only_sql(sql: &str) -> bool {
+    let s = sql.trim_start().to_ascii_lowercase();
+    s.starts_with("select") || s.starts_with("explain") || s.starts_with("with")
+}
+
+impl CapabilityPolicy for ReadOnlySqlPolicy {
+    fn authorize(
+        &self,
+        _ctx: &HostCallContext<'_>,
+        _iface: &str,
+        method: &str,
+        args: &[Value],
+    ) -> RuntimeResult<()> {
+        if method == "[method]connection.execute" || method == "[method]transaction.execute" {
+            let Some(Value::String(sql)) = args.get(1) else {
+                return Err(RuntimeError::msg("ReadOnlySqlPolicy: expected sql at args[1]"));
+            };
+            if !is_read_only_sql(sql) {
+                return Err(RuntimeError::msg(format!(
+                    "ReadOnlySqlPolicy: mutating SQL denied: {sql:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Second (minimal) WIT interface to prove gate 7: a new WIT
+/// contract requires only binding generation + provider
+/// registration — no engine code change on the Mohabi side and no
+/// bespoke host handling beyond this HostCall impl.
+///
+/// WIT (wasmos:greet/greeter@0.1.0):
+///   greet: func(name: string) -> string
+///   count-byte: func(s: string, byte: u8) -> u32
+struct GreetHost;
+
+#[async_trait::async_trait]
+impl wasmos_runtime_api::HostCall for GreetHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "greet" => {
+                let Some(Value::String(name)) = args.first() else {
+                    return Err(RuntimeError::msg("greet: expected string arg"));
+                };
+                Ok(vec![Value::String(format!("hello, {name}!"))])
+            }
+            "count-byte" => {
+                let Some(Value::String(s)) = args.first() else {
+                    return Err(RuntimeError::msg("count-byte: expected string arg[0]"));
+                };
+                let byte = match args.get(1) {
+                    Some(Value::U8(b)) => *b,
+                    _ => return Err(RuntimeError::msg("count-byte: expected u8 arg[1]")),
+                };
+                let n = s.as_bytes().iter().filter(|b| **b == byte).count() as u32;
+                Ok(vec![Value::U32(n)])
+            }
+            other => Err(RuntimeError::msg(format!("greet: unknown method {other}"))),
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let readonly = args.iter().any(|a| a == "--readonly");
+
     // One Mohabi instance = one bridge subprocess. Everything in
     // this process is single-threaded; the NativeDriver + the
     // ExecutionContext live for the lifetime of the subprocess.
@@ -140,10 +216,25 @@ async fn main() -> anyhow::Result<()> {
         SqliteService::open(&SqliteConfig::in_memory())
             .context("open in-memory SqliteService")?,
     );
-    let ctx = ExecutionContext::new()
+    let mut ctx = ExecutionContext::new()
         .with_wasi(WasiEnvironment::sandboxed())
         .with_services(&registry)
         .context("bind services")?;
+    if readonly {
+        ctx = ctx
+            .with_authority(
+                "wasmos:sqlite/session@1.0.0",
+                Arc::new(ReadOnlySqlPolicy),
+            )
+            .context("install ReadOnlySqlPolicy")?;
+        eprintln!("mohabi-sqlite-bridge: --readonly engaged");
+    }
+
+    // Gate 7: register the greet HostCall under its WIT interface.
+    // This is the SOLE Rust-side change required to serve a new WIT
+    // contract — no Mohabi engine edit, no transport change.
+    ctx.host_imports = std::mem::take(&mut ctx.host_imports)
+        .register("wasmos:greet/greeter@0.1.0", Arc::new(GreetHost));
 
     let stdin = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();

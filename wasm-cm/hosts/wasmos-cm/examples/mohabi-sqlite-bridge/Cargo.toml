@@ -17,11 +17,12 @@ wasmcm-cmhost-wasmos = { path = "../.." }
 wasmcm-value-codec   = { path = "../../../../crates/wasmcm-value-codec" }
 wasmos-runtime-api   = { path = "../../../../../runtime/api" }
 wasmos-sqlite        = { path = "../../../../../crates/wasmos-sqlite" }
-anyhow     = "1"
-serde      = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio      = { version = "1", features = ["rt", "macros", "io-std", "io-util"] }
-base64     = "0.22"
+anyhow      = "1"
+async-trait = "0.1"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+tokio       = { version = "1", features = ["rt", "macros", "io-std", "io-util"] }
+base64      = "0.22"
 
 [workspace]
 # Explicitly empty so this crate is NOT part of either enclosing
