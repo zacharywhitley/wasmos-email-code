@@ -99,6 +99,18 @@ pub enum RuntimeError {
     /// uses to distinguish clean process exit from a real trap.
     #[error("wasi exit: {0}")]
     WasiExit(i32),
+
+    /// A per-call authorization gate installed via
+    /// [`crate::context::ExecutionContext::with_authority`] denied
+    /// the invocation. Carries the (iface, method) that was
+    /// refused plus the policy's stable reason. See
+    /// [`crate::policy::AuthorizationError`].
+    ///
+    /// Consumers that need to distinguish authorization denials
+    /// from other errors should match on this variant directly
+    /// instead of inspecting the error's `Display` string.
+    #[error("{0}")]
+    Unauthorized(#[from] crate::policy::AuthorizationError),
 }
 
 impl RuntimeError {

@@ -424,15 +424,14 @@ impl NativeDriver {
             .cloned()
             .ok_or_else(|| DriverError::MissingInterface(iface.to_string()))?;
         let result = handler.call(cx, method, args).await.map_err(|e| {
-            // Distinguish authorization denial from other provider
-            // errors by message prefix (the AuthorizedHostCall
-            // decorator uses "authorization denied for " as its
-            // prefix — see runtime/api/src/policy.rs).
-            let msg = e.to_string();
-            if msg.contains("authorization denied for ") {
-                DriverError::Unauthorized(msg)
-            } else {
-                DriverError::Provider(msg)
+            // Typed classification — match on the dedicated
+            // `RuntimeError::Unauthorized` variant the decorator
+            // produces, not on a message prefix. This replaces the
+            // earlier string-matching approach that was fragile
+            // against error-message refactors.
+            match e {
+                RuntimeError::Unauthorized(auth) => DriverError::Unauthorized(auth.to_string()),
+                other => DriverError::Provider(other.to_string()),
             }
         })?;
 
@@ -853,16 +852,16 @@ pub enum DriverError {
     HandleExhausted(&'static str),
 }
 
-// Private helper on RuntimeError-shape errors — we don't want to add
-// a public conversion that risks the driver swallowing a wasmos-side
-// error into a generic Provider variant.
+// Typed conversion — matches on `RuntimeError::Unauthorized`
+// variant produced by the `AuthorizedHostCall` decorator, not a
+// text-prefix. See the `call_export` dispatch arm for the primary
+// usage; this impl covers any future `?` lift of a RuntimeError
+// through the driver's public surface.
 impl From<RuntimeError> for DriverError {
     fn from(e: RuntimeError) -> Self {
-        let msg = e.to_string();
-        if msg.contains("authorization denied for ") {
-            DriverError::Unauthorized(msg)
-        } else {
-            DriverError::Provider(msg)
+        match e {
+            RuntimeError::Unauthorized(auth) => DriverError::Unauthorized(auth.to_string()),
+            other => DriverError::Provider(other.to_string()),
         }
     }
 }

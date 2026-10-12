@@ -433,6 +433,96 @@ async fn gate_6_disposed_instance_rejects() {
     eprintln!("Gate 6: disposed instance rejected: {err:?}");
 }
 
-// --- Gate 7 (regression) is verified by running the full cargo test
-//     suite externally. This file only adds tests; it does not modify
-//     any existing crate.
+// --- Resource-table invariants: monotonic + no-reuse-after-drop ------
+//
+// Explicit coverage of the user-flagged correctness properties
+// beyond "stale handle fails" (gate 3):
+//   * guest-visible u32 handles are allocated monotonically within
+//     an instance,
+//   * dropping a handle does NOT free its u32 for reuse by a
+//     subsequent allocation (same-instance),
+//   * independent instances have independent counters — their u32
+//     spaces may OVERLAP, which is fine because the driver resolves
+//     by (instance, u32), never by u32 alone (gate 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resource_table_monotonic_and_no_reuse() {
+    let driver = NativeDriver::new();
+    let component = driver.parse_component_host_backed(SQLITE_IFACE).unwrap();
+    let provider = driver.register_host_provider(SQLITE_IFACE, 1).unwrap();
+    let instance = driver
+        .instantiate_with_imports(
+            component,
+            &[ImportBinding {
+                interface_name: SQLITE_IFACE.into(),
+                provider_handle: provider,
+            }],
+        )
+        .unwrap();
+
+    let registry = ServiceRegistry::new()
+        .register(SqliteService::open(&SqliteConfig::in_memory()).unwrap());
+    let ctx = ExecutionContext::new()
+        .with_wasi(WasiEnvironment::sandboxed())
+        .with_services(&registry)
+        .unwrap();
+    let mut inner = NoopCtxImpl;
+    let mut cx = HostCallContext::new(&mut inner);
+
+    // Open database #1 — gets some u32, call it h1.
+    let out = driver
+        .call_export(&ctx, &mut cx, instance, &format!("{SQLITE_IFACE}#open"), &pack(&[]))
+        .await
+        .unwrap();
+    let h1 = match unpack(&out).into_iter().next().unwrap() {
+        ComponentValue::Result(Ok(Some(b))) => match *b {
+            ComponentValue::Own(ResourceHandle(h)) => h,
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+
+    // Drop h1.
+    driver
+        .call_export(
+            &ctx,
+            &mut cx,
+            instance,
+            &format!("{SQLITE_IFACE}#[resource-drop]database"),
+            &pack(&[ComponentValue::Own(ResourceHandle(h1))]),
+        )
+        .await
+        .unwrap();
+
+    // Open database #2 — must get a DIFFERENT u32 (counter is
+    // monotonic; dropped u32 is NOT reused).
+    let out = driver
+        .call_export(&ctx, &mut cx, instance, &format!("{SQLITE_IFACE}#open"), &pack(&[]))
+        .await
+        .unwrap();
+    let h2 = match unpack(&out).into_iter().next().unwrap() {
+        ComponentValue::Result(Ok(Some(b))) => match *b {
+            ComponentValue::Own(ResourceHandle(h)) => h,
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    assert_ne!(h1, h2, "monotonic: dropped handle u32 was reused");
+    assert!(h2 > h1, "monotonic: next allocation must strictly increase");
+
+    // Stale h1 must still be rejected even after h2 is live.
+    let err = driver
+        .call_export(
+            &ctx,
+            &mut cx,
+            instance,
+            &format!("{SQLITE_IFACE}#[method]database.connect"),
+            &pack(&[ComponentValue::Own(ResourceHandle(h1))]),
+        )
+        .await
+        .expect_err("stale h1 must remain stale even after h2 is live");
+    assert!(matches!(err, DriverError::UnknownResource { .. }));
+
+    eprintln!(
+        "Resource-table invariants OK: h1={h1} dropped, h2={h2} (strictly greater), stale h1 rejected"
+    );
+}

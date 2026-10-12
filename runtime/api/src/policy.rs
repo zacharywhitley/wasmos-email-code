@@ -10,7 +10,8 @@
 //! dispatched imports pass through the same decorated handler — the
 //! policy cannot be bypassed by switching transport layers.
 
-use alloc::string::String;
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -21,6 +22,44 @@ use async_trait::async_trait;
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::host_imports::{HostCall, HostCallContext};
 use crate::value::Value;
+
+/// Typed authorization-denial error. Carries the (iface, method)
+/// pair the decorator refused + the policy's stable `reason`.
+///
+/// This is the dedicated error category the decorator surfaces when
+/// a `CapabilityPolicy::authorize` returns `Err`. Consumers of
+/// `RuntimeError` can match on `RuntimeError::Unauthorized` to
+/// classify authorization denials WITHOUT text-prefix matching —
+/// the native driver + any future consumer should prefer this
+/// typed variant to the string-level inspection the earlier
+/// implementation relied on.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("authorization denied for {iface}.{method}: {reason}")]
+pub struct AuthorizationError {
+    /// The WIT interface name the denial applies to.
+    pub iface: String,
+    /// The method within `iface` that was denied.
+    pub method: String,
+    /// Human-readable rationale from the policy. The decorator
+    /// does not interpret this — policy authors may put a stable
+    /// code (e.g. `"readonly-sql"`) OR a free-form explanation.
+    pub reason: String,
+}
+
+impl AuthorizationError {
+    /// Construct a denial from component parts.
+    pub fn new(
+        iface: impl Into<String>,
+        method: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            iface: iface.into(),
+            method: method.into(),
+            reason: reason.into(),
+        }
+    }
+}
 
 /// Pre-dispatch authorization gate for a protected WIT interface.
 ///
@@ -78,16 +117,21 @@ impl HostCall for AuthorizedHostCall {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
-        self.policy
-            .authorize(&*ctx, &self.iface, method, &args)
-            .map_err(|e| {
-                RuntimeError::msg(alloc::format!(
-                    "authorization denied for {}.{}: {}",
-                    self.iface,
-                    method,
-                    e
-                ))
-            })?;
+        // Immutable borrow — pre-dispatch side effects on `ctx` from
+        // the policy are structurally impossible.
+        if let Err(inner) = self.policy.authorize(&*ctx, &self.iface, method, &args) {
+            // Wrap the policy's raw error into a typed
+            // `AuthorizationError` so downstream consumers (the
+            // wasm-cm native driver, in particular) can match on
+            // the dedicated `RuntimeError::Unauthorized` variant
+            // instead of inspecting an error message prefix.
+            let auth = AuthorizationError::new(
+                self.iface.clone(),
+                method.to_string(),
+                inner.to_string(),
+            );
+            return Err(RuntimeError::Unauthorized(auth));
+        }
         self.inner.call(ctx, method, args).await
     }
 
