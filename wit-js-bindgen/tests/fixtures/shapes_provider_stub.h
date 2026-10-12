@@ -83,13 +83,12 @@ void test_shapes_shapes_echo_str(
     cpython_ext_shapes_cap_import_string_t *x,
     test_shapes_shapes_my_str_t *ret
 );
-void test_shapes_shapes_echo_color(
-    test_shapes_shapes_color_t c,
-    test_shapes_shapes_color_t *ret
+/* wit-bindgen-c returns enum/flags DIRECTLY (not via out-param). */
+test_shapes_shapes_color_t test_shapes_shapes_echo_color(
+    test_shapes_shapes_color_t c
 );
-void test_shapes_shapes_echo_perms(
-    test_shapes_shapes_perms_t p,
-    test_shapes_shapes_perms_t *ret
+test_shapes_shapes_perms_t test_shapes_shapes_echo_perms(
+    test_shapes_shapes_perms_t p
 );
 void test_shapes_shapes_echo_u32s(
     test_shapes_shapes_list_u32_t *xs,

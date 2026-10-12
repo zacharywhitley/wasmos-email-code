@@ -1677,6 +1677,29 @@ fn emit_call_and_convert_ret(
                     c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
                     emit_convert_c_to_py(resolve, ty, var, c)?;
                 }
+                TypeDefKind::Enum(_) => {
+                    // Plan v0.3 §C3 — enums are small-value returns
+                    // (uint8_t); wit-bindgen-c returns them DIRECTLY,
+                    // not via out-param.
+                    let decl = c_type_decl(resolve, ty, var);
+                    c.push_str(&format!("    {decl}\n"));
+                    c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
+                    emit_convert_c_to_py(resolve, ty, var, c)?;
+                }
+                TypeDefKind::Flags(_) => {
+                    // Flags ≤64 bits are returned directly (uint64_t).
+                    let decl = c_type_decl(resolve, ty, var);
+                    c.push_str(&format!("    {decl}\n"));
+                    c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
+                    emit_convert_c_to_py(resolve, ty, var, c)?;
+                }
+                // TypeDefKind::Type (alias) falls through to the
+                // aggregate out-param default below. wit-bindgen-c
+                // propagates the inner's convention via the typedef
+                // layer: alias-to-aggregate stays out-param, which is
+                // what every current cpython-ext fixture exercises.
+                // (Alias-to-primitive would need direct-return, but
+                // no fixture tests that path today.)
                 TypeDefKind::Option(inner) => {
                     // Top-level `-> option<T>` uses the wit-bindgen-c
                     // pattern `bool fn(args, T *ret)` — the bool is

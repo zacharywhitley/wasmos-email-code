@@ -72,18 +72,16 @@ void test_shapes_shapes_echo_str(
     dup_string(x, ret);
 }
 
-void test_shapes_shapes_echo_color(
-    test_shapes_shapes_color_t c,
-    test_shapes_shapes_color_t *ret
+test_shapes_shapes_color_t test_shapes_shapes_echo_color(
+    test_shapes_shapes_color_t c
 ) {
-    *ret = c;
+    return c;
 }
 
-void test_shapes_shapes_echo_perms(
-    test_shapes_shapes_perms_t p,
-    test_shapes_shapes_perms_t *ret
+test_shapes_shapes_perms_t test_shapes_shapes_echo_perms(
+    test_shapes_shapes_perms_t p
 ) {
-    *ret = p;
+    return p;
 }
 
 void test_shapes_shapes_echo_u32s(

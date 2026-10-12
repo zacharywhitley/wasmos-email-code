@@ -1,0 +1,24 @@
+// Plan v0.3 §C3 — bidirectional types.
+//
+// Same type used in BOTH input and output direction in the same
+// interface. pick-color returns a color; use-color consumes one.
+// make-point returns a record; sum-point consumes one. The emitter
+// must emit exactly one typedef per type and marshal both ways
+// against that single struct.
+
+package test:v03c3@0.1.0;
+
+interface iface {
+    enum color { red, green, blue }
+    record point { x: u32, y: u32 }
+
+    pick-color: func() -> color;
+    use-color: func(c: color) -> u32;
+
+    make-point: func(x: u32, y: u32) -> point;
+    sum-point: func(p: point) -> u32;
+}
+
+world cpython-ext-v03-bidirectional-cap-import {
+    import iface;
+}
