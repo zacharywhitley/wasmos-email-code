@@ -854,19 +854,19 @@ fn shape_cross_scope_variant_trampoline_emitted() {
         ),
         "expected top-level variant/option trampoline for classify"
     );
-    // Option is indirect on the src side (JS caller upgrades via
-    // `contains_variant`) — the trampoline lifts through the compound
-    // helper `_lift_<slug>` on srcMem. Then re-decomposes to flat args
-    // for the wasm target (which uses canonical flat encoding for the
-    // 2-slot option<u32>). Presence of `_lift_anon` followed by a disc
-    // helper `_od` and payload helper `_op` is the load-bearing shape.
+    // Option<u32> is 2 slots (disc + val) and small-flat — both sides
+    // pass flat per canonical ABI. The trampoline consumes 2 src slots
+    // directly rather than lifting through a compound helper on srcMem
+    // (the pre-fix path upgraded JS-caller variant args to indirect,
+    // which disagreed with `emit_export_body`'s actual flat lowering
+    // and produced the classify(10, 5) → {medium, 10} regression).
+    // Load-bearing shape: NO `_lift_anon*(srcMem, _a[0])` for the
+    // flat-passable option arg; a direct scalar lift expression.
     assert!(
-        src.contains("_lift_anon") && src.contains("(srcMem, _a[0])"),
-        "expected option indirect-src lift via compound helper on srcMem"
-    );
-    assert!(
-        src.contains("const _od0 = ("),
-        "expected disc reconstruction for flat option lowering"
+        !src.contains("_lift_anon") || !src.contains("(srcMem, _a[0])"),
+        "unexpected indirect-src lift via `_lift_anon(srcMem, _a[0])` — \
+         option<u32> is small-flat and should pass through flat slots, \
+         not reconstruct from a memory pointer"
     );
     // Compound variant return: `_lift_<Shape>(dstMem, _dstRetPtr)` +
     // `_lower_<Shape>(srcMem, srcRealloc, ...)`.
@@ -881,15 +881,6 @@ fn shape_cross_scope_variant_trampoline_emitted() {
 }
 
 #[test]
-// DEFERRED (not fixed by the cpython-ext v0.2 arc). The failure
-// lives in the Node.js transpile backend's cross-scope variant
-// trampoline — architecturally orthogonal to the cpython-ext role
-// tracked in docs/design/cpython-ext-emitter-v02-plan.md. The arc
-// does not touch src/emit/transpile.rs's variant emission; a
-// focused fix is scoped as a separate workstream whose plan +
-// diagnostic live at docs/design/transpile-cross-scope-variant-deferral.md.
-// This is `#[ignore]`, not resolved.
-#[ignore = "DEFERRED, not resolved — see docs/design/transpile-cross-scope-variant-deferral.md"]
 fn round_trip_cross_scope_variant_boundary() {
     if !node_available() {
         eprintln!("skipping: node not on PATH");

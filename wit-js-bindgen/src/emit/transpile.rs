@@ -11378,10 +11378,23 @@ fn emit_cross_scope_trampoline_body_ctx(
             continue;
         }
         let slots = js::flat_slots(ctx, ty);
-        // Src side uses either the strict canonical rule (wasm caller)
-        // or emit_export_body's `contains_variant`-upgraded rule (JS caller).
-        let src_indirect =
-            slots > 16 || (src_convention_js && js::contains_variant_public(ctx, ty));
+        // Src side follows the strict canonical rule (slots > 16 → indirect).
+        //
+        // Historical note: the `src_convention_js && contains_variant`
+        // override here was intended to match an older
+        // `emit_export_body` lowering that upgraded any variant-
+        // containing arg to indirect. That upgrade was simplified back
+        // to `slots <= 16 ? flat : indirect` in `js.rs::emit_export_body_
+        // wrapped`, so the override here produced a calling-convention
+        // mismatch for small flat-passable variants like `option<u32>`:
+        // the outer JS wrapper would lower flat (consuming 2 slots for
+        // option<u32>'s disc+val) while this trampoline would read a
+        // single pointer at `_a[0]` and interpret `_a[1]` as the next
+        // arg. That's the trap-origin for `round_trip_cross_scope_
+        // variant_boundary` (classify(10, 5) returning
+        // {tag:'medium',val:10} instead of {tag:'small',val:5}).
+        let src_indirect = slots > 16;
+        let _ = src_convention_js;
         // Dst side always uses the strict canonical rule (compiled wasm
         // target follows canonical ABI, no extra heuristics).
         let dst_indirect = slots > 16;

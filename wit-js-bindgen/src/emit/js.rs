@@ -3904,6 +3904,7 @@ pub(crate) fn contains_variant_public(ctx: &Ctx<'_>, ty: &Type) -> bool {
     contains_variant(ctx, ty)
 }
 
+#[allow(dead_code)] // Historical: see transpile.rs cross-scope trampoline fix.
 fn contains_variant(ctx: &Ctx<'_>, ty: &Type) -> bool {
     if let Type::Id(id) = ty {
         let td = ctx.typedef(*id);

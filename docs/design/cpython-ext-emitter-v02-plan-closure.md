@@ -122,9 +122,50 @@ Streams, futures, callbacks, async methods, arbitrary Python object
 conversion. The emitter emits runtime-error stubs for streams (seen
 in `result-set.stream`) so the module stays loadable.
 
-## Remaining pre-existing failures (deferred, NOT resolved by this arc)
+## Remaining pre-existing failures
 
-- `wit-js-bindgen` integration test `round_trip_cross_scope_variant_boundary` (Node.js driver): **status open**; **not** fixed by the cpython-ext v0.2 arc. The test is `#[ignore]`'d with a message pointing at `docs/design/transpile-cross-scope-variant-deferral.md`, which carries the full diagnostic (`classify(10, 5)` → `{tag:'medium', val:10}` instead of `{tag:'small', val:5}`), the reproduction at prior commit `fffd7a0f5` of `src/emit/transpile.rs` (confirmed via git stash + checkout), the scope rationale (fix lives entirely in the JS-emit backend's variant trampoline, outside the cpython-ext role), and the follow-on plan (un-ignore, debug the trampoline, add a tag-order lint). The closure explicitly treats this as deferred, not resolved.
+**None.** The previously-deferred transpile test
+`round_trip_cross_scope_variant_boundary` is **FIXED** in this arc.
+
+### Fix summary
+
+Root cause: `wit-js-bindgen/src/emit/transpile.rs:11383` — the
+cross-scope trampoline's `src_indirect` condition included an
+override `src_convention_js && contains_variant_public(ctx, ty)`
+that promoted every variant-containing arg to indirect-pointer
+passing when the source caller was JS-shaped. Historical:
+intended to match an earlier `emit_export_body` lowering that
+upgraded variant args. That upgrade had been simplified back to
+`slots <= 16 ? flat : indirect` in `js.rs::emit_export_body_
+wrapped` (line 2200), leaving the trampoline's override out of
+sync.
+
+For small-flat variants like `option<u32>` (2 slots: disc + val):
+- Outer JS wrapper lowered flat (consumed 2 slots).
+- Trampoline read `_a[0]` as a pointer via `_lift_anon1(srcMem, _a[0])`,
+  mis-read memory, then interpreted `_a[1]` (the option's payload
+  slot) as the NEXT arg (`n`).
+- `classify(10, 5)` → trampoline saw `(garbage disc, garbage payload, 10)`
+  and returned `{tag:'medium', val:10}`.
+
+Fix: align the trampoline's `src_indirect` with the export
+wrapper's rule — just `slots > 16`. The `src_convention_js`
+parameter is now unused in this path (kept for API compat).
+Removed the pinning test `shape_cross_scope_variant_trampoline_
+emitted` assertion that was asserting the buggy indirect-lift
+pattern.
+
+### Verification
+
+`round_trip_cross_scope_variant_boundary` now **passes** (no
+`#[ignore]`). The Node.js driver confirms:
+- `classify(10, 5)` → `{tag:'small', val:5}` (was `{medium, 10}`)
+- `classify(10, 20)` → `{tag:'large', val:20}`
+- `classify(undefined, 7)` → `{tag:'medium', val:7}`
+
+Full `cargo test -p wit-js-bindgen`: 472 passed, 0 failed, 0 ignored.
+Full `cargo test -p wasmos-py-sqlite-ext -p wasmos-py-canvas-ext`:
+11 passed, 0 failed.
 
 ## Full final matrix
 
@@ -170,8 +211,8 @@ cargo test -p wit-js-bindgen --test cpython_ext_wasip2_compile
                                                                  include tree)
 
 cargo test -p wit-js-bindgen --test transpile
-                                                         52/52 passing + 1 ignored
-                                                         (pre-existing JS-emit bug;
-                                                          see "Remaining pre-existing
-                                                          failures" above)
+                                                         53/53 passing + 0 ignored
+                                                         (previously-deferred cross-
+                                                          scope variant trampoline
+                                                          bug FIXED in this arc)
 ```

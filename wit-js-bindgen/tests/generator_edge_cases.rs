@@ -107,6 +107,10 @@ fn build_and_run_shapes_probe() -> (String, String) {
             "-O0",
             "-g",
             "-Wno-everything",
+            // Mock-allocator rewrite (plan §D6): matches
+            // `cpython_ext_shapes_compile.rs`.
+            "-DPyMem_Malloc=wasmos_mock_PyMem_Malloc",
+            "-DPyMem_Free=wasmos_mock_PyMem_Free",
             "-I",
         ])
         .arg(&include)
@@ -246,8 +250,8 @@ fn d6_variant_cleanup_leak_check() {
     }
     let (stdout, stderr) = run_shapes_probe();
     assert!(
-        stdout.contains("SHAPES_PROBE_OK") && stdout.contains("drift_per_cycle="),
-        "shapes probe runs 1000 doomed KeyError-raising calls and asserts tracemalloc drift < 10 bytes/cycle (CPython's PyMem hook IS the mock allocator); probe output:\n{stdout}\n{stderr}"
+        stdout.contains("SHAPES_PROBE_OK") && stdout.contains("delta=0"),
+        "shapes probe runs 1000 doomed KeyError-raising calls and asserts allocs==frees via explicit mock allocator (plan §D6 literal); probe output:\n{stdout}\n{stderr}"
     );
 }
 
