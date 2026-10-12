@@ -186,7 +186,10 @@ where
 /// need to fan out.
 pub struct SyncRuntime {
     inner: WasmtimeV48Runtime,
-    tokio_rt: Arc<TokioRuntime>,
+    // Option so Drop can `.take()` out the Arc and drop it on a
+    // dedicated OS thread (see impl Drop below for the full
+    // nested-runtime-shutdown rationale).
+    tokio_rt: Option<Arc<TokioRuntime>>,
 }
 
 impl SyncRuntime {
@@ -202,7 +205,7 @@ impl SyncRuntime {
         let inner = WasmtimeV48Runtime::new(config)?;
         Ok(Self {
             inner,
-            tokio_rt: Arc::new(tokio_rt),
+            tokio_rt: Some(Arc::new(tokio_rt)),
         })
     }
 
@@ -213,8 +216,17 @@ impl SyncRuntime {
         let tokio_rt = build_private_tokio_runtime("SyncRuntime::from_runtime")?;
         Ok(Self {
             inner,
-            tokio_rt: Arc::new(tokio_rt),
+            tokio_rt: Some(Arc::new(tokio_rt)),
         })
+    }
+
+    /// Internal accessor — every method uses this to reach the
+    /// private tokio runtime (the Option<Arc<_>> wrapper exists
+    /// only so Drop can take ownership for scoped-thread shutdown).
+    fn tokio_rt(&self) -> &Arc<TokioRuntime> {
+        self.tokio_rt
+            .as_ref()
+            .expect("tokio_rt is only None during Drop; method calls after drop are impossible")
     }
 
     /// Runtime metadata pass-through. Cheap; no async work.
@@ -229,7 +241,7 @@ impl SyncRuntime {
         options: CompileOptions,
     ) -> RuntimeResult<CompiledComponent> {
         safe_block_on(
-            &self.tokio_rt,
+            self.tokio_rt(),
             self.inner.compile_component(source, options),
         )
     }
@@ -241,13 +253,70 @@ impl SyncRuntime {
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<SyncInstance> {
-        let inst = safe_block_on(&self.tokio_rt, self.inner.instantiate(component, context))?;
+        let mut inst = safe_block_on(self.tokio_rt(), self.inner.instantiate(component, context))?;
+        // Pick up the Instance-level auto-derived `sync_dispatch` —
+        // runtime.instantiate() flips it true when all host imports
+        // are `#[host_iface(sync)]`-shaped (so `add_to_linker_sync`
+        // is wired), independent of the legacy-sync-dispatch config
+        // field. SyncInstance needs this to skip the tokio-ambient
+        // `block_on` path on dispatch — necessary when the caller
+        // runs the sync facade from inside a `#[tokio::test]` outer
+        // runtime (axum handlers + spawn_blocking), since
+        // wasmtime-wasi's `in_tokio` panics with "Cannot start a
+        // runtime from within a runtime" if it finds our tokio_rt
+        // as the ambient Handle.
+        let auto_sync = inst
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<crate::instance::WasmtimeInstance>())
+            .map(|w| w.sync_dispatch)
+            .unwrap_or(false);
         Ok(SyncInstance {
             inner: inst,
-            tokio_rt: Arc::clone(&self.tokio_rt),
-            sync_dispatch: self.inner.is_sync_dispatch(),
+            tokio_rt: Some(Arc::clone(self.tokio_rt())),
+            sync_dispatch: self.inner.is_sync_dispatch() || auto_sync,
         })
     }
+}
+
+/// Dropping a `tokio::runtime::Runtime` from inside an outer tokio
+/// runtime panics with "Cannot drop a runtime in a context where
+/// blocking is not allowed" — the private runtime's blocking-
+/// shutdown pool wants to drain on the dropping thread, which the
+/// outer scheduler refuses. Consumers like `cognition-openai-
+/// server`'s `#[tokio::test]` HTTP tests hit this when a
+/// `SyncRuntime` goes out of scope inside the test future.
+///
+/// Fix: detach the Arc<TokioRuntime> and drop it on a dedicated OS
+/// thread via `std::thread::scope`. The scoped thread has no tokio
+/// context, so the private runtime's shutdown drains uneventfully.
+/// `std::thread::scope` joins before `Drop` returns, so the
+/// shutdown is still synchronous from the caller's perspective.
+///
+/// If the Arc still has outstanding references (shared with a
+/// `SyncInstance`), dropping the Arc here just decrements the
+/// count without touching the inner runtime — the LAST referrer
+/// pays the shutdown cost. That means Drop runs cheaply here most
+/// of the time; the OS-thread detach only matters on the final
+/// drop. Every other `SyncInstance` has the same Drop impl so the
+/// property holds regardless of drop order.
+impl Drop for SyncRuntime {
+    fn drop(&mut self) {
+        if let Some(arc) = self.tokio_rt.take() {
+            drop_arc_tokio_runtime_safely(arc);
+        }
+    }
+}
+
+/// Drop `arc` on a scoped OS thread. If the Arc still has
+/// outstanding references, the inner tokio runtime isn't dropped
+/// here and the overhead is a thread spawn/join — tolerable; the
+/// alternative (panic from nested runtime drop) is unacceptable.
+pub(crate) fn drop_arc_tokio_runtime_safely(arc: Arc<TokioRuntime>) {
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            drop(arc);
+        });
+    });
 }
 
 /// Synchronous facade over [`Instance`]. Shares the private tokio
@@ -271,7 +340,7 @@ impl SyncRuntime {
 /// via `SyncHostCallAdapter` (sync_dispatch mode).
 pub struct SyncInstance {
     inner: Instance,
-    tokio_rt: Arc<TokioRuntime>,
+    tokio_rt: Option<Arc<TokioRuntime>>,
     /// Snapshot of `RuntimeConfig::sync_dispatch` at instantiate
     /// time. When true, the facade methods skip `tokio.block_on`.
     sync_dispatch: bool,
@@ -297,7 +366,8 @@ impl SyncInstance {
         if self.sync_dispatch {
             sync_dispatch_now_or_never(self.inner.call_export(name, args), "call_export")
         } else {
-            safe_block_on(&self.tokio_rt, self.inner.call_export(name, args))
+            let rt = Arc::clone(self.tokio_rt());
+            safe_block_on(&rt, self.inner.call_export(name, args))
         }
     }
 
@@ -340,7 +410,8 @@ impl SyncInstance {
         if self.sync_dispatch {
             sync_dispatch_now_or_never(self.inner.call_wasi_command(), "call_wasi_command")
         } else {
-            safe_block_on(&self.tokio_rt, self.inner.call_wasi_command())
+            let rt = Arc::clone(self.tokio_rt());
+            safe_block_on(&rt, self.inner.call_wasi_command())
         }
     }
 
@@ -372,8 +443,9 @@ impl SyncInstance {
                 "call_wasi_http_incoming_handler",
             )
         } else {
+            let rt = Arc::clone(self.tokio_rt());
             safe_block_on(
-                &self.tokio_rt,
+                &rt,
                 self.inner.call_wasi_http_incoming_handler(request),
             )
         }
@@ -400,7 +472,16 @@ impl SyncInstance {
     /// who need to `block_on` an async operation this facade
     /// doesn't mirror can pair this with [`Self::as_async_mut`].
     pub fn tokio_runtime(&self) -> &Arc<TokioRuntime> {
-        &self.tokio_rt
+        self.tokio_rt()
+    }
+
+    /// Internal accessor — the Option<Arc<_>> wrapper exists only
+    /// so `Drop` can take ownership for scoped-thread shutdown
+    /// (see `impl Drop for SyncInstance` below).
+    fn tokio_rt(&self) -> &Arc<TokioRuntime> {
+        self.tokio_rt
+            .as_ref()
+            .expect("tokio_rt is only None during Drop; method calls after drop are impossible")
     }
 
     /// Reentrant-safe sibling of [`Self::call_export`].
@@ -575,6 +656,21 @@ impl SyncInstance {
             store_ptr: (&mut wt.store) as *mut wasmtime::Store<crate::host_state::AdapterHostState>,
             instance: wt.raw,
             adapter_id: crate::ADAPTER_IDENTITY,
+        }
+    }
+}
+
+/// Mirrors `impl Drop for SyncRuntime` — drops the Arc<TokioRuntime>
+/// on a scoped OS thread so dropping from inside an outer tokio
+/// runtime (`#[tokio::test]`, axum HTTP handlers, etc.) doesn't
+/// panic with "Cannot drop a runtime in a context where blocking
+/// is not allowed". If the Arc still has outstanding references,
+/// the inner tokio runtime isn't dropped here and the overhead is
+/// a thread spawn/join; the final referrer pays the shutdown cost.
+impl Drop for SyncInstance {
+    fn drop(&mut self) {
+        if let Some(arc) = self.tokio_rt.take() {
+            drop_arc_tokio_runtime_safely(arc);
         }
     }
 }
