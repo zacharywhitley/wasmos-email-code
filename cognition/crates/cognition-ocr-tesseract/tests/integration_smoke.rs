@@ -124,17 +124,24 @@ fn end_to_end_unknown_language_surfaces_typed_error() {
 
 #[test]
 #[ignore = "requires libtesseract"]
-fn end_to_end_region_option_rejected_in_v01() {
-    // §16 region option: v0.1 doesn't crop — surface InvalidRegion
-    // to keep the semantic honest until v0.2 lands the crop.
+fn end_to_end_region_option_out_of_bounds_rejected() {
+    // §16 region option — v0.2 lands the crop. In-bounds rects now
+    // succeed (and apply the crop via Tesseract's set_rectangle);
+    // only OUT-OF-BOUNDS rects surface InvalidRegion. (The pre-v0.2
+    // test asserted that v0.1 rejected every region unconditionally
+    // — that semantic retired when the crop logic landed, so this
+    // test now exercises the out-of-bounds branch instead.)
     let engine = TesseractOcr::new();
     let img = synthesized_white_image(80, 30);
     let opts = RecognizeOptions {
-        region: Some(cognition_capability::OcrRect::new(0.0, 0.0, 40.0, 15.0)),
+        // The image is 80×30; this rect extends to y=35 — out of
+        // bounds, so `within_bounds` returns false and InvalidRegion
+        // fires before Tesseract is touched.
+        region: Some(cognition_capability::OcrRect::new(0.0, 20.0, 40.0, 15.0)),
         ..RecognizeOptions::default()
     };
     match engine.recognize(&img, opts) {
-        Ok(_) => panic!("expected InvalidRegion on v0.1 crop request"),
+        Ok(_) => panic!("expected InvalidRegion on out-of-bounds crop request"),
         Err(cognition_capability::OcrError::InvalidRegion) => { /* ok */ }
         Err(other) => panic!("expected InvalidRegion, got {:?}", other),
     }
