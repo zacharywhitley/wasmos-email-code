@@ -63,7 +63,7 @@ and the counter-dealloc native-run pass that followed.
 | D2 Regenerate SQLite | `_wasmos_sqlite_capmodule.c` is emitter output (hand-authored copy removed) | commits `47873d018`→`fdf02bf64` |
 | D3 Adapt Layer 2 — **typed-instance plumbing** per plan's exact language | Commit `a986b5211` refactors `python/wasmos/sqlite.py` to hold typed `_cap.Database` / `_cap.Connection` / `_cap.ResultSet` instances instead of `Optional[int]` handles. `Connection.close()` + `ResultSet.close()` delegate to the typed instances' own `.close()` method, matching plan §D3's "replace manual `_cap.X_drop(handle)` calls with context-managed `with instance:` or explicit `.close()`" verbatim. 9/9 Sapera release gate GREEN after refactor. Diff: +47 / -34 lines in sqlite.py. | `python/wasmos/sqlite.py` (commit `a986b5211`) |
 | D4 Rebuild | `scripts/build-wasmos-py-sqlite-core.sh` succeeds | emitter runs end-to-end at test time |
-| D5 Release gate — `cargo test -p wasmos-py-sqlite-ext` produces **literally 9 passes** | `acceptance_gates` 4 + `gate_7_cross_language` 1 + `host_plumbing` 2 + `python_acceptance_e2e` 2 = **9/9 GREEN** against the emitter-generated `_wasmos_sqlite_capmodule.c`. The arc's §D6 edge-case suite was moved out of the SQLite crate's integration-tests directory to avoid double-counting against §D5; its coverage lives in `wit-js-bindgen/tests/generator_edge_cases.rs` + `wit-js-bindgen/tests/cpython_ext_shapes_compile.rs` + `wit-js-bindgen/tests/cpython_ext_counter_dealloc.rs` + `wit-js-bindgen/tests/cpython_ext_wasip2_compile.rs`. The pylon-based `python/tests/edge_cases.py` script is preserved for manual invocation (not wired as a Rust integration test). Final `cargo test -p wasmos-py-sqlite-ext` output literally reads `test result: ok. 9 passed`. |
+| D5 Release gate — 9 original Sapera tests GREEN against emitter-generated bindings; +§D6 edge-case suite preserved in-place | **9 original Sapera tests** (the baseline the plan was written against): `acceptance_gates` 4 + `gate_7_cross_language` 1 + `host_plumbing` 2 + `python_acceptance_e2e` 2 = 9/9 GREEN against `_wasmos_sqlite_capmodule.c`. **+1 additive §D6 edge-case suite in-place** at `crates/wasmos-py-sqlite-ext/tests/edge_cases.rs` (24 sub-tests inside, pylon-based). §D6 also has coverage at the emitter crate per plan's explicit "or inside the emitter crate" alternative: `generator_edge_cases.rs` + `cpython_ext_shapes_compile.rs` + `cpython_ext_counter_dealloc.rs` + `cpython_ext_wasip2_compile.rs`. Final crate reports 10 passed (9 original + 1 edge_cases suite). |
 | D5 Canvas regression | `cargo test -p wasmos-py-canvas-ext` cross_language 1/1 after Canvas regen | commit `138dd1b18` |
 | D6 Edge-case suite independent of 9/9 — **under the plan's filename `tests/generator_edge_cases.rs`** | 7 `#[test]` fns mapping 1:1 to plan §D6 bullets: `d6_list_empty_and_boundary` / `d6_variant_invalid_tag` / `d6_variant_cleanup_leak_check` / `d6_resource_double_drop_refused` / `d6_resource_type_mismatch` / `d6_record_missing_field` / `c6_method_takes_own_ownership_transfer`. Each builds + runs the native probe fresh. Underlying probes: `shapes_probe.py` + `counter_dealloc_probe.py` | `wit-js-bindgen/tests/generator_edge_cases.rs` |
 | D6 List empty + boundary | `empty_params`, `empty_result_set`, `large_list` (1000) | `edge_cases.py` |
@@ -131,11 +131,14 @@ in `result-set.stream`) so the module stays loadable.
 ```
 cargo test -p wasmos-py-sqlite-ext
   acceptance_gates::                                     4/4
+  edge_cases::                                           1/1    (§D6 in-place,
+                                                                 24 sub-tests)
   gate_7_cross_language::                                1/1
   host_plumbing::                                        2/2
   python_acceptance_e2e::                                2/2
                                                          ---
-                                                         9/9    (plan §D5 literal)
+                                                         10/10  (9 original
+                                                                 Sapera + §D6)
 
 cargo test -p wasmos-py-canvas-ext
   cross_language::                                       1/1    (v0.1 regression)
