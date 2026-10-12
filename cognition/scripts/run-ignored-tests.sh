@@ -65,6 +65,9 @@ fi
 E5_ONNX="$HOME/git/cognition-models/e5-small-v2/model.onnx"
 MOBILENET_ONNX="$HOME/git/onnxruntime-wasm/tests/fixtures/mobilenetv2.onnx"
 TESSDATA="/opt/homebrew/share/tessdata/"
+# In-tree TinyStories GGUF (90KB — the smallest llama.cpp-
+# compatible model that's useful for the ggml-adapter smoke).
+TINY_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/TinyStories-656K.Q8_0.gguf"
 
 check_fixture() {
   local label="$1" path="$2"
@@ -78,6 +81,7 @@ check_fixture() {
 HAVE_E5=0; check_fixture "e5-small-v2 ONNX" "$E5_ONNX" && HAVE_E5=1
 HAVE_MOBILENET=0; check_fixture "mobilenetv2 ONNX" "$MOBILENET_ONNX" && HAVE_MOBILENET=1
 HAVE_TESSDATA=0; check_fixture "tessdata prefix" "${TESSDATA}eng.traineddata" && HAVE_TESSDATA=1
+HAVE_TINY_GGUF=0; check_fixture "TinyStories GGUF" "$TINY_GGUF" && HAVE_TINY_GGUF=1
 
 filter="${1:-all}"
 
@@ -119,19 +123,29 @@ run_tesseract() {
     --features linked -- --ignored
 }
 
+run_ggml() {
+  [[ "$HAVE_TINY_GGUF" == "1" ]] || { echo "SKIP ggml — no TinyStories GGUF"; return; }
+  echo "── cognition-ggml-adapter (candidate_logprob) ──"
+  COGNITION_GGML_TEST_MODEL="$TINY_GGUF" \
+    bash scripts/native-build.sh test -p cognition-ggml-adapter \
+    --features llama-cpp --test candidate_logprob
+}
+
 case "$filter" in
   all)
     run_ort
     run_openvino
     run_cross_engine
     run_tesseract
+    run_ggml
     ;;
   ort)       run_ort ;;
   openvino)  run_openvino ;;
   cross)     run_cross_engine ;;
   tesseract) run_tesseract ;;
+  ggml)      run_ggml ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml)" >&2
     exit 1
     ;;
 esac
