@@ -5,9 +5,13 @@
 **Status:** **RESOLVED via Path B** 2026-10-12. The sibling
 raw-wasmtime runner `cognition-vit-runner-wasi-nn-w48` landed
 to restore end-to-end Rust-side driving of
-`cognition-vit-component-wasi-nn`. Path A (full abstraction
-satisfier) remains an open future-arc for the day a second
-wasi:nn consumer emerges or the WIT settles at 1.0.
+`cognition-vit-component-wasi-nn`. Path A was attempted in
+the same session and ripped out — the attempt surfaced that
+`Resource<T>` isn't a `WitBridge` type (see §4 "Resource-in-
+record limitation"), so the wasi:nn `named-tensor =
+tuple<string, tensor>` WIT shape can't ride the `#[derive(
+WitRecord)]` path without an abstraction-level change to the
+resource contract. Path A stays open as a formal future-arc.
 
 ## 1. Why this exists
 
@@ -115,6 +119,22 @@ If demand materializes:
   `error.data()`). A `#[host_iface(sync)]` `[method]error.code`
   needs to lift the stashed error state through the ctx —
   the current `Resource<T>` pattern handles this cleanly.
+- **Resource-in-record limitation** (verified 2026-10-12):
+  Path A was attempted and ripped out when `#[derive(WitRecord)]`
+  rejected `Resource<T>` fields. The wasi:nn WIT uses
+  `tuple<string, tensor>` for `named-tensor`, where `tensor`
+  is a resource. The abstraction's `WitBridge` trait is not
+  implemented on `Resource<T>` because resource marshalling
+  routes through `HostCallCtxImpl::resource_rep` /
+  `new_host_resource` rather than the plain-value `WitBridge`
+  path. Path A requires one of: (a) `WitBridge for Resource<T>`
+  landed in `wasmos-runtime-api` (adds a new seam into
+  `HostCallCtxImpl`); (b) hand-marshalling the `named-tensor`
+  tuple via `Value::Tuple { Value::String, Value::Resource }`
+  outside the derive macro's reach. Both are substantive
+  changes to the abstraction's resource contract; neither is
+  tractable as a drive-by. Path A stays open as a formal
+  future-arc.
 
 ## 5. If/when this ships
 
