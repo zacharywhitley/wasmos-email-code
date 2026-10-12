@@ -1,0 +1,28 @@
+// Plan v0.3 §A3 — option<T> as parameter.
+//
+// Exercised by `cpython_ext_v03_option_param_compile.rs`. Covers
+// option<primitive>, option<record>, option<string>. Return types
+// are primitives so the probe can observe which arm came in via plain
+// Python values (option-as-return raises/returns-None per v0.2).
+
+package test:v03a3@0.1.0;
+
+interface iface {
+    record point { x: u32, y: u32 }
+
+    // 1 if some, 0 if none. Primitive inner.
+    u32-is-some: func(x: option<u32>) -> u32;
+
+    // Returns the u32 doubled, or 0 if None.
+    u32-val-x2: func(x: option<u32>) -> u32;
+
+    // Returns x+y of the point, or 0 if None.
+    rec-sum: func(x: option<point>) -> u32;
+
+    // Returns the length of the string, or 999 if None.
+    str-len-or-sentinel: func(x: option<string>) -> u32;
+}
+
+world cpython-ext-v03-option-param-cap-import {
+    import iface;
+}

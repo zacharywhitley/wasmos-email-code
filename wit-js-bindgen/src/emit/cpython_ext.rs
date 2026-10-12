@@ -1022,6 +1022,53 @@ fn marshal_py_in(
                         "({own_t}){{ .__handle = {local} }}"
                     ));
                 }
+                TypeDefKind::Option(inner) => {
+                    // Plan v0.3 §A3 — `option<T>` as PARAMETER.
+                    //
+                    // wit-bindgen-c's public API uses the NULL-pointer
+                    // convention: `T *maybe_x`. NULL ⇒ None, non-NULL ⇒
+                    // Some + pointee is the inner value. (The
+                    // `<prefix>_option_<T>_t` struct is INTERNAL to the
+                    // adapter; the user API takes a plain `T*`.)
+                    //
+                    // Python contract: `None` ⇒ pass NULL. Non-None ⇒
+                    // marshal into a stack T, pass `&T`.
+                    // Declare the inner storage. c_type_decl returns a
+                    // full `<type> <var>;` form; replace the trailing
+                    // `;` with ` = {0};` so union/struct/primitive
+                    // all zero-init under C's partial-aggregate rule.
+                    let inner_decl = c_type_decl(resolve, inner, &format!("{local}_val"));
+                    let inner_decl_zi = inner_decl
+                        .trim_end_matches(';')
+                        .to_string()
+                        + " = {0};";
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(inner_decl_zi);
+                    local_decls.push(format!("int {local}_is_some = 0;"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+
+                    // Build the inner marshal block (recurses).
+                    let inner_marshal = emit_py_value_to_c_slot(
+                        resolve,
+                        inner,
+                        &format!("{local}_obj"),
+                        &format!("{local}_val"),
+                        c_fn_name,
+                    )?;
+
+                    call_prep.push(format!(
+                        "{{\n\
+                         \x20       if ({local}_obj == Py_None) {{\n\
+                         \x20           {local}_is_some = 0;\n\
+                         \x20       }} else {{\n\
+                         \x20           {local}_is_some = 1;\n\
+                         \x20           {inner_marshal}\n\
+                         \x20       }}\n\
+                         \x20   }}"
+                    ));
+                    call_args.push(format!("({local}_is_some ? &{local}_val : NULL)"));
+                }
                 TypeDefKind::Result(res) => {
                     // Plan v0.3 §A1 — `result<T, E>` as PARAMETER.
                     //
@@ -2578,65 +2625,20 @@ fn emit_variant_to_pydict_nested(
     Ok(())
 }
 
-/// Plan v0.3 §A1 helper — convert a Python PyObject `src` into the C
-/// slot `dst` for a value of WIT type `ty`. Unlike `emit_scalar_from_pyobject`
-/// (which runs inside list-element loops and decrefs `_fast` on error),
-/// this helper is called at parameter-top-level, so error paths just
-/// `return NULL` with the Python exception set.
+/// Plan v0.3 §A1/§A3 helper — convert a Python PyObject `src` into
+/// the C slot `dst` for a value of WIT type `ty`. Called at
+/// parameter-top-level: error paths `return NULL` with the exception
+/// already set, no `_fast` state to clean up.
 ///
-/// Supports primitives, `string`, `TypeDefKind::Type` aliases (recursive).
-/// More complex types return an error so the emitter falls back to the
-/// unsupported-stub for the whole method; follow-on slices extend this.
+/// Delegates to `emit_record_field_marshal` which already handles
+/// primitives, strings, aliases, enums, and nested records with the
+/// correct top-level error-return semantics.
 fn emit_py_value_to_c_slot(
     resolve: &Resolve,
     ty: &Type,
     src: &str,
     dst: &str,
-    c_fn_name: &str,
+    _c_fn_name: &str,
 ) -> Result<String> {
-    match ty {
-        Type::Bool => Ok(format!(
-            "{dst} = (PyObject_IsTrue({src}) == 1);"
-        )),
-        Type::S8 | Type::S16 | Type::S32 => Ok(format!(
-            "{{ long _v = PyLong_AsLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (int32_t)_v; }}"
-        )),
-        Type::S64 => Ok(format!(
-            "{{ long long _v = PyLong_AsLongLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (int64_t)_v; }}"
-        )),
-        Type::U8 | Type::U16 | Type::U32 => Ok(format!(
-            "{{ unsigned long _v = PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (uint32_t)_v; }}"
-        )),
-        Type::U64 => Ok(format!(
-            "{{ unsigned long long _v = PyLong_AsUnsignedLongLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (uint64_t)_v; }}"
-        )),
-        Type::F32 | Type::F64 => Ok(format!(
-            "{{ double _v = PyFloat_AsDouble({src}); if (PyErr_Occurred()) return NULL; {dst} = _v; }}"
-        )),
-        Type::String => Ok(format!(
-            "{{ const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize({src}, &_sl); \
-             if (!_ss) return NULL; \
-             uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); \
-             if (!_sp) {{ PyErr_NoMemory(); return NULL; }} \
-             if (_sl > 0) memcpy(_sp, _ss, _sl); \
-             {dst}.ptr = _sp; {dst}.len = (size_t)_sl; }}"
-        )),
-        Type::Id(tid) => {
-            let td = &resolve.types[*tid];
-            match &td.kind {
-                TypeDefKind::Type(inner) => {
-                    emit_py_value_to_c_slot(resolve, inner, src, dst, c_fn_name)
-                }
-                TypeDefKind::Enum(_) => Ok(format!(
-                    "{{ unsigned long _v = PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) return NULL; {dst} = (unsigned)_v; }}"
-                )),
-                other => Err(anyhow!(
-                    "cpython-ext v0.3 §A1: result-arm payload kind {other:?} not supported yet; add handling in emit_py_value_to_c_slot"
-                )),
-            }
-        }
-        other => Err(anyhow!(
-            "cpython-ext v0.3 §A1: result-arm payload type {other:?} not supported yet"
-        )),
-    }
+    emit_record_field_marshal(resolve, ty, src, dst)
 }
