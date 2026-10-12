@@ -98,8 +98,123 @@ use wasmtime::component::{Component, InstancePre, Linker, ResourceTable, Val};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-use cognition_llama_runtime_host::add_llama_runtime_to_linker;
+use std::sync::Arc as StdArc;
 use wasmos_host_primitives_w48::add_onnx_runtime_to_linker;
+
+/// Install the ADR-0029 Slice-2A `cognition_llama_runtime_host::
+/// LlamaRuntimeHost` abstraction handler on a raw wasmtime
+/// `Linker<S>` via `wasmos_runtime_select::sync_bridge_resource::
+/// install_host_call`. Replaces the retired
+/// `add_llama_runtime_to_linker(linker, getter)` free function
+/// from the pre-Slice-2A era.
+fn install_llama_runtime_bridge(
+    engine: &Engine,
+    linker: &mut Linker<NativeHostState>,
+    component: &Component,
+) -> Result<(), String> {
+    let handler: StdArc<dyn wasmos_runtime_api::SyncHostCall> =
+        StdArc::new(cognition_llama_runtime_host::LlamaRuntimeHost::new());
+    wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+        engine,
+        linker,
+        component,
+        cognition_llama_runtime_host::INTERFACE_NAME,
+        handler,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("install host:llama-runtime bridge: {e:#}"))
+}
+
+/// Convert a `wasmos_runtime_api::Value` from
+/// `cognition_verify`'s projection helpers into a
+/// `wasmtime::component::Val` for the raw-wasmtime invocation
+/// path this crate still uses (cognition-verify-native is
+/// cascade-blocked on w48 remaining direct-adapter per §9).
+fn value_to_val(v: wasmos_runtime_api::Value) -> Val {
+    use wasmos_runtime_api::Value as V;
+    match v {
+        V::Bool(b) => Val::Bool(b),
+        V::S8(i) => Val::S8(i),
+        V::S16(i) => Val::S16(i),
+        V::S32(i) => Val::S32(i),
+        V::S64(i) => Val::S64(i),
+        V::U8(i) => Val::U8(i),
+        V::U16(i) => Val::U16(i),
+        V::U32(i) => Val::U32(i),
+        V::U64(i) => Val::U64(i),
+        V::F32(f) => Val::Float32(f),
+        V::F64(f) => Val::Float64(f),
+        V::Char(c) => Val::Char(c),
+        V::String(s) => Val::String(s),
+        V::List(items) => Val::List(items.into_iter().map(value_to_val).collect()),
+        V::Record(fields) => Val::Record(
+            fields.into_iter().map(|(k, v)| (k, value_to_val(v))).collect(),
+        ),
+        V::Tuple(items) => Val::Tuple(items.into_iter().map(value_to_val).collect()),
+        V::Variant { discriminant, payload } => Val::Variant(
+            discriminant,
+            payload.map(|p| Box::new(value_to_val(*p))),
+        ),
+        V::Enum(tag) => Val::Enum(tag),
+        V::Option(inner) => Val::Option(inner.map(|p| Box::new(value_to_val(*p)))),
+        V::Result(res) => Val::Result(match res {
+            Ok(ok) => Ok(ok.map(|p| Box::new(value_to_val(*p)))),
+            Err(err) => Err(err.map(|p| Box::new(value_to_val(*p)))),
+        }),
+        V::Flags(f) => Val::Flags(f),
+        V::Bytes(b) => Val::List(b.into_iter().map(Val::U8).collect()),
+        V::Unit => Val::Tuple(Vec::new()),
+        // Resource/Future/Stream/ErrorContext/Map/FixedLengthList
+        // don't come out of the shipped projectors — guard with a
+        // panic so a future surface extension surfaces loudly.
+        other => panic!(
+            "value_to_val: unsupported variant for raw-wasmtime path: {}",
+            other.kind()
+        ),
+    }
+}
+
+/// Convert a `wasmtime::component::Val` back into a
+/// `wasmos_runtime_api::Value` for `cognition_verify`'s
+/// output-projection helpers.
+fn val_to_value(v: &Val) -> wasmos_runtime_api::Value {
+    use wasmos_runtime_api::Value as V;
+    match v {
+        Val::Bool(b) => V::Bool(*b),
+        Val::S8(i) => V::S8(*i),
+        Val::S16(i) => V::S16(*i),
+        Val::S32(i) => V::S32(*i),
+        Val::S64(i) => V::S64(*i),
+        Val::U8(i) => V::U8(*i),
+        Val::U16(i) => V::U16(*i),
+        Val::U32(i) => V::U32(*i),
+        Val::U64(i) => V::U64(*i),
+        Val::Float32(f) => V::F32(*f),
+        Val::Float64(f) => V::F64(*f),
+        Val::Char(c) => V::Char(*c),
+        Val::String(s) => V::String(s.clone()),
+        Val::List(items) => V::List(items.iter().map(val_to_value).collect()),
+        Val::Record(fields) => V::Record(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), val_to_value(v)))
+                .collect(),
+        ),
+        Val::Tuple(items) => V::Tuple(items.iter().map(val_to_value).collect()),
+        Val::Variant(discriminant, payload) => V::Variant {
+            discriminant: discriminant.clone(),
+            payload: payload.as_ref().map(|p| Box::new(val_to_value(p))),
+        },
+        Val::Enum(tag) => V::Enum(tag.clone()),
+        Val::Option(inner) => V::Option(inner.as_ref().map(|p| Box::new(val_to_value(p)))),
+        Val::Result(res) => V::Result(match res {
+            Ok(ok) => Ok(ok.as_ref().map(|p| Box::new(val_to_value(p)))),
+            Err(err) => Err(err.as_ref().map(|p| Box::new(val_to_value(p)))),
+        }),
+        Val::Flags(f) => V::Flags(f.clone()),
+        other => panic!("val_to_value: unsupported Val shape: {other:?}"),
+    }
+}
 
 /// Slice 8g — thread-safe cache of compiled wasmtime
 /// `Component`s keyed by SHA-256 of the composed-wasm bytes.
@@ -596,10 +711,7 @@ impl NativeTextGenerationRunner {
         let mut linker = Linker::<NativeHostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| format!("wasi add_to_linker: {e:#}"))?;
-        add_llama_runtime_to_linker(&mut linker, |s: &mut NativeHostState| {
-            &mut s.llama_table
-        })
-        .map_err(|e| format!("add_llama_runtime_to_linker: {e:#}"))?;
+        install_llama_runtime_bridge(&self.engine, &mut linker, &component)?;
 
         linker
             .instantiate_pre(&component)
@@ -678,12 +790,12 @@ impl CapabilityRunner for NativeTextGenerationRunner {
     ) -> VectorOutcome {
         // Reuse the base projectors so schema stays consistent
         // with `cognition_verify::TextGenerationRunner`.
-        let args = match project_text_generation_input(&vector.input) {
+        let args = match project_text_generation_input(&vector.input).map(|vs| vs.into_iter().map(value_to_val).collect::<Vec<_>>()) {
             Ok(v) => v,
             Err(e) => return VectorOutcome::Errored { error: e.to_string() },
         };
         match self.run_inner(composed_wasm, args) {
-            Ok(results) => project_text_generation_output(&results, &vector.expected),
+            Ok(results) => { let r_v: Vec<_> = results.iter().map(val_to_value).collect(); project_text_generation_output(&r_v, &vector.expected) },
             Err(e) => VectorOutcome::Errored { error: e },
         }
     }
@@ -826,8 +938,7 @@ fn build_fat_instance_pre(
         &mut s.llama_table
     })
     .map_err(|e| format!("add_onnx_runtime_to_linker: {e:#}"))?;
-    add_llama_runtime_to_linker(&mut linker, |s: &mut NativeHostState| &mut s.llama_table)
-        .map_err(|e| format!("add_llama_runtime_to_linker: {e:#}"))?;
+    install_llama_runtime_bridge(&cfg.engine, &mut linker, &component)?;
     if let Some(extra) = &cfg.extra_linker {
         extra(&mut linker)?;
     }
@@ -963,7 +1074,7 @@ impl CapabilityRunner for NativeSpeechRunner {
     }
 
     fn run(&self, vector: &VerificationVector, composed_wasm: &[u8]) -> VectorOutcome {
-        let args = match project_speech_input(&vector.input) {
+        let args = match project_speech_input(&vector.input).map(|vs| vs.into_iter().map(value_to_val).collect::<Vec<_>>()) {
             Ok(v) => v,
             Err(e) => return VectorOutcome::Errored { error: e.to_string() },
         };
@@ -974,7 +1085,7 @@ impl CapabilityRunner for NativeSpeechRunner {
             Self::FUNCTION,
             args,
         ) {
-            Ok(results) => project_speech_output(&results, &vector.expected),
+            Ok(results) => { let r_v: Vec<_> = results.iter().map(val_to_value).collect(); project_speech_output(&r_v, &vector.expected) },
             Err(e) => VectorOutcome::Errored { error: e },
         }
     }
@@ -1052,7 +1163,7 @@ impl CapabilityRunner for NativeTranscribeRunner {
     }
 
     fn run(&self, vector: &VerificationVector, composed_wasm: &[u8]) -> VectorOutcome {
-        let args = match project_transcribe_input(&vector.input) {
+        let args = match project_transcribe_input(&vector.input).map(|vs| vs.into_iter().map(value_to_val).collect::<Vec<_>>()) {
             Ok(v) => v,
             Err(e) => return VectorOutcome::Errored { error: e.to_string() },
         };
@@ -1063,7 +1174,7 @@ impl CapabilityRunner for NativeTranscribeRunner {
             Self::FUNCTION,
             args,
         ) {
-            Ok(results) => project_transcribe_output(&results, &vector.expected),
+            Ok(results) => { let r_v: Vec<_> = results.iter().map(val_to_value).collect(); project_transcribe_output(&r_v, &vector.expected) },
             Err(e) => VectorOutcome::Errored { error: e },
         }
     }
@@ -1141,7 +1252,7 @@ impl CapabilityRunner for NativeEmbedRunner {
     }
 
     fn run(&self, vector: &VerificationVector, composed_wasm: &[u8]) -> VectorOutcome {
-        let args = match project_embed_input(&vector.input) {
+        let args = match project_embed_input(&vector.input).map(|vs| vs.into_iter().map(value_to_val).collect::<Vec<_>>()) {
             Ok(v) => v,
             Err(e) => return VectorOutcome::Errored { error: e.to_string() },
         };
@@ -1152,7 +1263,7 @@ impl CapabilityRunner for NativeEmbedRunner {
             Self::FUNCTION,
             args,
         ) {
-            Ok(results) => project_embed_output(&results, &vector.expected),
+            Ok(results) => { let r_v: Vec<_> = results.iter().map(val_to_value).collect(); project_embed_output(&r_v, &vector.expected) },
             Err(e) => VectorOutcome::Errored { error: e },
         }
     }
