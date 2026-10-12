@@ -80,7 +80,7 @@ wasmtime-wasi = "48.0.1"
 # Fourth sibling to cognition's ORT + TVM + ExecuTorch host stacks
 # — implements host:litert-runtime@0.1.0 by wrapping libtensorflowlite_c
 # via bindgen against tflite/c/c_api.h.
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 
 # `host:artifact-service@0.2.1` satisfier — ADR-0029 abstraction path.
 # The crate's wasmtime bindgen surface (`add_to_linker` +
@@ -118,7 +118,7 @@ clap = { version = "4", features = ["derive"] }
 # way to litert-webgpu-delegate/dispatch-runtime so the delegate's
 # wgpu bridge lands real WebGPU dispatch instead of null stubs.
 # Enabled by scripts/bench-wasi-nn-litert-webgpu-plugin.sh.
-webgpu-dispatch = ["litert-runtime-native/webgpu-dispatch"]
+webgpu-dispatch = ["litert-runtime-native-w48/webgpu-dispatch"]
 
 # ── Wasm target: empty crate ─────────────────────────────────────────
 # This binary is native-only; on wasm it degenerates to an empty

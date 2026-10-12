@@ -28,7 +28,7 @@ wasmos-runtime-api = { path = "../../../runtime/api" }
 # cover the rest. Each handler installs via its abstraction-side
 # `install_on(HostImports) -> HostImports` wire.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 cognition-openvino-adapter-host = { path = "../cognition-openvino-adapter-host" }
 # ExecuTorch NOT pulled here — its build-env need
 # (EXECUTORCH_RS_EXECUTORCH_LIB_DIR) is stricter than the other

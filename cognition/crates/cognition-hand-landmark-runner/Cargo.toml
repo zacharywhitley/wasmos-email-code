@@ -38,7 +38,7 @@ wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmt
 # Layer-1 primitive both composed guests import. Installs on
 # HostImports via its install_on wire (added in Session 2 of this
 # same arc).
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 
 # Rust-side types for the exports — the WIT bindgen types convert
 # to these on the way out via hand-marshalled Value lifting.

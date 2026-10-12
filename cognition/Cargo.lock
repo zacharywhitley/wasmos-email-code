@@ -1705,7 +1705,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "cognition-vision",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "tempfile",
  "tokio",
  "wasmos-runtime-api",
@@ -1775,7 +1775,7 @@ dependencies = [
  "bytemuck",
  "cognition-id",
  "cognition-runtime",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "thiserror 1.0.69",
 ]
 
@@ -1783,7 +1783,7 @@ dependencies = [
 name = "cognition-litert-inference-engine"
 version = "0.1.0"
 dependencies = [
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "thiserror 1.0.69",
 ]
 
@@ -1793,7 +1793,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "wasmos-runtime-api",
 ]
 
@@ -2486,7 +2486,7 @@ version = "0.1.0"
 dependencies = [
  "cognition-openvino-adapter-host",
  "cognition-verify-native",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "wasmos-host-primitives-w48",
@@ -5461,7 +5461,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
 ]
 
 [[package]]
@@ -5478,7 +5478,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "wasmos-artifact-service-host",
  "wasmos-runtime-api",
  "wasmos-runtime-select",
@@ -5495,7 +5495,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "litert-runtime-native"
+name = "litert-runtime-native-w48"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -9233,7 +9233,7 @@ dependencies = [
  "executorch-runtime-native-w48",
  "futures",
  "hex",
- "litert-runtime-native",
+ "litert-runtime-native-w48",
  "sha2",
  "tokio",
  "tvm-wasmtime",

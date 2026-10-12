@@ -61,7 +61,7 @@ pub fn wire_extra_engines() -> ExtraLinker {
     Arc::new(|imports| {
         // Session-2 LiteRT slice: `litert-runtime-native` ships
         // its abstraction-side `install_on` wire.
-        let imports = litert_runtime_native::LitertRuntimeHost::new().install_on(imports);
+        let imports = litert_runtime_native_w48::LitertRuntimeHost::new().install_on(imports);
         // Session-1 TVM slice: w48::tvm's abstraction-side wire.
         let imports =
             wasmos_host_primitives_w48::tvm::TvmRuntimeHost::new().install_on(imports);
@@ -126,7 +126,7 @@ mod tests {
         let extra = wire_extra_engines();
         let imports = wasmos_runtime_api::HostImports::new();
         let imports = extra(imports).unwrap();
-        assert!(imports.get(litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME).is_some());
+        assert!(imports.get(litert_runtime_native_w48::LitertRuntimeHost::INTERFACE_NAME).is_some());
         assert!(imports.get(wasmos_host_primitives_w48::tvm::INTERFACE_NAME).is_some());
         assert!(imports.get(cognition_openvino_adapter_host::INTERFACE_NAME).is_some());
     }

@@ -20,4 +20,4 @@ anyhow = "1"
 # libtensorflowlite_c dylib; without it the crate compiles as a stub
 # that returns "not linked" errors at every call, letting the workspace
 # build without the native lib present.
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }

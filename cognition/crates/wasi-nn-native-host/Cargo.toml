@@ -183,7 +183,7 @@ wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 # natively. LiteRT's native path pulls in libtensorflowlite_c.a
 # (via LITERT_WASI_BUILD_DIR); non-LiteRT lanes never touch the
 # primitive.
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 
 # `host:openvino-runtime@0.1.0` satisfier (Phase 2N slice 2 of the
 # OpenVINO integration, see docs/spec/cognition-openvino.md §65.2).
@@ -255,6 +255,6 @@ libvips = ["wasmos-image-host/libvips"]
 # than Unsupported.  Off by default because the transitive
 # wgpu dep graph is substantial and most consumers don't need
 # WebGPU on the native side.
-webgpu-dispatch = ["litert-runtime-native/webgpu-dispatch"]
+webgpu-dispatch = ["litert-runtime-native-w48/webgpu-dispatch"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]

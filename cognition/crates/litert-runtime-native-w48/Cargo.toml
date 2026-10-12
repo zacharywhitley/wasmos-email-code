@@ -1,5 +1,5 @@
 [package]
-name = "litert-runtime-native"
+name = "litert-runtime-native-w48"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -45,7 +45,7 @@ publish.workspace = true
 # return `unsupported` — GPU wiring is a Phase 5 concern.
 
 [lib]
-name = "litert_runtime_native"
+name = "litert_runtime_native_w48"
 path = "src/lib.rs"
 
 # ── Wasm target: no dependencies, empty crate ────────────────────────

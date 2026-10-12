@@ -14,7 +14,7 @@ cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
 # stubs whose `open` returns "litert-runtime-native built as
 # stub" — the adapter surfaces that as EngineError::RuntimeUnavailable
 # so callers know the native lib isn't linked.
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 
 bytemuck = "1"
 thiserror = "1"

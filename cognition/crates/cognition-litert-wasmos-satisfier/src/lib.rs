@@ -31,7 +31,7 @@ use wasmos_runtime_api::{
     RuntimeResult, WitEnum, WitRecord, WitVariant,
 };
 
-use litert_runtime_native::{BenchDelegate, BenchSession};
+use litert_runtime_native_w48::{BenchDelegate, BenchSession};
 
 // ── WIT type mirrors ────────────────────────────────────────────────────
 

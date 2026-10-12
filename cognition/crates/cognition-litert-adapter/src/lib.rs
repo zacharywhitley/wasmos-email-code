@@ -51,7 +51,7 @@ use cognition_id::{ImplementationMetadata, RuntimeRequirement};
 use cognition_runtime::{
     ElementType, Engine, EngineError, LoadedModel, NamedTensor, Tensor, TensorShape,
 };
-use litert_runtime_native::{BenchDelegate, BenchSession};
+use litert_runtime_native_w48::{BenchDelegate, BenchSession};
 
 pub struct LitertEngine {
     runtime: RuntimeRequirement,

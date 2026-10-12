@@ -11,5 +11,5 @@ license = "MIT OR Apache-2.0"
 # LITERT_LIB_DIR is unset at build time it compiles as a stub whose
 # `open` returns Err — matches this adapter's `load` returning
 # `EngineError::InvalidModel(...)`.
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 thiserror = "1"

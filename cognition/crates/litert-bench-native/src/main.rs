@@ -6,7 +6,7 @@
 //!                         [--runs 10] [--warmup 3]
 //!
 //! Loads the `.tflite` bytes, spins up a `TfLiteInterpreter` per leg
-//! (via `litert_runtime_native::BenchSession`), synthesizes an
+//! (via `litert_runtime_native_w48::BenchSession`), synthesizes an
 //! ImageNet-shaped input (1x3x224x224 fp32 ramp when the shape looks
 //! like MobileNetV2), runs `runs + warmup` times, and emits one
 //! `BENCH:` line per leg. Output shape mirrors cognition's ORT and
@@ -44,7 +44,7 @@ mod real {
     use anyhow::{Context, Result};
     use clap::Parser;
 
-    use litert_runtime_native::{BenchDelegate, BenchSession};
+    use litert_runtime_native_w48::{BenchDelegate, BenchSession};
 
     /// Bench CLI. All args have sensible defaults so `just bench-native`
     /// runs meaningful numbers with only `--model` supplied.

@@ -50,7 +50,7 @@ mod native {
     use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
     use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-    use litert_runtime_native::LitertRuntimeHost;
+    use litert_runtime_native_w48::LitertRuntimeHost;
 
     #[derive(Parser, Debug)]
     #[command(

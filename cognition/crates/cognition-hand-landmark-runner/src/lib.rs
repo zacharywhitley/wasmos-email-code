@@ -108,7 +108,7 @@ fn build_wasi(model_dir: PathBuf) -> WasiEnvironment {
 /// Build the `HostImports` the composed guests need: the LiteRT
 /// Layer-1 primitive wired via its Session-2 abstraction wire.
 fn build_host_imports() -> HostImports {
-    litert_runtime_native::LitertRuntimeHost::new().install_on(HostImports::new())
+    litert_runtime_native_w48::LitertRuntimeHost::new().install_on(HostImports::new())
 }
 
 // ── Image → Value lowering ─────────────────────────────────────────

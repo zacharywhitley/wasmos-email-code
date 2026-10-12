@@ -33,6 +33,6 @@ name = "litert-bench-native"
 path = "src/main.rs"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-litert-runtime-native = { path = "../litert-runtime-native" }
+litert-runtime-native-w48 = { path = "../litert-runtime-native-w48" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

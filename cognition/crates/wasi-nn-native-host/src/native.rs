@@ -541,12 +541,12 @@ pub fn add_all_wasi_nn_primitives(
         // Slice-2A/2B bridge pattern (same shape as the ONNX / TVM
         // Session-1 call-sites above).
         let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
-            std::sync::Arc::new(litert_runtime_native::LitertRuntimeHost::new());
+            std::sync::Arc::new(litert_runtime_native_w48::LitertRuntimeHost::new());
         wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
             engine,
             linker,
             component,
-            litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME,
+            litert_runtime_native_w48::LitertRuntimeHost::INTERFACE_NAME,
             handler,
         )
         .map_err(anyhow::Error::from)

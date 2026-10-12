@@ -44,7 +44,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use litert_runtime_native::{BenchDelegate, BenchSession};
+use litert_runtime_native_w48::{BenchDelegate, BenchSession};
 use thiserror::Error;
 
 // ── Types (Rust mirrors of wit/spec/inference-engine.wit) ─────────
