@@ -1714,13 +1714,20 @@ fn emit_call_and_convert_ret(
                     c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
                     emit_convert_c_to_py(resolve, ty, var, c)?;
                 }
-                // TypeDefKind::Type (alias) falls through to the
-                // aggregate out-param default below. wit-bindgen-c
-                // propagates the inner's convention via the typedef
-                // layer: alias-to-aggregate stays out-param, which is
-                // what every current cpython-ext fixture exercises.
-                // (Alias-to-primitive would need direct-return, but
-                // no fixture tests that path today.)
+                TypeDefKind::Type(inner) => {
+                    // Plan v0.3 §E1 — `use`-imported alias in a method
+                    // return. The alias follows the INNER type's
+                    // convention: aggregate inner → out-param,
+                    // primitive/enum/flags inner → direct return.
+                    //
+                    // We recurse with the inner type but use the
+                    // aliased `ty` for the local declaration so the
+                    // generated C spells the alias name (preserving
+                    // intent).
+                    emit_call_and_convert_ret(
+                        resolve, inner, c_fn_name, args_joined, var, c, _declared_already,
+                    )?;
+                }
                 TypeDefKind::Option(inner) => {
                     // Top-level `-> option<T>` uses the wit-bindgen-c
                     // pattern `bool fn(args, T *ret)` — the bool is
