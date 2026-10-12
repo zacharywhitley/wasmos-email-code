@@ -1,24 +1,25 @@
 //! End-to-end feasibility smoke: load the composed
 //! `openvino_runtime_component.wasm` (or the wac-plugged
-//! `composed_openvino_inference.wasm`) into a wasmtime 48
-//! Engine with `wasm_exceptions(true)` and instantiate it.
+//! `composed_openvino_inference.wasm`) via the ADR-0029
+//! abstraction surface (`SelectedSyncRuntime` +
+//! `ExecutionContext` with `WasiEnvironment`) and instantiate
+//! it.
 //!
 //! Pass criterion: instantiate succeeds without a wasm trap
 //! or a linker miss.  That proves:
 //!
-//! - The wasm-eh phase-4 emission is compatible with
-//!   wasmtime 48's exceptions feature.
+//! - The wasm-eh phase-4 emission is compatible with the
+//!   wasmtime 48 adapter's exceptions feature.
 //! - All 30 MB of OpenVINO C++ compiles cleanly through
-//!   cranelift.
-//! - Every `wasi:*` import resolves against wasmtime-wasi 48.
+//!   cranelift (via the selector's wasmtime-lts facade).
+//! - Every `wasi:*` import resolves against the
+//!   `WasiEnvironment` default satisfiers.
 //! - The exported `host:openvino-runtime/runtime@0.1.0`
 //!   surface is a valid WIT.
 //!
-//! Deliberately does NOT drive `tegmentum:ai/inference.load()`
-//! from Rust — that needs bindgen against the exported WIT
-//! plus a real ONNX fixture + WASI preopen to a model dir.
-//! Instantiation alone is the load-bearing feasibility answer
-//! for the wasm-eh + wasmtime path.
+//! Migrated 2026-10-12 off raw `wasmtime::Engine` + `Linker`
+//! + `wasmtime-wasi` triad onto the ADR-0029 abstraction;
+//! same shape as the migrated host_session_smoke sibling.
 //!
 //! ```text
 //! cargo test -p cognition-openvino-adapter-host \
@@ -27,24 +28,11 @@
 
 use std::path::PathBuf;
 
-use wasmtime::component::{Component, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::p2::add_to_linker_sync;
-use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-
-struct TestHost {
-    table: ResourceTable,
-    wasi: WasiCtx,
-}
-
-impl WasiView for TestHost {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
-    }
-}
+use wasmos_runtime_api::{
+    config::OptimizationLevel, wasi::WasiEnvironment, CompileOptions, ComponentSource,
+    ExecutionContext, HostImports, RuntimeConfig,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
 
 fn artifact_path(basename: &str) -> PathBuf {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -70,34 +58,36 @@ fn try_instantiate(basename: &str) {
         bytes.len() as f64 / 1024.0 / 1024.0
     );
 
-    let mut config = Config::new();
-    config.wasm_component_model(true);
-    // The load-bearing knob — wasm-eh phase-4 required for the
-    // 100,880 try_table instructions in the OpenVINO C++ code.
-    config.wasm_exceptions(true);
-    let engine = Engine::new(&config).expect("engine");
+    // wasm-eh phase-4 is the load-bearing knob — required for
+    // the 100,880 try_table instructions in the OpenVINO C++
+    // code.  The abstraction's `with_wasm_exceptions(true)`
+    // forwards to the v48 adapter's wasm_exceptions config.
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(OptimizationLevel::Balanced);
+    let runtime = SelectedSyncRuntime::new(config).expect("SelectedSyncRuntime::new");
 
     let t0 = std::time::Instant::now();
-    let component = Component::new(&engine, &bytes).expect("Component::new");
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: bytes::Bytes::from(bytes),
+                name: Some(basename.into()),
+            },
+            CompileOptions::default(),
+        )
+        .expect("compile_component");
     println!("[test] component compile: {:?}", t0.elapsed());
 
-    let mut linker: Linker<TestHost> = Linker::new(&engine);
-    add_to_linker_sync(&mut linker).expect("wasmtime-wasi add_to_linker_sync");
-
-    let wasi = WasiCtxBuilder::new()
-        .inherit_stdout()
-        .inherit_stderr()
-        .build();
-    let host = TestHost {
-        table: ResourceTable::new(),
-        wasi,
-    };
-    let mut store = Store::new(&engine, host);
+    let wasi = WasiEnvironment::default().inherit_stdout().inherit_stderr();
+    let ctx = ExecutionContext::new()
+        .with_wasi(wasi)
+        .with_host_imports(HostImports::new());
 
     let t0 = std::time::Instant::now();
-    let _instance = linker
-        .instantiate(&mut store, &component)
-        .expect("linker.instantiate");
+    let _instance = runtime
+        .instantiate(&component, ctx)
+        .expect("runtime.instantiate");
     println!("[test] instantiate:       {:?}", t0.elapsed());
     println!(
         "[test] {} OK — every wasi:* import resolved + wasm-eh accepted",
@@ -119,12 +109,6 @@ fn instantiate_composed_tegmentum_ai_inference() {
 
 #[test]
 #[ignore = "requires built composed wasm artifacts"]
-fn instantiate_composed_wasi_nn() {
-    // The standard wasi:nn variant.  Same 30 MB OpenVINO
-    // runtime underneath; different Layer-2 seam on the
-    // outside (wasi:nn/{tensor,graph,inference,errors})
-    // instead of tegmentum:ai/inference.  Proves the
-    // runtime is engine-agnostic at the composition layer
-    // — either provider plugs in.
-    try_instantiate("composed_openvino_wasi_nn.wasm");
+fn instantiate_openvino_adapter_component() {
+    try_instantiate("openvino-adapter.wasm");
 }

@@ -1930,10 +1930,10 @@ dependencies = [
 name = "cognition-openvino-adapter-host"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "cognition-openvino-adapter",
  "wasmos-runtime-api",
- "wasmtime",
- "wasmtime-wasi",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
