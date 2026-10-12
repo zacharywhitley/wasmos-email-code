@@ -2,9 +2,12 @@
 
 **Date opened:** 2026-10-12 (post-ADR-0029 cognition-arc close)
 
-**Status:** OPEN. Not blocking any live product; captured as a
-scoped follow-on arc so future sessions can pick up without
-re-deriving the design.
+**Status:** **RESOLVED via Path B** 2026-10-12. The sibling
+raw-wasmtime runner `cognition-vit-runner-wasi-nn-w48` landed
+to restore end-to-end Rust-side driving of
+`cognition-vit-component-wasi-nn`. Path A (full abstraction
+satisfier) remains an open future-arc for the day a second
+wasi:nn consumer emerges or the WIT settles at 1.0.
 
 ## 1. Why this exists
 
@@ -52,17 +55,20 @@ Install via `imports.register_sync("wasi:nn/graph@0.2.0-rc-...", ...)`.
   final 1.0 cut. Any effort here could need a rev.
 
 **Path B — Raw-wasmtime sibling crate** (`cognition-vit-runner-
-wasi-nn-w48`).
-Spin off the wasi:nn variant into a dedicated `-w48`-suffixed
+wasi-nn-w48`) — **LANDED 2026-10-12**.
+Spun off the wasi:nn variant into a dedicated `-w48`-suffixed
 sibling that keeps raw wasmtime + wasmtime-wasi-nn deps. The main
-`cognition-vit-runner` stays abstraction-only (ORT path). Both
-share the preprocess/postprocess logic via a leaf crate.
+`cognition-vit-runner` stays abstraction-only (ORT path). The
+preprocess/postprocess + Val-marshalling logic is duplicated
+across the two Runners — small enough that a shared leaf
+wasn't needed (~175 LOC of Val encode/decode + 7 unit tests).
 
 - **Pros:** Scoped. No wasi:nn re-implementation needed. The
   `-w48` suffix per §25 sanctions the raw wasmtime dep.
-- **Cons:** Two Runner crates to maintain. The duplicated
-  preprocess/postprocess logic needs a shared leaf.
-- **Risk:** None; follows the same shape as other `-w48` crates.
+- **Cons:** Two Runner crates to maintain. If/when Path A
+  lands, the sibling retires.
+- **Delivered:** 7 Val-marshalling unit tests pass; §6.5
+  enforcement test green.
 
 **Path C — Keep the deferral indefinitely.**
 Document the wasi:nn variant as a wasm-component-only test

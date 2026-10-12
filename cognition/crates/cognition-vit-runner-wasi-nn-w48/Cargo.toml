@@ -1,0 +1,37 @@
+[package]
+name = "cognition-vit-runner-wasi-nn-w48"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Native raw-wasmtime runner for the wasi:nn guest variant of the ViT image-classification component (`cognition-vit-component-wasi-nn`). Sibling of the ADR-0029-migrated `cognition-vit-runner` (ORT variant): the two Runners split cleanly because the wasi:nn satisfier has no abstraction-side counterpart yet. The `-w48` suffix per ADR-0029 §25 crate-name-immutability sanctions the raw wasmtime deps required by `wasmtime-wasi-nn`. Resolves the Path B deferral in docs/design/runtime-abstraction/wasi-nn-abstraction-satisfier-plan.md."
+
+[lib]
+name = "cognition_vit_runner_wasi_nn_w48"
+path = "src/lib.rs"
+
+# ── Native target: raw wasmtime + wasi:nn deps ────────────────────────
+#
+# `wasmtime-wasi-nn`'s trait-based satisfier doesn't yet have an
+# ADR-0029 `#[host_iface(sync)]` counterpart (see the sibling plan
+# doc for the three paths). The `-w48` suffix sanctions these deps
+# per §25.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
+wasmtime-wasi = "48.0.1"
+
+# The host:onnx-runtime satisfier is NOT wired here — the wasi:nn
+# guest variant imports wasi:nn directly, not host:onnx-runtime.
+# Pre-ADR-0029 both satisfiers were on one linker to serve BOTH
+# guest variants; the ADR-0029 split moved the ORT variant to
+# `cognition-vit-runner` (abstraction path).
+cognition-wasi-nn-native-host-w48 = { path = "../cognition-wasi-nn-native-host-w48" }
+
+[dependencies]
+anyhow = "1"

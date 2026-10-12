@@ -2571,6 +2571,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognition-vit-runner-wasi-nn-w48"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cognition-wasi-nn-native-host-w48",
+ "wasmtime",
+ "wasmtime-wasi",
+]
+
+[[package]]
 name = "cognition-wasi-nn-native-host-w48"
 version = "0.1.0"
 dependencies = [
