@@ -1,5 +1,5 @@
 [package]
-name = "litert-native-host"
+name = "litert-native-host-w48"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -40,7 +40,7 @@ publish.workspace = true
 # recipe and expected artifact locations.
 
 [[bin]]
-name = "litert-native-host"
+name = "litert-native-host-w48"
 path = "src/main.rs"
 
 # ── Native target: real deps ─────────────────────────────────────────
