@@ -117,9 +117,11 @@ datalink-dynlink  = { path = "../../datalink/crates/datalink-dynlink" }
 [patch."https://github.com/tegmentum/wasmos.git"]
 wasmos-runtime-api    = { path = "../runtime/api" }
 wasmos-runtime-select = { path = "../runtime/selector" }
-# Piper-on-Girder pilot: pick up the local hostcall-fuel bump that
-# lets session::load carry a full Piper voice model (~60 MiB) past
-# the wasmtime 48 default 128 MiB budget.  See runtime/wasmtime/v48/src/runtime.rs
-# and cognition memory `wasmtime_hostcall_fuel_default`.  Drop the
-# override once the wasmos change is upstreamed + pinned.
-wasmos-runtime-wasmtime-v48 = { path = "../runtime/wasmtime/v48" }
+# Note: the explicit `wasmos-runtime-wasmtime-v48` patch entry was
+# retired 2026-10-12 at the strict Section 8 arc close — no cognition
+# crate names the adapter directly (only `wasmos-host-primitives-w48`
+# uses it in [dev-dependencies] via local path), and the selector's
+# own workspace cascade picks up the local-path v48 automatically.
+# The hostcall-fuel bump the previous patch was motivated by is now
+# applied by the local `runtime/wasmtime/v48` which the selector
+# picks up transitively.

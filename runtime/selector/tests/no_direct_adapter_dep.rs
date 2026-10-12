@@ -89,21 +89,11 @@ const WHITELIST: &[&str] = &[
     // `wasmos-host-primitives` crate — same shape the differential
     // test harnesses above are whitelisted for.
     "cognition/crates/wasmos-host-primitives-w48/Cargo.toml",
-    // cognition — nested-workspace root (2026-10-11 consolidation).
-    // `cognition/Cargo.toml`'s `[patch."https://github.com/
-    // tegmentum/wasmos.git"]` block redirects BOTH `wasmos-runtime-
-    // select` AND `wasmos-runtime-wasmtime-v48` from a transitive
-    // git dep to the local in-tree checkout — same shape as the
-    // tvm-wasm patch block above. (Cognition's own member crates
-    // reach v48 only transitively through `wasmos-runtime-select`'s
-    // own dep; no member Cargo.toml declares v48 in `[dependencies]`
-    // in the strict dep-line sense that this test checks. The one
-    // explicit v48 mention in a member is `wasmos-host-primitives-
-    // w48`'s `[dev-dependencies]` entry wiring the ADR-0029 escape-
-    // hatch bridge in an integration test — a legitimate dev-dep
-    // use that doesn't trip the dual-dep rule.) The `[patch]` entry
-    // retires when the git-dep tag bumps.
-    "cognition/Cargo.toml",
+    // (cognition/Cargo.toml formerly whitelisted here; dropped
+    // 2026-10-12 at the strict Section 8 arc close — the root
+    // `[patch]` block no longer carries `wasmos-runtime-wasmtime-
+    // v48`, so the dual-dep check runs clean on the nested
+    // workspace manifest.)
 ];
 
 #[test]
