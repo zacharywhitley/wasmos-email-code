@@ -1441,7 +1441,13 @@ fn c_type_decl(resolve: &Resolve, ty: &Type, var: &str) -> String {
         Type::U64 => format!("uint64_t {var};"),
         Type::F32 => format!("float {var};"),
         Type::F64 => format!("double {var};"),
-        Type::String => format!("/* string */ struct {{ uint8_t *ptr; size_t len; }} {var};"),
+        Type::String => {
+            // Plan v0.3 §4(5): use the world's string typedef so strict
+            // wasip2 clang doesn't reject anonymous-struct vs named-
+            // struct type-mismatch in -Werror modes.
+            let s = CURRENT_WORLD_STRING_T.with(|c| c.borrow().clone());
+            format!("{s} {var};")
+        }
         Type::Id(tid) => {
             let td = &resolve.types[*tid];
             match &td.kind {
@@ -2313,7 +2319,7 @@ fn c_type_decl_name(resolve: &Resolve, ty: &Type) -> String {
         Type::U64 => "uint64_t".to_string(),
         Type::F32 => "float".to_string(),
         Type::F64 => "double".to_string(),
-        Type::String => "struct { uint8_t *ptr; size_t len; }".to_string(),
+        Type::String => CURRENT_WORLD_STRING_T.with(|c| c.borrow().clone()),
         Type::Id(tid) => {
             let td = &resolve.types[*tid];
             if let TypeDefKind::Type(inner) = &td.kind {
