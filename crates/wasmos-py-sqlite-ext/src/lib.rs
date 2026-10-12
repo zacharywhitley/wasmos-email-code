@@ -169,8 +169,21 @@ impl PySqliteHost {
         &self,
         component: &CompiledComponentHandle,
     ) -> anyhow::Result<PySqliteInstance> {
+        self.instantiate_with_wasi(component, WasiEnvironment::sandboxed())
+            .await
+    }
+
+    /// Instantiate with a caller-provided [`WasiEnvironment`]. Required
+    /// when the guest is a full CPython component (e.g. Sapera's
+    /// pylon.wasm) that needs preopens for its stdlib, env vars for
+    /// PYTHONPATH, and argv passed through `wasi:cli/environment`.
+    pub async fn instantiate_with_wasi(
+        &self,
+        component: &CompiledComponentHandle,
+        wasi: WasiEnvironment,
+    ) -> anyhow::Result<PySqliteInstance> {
         let mut ctx = ExecutionContext::new()
-            .with_wasi(WasiEnvironment::sandboxed())
+            .with_wasi(wasi)
             .with_services(&self.registry)
             .context("bind services")?;
         for a in &self.authority {
