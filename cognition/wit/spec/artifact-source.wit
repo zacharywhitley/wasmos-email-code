@@ -26,6 +26,17 @@
 package cognition:artifact-source@1.0.0;
 
 interface types {
+    /// Resolve an artifact by name through the host's backend and
+    /// obtain an `artifact-source` resource for lazy byte access.
+    /// `name` is a caller-chosen identifier (e.g.
+    /// `"model-weights"`, `"tokenizer.json"`); `hint` is opaque
+    /// to the WIT and passed through verbatim to the host backend
+    /// (a backend may use it to disambiguate between artifact
+    /// variants — quantization level, LoRA tag — or ignore it).
+    /// A miss surfaces as `artifact-source-error.not-found`; any
+    /// other classification follows the host backend's own return.
+    lookup: func(name: string, hint: string) -> result<artifact-source, artifact-source-error>;
+
     /// One artifact's byte source.  Resource lifetime is
     /// engine-scoped: created when the engine starts loading a
     /// model, dropped when the engine finishes hydrating or
@@ -60,6 +71,10 @@ interface types {
 
     /// Errors an artifact-source may raise.
     variant artifact-source-error {
+        /// `lookup` did not resolve the given name/hint pair —
+        /// the host backend knows nothing serving this
+        /// identifier right now.
+        not-found,
         /// Requested range exceeds the artifact's length.
         /// Detail carries `offset` + `length` + `total`.
         out-of-range(out-of-range-detail),

@@ -337,6 +337,34 @@ change landed; the §6.5 whitelist entry at the nested-workspace
 boundary continues to carry the ADR-0029 compliance until Slice
 1 lands.
 
+**2026-10-11 (later same day)** — **Slice 1 LANDED.** Path
+chosen for Q1: added `lookup(name, hint) -> result<artifact-
+source, artifact-source-error>` to the WIT with a new
+`not-found` variant arm; migrated `cognition-artifact-source-
+host` end-to-end:
+
+- `cognition/wit/spec/artifact-source.wit` + two dep copies
+  (`cognition/wit/deps/…`, `cognition/crates/wasi-nn-litert-
+  component/wit/deps/…`) updated.
+- `src/lib.rs` rewritten: `wasmtime::component::bindgen!` block
+  deleted; wire types (`ArtifactSourceError`, `OutOfRangeDetail`,
+  `DigestMismatchDetail`) carry `#[derive(WitVariant/WitRecord)]`;
+  resource marker (`ArtifactSourceEntry`) carries
+  `#[derive(HostResourceType)]` with
+  `#[wit_resource(interface = "cognition:artifact-source/types",
+  name = "artifact-source")]`; new `ArtifactSourceBackend` trait +
+  `ArtifactSourceHost` handler struct; `#[host_iface(sync)]` impl
+  carries `lookup` + five `#[method(...)]`-overridden methods
+  (`len`, `read-range`, `read-all`, `identity`, `[resource-drop]`).
+- `Cargo.toml`: `wasmtime = "48.0.1"` dep removed, replaced with
+  `wasmos-runtime-api = { path = "../../../runtime/api" }`.
+- Tests rewritten (10 tests): `StubCtx` + `MapBackend` with
+  in-memory `InMemoryArtifact` entries. All pass. `cargo tree`
+  shows zero `wasmtime` references in the crate's dep tree.
+- `runtime/selector/tests/no_direct_adapter_dep.rs` stays green.
+
+Approach now encoded as the recipe for Slices 2–6.
+
 ## References
 
 - The §6.5 enforcement test:

@@ -2,7 +2,7 @@
 name = "cognition-artifact-source-host"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime satisfier for cognition:artifact-source@1.0.0 — §32/§33 of docs/spec/cognition-llm-runtime.md. Bridges cognition-llm's LazyArtifact trait to the WIT resource so guest components can consume model artifacts lazily via the WIT shape."
+description = "ADR-0029 abstraction-side satisfier for cognition:artifact-source@1.0.0 — §32/§33 of docs/spec/cognition-llm-runtime.md. Bridges cognition-llm's LazyArtifact trait to the WIT resource via wasmos-runtime-api's #[host_iface] so guest components consume model artifacts lazily through the sanctioned abstraction (no direct wasmtime dep)."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -10,23 +10,16 @@ name = "cognition_artifact_source_host"
 path = "src/lib.rs"
 
 [dependencies]
-# Same wasmtime 48.0.1 pin the rest of the workspace uses so the
-# generated Linker types line up with sibling host satisfiers
-# (cognition-llama-runtime-host, cognition-openvino-adapter-host).
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
+# ADR-0029 abstraction surface — `#[host_iface]` + wire-type derives
+# + `HostImports` + `HostCallContext` + `Resource<T>` live here.
+# Migrated from a direct `wasmtime = "48.0.1"` + `wasmtime::component::
+# bindgen!` dep (2026-10-11, Slice 1 of the cognition ADR-0029 arc).
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
-# LazyArtifact trait + InMemoryArtifact + LazyArtifactError.  This
-# bridge maps a caller-supplied `Box<dyn LazyArtifact>` into the
+# LazyArtifact trait + InMemoryArtifact + LazyArtifactError. This
+# bridge maps a backend-supplied `Box<dyn LazyArtifact>` into the
 # WIT artifact-source resource.
 cognition-llm = { path = "../cognition-llm" }
-
-anyhow = "1"
 
 [dev-dependencies]
 tempfile = "3"
