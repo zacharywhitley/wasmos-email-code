@@ -1,8 +1,7 @@
-"""v0.3 §D3 probe — list<record { v: variant }>.
+"""v0.3 §D3 probe — plan-exact list<record{v: variant{empty, items(list<string>)}}>.
 
-Exercises variant-as-record-field inside a list element (new §D3
-capability) across the three variant arms: unit, primitive-payload,
-heap-string-payload. Mock-allocator invariant stays balanced.
+Four nesting levels. Round-trip every arm; assert mock-allocator
+alloc==free across both happy path and mid-conversion-failure paths.
 """
 import ctypes
 import os
@@ -18,47 +17,67 @@ free_count = ctypes.c_uint64.in_dll(_so_handle, "_wasmos_mock_free_count")
 
 import _cpython_ext_v03_deep_nest_cap as _cap
 
-# Three entries, each with a different variant arm.
+# ─── Round-trip ─────────────────────────────────────────────────
 input_xs = [
     {"v": {"tag": "empty"}},
-    {"v": {"tag": "i32-case", "val": 42}},
-    {"v": {"tag": "str-case", "val": "hello"}},
+    {"v": {"tag": "items", "val": []}},
+    {"v": {"tag": "items", "val": ["a", "bb", "ccc"]}},
+    {"v": {"tag": "items", "val": ["αβγ"]}},     # unicode
+    {"v": {"tag": "empty"}},
 ]
 r = _cap.iface_echo_nested(input_xs)
 assert r == input_xs, f"round-trip mismatch: {r!r} vs {input_xs!r}"
 
-# Empty list.
+# Empty outer list.
 assert _cap.iface_echo_nested([]) == []
 
-# All-empty list.
+# All-empty payload.
 all_empty = [{"v": {"tag": "empty"}} for _ in range(100)]
 assert _cap.iface_echo_nested(all_empty) == all_empty
 
-# All-string list with varying lengths — stresses heap allocation.
-all_str = [{"v": {"tag": "str-case", "val": "x" * i}} for i in range(50)]
-assert _cap.iface_echo_nested(all_str) == all_str
+# Varying string lengths across entries — stresses nested heap alloc.
+scaled = [
+    {"v": {"tag": "items", "val": ["x" * i for i in range(k + 1)]}}
+    for k in range(30)
+]
+assert _cap.iface_echo_nested(scaled) == scaled
 
 # ─── Error class ────────────────────────────────────────────────
-# Element not a record (missing 'v')
+# Entry missing 'v'.
 try:
     _cap.iface_echo_nested([{"wrong_key": {"tag": "empty"}}])
     raise AssertionError("expected KeyError")
 except KeyError:
     pass
-# Variant missing tag
+# Variant missing tag.
 try:
-    _cap.iface_echo_nested([{"v": {"val": 1}}])
+    _cap.iface_echo_nested([{"v": {"val": []}}])
     raise AssertionError("expected KeyError")
 except KeyError:
     pass
-# Unknown variant tag
+# Unknown variant tag.
 try:
     _cap.iface_echo_nested([{"v": {"tag": "nope"}}])
     raise AssertionError("expected ValueError")
 except ValueError:
     pass
+# Items payload must be a sequence.
+try:
+    _cap.iface_echo_nested([{"v": {"tag": "items", "val": 42}}])
+    raise AssertionError("expected TypeError for non-sequence items")
+except TypeError:
+    pass
+# Non-str element in items.
+try:
+    _cap.iface_echo_nested([{"v": {"tag": "items", "val": ["ok", 42]}}])
+    raise AssertionError("expected TypeError/SystemError for non-str in items")
+except (TypeError, SystemError):
+    pass
 
-# ─── Allocator invariant: alloc == free after doomed calls ───
+# ─── Mock-allocator alloc==free on doomed calls ───────────────────
+#
+# After each doomed call, the emitter must free any partially-allocated
+# nested buffers (string ptr, items list buffer, outer entry buffer).
 pre_a = alloc_count.value
 pre_f = free_count.value
 for _ in range(50):
@@ -66,10 +85,12 @@ for _ in range(50):
         _cap.iface_echo_nested([{"v": {"tag": "nope"}}])
     except ValueError:
         pass
+    try:
+        _cap.iface_echo_nested([{"v": {"tag": "items", "val": 42}}])
+    except TypeError:
+        pass
 d_a = alloc_count.value - pre_a
 d_f = free_count.value - pre_f
-# The variant-unknown error happens before any string allocation;
-# this invariant is a floor — leaks would show alloc > free.
-assert d_a == d_f, f"§D3 leak: alloc={d_a} free={d_f}"
+assert d_a == d_f, f"§D3 full-shape leak: alloc={d_a} free={d_f}"
 
 print("V03_DEEP_NEST_PROBE_OK")

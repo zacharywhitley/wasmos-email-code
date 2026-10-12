@@ -2707,29 +2707,39 @@ fn emit_scalar_from_pyobject(
                              \x20                       PyBuffer_Release(&_buf); }}"
                         ));
                     }
-                    // Plan v0.3 §D3 — list<T> where T is not u8. Build
-                    // a heap buffer of T elements with per-element
-                    // marshal. This mirrors the top-level list input
-                    // path but writes into `{slot}` rather than a
-                    // locally-named `{local}_wit`.
+                    // Plan v0.3 §D3 — list<T> where T is not u8 as a
+                    // variant arm payload inside list-elem context.
+                    // Fresh names avoid shadowing the enclosing list's
+                    // `_fast`, `_n`, `_i`, `_elem`, `_slot`.
+                    let suffix = fresh_fv_name().trim_start_matches("_fv").to_string();
+                    let fast_v = format!("_fast{suffix}");
+                    let n_v = format!("_n{suffix}");
+                    let i_v = format!("_i{suffix}");
+                    let elem_v = format!("_elem{suffix}");
+                    let inner_slot_v = format!("_islot{suffix}");
                     let elem_c = c_type_decl_name(resolve, inner);
-                    let elem_marshal = emit_list_elem_marshal_block(resolve, inner, "")?;
+                    let elem_marshal = emit_record_field_marshal(
+                        resolve,
+                        inner,
+                        &elem_v,
+                        &format!("(*{inner_slot_v})"),
+                    )?;
                     Ok(format!(
                         "{{ \
-                         if (!PySequence_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"expected sequence for list<T>\"); return NULL; }} \
-                         PyObject *_fast = PySequence_Fast({src}, \"expected sequence\"); \
-                         if (!_fast) return NULL; \
-                         Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast); \
-                         {slot}.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL; \
-                         if (_n > 0 && !{slot}.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
-                         if (_n > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t)_n); \
-                         {slot}.len = (size_t) _n; \
-                         for (Py_ssize_t _i = 0; _i < _n; _i++) {{ \
-                             PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i); \
-                             {elem_c} *_slot = &{slot}.ptr[_i]; \
+                         if (!PySequence_Check({src})) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"expected sequence for list<T>\"); return NULL; }} \
+                         PyObject *{fast_v} = PySequence_Fast({src}, \"expected sequence\"); \
+                         if (!{fast_v}) {{ Py_DECREF(_fast); return NULL; }} \
+                         Py_ssize_t {n_v} = PySequence_Fast_GET_SIZE({fast_v}); \
+                         {slot}.ptr = {n_v} > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t){n_v}) : NULL; \
+                         if ({n_v} > 0 && !{slot}.ptr) {{ Py_DECREF({fast_v}); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
+                         if ({n_v} > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t){n_v}); \
+                         {slot}.len = (size_t) {n_v}; \
+                         for (Py_ssize_t {i_v} = 0; {i_v} < {n_v}; {i_v}++) {{ \
+                             PyObject *{elem_v} = PySequence_Fast_GET_ITEM({fast_v}, {i_v}); \
+                             {elem_c} *{inner_slot_v} = &{slot}.ptr[{i_v}]; (void){inner_slot_v}; \
                              {elem_marshal} \
                          }} \
-                         Py_DECREF(_fast); \
+                         Py_DECREF({fast_v}); \
                          }}"
                     ))
                 }
@@ -2875,34 +2885,46 @@ fn emit_record_field_marshal(
                 TypeDefKind::List(inner) => {
                     // Plan v0.3 §D3 — list<T> as nested value.
                     //
-                    // Top-level context: no `_fast` outside this block.
-                    // Build a fresh heap buffer and marshal each element.
-                    // On element failure, return NULL (outer caller is
-                    // responsible for freeing anything they already
-                    // committed; we don't double-free here).
+                    // Uses FRESH names for every loop-local
+                    // (`_fast`, `_n`, `_i`, `_elem`, `_slot`) so when
+                    // nested inside another list-elem context the
+                    // inner declarations don't shadow outer scope.
+                    // `_slot` in particular would otherwise appear in
+                    // its own initializer when `{slot}` references the
+                    // outer `_slot` through a field expression — C UB.
+                    let suffix = fresh_fv_name().trim_start_matches("_fv").to_string();
+                    let fast_v = format!("_fast{suffix}");
+                    let n_v = format!("_n{suffix}");
+                    let i_v = format!("_i{suffix}");
+                    let elem_v = format!("_elem{suffix}");
+                    let inner_slot_v = format!("_islot{suffix}");
                     let elem_c = c_type_decl_name(resolve, inner);
-                    // emit_list_elem_marshal_block assumes `_elem` is
-                    // the Python object and `_slot` is the pointer-to-
-                    // slot, and uses `_fast` for cleanup. We provide a
-                    // local `_fast` wrapping this block so inner
-                    // decrefs stay valid.
-                    let elem_marshal = emit_list_elem_marshal_block(resolve, inner, "")?;
+                    // Build the per-element marshal using the fresh
+                    // names. emit_record_field_marshal targets a `slot`
+                    // expression we control; recurse with the fresh
+                    // slot var.
+                    let elem_marshal = emit_record_field_marshal(
+                        resolve,
+                        inner,
+                        &elem_v,
+                        &format!("(*{inner_slot_v})"),
+                    )?;
                     Ok(format!(
                         "{{ \
                          if (!PySequence_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"expected sequence for list<T>\"); return NULL; }} \
-                         PyObject *_fast = PySequence_Fast({src}, \"expected sequence\"); \
-                         if (!_fast) return NULL; \
-                         Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast); \
-                         {slot}.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL; \
-                         if (_n > 0 && !{slot}.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
-                         if (_n > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t)_n); \
-                         {slot}.len = (size_t) _n; \
-                         for (Py_ssize_t _i = 0; _i < _n; _i++) {{ \
-                             PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i); \
-                             {elem_c} *_slot = &{slot}.ptr[_i]; \
+                         PyObject *{fast_v} = PySequence_Fast({src}, \"expected sequence\"); \
+                         if (!{fast_v}) return NULL; \
+                         Py_ssize_t {n_v} = PySequence_Fast_GET_SIZE({fast_v}); \
+                         {slot}.ptr = {n_v} > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t){n_v}) : NULL; \
+                         if ({n_v} > 0 && !{slot}.ptr) {{ Py_DECREF({fast_v}); PyErr_NoMemory(); return NULL; }} \
+                         if ({n_v} > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t){n_v}); \
+                         {slot}.len = (size_t) {n_v}; \
+                         for (Py_ssize_t {i_v} = 0; {i_v} < {n_v}; {i_v}++) {{ \
+                             PyObject *{elem_v} = PySequence_Fast_GET_ITEM({fast_v}, {i_v}); \
+                             {elem_c} *{inner_slot_v} = &{slot}.ptr[{i_v}]; (void){inner_slot_v}; \
                              {elem_marshal} \
                          }} \
-                         Py_DECREF(_fast); \
+                         Py_DECREF({fast_v}); \
                          }}"
                     ))
                 }

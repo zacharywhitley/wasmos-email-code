@@ -408,6 +408,13 @@ etc. Mid-conversion failure in inner frees outer's tag string.
 **Acceptance.** Round-trip; mock allocator alloc==free under
 mid-element-failure injection, mirroring v0.2 §D6's leak check.
 
+**Shipped** (plan-exact shape). Nested-list emission in both
+`emit_record_field_marshal` and `emit_scalar_from_pyobject` uses
+fresh suffix names for every loop-local (`_fast`, `_n`, `_i`,
+`_elem`, inner-slot) so inner declarations don't shadow outer scope.
+The `_slot`-in-its-own-initializer C UB that blocked an earlier
+scoped attempt is resolved by the fresh naming.
+
 ### Checkpoint E — Real-consumer validation + release gate
 
 Regenerate one of:

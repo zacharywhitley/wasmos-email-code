@@ -1,4 +1,4 @@
-/* Test-only provider for the v0.3 §D3 deep-nest fixture. */
+/* Test-only provider for the v0.3 §D3 deeply-nested fixture (plan-exact). */
 
 #include <stdlib.h>
 #include <stdint.h>
@@ -36,6 +36,20 @@ static void dup_string(
     else out->len = 0;
 }
 
+static void dup_list_string(
+    const cpython_ext_v03_deep_nest_cap_import_list_string_t *in,
+    cpython_ext_v03_deep_nest_cap_import_list_string_t *out
+) {
+    out->len = in->len;
+    if (in->len == 0) { out->ptr = NULL; return; }
+    out->ptr = (cpython_ext_v03_deep_nest_cap_import_string_t *)
+        malloc(sizeof(cpython_ext_v03_deep_nest_cap_import_string_t) * in->len);
+    if (!out->ptr) { out->len = 0; return; }
+    for (size_t i = 0; i < in->len; i++) {
+        dup_string(&in->ptr[i], &out->ptr[i]);
+    }
+}
+
 void test_v03d3_iface_echo_nested(
     test_v03d3_iface_list_entry_t *xs,
     test_v03d3_iface_list_entry_t *ret
@@ -50,8 +64,7 @@ void test_v03d3_iface_echo_nested(
         dst->v.tag = src->v.tag;
         switch (src->v.tag) {
             case 0: break;  /* empty */
-            case 1: dst->v.val.i32_case = src->v.val.i32_case; break;
-            case 2: dup_string(&src->v.val.str_case, &dst->v.val.str_case); break;
+            case 1: dup_list_string(&src->v.val.items, &dst->v.val.items); break;
             default: break;
         }
     }

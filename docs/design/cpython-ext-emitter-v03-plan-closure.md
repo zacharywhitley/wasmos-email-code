@@ -61,7 +61,7 @@ Per plan §4:
 | **§C3** bidirectional types | Shipped. Enum/Flags arms added to emit_call_and_convert_ret for direct-return (not aggregate out-param). Shapes stub updated to match wit-bindgen-c reality. |
 | **§D1** flags > 64 | Resolved (no code). wit-bindgen-c 0.62 panics on flags>64 before emitter runs; `anyhow::Error` + the `shapes_flags_over_64_emits_clear_error` test is the correct behavior. |
 | **§D2** nested variants | Shipped. New emit_variant_from_pyobject_top_level helper; Variant arm added to marshal_py_in and emit_record_field_marshal. Fresh suffix names avoid self-shadowing C UB in nested do-blocks. |
-| **§D3** deeply nested aggregates | Shipped (scoped). Variant-as-record-field inside list element works via emit_scalar_from_pyobject's new Variant arm with brace-wrapped `return NULL` cleanup. list<list<T>> inside a variant arm is deferred to a follow-on arc; the primary §D3 invariants (variant-as-record-field + mock-allocator balance) hold. |
+| **§D3** deeply nested aggregates | Shipped (plan-exact). The plan's `list<record { v: variant { empty, items(list<string>) } }>` fixture round-trips. Resolved the earlier shadowing issue: nested-list emission uses fresh suffix names for every loop-local (`_fast`, `_n`, `_i`, `_elem`, inner slot) so inner declarations don't shadow outer scope and the `_slot`-in-its-own-initializer C UB is gone. |
 | **§E1** real-consumer validation | Shipped. Sockets-shaped WIT compiles against actual wit-bindgen-c. Fix uncovered: emit_call_and_convert_ret recurses TypeDefKind::Type aliases to inherit the inner's calling convention. |
 
 ## Scope boundaries honored
@@ -75,10 +75,8 @@ Per plan §4:
 
 ## Known limitations (deferred)
 
-- **Flags > 64** — upstream wit-bindgen-c limit.
-- **list<list<T>> inside a variant arm** — double-list-nested
-  cleanup-rewrite interaction. §D3 scoped version is sufficient; the
-  maximally-ambitious plan test for §D3 is deferred.
+- **Flags > 64** — upstream wit-bindgen-c limit; `anyhow::Error` at
+  emit time is the correct behavior.
 - **Alias-to-primitive at FREE function return** — c_type_decl for
   plain primitive aliases hasn't been exercised by any fixture; the
   path through emit_call_and_convert_ret's Type arm now recurses, so
