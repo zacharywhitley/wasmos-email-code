@@ -77,7 +77,35 @@ Classification key:
   immutability. The naming marks it as a direct consumer by
   design. No migration.
 
-### MIGRATE-HOST (12 crates)
+### MIGRATE-HOST (10 crates — 2 reclassified post-pilot)
+
+**Reclassifications from Slice 1/2A learnings:**
+
+- `cognition-wasi-nn-native-host` (131 LOC) — moved to
+  **LEGIT-DIRECT-ADAPTER-SHIM**. The crate exists purely as a
+  two-fn delegate to `wasmtime-wasi-nn::wit::add_to_linker` and
+  `wasmtime-wasi-nn::preload`. Migrating would mean
+  reimplementing the ~30-method `wasi:nn/*` surface from scratch
+  OR building a wasmos-equivalent of `wasmtime-wasi-nn` — both
+  wildly out of scope relative to the crate's job (pre-select
+  cognition's backend set + expose two helpers). Keeping
+  wasmtime-wasi-nn as the sanctioned wasi:nn implementation is
+  the right design; §25 crate-name-immutability would prefer a
+  `-w48` suffix rename but defer that to the rename slice.
+
+- `decision-composed-host` (885 LOC across 3 files) — moved to
+  **MIGRATE-RUNNER**. The crate OWNS a `wasmtime::Config` +
+  `Engine` + `Store` + `Linker` and dispatches a composed
+  component; its `host::add_to_linker_composed` is a thin
+  linker-registration helper. The right migration pattern is
+  the Slice-4 Engine-triad swap, not the Slice-2 host-call
+  satisfier swap. Updated under Slice 2A as a BRIDGE CONSUMER
+  for `cognition-llama-runtime-host`; its own Engine-ownership
+  migration awaits Slice 4.
+
+### MIGRATE-HOST (closed) — 12 crates
+
+
 
 Pattern: these implement a WIT interface's host side via
 `wasmtime::component::bindgen!`. Each gets:
