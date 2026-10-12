@@ -49,7 +49,6 @@
 use std::sync::Arc;
 
 use cognition_verify_native::{ExtraLinker, NativeHostState};
-use cognition_openvino_adapter_host::add_openvino_runtime_to_linker;
 use litert_runtime_native::add_litert_runtime_to_linker;
 use wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker;
 
@@ -65,7 +64,7 @@ use wasmos_host_primitives_w48::tvm::add_tvm_runtime_to_linker;
 /// a `Fn` closure. A caller building a suite with several
 /// runners can share one Arc across all of them.
 pub fn wire_extra_engines() -> ExtraLinker {
-    Arc::new(|linker| {
+    Arc::new(|engine, component, linker| {
         add_litert_runtime_to_linker::<NativeHostState>(
             linker,
             |s: &mut NativeHostState| &mut s.llama_table,
@@ -76,11 +75,22 @@ pub fn wire_extra_engines() -> ExtraLinker {
             |s: &mut NativeHostState| &mut s.llama_table,
         )
         .map_err(|e| format!("add_tvm_runtime_to_linker: {e:#}"))?;
-        add_openvino_runtime_to_linker::<NativeHostState>(
+        // ADR-0029 Slice 2B — `cognition_openvino_adapter_host`
+        // migrated off bindgen. Install `OpenVinoRuntimeHost` on
+        // the raw wasmtime Linker via the sync-bridge-resource
+        // escape hatch. Replaces the retired
+        // `add_openvino_runtime_to_linker(linker, getter)` call.
+        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(cognition_openvino_adapter_host::OpenVinoRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+            engine,
             linker,
-            |s: &mut NativeHostState| &mut s.llama_table,
+            component,
+            cognition_openvino_adapter_host::INTERFACE_NAME,
+            handler,
         )
-        .map_err(|e| format!("add_openvino_runtime_to_linker: {e:#}"))?;
+        .map(|_| ())
+        .map_err(|e| format!("install host:openvino-runtime bridge: {e:#}"))?;
         Ok(())
     })
 }

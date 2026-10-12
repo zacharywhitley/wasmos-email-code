@@ -63,8 +63,10 @@ use cognition_manifest::VerificationVector;
 use thiserror::Error;
 use wasmos_runtime_api::{
     wasi::WasiEnvironment, CompileOptions, ComponentSource, ExecutionContext,
-    HostImports, RuntimeConfig, Value,
+    HostImports, Value,
 };
+#[cfg(test)]
+use wasmos_runtime_api::RuntimeConfig;
 use wasmos_runtime_select::SelectedSyncRuntime;
 
 use crate::{CapabilityRunner, VectorOutcome};

@@ -842,7 +842,9 @@ impl Preopen {
 /// (LiteRT / ExecuTorch / TVM / OpenVINO) without duplicating
 /// the runner shell.
 pub type ExtraLinker = Arc<
-    dyn Fn(&mut Linker<NativeHostState>) -> Result<(), String> + Send + Sync,
+    dyn Fn(&Engine, &Component, &mut Linker<NativeHostState>) -> Result<(), String>
+        + Send
+        + Sync,
 >;
 
 struct NativeCapabilityConfig {
@@ -940,7 +942,7 @@ fn build_fat_instance_pre(
     .map_err(|e| format!("add_onnx_runtime_to_linker: {e:#}"))?;
     install_llama_runtime_bridge(&cfg.engine, &mut linker, &component)?;
     if let Some(extra) = &cfg.extra_linker {
-        extra(&mut linker)?;
+        extra(&cfg.engine, &component, &mut linker)?;
     }
 
     linker

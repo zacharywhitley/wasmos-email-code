@@ -106,7 +106,7 @@ fn executorch_getter(s: &mut NativeHostState) -> ExecutorchRuntimeCtx<'_> {
 /// call — one ExtraLinker per runner. Use
 /// [`wire_extra_engines_with_executorch`] to get both.
 pub fn wire_executorch_engine() -> ExtraLinker {
-    Arc::new(|linker| {
+    Arc::new(|_engine, _component, linker| {
         add_executorch_runtime_to_linker::<NativeHostState>(linker, executorch_getter)
             .map_err(|e| format!("add_executorch_runtime_to_linker: {e:#}"))?;
         Ok(())
@@ -119,8 +119,8 @@ pub fn wire_executorch_engine() -> ExtraLinker {
 /// one `.with_extra_linker(...)` call.
 pub fn wire_extra_engines_with_executorch() -> ExtraLinker {
     let base = cognition_verify_native_all::wire_extra_engines();
-    Arc::new(move |linker| {
-        base(linker)?;
+    Arc::new(move |engine, component, linker| {
+        base(engine, component, linker)?;
         add_executorch_runtime_to_linker::<NativeHostState>(linker, executorch_getter)
             .map_err(|e| format!("add_executorch_runtime_to_linker: {e:#}"))?;
         Ok(())

@@ -37,6 +37,13 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 litert-runtime-native = { path = "../litert-runtime-native" }
 cognition-openvino-adapter-host = { path = "../cognition-openvino-adapter-host" }
+
+# ADR-0029 abstraction surface — needed for the Slice-2B bridge
+# that installs `cognition_openvino_adapter_host::OpenVino
+# RuntimeHost` on the raw wasmtime Linker via
+# `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 # ExecuTorch NOT pulled here — its build-env need
 # (EXECUTORCH_RS_EXECUTORCH_LIB_DIR) is stricter than the other
 # four engines'. Slice 8f2 queues an executorch-optional
