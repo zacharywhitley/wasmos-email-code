@@ -52,6 +52,12 @@ pub fn generate(resolve: &Resolve, world_id: WorldId) -> Result<(String, String)
 
     let mut method_table: Vec<(String, String, &'static str, String)> = Vec::new(); // (c_fn, py_name, flags, docstring)
     let mut emitted_resources: Vec<String> = Vec::new();
+    // Per-resource tp_methods accumulator built as module-level methods
+    // are emitted. Each entry is (c_fn, py_name, flags, doc).
+    let mut resource_tp_methods: std::collections::BTreeMap<
+        String,
+        Vec<(String, String, &'static str, String)>,
+    > = std::collections::BTreeMap::new();
 
     for (key, item) in &world.imports {
         if let WorldItem::Interface { id, .. } = item {
@@ -62,11 +68,17 @@ pub fn generate(resolve: &Resolve, world_id: WorldId) -> Result<(String, String)
                 &mut c,
                 &mut method_table,
                 &mut emitted_resources,
+                &mut resource_tp_methods,
             )?;
         }
     }
 
-    emit_module_init(&mut c, &module_name, &method_table);
+    emit_module_init(
+        &mut c,
+        &module_name,
+        &method_table,
+        &emitted_resources,
+    );
     emit_pyforge_toml(&mut toml, &world.name, &module_name, resolve, world_id);
     Ok((c, toml))
 }
@@ -131,6 +143,59 @@ fn emit_error_class(c: &mut String, module_name: &str) {
          \x20   PyErr_SetString(CapError, msg ? msg : \"(no message)\");\n\
          }}\n\n"
     ));
+    // Shared helper: accept either a Python int (legacy) or a typed
+    // `_CapResource_<T>` instance for a resource-shaped arg. Returns
+    // the int32 handle in `*out`. Rejects: wrong resource type, closed
+    // instance, non-int non-instance. consume_own=1 marks the instance
+    // closed after a successful extract (ownership moves into the call).
+    //
+    // The resource-type struct layout is identical across all emitted
+    // typed classes — same prefix fields (PyObject_HEAD, __handle,
+    // _closed, _owned) — so a single generic helper works for every
+    // resource. We cast through a local struct that mirrors just the
+    // prefix.
+    c.push_str(
+        "typedef struct {\n\
+         \x20   PyObject_HEAD\n\
+         \x20   int32_t __handle;\n\
+         \x20   int _closed;\n\
+         \x20   int _owned;\n\
+         } _CapResourceCommon;\n\n\
+         static int _cap_extract_handle(\n\
+         \x20   PyObject *obj, PyTypeObject *expect, int32_t *out,\n\
+         \x20   const char *res_name, int consume_own\n\
+         ) {\n\
+         \x20   if (!obj) {\n\
+         \x20       PyErr_SetString(CapError, \"missing resource argument\");\n\
+         \x20       return -1;\n\
+         \x20   }\n\
+         \x20   if (PyLong_Check(obj)) {\n\
+         \x20       long v = PyLong_AsLong(obj);\n\
+         \x20       if (v == -1 && PyErr_Occurred()) return -1;\n\
+         \x20       *out = (int32_t) v;\n\
+         \x20       return 0;\n\
+         \x20   }\n\
+         \x20   if (!PyObject_IsInstance(obj, (PyObject *) expect)) {\n\
+         \x20       PyErr_Format(CapError, \"expected %s instance (or int handle), got %s\",\n\
+         \x20                    res_name, Py_TYPE(obj)->tp_name);\n\
+         \x20       return -1;\n\
+         \x20   }\n\
+         \x20   _CapResourceCommon *self = (_CapResourceCommon *) obj;\n\
+         \x20   if (self->_closed) {\n\
+         \x20       PyErr_Format(CapError, \"%s is closed\", res_name);\n\
+         \x20       return -1;\n\
+         \x20   }\n\
+         \x20   *out = self->__handle;\n\
+         \x20   if (consume_own) {\n\
+         \x20       if (!self->_owned) {\n\
+         \x20           PyErr_Format(CapError, \"%s: own<T> arg requires owned instance\", res_name);\n\
+         \x20           return -1;\n\
+         \x20       }\n\
+         \x20       self->_closed = 1;\n\
+         \x20   }\n\
+         \x20   return 0;\n\
+         }\n\n",
+    );
     let _ = module_name;
 }
 
@@ -141,6 +206,10 @@ fn emit_interface(
     c: &mut String,
     method_table: &mut Vec<(String, String, &'static str, String)>,
     emitted_resources: &mut Vec<String>,
+    resource_tp_methods: &mut std::collections::BTreeMap<
+        String,
+        Vec<(String, String, &'static str, String)>,
+    >,
 ) -> Result<()> {
     let iface: &Interface = &resolve.interfaces[iid];
     c.push_str(&format!("/* --- interface {display_name} --- */\n\n"));
@@ -151,7 +220,15 @@ fn emit_interface(
         if let TypeDefKind::Resource = resolve.types[tid].kind {
             resources.push((tid, name.clone()));
             emitted_resources.push(name.clone());
+            resource_tp_methods.entry(name.clone()).or_default();
         }
+    }
+
+    // Emit the struct definition + wrap/wrapborrow helpers early so
+    // tp_method forwarders can reference them when they wrap resource
+    // returns.
+    for (_, name) in &resources {
+        emit_resource_struct_decl(c, name);
     }
 
     // Walk the interface's functions. Each `Function` carries its
@@ -169,6 +246,16 @@ fn emit_interface(
             // Roll back any method_table entries this attempt pushed.
             let msg = e.to_string();
             emit_unsupported_stub(resolve, iface, func, &msg, c, method_table);
+            continue;
+        }
+        // After the module-level function emits successfully, if the
+        // function is a resource method emit a tp_method forwarder
+        // and register it under its owning resource.
+        if let FunctionKind::Method(tid) = &func.kind {
+            let res_name = resolve.types[*tid].name.clone().unwrap_or_default();
+            emit_resource_tp_method(
+                resolve, iface, func, &res_name, c, resource_tp_methods,
+            );
         }
     }
 
@@ -177,7 +264,251 @@ fn emit_interface(
         emit_resource_drop(resolve, iface, name, c, method_table)?;
     }
 
+    // Resource types (struct + tp_dealloc + tp_methods + PyTypeObject
+    // + wrap helpers). Must come after module-level fns so the
+    // forwarders already exist.
+    for (_, name) in &resources {
+        let tp_methods = resource_tp_methods
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        emit_resource_type_impl(resolve, iface, name, &tp_methods, c);
+    }
+
     Ok(())
+}
+
+/// Emit the typedef + wrap helper function prototypes for one resource.
+///
+/// Writing the struct and wrap helpers before any tp_method forwarder
+/// is critical: a forwarder may need to wrap a resource-typed return
+/// value whose target resource lives elsewhere in the SAME interface
+/// (e.g. database.connect → connection). Emitting all structs + wrap
+/// prototypes up front lets forwarders call into any of them freely.
+fn emit_resource_struct_decl(c: &mut String, resource_name: &str) {
+    let r_c = resource_name.replace('-', "_");
+    c.push_str(&format!(
+        "/* --- resource type: {resource_name} --- */\n\
+         typedef struct {{\n\
+         \x20   PyObject_HEAD\n\
+         \x20   int32_t __handle;\n\
+         \x20   int _closed;\n\
+         \x20   int _owned;\n\
+         }} _CapResource_{r_c};\n\
+         static PyTypeObject _CapResource_{r_c}_Type;\n\
+         static PyObject *_CapResource_{r_c}_wrap(int32_t handle, int owned);\n\n"
+    ));
+}
+
+/// Emit a tp_method forwarder named `_CapType_<res>_<meth>` that:
+///   1. Verifies self is not closed (raises `_cap.Error` if so).
+///   2. Prepends self.__handle to the args tuple.
+///   3. Delegates to the module-level `cap_<res>_<meth>` wrapper.
+///   4. Wraps a returned own<T>/borrow<T> into the appropriate typed
+///      resource instance; otherwise returns the raw result.
+///
+/// Resources accepting other resources as method args are NOT supported
+/// in v0.2 scope — SQLite's and Canvas's WIT have no such shapes. The
+/// forwarder passes module-level args untransformed except for the
+/// prepended self-handle.
+fn emit_resource_tp_method(
+    resolve: &Resolve,
+    iface: &Interface,
+    func: &Function,
+    resource_name: &str,
+    c: &mut String,
+    resource_tp_methods: &mut std::collections::BTreeMap<
+        String,
+        Vec<(String, String, &'static str, String)>,
+    >,
+) {
+    let r_c = resource_name.replace('-', "_");
+    let bare = func
+        .name
+        .strip_prefix("[method]")
+        .and_then(|s| s.split_once('.').map(|(_, n)| n.to_string()))
+        .unwrap_or_else(|| func.name.clone());
+    let m_c = bare.to_snake_case();
+    let tp_fn = format!("_CapType_{r_c}_{m_c}");
+    let module_fn = format!("cap_{r_c}_{m_c}");
+
+    // Module-level `cap_<res>_<meth>` now returns typed resource
+    // instances for own<T>/borrow<T> returns, so this forwarder is a
+    // thin pass-through: prepend self's int handle (the module-level
+    // fn's _cap_extract_handle accepts int or typed), delegate, and
+    // return the result unchanged.
+    c.push_str(&format!(
+        "static PyObject *\n{tp_fn}(PyObject *self_obj, PyObject *args)\n{{\n\
+         \x20   _CapResource_{r_c} *self = (_CapResource_{r_c} *) self_obj;\n\
+         \x20   if (self->_closed) {{ PyErr_SetString(CapError, \"{resource_name} is closed\"); return NULL; }}\n\
+         \x20   Py_ssize_t _n = PyTuple_GET_SIZE(args);\n\
+         \x20   PyObject *_new_args = PyTuple_New(_n + 1);\n\
+         \x20   if (!_new_args) return NULL;\n\
+         \x20   PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));\n\
+         \x20   for (Py_ssize_t _i = 0; _i < _n; _i++) {{\n\
+         \x20       PyObject *_it = PyTuple_GET_ITEM(args, _i);\n\
+         \x20       Py_INCREF(_it);\n\
+         \x20       PyTuple_SET_ITEM(_new_args, _i + 1, _it);\n\
+         \x20   }}\n\
+         \x20   PyObject *_rv = {module_fn}(NULL, _new_args);\n\
+         \x20   Py_DECREF(_new_args);\n\
+         \x20   return _rv;\n\
+         }}\n\n"
+    ));
+
+    let doc = format!("[method]{resource_name}.{bare}");
+    let _ = iface;
+    let _ = resolve;
+    let _ = func;
+    resource_tp_methods
+        .entry(resource_name.to_string())
+        .or_default()
+        .push((tp_fn, m_c.clone(), "METH_VARARGS", doc));
+}
+
+/// Emit the resource type's implementation: wrap helper, tp_dealloc,
+/// close(), __enter__/__exit__, tp_methods array, PyTypeObject.
+fn emit_resource_type_impl(
+    resolve: &Resolve,
+    iface: &Interface,
+    resource_name: &str,
+    tp_methods: &[(String, String, &'static str, String)],
+    c: &mut String,
+) {
+    let _ = resolve;
+    let _ = iface;
+    let r_c = resource_name.replace('-', "_");
+    let drop_fn = format!("cap_{r_c}_drop");
+
+    // wrap helper
+    c.push_str(&format!(
+        "static PyObject *_CapResource_{r_c}_wrap(int32_t handle, int owned) {{\n\
+         \x20   _CapResource_{r_c} *inst = PyObject_New(_CapResource_{r_c}, &_CapResource_{r_c}_Type);\n\
+         \x20   if (!inst) return NULL;\n\
+         \x20   inst->__handle = handle;\n\
+         \x20   inst->_closed = 0;\n\
+         \x20   inst->_owned = owned ? 1 : 0;\n\
+         \x20   return (PyObject *) inst;\n\
+         }}\n\n"
+    ));
+
+    // tp_new — disallow Python-level construction
+    c.push_str(&format!(
+        "static PyObject *_CapResource_{r_c}_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {{\n\
+         \x20   (void) type; (void) args; (void) kwargs;\n\
+         \x20   PyErr_SetString(PyExc_TypeError, \"{resource_name} instances are created by cap functions, not directly\");\n\
+         \x20   return NULL;\n\
+         }}\n\n"
+    ));
+
+    // Internal helper that drops the owned handle if still owned+open.
+    c.push_str(&format!(
+        "static void _CapResource_{r_c}_release(_CapResource_{r_c} *self) {{\n\
+         \x20   if (self->_closed || !self->_owned) return;\n\
+         \x20   self->_closed = 1;\n\
+         \x20   PyObject *_a = Py_BuildValue(\"(l)\", (long) self->__handle);\n\
+         \x20   if (!_a) {{ PyErr_Clear(); return; }}\n\
+         \x20   PyObject *_r = {drop_fn}(NULL, _a);\n\
+         \x20   Py_DECREF(_a);\n\
+         \x20   if (!_r) {{ PyErr_Clear(); return; }}\n\
+         \x20   Py_DECREF(_r);\n\
+         }}\n\n"
+    ));
+
+    // tp_dealloc
+    c.push_str(&format!(
+        "static void _CapResource_{r_c}_dealloc(PyObject *obj) {{\n\
+         \x20   _CapResource_{r_c} *self = (_CapResource_{r_c} *) obj;\n\
+         \x20   _CapResource_{r_c}_release(self);\n\
+         \x20   Py_TYPE(obj)->tp_free(obj);\n\
+         }}\n\n"
+    ));
+
+    // close()
+    c.push_str(&format!(
+        "static PyObject *_CapResource_{r_c}_close(PyObject *obj, PyObject *_a) {{\n\
+         \x20   (void) _a;\n\
+         \x20   _CapResource_{r_c} *self = (_CapResource_{r_c} *) obj;\n\
+         \x20   if (self->_closed) Py_RETURN_NONE;\n\
+         \x20   if (self->_owned) {{\n\
+         \x20       self->_closed = 1;\n\
+         \x20       PyObject *_args = Py_BuildValue(\"(l)\", (long) self->__handle);\n\
+         \x20       if (!_args) return NULL;\n\
+         \x20       PyObject *_r = {drop_fn}(NULL, _args);\n\
+         \x20       Py_DECREF(_args);\n\
+         \x20       if (!_r) return NULL;\n\
+         \x20       Py_DECREF(_r);\n\
+         \x20   }} else {{\n\
+         \x20       self->_closed = 1;\n\
+         \x20   }}\n\
+         \x20   Py_RETURN_NONE;\n\
+         }}\n\n"
+    ));
+
+    // __enter__ / __exit__
+    c.push_str(&format!(
+        "static PyObject *_CapResource_{r_c}_enter(PyObject *obj, PyObject *_a) {{\n\
+         \x20   (void) _a; Py_INCREF(obj); return obj;\n\
+         }}\n\
+         static PyObject *_CapResource_{r_c}_exit(PyObject *obj, PyObject *_a) {{\n\
+         \x20   (void) _a;\n\
+         \x20   PyObject *_r = _CapResource_{r_c}_close(obj, NULL);\n\
+         \x20   if (!_r) return NULL;\n\
+         \x20   Py_DECREF(_r);\n\
+         \x20   Py_RETURN_FALSE;\n\
+         }}\n\n"
+    ));
+
+    // Introspection: expose handle + owned/closed as read-only props.
+    c.push_str(&format!(
+        "static PyObject *_CapResource_{r_c}_get_handle(PyObject *obj, void *_c) {{\n\
+         \x20   (void) _c;\n\
+         \x20   return PyLong_FromLong((long) ((_CapResource_{r_c} *) obj)->__handle);\n\
+         }}\n\
+         static PyObject *_CapResource_{r_c}_get_owned(PyObject *obj, void *_c) {{\n\
+         \x20   (void) _c;\n\
+         \x20   return PyBool_FromLong(((_CapResource_{r_c} *) obj)->_owned ? 1 : 0);\n\
+         }}\n\
+         static PyObject *_CapResource_{r_c}_get_closed(PyObject *obj, void *_c) {{\n\
+         \x20   (void) _c;\n\
+         \x20   return PyBool_FromLong(((_CapResource_{r_c} *) obj)->_closed ? 1 : 0);\n\
+         }}\n\
+         static PyGetSetDef _CapResource_{r_c}_getsets[] = {{\n\
+         \x20   {{\"handle\", _CapResource_{r_c}_get_handle, NULL, \"underlying WIT handle (int32)\", NULL}},\n\
+         \x20   {{\"owned\",  _CapResource_{r_c}_get_owned,  NULL, \"true when this instance owns the resource\", NULL}},\n\
+         \x20   {{\"closed\", _CapResource_{r_c}_get_closed, NULL, \"true after close() or dealloc\", NULL}},\n\
+         \x20   {{NULL, NULL, NULL, NULL, NULL}}\n\
+         }};\n\n"
+    ));
+
+    // tp_methods array
+    c.push_str(&format!(
+        "static PyMethodDef _CapResource_{r_c}_methods[] = {{\n\
+         \x20   {{\"close\",    _CapResource_{r_c}_close,    METH_NOARGS,  \"release owned handle (idempotent)\"}},\n\
+         \x20   {{\"__enter__\", _CapResource_{r_c}_enter,   METH_NOARGS,  NULL}},\n\
+         \x20   {{\"__exit__\",  _CapResource_{r_c}_exit,    METH_VARARGS, NULL}},\n"
+    ));
+    for (c_fn, py_name, flags, doc) in tp_methods {
+        c.push_str(&format!(
+            "    {{\"{py_name}\", {c_fn}, {flags}, \"{doc}\"}},\n"
+        ));
+    }
+    c.push_str("    {NULL, NULL, 0, NULL}\n};\n\n");
+
+    // PyTypeObject
+    c.push_str(&format!(
+        "static PyTypeObject _CapResource_{r_c}_Type = {{\n\
+         \x20   PyVarObject_HEAD_INIT(NULL, 0)\n\
+         \x20   .tp_name = \"_cap.{resource_name}\",\n\
+         \x20   .tp_basicsize = sizeof(_CapResource_{r_c}),\n\
+         \x20   .tp_dealloc = (destructor) _CapResource_{r_c}_dealloc,\n\
+         \x20   .tp_flags = Py_TPFLAGS_DEFAULT,\n\
+         \x20   .tp_doc = \"WasmOS cap wrapper for WIT resource `{resource_name}`\",\n\
+         \x20   .tp_methods = _CapResource_{r_c}_methods,\n\
+         \x20   .tp_getset = _CapResource_{r_c}_getsets,\n\
+         \x20   .tp_new = _CapResource_{r_c}_tp_new,\n\
+         }};\n\n"
+    ));
 }
 
 /// Emit a Python-callable stub that raises `_cap.Error` with the
@@ -588,11 +919,19 @@ fn marshal_py_in(
                         .replace('-', "_");
                     let prefix = iface_prefix_from_fn(c_fn_name);
                     let borrow_t = format!("{prefix}_borrow_{res_name}_t");
-                    local_decls.push(format!("long {local};"));
-                    parse_fmt.push('l');
-                    parse_targets.push(format!("&{local}"));
+                    // Accept either a Python int (legacy) or a
+                    // _CapResource_<T> typed instance. The helper
+                    // extracts the int32 handle and refuses the wrong
+                    // resource type or a closed instance.
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("int32_t {local};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+                    call_prep.push(format!(
+                        "if (_cap_extract_handle({local}_obj, &_CapResource_{res_name}_Type, &{local}, \"{res_name}\", 0) < 0) return NULL;"
+                    ));
                     call_args.push(format!(
-                        "({borrow_t}){{ .__handle = (int32_t) {local} }}"
+                        "({borrow_t}){{ .__handle = {local} }}"
                     ));
                 }
                 TypeDefKind::Handle(Handle::Own(res_tid)) => {
@@ -603,11 +942,18 @@ fn marshal_py_in(
                         .replace('-', "_");
                     let prefix = iface_prefix_from_fn(c_fn_name);
                     let own_t = format!("{prefix}_own_{res_name}_t");
-                    local_decls.push(format!("long {local};"));
-                    parse_fmt.push('l');
-                    parse_targets.push(format!("&{local}"));
+                    local_decls.push(format!("PyObject *{local}_obj;"));
+                    local_decls.push(format!("int32_t {local};"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_obj"));
+                    // consume_own=1: after the call succeeds, mark the
+                    // caller's typed instance closed (ownership moved
+                    // into the WIT call).
+                    call_prep.push(format!(
+                        "if (_cap_extract_handle({local}_obj, &_CapResource_{res_name}_Type, &{local}, \"{res_name}\", 1) < 0) return NULL;"
+                    ));
                     call_args.push(format!(
-                        "({own_t}){{ .__handle = (int32_t) {local} }}"
+                        "({own_t}){{ .__handle = {local} }}"
                     ));
                 }
                 other => {
@@ -1068,8 +1414,24 @@ fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String)
         Type::Id(tid) => {
             let td = &resolve.types[*tid];
             match &td.kind {
-                TypeDefKind::Handle(Handle::Own(_) | Handle::Borrow(_)) => {
-                    c.push_str(&format!("    return PyLong_FromLong({var}.__handle);\n"));
+                TypeDefKind::Handle(h) => {
+                    let (res_tid, owned) = match h {
+                        Handle::Own(t) => (*t, 1),
+                        Handle::Borrow(t) => (*t, 0),
+                    };
+                    let r_name = resolve.types[res_tid]
+                        .name
+                        .clone()
+                        .unwrap_or_default()
+                        .replace('-', "_");
+                    // Return a typed resource wrapper instead of a raw
+                    // int handle. The _CapResource_<T>_wrap helper is
+                    // forward-declared at interface-emit time, so this
+                    // works regardless of which interface the resource
+                    // belongs to within the current world.
+                    c.push_str(&format!(
+                        "    return _CapResource_{r_name}_wrap({var}.__handle, {owned});\n"
+                    ));
                 }
                 TypeDefKind::Option(inner) => {
                     c.push_str(&format!("    if (!{var}.is_some) {{ Py_RETURN_NONE; }}\n"));
@@ -1341,12 +1703,16 @@ fn emit_resource_drop(
     let py_name = format!("{}_drop", r_c);
 
     c.push_str(&format!("static PyObject *\n{py_fn}(PyObject *self, PyObject *args)\n{{\n"));
-    c.push_str("    long _handle;\n");
+    c.push_str("    PyObject *_handle_obj;\n");
+    c.push_str("    int32_t _handle;\n");
     c.push_str(&format!(
-        "    if (!PyArg_ParseTuple(args, \"l:{py_name}\", &_handle)) return NULL;\n"
+        "    if (!PyArg_ParseTuple(args, \"O:{py_name}\", &_handle_obj)) return NULL;\n"
     ));
     c.push_str(&format!(
-        "    {iface_c}_own_{r_c}_t own = {{ .__handle = (int32_t) _handle }};\n"
+        "    if (_cap_extract_handle(_handle_obj, &_CapResource_{r_c}_Type, &_handle, \"{resource_name}\", 1) < 0) return NULL;\n"
+    ));
+    c.push_str(&format!(
+        "    {iface_c}_own_{r_c}_t own = {{ .__handle = _handle }};\n"
     ));
     c.push_str(&format!("    {iface_c}_{r_c}_drop_own(own);\n"));
     c.push_str("    Py_RETURN_NONE;\n");
@@ -1360,6 +1726,7 @@ fn emit_module_init(
     c: &mut String,
     module_name: &str,
     method_table: &[(String, String, &'static str, String)],
+    resources: &[String],
 ) {
     c.push_str("static PyMethodDef CapMethods[] = {\n");
     for (c_fn, py_name, flags, doc) in method_table {
@@ -1383,12 +1750,45 @@ fn emit_module_init(
          \x20   PyObject *m = PyModule_Create(&capmodule);\n\
          \x20   if (!m) return NULL;\n\
          \x20   CapError = PyErr_NewException(\"{module_name}.Error\", NULL, NULL);\n\
-         \x20   if (!CapError) return NULL;\n\
+         \x20   if (!CapError) {{ Py_DECREF(m); return NULL; }}\n\
          \x20   Py_INCREF(CapError);\n\
-         \x20   PyModule_AddObject(m, \"Error\", CapError);\n\
-         \x20   return m;\n\
-         }}\n"
+         \x20   if (PyModule_AddObject(m, \"Error\", CapError) < 0) {{ Py_DECREF(CapError); Py_DECREF(m); return NULL; }}\n"
     ));
+    // Register each typed resource class on the module.
+    for res_name in resources {
+        let r_c = res_name.replace('-', "_");
+        // Expose as a CamelCase attribute (connection → Connection,
+        // result-set → ResultSet).
+        let cls_name = camel_case(res_name);
+        c.push_str(&format!(
+            "    if (PyType_Ready(&_CapResource_{r_c}_Type) < 0) {{ Py_DECREF(m); return NULL; }}\n\
+             \x20   Py_INCREF(&_CapResource_{r_c}_Type);\n\
+             \x20   if (PyModule_AddObject(m, \"{cls_name}\", (PyObject *) &_CapResource_{r_c}_Type) < 0) {{\n\
+             \x20       Py_DECREF(&_CapResource_{r_c}_Type);\n\
+             \x20       Py_DECREF(m);\n\
+             \x20       return NULL;\n\
+             \x20   }}\n"
+        ));
+    }
+    c.push_str("    return m;\n}\n");
+}
+
+/// Convert a kebab/snake-case WIT name into UpperCamelCase for the
+/// Python class attribute: `result-set` → `ResultSet`.
+fn camel_case(name: &str) -> String {
+    let mut out = String::new();
+    let mut cap_next = true;
+    for ch in name.chars() {
+        if ch == '-' || ch == '_' {
+            cap_next = true;
+        } else if cap_next {
+            out.extend(ch.to_uppercase());
+            cap_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn emit_pyforge_toml(

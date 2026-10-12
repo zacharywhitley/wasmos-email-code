@@ -23,6 +23,16 @@ static void raise_cap_error(const char *msg) {
 
 /* --- interface browser:canvas-min/canvas@0.1.0 --- */
 
+/* --- resource type: context --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_context;
+static PyTypeObject _CapResource_context_Type;
+static PyObject *_CapResource_context_wrap(int32_t handle, int owned);
+
 static PyObject *
 cap_context_open(PyObject *self, PyObject *args)
 {
@@ -46,6 +56,25 @@ cap_context_set_fill_style(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_set_fill_style(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_set_fill_style(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_set_stroke_style(PyObject *self, PyObject *args)
 {
     long _arg_self;
@@ -59,6 +88,25 @@ cap_context_set_stroke_style(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_set_stroke_style(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_set_stroke_style(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_set_line_width(PyObject *self, PyObject *args)
 {
     long _arg_self;
@@ -66,6 +114,25 @@ cap_context_set_line_width(PyObject *self, PyObject *args)
     if (!PyArg_ParseTuple(args, "ld:context_set_line_width", &_arg_self, &_arg_value)) return NULL;
     browser_canvas_min_canvas_method_context_set_line_width((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_value);
     Py_RETURN_NONE;
+}
+
+static PyObject *
+_CapType_context_set_line_width(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_set_line_width(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
@@ -82,6 +149,25 @@ cap_context_clear_rect(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_clear_rect(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_clear_rect(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_fill_rect(PyObject *self, PyObject *args)
 {
     long _arg_self;
@@ -92,6 +178,25 @@ cap_context_fill_rect(PyObject *self, PyObject *args)
     if (!PyArg_ParseTuple(args, "ldddd:context_fill_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
     browser_canvas_min_canvas_method_context_fill_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
+}
+
+static PyObject *
+_CapType_context_fill_rect(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_fill_rect(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
@@ -108,12 +213,50 @@ cap_context_stroke_rect(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_stroke_rect(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_stroke_rect(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_begin_path(PyObject *self, PyObject *args)
 {
     long _arg_self;
     if (!PyArg_ParseTuple(args, "l:context_begin_path", &_arg_self)) return NULL;
     browser_canvas_min_canvas_method_context_begin_path((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self });
     Py_RETURN_NONE;
+}
+
+static PyObject *
+_CapType_context_begin_path(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_begin_path(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
@@ -128,6 +271,25 @@ cap_context_move_to(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_move_to(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_move_to(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_line_to(PyObject *self, PyObject *args)
 {
     long _arg_self;
@@ -136,6 +298,25 @@ cap_context_line_to(PyObject *self, PyObject *args)
     if (!PyArg_ParseTuple(args, "ldd:context_line_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
     browser_canvas_min_canvas_method_context_line_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y);
     Py_RETURN_NONE;
+}
+
+static PyObject *
+_CapType_context_line_to(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_line_to(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
@@ -148,6 +329,25 @@ cap_context_stroke(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_context_stroke(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_context *self = (_CapResource_context *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "context is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_context_stroke(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_context_drop(PyObject *self, PyObject *args)
 {
     long _handle;
@@ -156,6 +356,115 @@ cap_context_drop(PyObject *self, PyObject *args)
     browser_canvas_min_canvas_context_drop_own(own);
     Py_RETURN_NONE;
 }
+
+static PyObject *_CapResource_context_wrap(int32_t handle, int owned) {
+    _CapResource_context *inst = PyObject_New(_CapResource_context, &_CapResource_context_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_context_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "context instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_context_release(_CapResource_context *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_context_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_context_dealloc(PyObject *obj) {
+    _CapResource_context *self = (_CapResource_context *) obj;
+    _CapResource_context_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_context_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_context *self = (_CapResource_context *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_context_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_context_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_context_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_context_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_context_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_context *) obj)->__handle);
+}
+static PyObject *_CapResource_context_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_context *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_context_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_context *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_context_getsets[] = {
+    {"handle", _CapResource_context_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_context_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_context_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_context_methods[] = {
+    {"close",    _CapResource_context_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_context_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_context_exit,    METH_VARARGS, NULL},
+    {"set_fill_style", _CapType_context_set_fill_style, METH_VARARGS, "[method]context.set-fill-style"},
+    {"set_stroke_style", _CapType_context_set_stroke_style, METH_VARARGS, "[method]context.set-stroke-style"},
+    {"set_line_width", _CapType_context_set_line_width, METH_VARARGS, "[method]context.set-line-width"},
+    {"clear_rect", _CapType_context_clear_rect, METH_VARARGS, "[method]context.clear-rect"},
+    {"fill_rect", _CapType_context_fill_rect, METH_VARARGS, "[method]context.fill-rect"},
+    {"stroke_rect", _CapType_context_stroke_rect, METH_VARARGS, "[method]context.stroke-rect"},
+    {"begin_path", _CapType_context_begin_path, METH_VARARGS, "[method]context.begin-path"},
+    {"move_to", _CapType_context_move_to, METH_VARARGS, "[method]context.move-to"},
+    {"line_to", _CapType_context_line_to, METH_VARARGS, "[method]context.line-to"},
+    {"stroke", _CapType_context_stroke, METH_VARARGS, "[method]context.stroke"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_context_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.context",
+    .tp_basicsize = sizeof(_CapResource_context),
+    .tp_dealloc = (destructor) _CapResource_context_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `context`",
+    .tp_methods = _CapResource_context_methods,
+    .tp_getset = _CapResource_context_getsets,
+    .tp_new = _CapResource_context_tp_new,
+};
 
 static PyMethodDef CapMethods[] = {
     {"context_open", cap_context_open, METH_VARARGS, "WIT [static]context.open"},
@@ -184,8 +493,15 @@ PyInit__wasmos_canvas_cap(void)
     PyObject *m = PyModule_Create(&capmodule);
     if (!m) return NULL;
     CapError = PyErr_NewException("_wasmos_canvas_cap.Error", NULL, NULL);
-    if (!CapError) return NULL;
+    if (!CapError) { Py_DECREF(m); return NULL; }
     Py_INCREF(CapError);
-    PyModule_AddObject(m, "Error", CapError);
+    if (PyModule_AddObject(m, "Error", CapError) < 0) { Py_DECREF(CapError); Py_DECREF(m); return NULL; }
+    if (PyType_Ready(&_CapResource_context_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_context_Type);
+    if (PyModule_AddObject(m, "Context", (PyObject *) &_CapResource_context_Type) < 0) {
+        Py_DECREF(&_CapResource_context_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
     return m;
 }

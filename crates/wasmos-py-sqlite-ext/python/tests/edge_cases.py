@@ -146,6 +146,103 @@ def t_invalid_variant_tag():
         raise AssertionError("expected variant-tag error")
 
 
+def t_typed_resource_classes_exposed():
+    """Each WIT resource is exposed as a `_cap.<CamelName>` type."""
+    import _wasmos_sqlite_cap as _cap
+    for name in ("Database", "Connection", "Statement", "Transaction", "ResultSet"):
+        cls = getattr(_cap, name, None)
+        assert cls is not None, f"_cap.{name} missing"
+        assert isinstance(cls, type), f"_cap.{name} not a type (got {type(cls).__name__})"
+
+
+def t_typed_resource_no_direct_construction():
+    """`_cap.Database()` must raise TypeError."""
+    import _wasmos_sqlite_cap as _cap
+    for name in ("Database", "Connection", "Statement", "Transaction", "ResultSet"):
+        cls = getattr(_cap, name)
+        try:
+            cls()
+        except TypeError:
+            continue
+        raise AssertionError(f"_cap.{name}() should have raised TypeError")
+
+
+def t_typed_resource_identity_and_methods():
+    """session_open → Database instance; .connect() → Connection instance."""
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    assert isinstance(db, _cap.Database), f"session_open returned {type(db).__name__}"
+    assert db.owned is True
+    assert db.closed is False
+    assert isinstance(db.handle, int)
+    # Call the method on the typed instance directly (not via module-level fn).
+    conn = db.connect()
+    assert isinstance(conn, _cap.Connection), f"db.connect() returned {type(conn).__name__}"
+    assert conn.owned is True
+    conn.close()
+    db.close()
+
+
+def t_typed_resource_idempotent_close():
+    """close() twice on a typed instance is a no-op."""
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    db.close()
+    assert db.closed is True
+    db.close()  # must not raise
+
+
+def t_typed_resource_use_after_close():
+    """Methods on a closed typed instance raise _cap.Error."""
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    db.close()
+    try:
+        db.connect()
+    except _cap.Error:
+        return
+    raise AssertionError("expected _cap.Error after close")
+
+
+def t_typed_resource_context_manager():
+    """with-statement releases the typed resource on exit."""
+    import _wasmos_sqlite_cap as _cap
+    with _cap.session_open() as db:
+        assert db.closed is False
+    assert db.closed is True
+
+
+def t_typed_resource_cross_type_rejection():
+    """Passing a Database where a Connection is expected raises _cap.Error."""
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    try:
+        # cap_connection_execute expects borrow<connection>; a Database
+        # instance is the wrong type.
+        _cap.connection_execute(db, "SELECT 1", [])
+    except _cap.Error:
+        db.close()
+        return
+    db.close()
+    raise AssertionError("expected _cap.Error for cross-type arg")
+
+
+def t_typed_resource_int_handle_backcompat():
+    """Legacy int-handle call site still works (accepts int OR typed instance)."""
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    # Convert typed to int handle, pass int to the module-level fn.
+    h = db.handle
+    conn = _cap.database_connect(h)
+    assert isinstance(conn, _cap.Connection)
+    conn.close()
+    # The database handle was consumed by cap_database_connect (own<T>
+    # arg with consume_own=1 marks the Python instance closed too, but
+    # only if the arg WAS a typed instance; here we passed an int so
+    # the typed instance stays live and we must close it explicitly).
+    db.close()
+
+
 def t_missing_record_field():
     """Missing field in a record-shaped variant payload must raise."""
     from wasmos import sqlite
@@ -177,6 +274,14 @@ def main() -> int:
     _run("executemany_sum", t_executemany_sum)
     _run("invalid_variant_tag", t_invalid_variant_tag)
     _run("missing_record_field", t_missing_record_field)
+    _run("typed_resource_classes_exposed", t_typed_resource_classes_exposed)
+    _run("typed_resource_no_direct_construction", t_typed_resource_no_direct_construction)
+    _run("typed_resource_identity_and_methods", t_typed_resource_identity_and_methods)
+    _run("typed_resource_idempotent_close", t_typed_resource_idempotent_close)
+    _run("typed_resource_use_after_close", t_typed_resource_use_after_close)
+    _run("typed_resource_context_manager", t_typed_resource_context_manager)
+    _run("typed_resource_cross_type_rejection", t_typed_resource_cross_type_rejection)
+    _run("typed_resource_int_handle_backcompat", t_typed_resource_int_handle_backcompat)
     return 0
 
 

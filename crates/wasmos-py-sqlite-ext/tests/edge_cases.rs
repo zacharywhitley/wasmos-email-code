@@ -157,6 +157,14 @@ async fn edge_case_suite() {
         "executemany_sum",
         "invalid_variant_tag",
         "missing_record_field",
+        "typed_resource_classes_exposed",
+        "typed_resource_no_direct_construction",
+        "typed_resource_identity_and_methods",
+        "typed_resource_idempotent_close",
+        "typed_resource_use_after_close",
+        "typed_resource_context_manager",
+        "typed_resource_cross_type_rejection",
+        "typed_resource_int_handle_backcompat",
     ];
     for name in expected.iter() {
         if !seen.iter().any(|s| s == name) {

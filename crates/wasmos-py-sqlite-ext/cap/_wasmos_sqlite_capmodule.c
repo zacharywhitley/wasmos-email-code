@@ -21,17 +21,71 @@ static void raise_cap_error(const char *msg) {
     PyErr_SetString(CapError, msg ? msg : "(no message)");
 }
 
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResourceCommon;
+
+static int _cap_extract_handle(
+    PyObject *obj, PyTypeObject *expect, int32_t *out,
+    const char *res_name, int consume_own
+) {
+    if (!obj) {
+        PyErr_SetString(CapError, "missing resource argument");
+        return -1;
+    }
+    if (PyLong_Check(obj)) {
+        long v = PyLong_AsLong(obj);
+        if (v == -1 && PyErr_Occurred()) return -1;
+        *out = (int32_t) v;
+        return 0;
+    }
+    if (!PyObject_IsInstance(obj, (PyObject *) expect)) {
+        PyErr_Format(CapError, "expected %s instance (or int handle), got %s",
+                     res_name, Py_TYPE(obj)->tp_name);
+        return -1;
+    }
+    _CapResourceCommon *self = (_CapResourceCommon *) obj;
+    if (self->_closed) {
+        PyErr_Format(CapError, "%s is closed", res_name);
+        return -1;
+    }
+    *out = self->__handle;
+    if (consume_own) {
+        if (!self->_owned) {
+            PyErr_Format(CapError, "%s: own<T> arg requires owned instance", res_name);
+            return -1;
+        }
+        self->_closed = 1;
+    }
+    return 0;
+}
+
 /* --- interface wasmos:data/types@1.0.0 --- */
 
 /* --- interface wasmos:data/result-set@1.0.0 --- */
 
+/* --- resource type: result-set --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_result_set;
+static PyTypeObject _CapResource_result_set_Type;
+static PyObject *_CapResource_result_set_wrap(int32_t handle, int owned);
+
 static PyObject *
 cap_result_set_schema(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:result_set_schema", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:result_set_schema", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_result_set_Type, &_arg_self, "result_set", 0) < 0) return NULL;
     wasmos_data_result_set_schema_t _ret;
-    wasmos_data_result_set_method_result_set_schema((wasmos_data_result_set_borrow_result_set_t){ .__handle = (int32_t) _arg_self }, &_ret);
+    wasmos_data_result_set_method_result_set_schema((wasmos_data_result_set_borrow_result_set_t){ .__handle = _arg_self }, &_ret);
     {
         PyObject *_d = PyDict_New();
         if (!_d) return NULL;
@@ -77,13 +131,34 @@ cap_result_set_schema(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_result_set_schema(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_result_set *self = (_CapResource_result_set *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "result-set is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_result_set_schema(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_result_set_next_batch(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:result_set_next_batch", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:result_set_next_batch", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_result_set_Type, &_arg_self, "result_set", 0) < 0) return NULL;
     wasmos_data_result_set_option_batch_t _ret;
     wasmos_data_result_set_database_error_t _err;
-    if (!wasmos_data_result_set_method_result_set_next_batch((wasmos_data_result_set_borrow_result_set_t){ .__handle = (int32_t) _arg_self }, &_ret, &_err)) {
+    if (!wasmos_data_result_set_method_result_set_next_batch((wasmos_data_result_set_borrow_result_set_t){ .__handle = _arg_self }, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
@@ -475,6 +550,25 @@ cap_result_set_next_batch(PyObject *self, PyObject *args)
     }
 }
 
+static PyObject *
+_CapType_result_set_next_batch(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_result_set *self = (_CapResource_result_set *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "result-set is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_result_set_next_batch(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
 /* UNSUPPORTED (v0.2 scope): [method]result-set.stream */
 static PyObject *
 cap_stream_unsupported(PyObject *self, PyObject *args) {
@@ -486,14 +580,157 @@ cap_stream_unsupported(PyObject *self, PyObject *args) {
 static PyObject *
 cap_result_set_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:result_set_drop", &_handle)) return NULL;
-    wasmos_data_result_set_own_result_set_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:result_set_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_result_set_Type, &_handle, "result-set", 1) < 0) return NULL;
+    wasmos_data_result_set_own_result_set_t own = { .__handle = _handle };
     wasmos_data_result_set_result_set_drop_own(own);
     Py_RETURN_NONE;
 }
 
+static PyObject *_CapResource_result_set_wrap(int32_t handle, int owned) {
+    _CapResource_result_set *inst = PyObject_New(_CapResource_result_set, &_CapResource_result_set_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_result_set_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "result-set instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_result_set_release(_CapResource_result_set *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_result_set_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_result_set_dealloc(PyObject *obj) {
+    _CapResource_result_set *self = (_CapResource_result_set *) obj;
+    _CapResource_result_set_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_result_set_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_result_set *self = (_CapResource_result_set *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_result_set_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_result_set_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_result_set_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_result_set_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_result_set_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_result_set *) obj)->__handle);
+}
+static PyObject *_CapResource_result_set_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_result_set *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_result_set_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_result_set *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_result_set_getsets[] = {
+    {"handle", _CapResource_result_set_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_result_set_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_result_set_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_result_set_methods[] = {
+    {"close",    _CapResource_result_set_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_result_set_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_result_set_exit,    METH_VARARGS, NULL},
+    {"schema", _CapType_result_set_schema, METH_VARARGS, "[method]result-set.schema"},
+    {"next_batch", _CapType_result_set_next_batch, METH_VARARGS, "[method]result-set.next-batch"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_result_set_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.result-set",
+    .tp_basicsize = sizeof(_CapResource_result_set),
+    .tp_dealloc = (destructor) _CapResource_result_set_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `result-set`",
+    .tp_methods = _CapResource_result_set_methods,
+    .tp_getset = _CapResource_result_set_getsets,
+    .tp_new = _CapResource_result_set_tp_new,
+};
+
 /* --- interface wasmos:sqlite/session@1.0.0 --- */
+
+/* --- resource type: database --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_database;
+static PyTypeObject _CapResource_database_Type;
+static PyObject *_CapResource_database_wrap(int32_t handle, int owned);
+
+/* --- resource type: connection --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_connection;
+static PyTypeObject _CapResource_connection_Type;
+static PyObject *_CapResource_connection_wrap(int32_t handle, int owned);
+
+/* --- resource type: statement --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_statement;
+static PyTypeObject _CapResource_statement_Type;
+static PyObject *_CapResource_statement_wrap(int32_t handle, int owned);
+
+/* --- resource type: transaction --- */
+typedef struct {
+    PyObject_HEAD
+    int32_t __handle;
+    int _closed;
+    int _owned;
+} _CapResource_transaction;
+static PyTypeObject _CapResource_transaction_Type;
+static PyObject *_CapResource_transaction_wrap(int32_t handle, int owned);
 
 static PyObject *
 cap_session_open(PyObject *self, PyObject *args)
@@ -505,33 +742,56 @@ cap_session_open(PyObject *self, PyObject *args)
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_database_wrap(_ret.__handle, 1);
 }
 
 static PyObject *
 cap_database_connect(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:database_connect", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:database_connect", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_database_Type, &_arg_self, "database", 0) < 0) return NULL;
     wasmos_sqlite_session_own_connection_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_database_connect((wasmos_sqlite_session_borrow_database_t){ .__handle = (int32_t) _arg_self }, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_database_connect((wasmos_sqlite_session_borrow_database_t){ .__handle = _arg_self }, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_connection_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_database_connect(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_database *self = (_CapResource_database *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "database is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_database_connect(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_connection_execute(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "ls#O:connection_execute", &_arg_self, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#O:connection_execute", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_connection_Type, &_arg_self, "connection", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
@@ -808,7 +1068,7 @@ cap_connection_execute(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_execution_result_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_connection_execute((wasmos_sqlite_session_borrow_connection_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_connection_execute((wasmos_sqlite_session_borrow_connection_t){ .__handle = _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
@@ -835,15 +1095,36 @@ cap_connection_execute(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_connection_execute(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_connection *self = (_CapResource_connection *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "connection is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_connection_execute(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_connection_query(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "ls#O:connection_query", &_arg_self, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#O:connection_query", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_connection_Type, &_arg_self, "connection", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
@@ -1120,62 +1401,146 @@ cap_connection_query(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_own_result_set_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_connection_query((wasmos_sqlite_session_borrow_connection_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_connection_query((wasmos_sqlite_session_borrow_connection_t){ .__handle = _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_result_set_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_connection_query(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_connection *self = (_CapResource_connection *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "connection is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_connection_query(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_connection_prepare(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
-    if (!PyArg_ParseTuple(args, "ls#:connection_prepare", &_arg_self, &_arg_sql_s, &_arg_sql_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#:connection_prepare", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_connection_Type, &_arg_self, "connection", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     wasmos_sqlite_session_own_statement_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_connection_prepare((wasmos_sqlite_session_borrow_connection_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_connection_prepare((wasmos_sqlite_session_borrow_connection_t){ .__handle = _arg_self }, &_arg_sql_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_statement_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_connection_prepare(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_connection *self = (_CapResource_connection *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "connection is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_connection_prepare(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_connection_begin(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     unsigned long _arg_mode;
-    if (!PyArg_ParseTuple(args, "lk:connection_begin", &_arg_self, &_arg_mode)) return NULL;
+    if (!PyArg_ParseTuple(args, "Ok:connection_begin", &_arg_self_obj, &_arg_mode)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_connection_Type, &_arg_self, "connection", 0) < 0) return NULL;
     wasmos_sqlite_session_own_transaction_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_connection_begin((wasmos_sqlite_session_borrow_connection_t){ .__handle = (int32_t) _arg_self }, (wasmos_sqlite_session_transaction_mode_t)_arg_mode, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_connection_begin((wasmos_sqlite_session_borrow_connection_t){ .__handle = _arg_self }, (wasmos_sqlite_session_transaction_mode_t)_arg_mode, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_transaction_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_connection_begin(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_connection *self = (_CapResource_connection *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "connection is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_connection_begin(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_statement_parameter_count(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:statement_parameter_count", &_arg_self)) return NULL;
-    unsigned long _ret = (unsigned long)wasmos_sqlite_session_method_statement_parameter_count((wasmos_sqlite_session_borrow_statement_t){ .__handle = (int32_t) _arg_self });
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:statement_parameter_count", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_statement_Type, &_arg_self, "statement", 0) < 0) return NULL;
+    unsigned long _ret = (unsigned long)wasmos_sqlite_session_method_statement_parameter_count((wasmos_sqlite_session_borrow_statement_t){ .__handle = _arg_self });
     return PyLong_FromUnsignedLong(_ret);
+}
+
+static PyObject *
+_CapType_statement_parameter_count(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_statement *self = (_CapResource_statement *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "statement is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_statement_parameter_count(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_statement_schema(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:statement_schema", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:statement_schema", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_statement_Type, &_arg_self, "statement", 0) < 0) return NULL;
     wasmos_sqlite_session_schema_t _ret;
-    if (!wasmos_sqlite_session_method_statement_schema((wasmos_sqlite_session_borrow_statement_t){ .__handle = (int32_t) _arg_self }, &_ret)) { Py_RETURN_NONE; }
+    if (!wasmos_sqlite_session_method_statement_schema((wasmos_sqlite_session_borrow_statement_t){ .__handle = _arg_self }, &_ret)) { Py_RETURN_NONE; }
     {
         PyObject *_d = PyDict_New();
         if (!_d) return NULL;
@@ -1221,12 +1586,33 @@ cap_statement_schema(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_statement_schema(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_statement *self = (_CapResource_statement *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "statement is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_statement_schema(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_statement_execute(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "lO:statement_execute", &_arg_self, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "OO:statement_execute", &_arg_self_obj, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_statement_Type, &_arg_self, "statement", 0) < 0) return NULL;
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
         if (!_fast) return NULL;
@@ -1502,7 +1888,7 @@ cap_statement_execute(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_execution_result_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_statement_execute((wasmos_sqlite_session_borrow_statement_t){ .__handle = (int32_t) _arg_self }, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_statement_execute((wasmos_sqlite_session_borrow_statement_t){ .__handle = _arg_self }, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
@@ -1526,15 +1912,36 @@ cap_statement_execute(PyObject *self, PyObject *args)
         }
         return _d;
     }
+}
+
+static PyObject *
+_CapType_statement_execute(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_statement *self = (_CapResource_statement *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "statement is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_statement_execute(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_statement_query(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "lO:statement_query", &_arg_self, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "OO:statement_query", &_arg_self_obj, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_statement_Type, &_arg_self, "statement", 0) < 0) return NULL;
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
         if (!_fast) return NULL;
@@ -1810,23 +2217,44 @@ cap_statement_query(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_own_result_set_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_statement_query((wasmos_sqlite_session_borrow_statement_t){ .__handle = (int32_t) _arg_self }, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_statement_query((wasmos_sqlite_session_borrow_statement_t){ .__handle = _arg_self }, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_result_set_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_statement_query(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_statement *self = (_CapResource_statement *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "statement is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_statement_query(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_transaction_execute(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "ls#O:transaction_execute", &_arg_self, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#O:transaction_execute", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_transaction_Type, &_arg_self, "transaction", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
@@ -2103,7 +2531,7 @@ cap_transaction_execute(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_execution_result_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_transaction_execute((wasmos_sqlite_session_borrow_transaction_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_transaction_execute((wasmos_sqlite_session_borrow_transaction_t){ .__handle = _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
@@ -2130,15 +2558,36 @@ cap_transaction_execute(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_transaction_execute(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_transaction *self = (_CapResource_transaction *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "transaction is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_transaction_execute(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_transaction_query(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
     PyObject *_arg_parameters_seq;
     wasmos_sqlite_session_list_value_t _arg_parameters_wit;
-    if (!PyArg_ParseTuple(args, "ls#O:transaction_query", &_arg_self, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#O:transaction_query", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen, &_arg_parameters_seq)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_transaction_Type, &_arg_self, "transaction", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     {
         PyObject *_fast = PySequence_Fast(_arg_parameters_seq, "expected sequence");
@@ -2415,51 +2864,114 @@ cap_transaction_query(PyObject *self, PyObject *args)
     }
     wasmos_sqlite_session_own_result_set_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_transaction_query((wasmos_sqlite_session_borrow_transaction_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_transaction_query((wasmos_sqlite_session_borrow_transaction_t){ .__handle = _arg_self }, &_arg_sql_wit, &_arg_parameters_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_result_set_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_transaction_query(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_transaction *self = (_CapResource_transaction *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "transaction is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_transaction_query(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_transaction_prepare(PyObject *self, PyObject *args)
 {
-    long _arg_self;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
     const char *_arg_sql_s;
     Py_ssize_t _arg_sql_slen;
     wasmos_sqlite_cap_import_string_t _arg_sql_wit;
-    if (!PyArg_ParseTuple(args, "ls#:transaction_prepare", &_arg_self, &_arg_sql_s, &_arg_sql_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "Os#:transaction_prepare", &_arg_self_obj, &_arg_sql_s, &_arg_sql_slen)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_transaction_Type, &_arg_self, "transaction", 0) < 0) return NULL;
     { size_t _l = (size_t)_arg_sql_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_sql_s, _l); _arg_sql_wit.ptr = _p; _arg_sql_wit.len = _l; }
     wasmos_sqlite_session_own_statement_t _ret;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_transaction_prepare((wasmos_sqlite_session_borrow_transaction_t){ .__handle = (int32_t) _arg_self }, &_arg_sql_wit, &_ret, &_err)) {
+    if (!wasmos_sqlite_session_method_transaction_prepare((wasmos_sqlite_session_borrow_transaction_t){ .__handle = _arg_self }, &_arg_sql_wit, &_ret, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
-    return PyLong_FromLong(_ret.__handle);
+    return _CapResource_statement_wrap(_ret.__handle, 1);
+}
+
+static PyObject *
+_CapType_transaction_prepare(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_transaction *self = (_CapResource_transaction *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "transaction is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_transaction_prepare(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_transaction_commit(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:transaction_commit", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:transaction_commit", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_transaction_Type, &_arg_self, "transaction", 0) < 0) return NULL;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_transaction_commit((wasmos_sqlite_session_borrow_transaction_t){ .__handle = (int32_t) _arg_self }, &_err)) {
+    if (!wasmos_sqlite_session_method_transaction_commit((wasmos_sqlite_session_borrow_transaction_t){ .__handle = _arg_self }, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static PyObject *
+_CapType_transaction_commit(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_transaction *self = (_CapResource_transaction *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "transaction is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_transaction_commit(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
 }
 
 static PyObject *
 cap_transaction_rollback(PyObject *self, PyObject *args)
 {
-    long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:transaction_rollback", &_arg_self)) return NULL;
+    PyObject *_arg_self_obj;
+    int32_t _arg_self;
+    if (!PyArg_ParseTuple(args, "O:transaction_rollback", &_arg_self_obj)) return NULL;
+    if (_cap_extract_handle(_arg_self_obj, &_CapResource_transaction_Type, &_arg_self, "transaction", 0) < 0) return NULL;
     wasmos_sqlite_session_database_error_t _err;
-    if (!wasmos_sqlite_session_method_transaction_rollback((wasmos_sqlite_session_borrow_transaction_t){ .__handle = (int32_t) _arg_self }, &_err)) {
+    if (!wasmos_sqlite_session_method_transaction_rollback((wasmos_sqlite_session_borrow_transaction_t){ .__handle = _arg_self }, &_err)) {
         raise_cap_error("operation failed");
         return NULL;
     }
@@ -2467,11 +2979,32 @@ cap_transaction_rollback(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+_CapType_transaction_rollback(PyObject *self_obj, PyObject *args)
+{
+    _CapResource_transaction *self = (_CapResource_transaction *) self_obj;
+    if (self->_closed) { PyErr_SetString(CapError, "transaction is closed"); return NULL; }
+    Py_ssize_t _n = PyTuple_GET_SIZE(args);
+    PyObject *_new_args = PyTuple_New(_n + 1);
+    if (!_new_args) return NULL;
+    PyTuple_SET_ITEM(_new_args, 0, PyLong_FromLong((long) self->__handle));
+    for (Py_ssize_t _i = 0; _i < _n; _i++) {
+        PyObject *_it = PyTuple_GET_ITEM(args, _i);
+        Py_INCREF(_it);
+        PyTuple_SET_ITEM(_new_args, _i + 1, _it);
+    }
+    PyObject *_rv = cap_transaction_rollback(NULL, _new_args);
+    Py_DECREF(_new_args);
+    return _rv;
+}
+
+static PyObject *
 cap_database_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:database_drop", &_handle)) return NULL;
-    wasmos_sqlite_session_own_database_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:database_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_database_Type, &_handle, "database", 1) < 0) return NULL;
+    wasmos_sqlite_session_own_database_t own = { .__handle = _handle };
     wasmos_sqlite_session_database_drop_own(own);
     Py_RETURN_NONE;
 }
@@ -2479,9 +3012,11 @@ cap_database_drop(PyObject *self, PyObject *args)
 static PyObject *
 cap_connection_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:connection_drop", &_handle)) return NULL;
-    wasmos_sqlite_session_own_connection_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:connection_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_connection_Type, &_handle, "connection", 1) < 0) return NULL;
+    wasmos_sqlite_session_own_connection_t own = { .__handle = _handle };
     wasmos_sqlite_session_connection_drop_own(own);
     Py_RETURN_NONE;
 }
@@ -2489,9 +3024,11 @@ cap_connection_drop(PyObject *self, PyObject *args)
 static PyObject *
 cap_statement_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:statement_drop", &_handle)) return NULL;
-    wasmos_sqlite_session_own_statement_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:statement_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_statement_Type, &_handle, "statement", 1) < 0) return NULL;
+    wasmos_sqlite_session_own_statement_t own = { .__handle = _handle };
     wasmos_sqlite_session_statement_drop_own(own);
     Py_RETURN_NONE;
 }
@@ -2499,12 +3036,424 @@ cap_statement_drop(PyObject *self, PyObject *args)
 static PyObject *
 cap_transaction_drop(PyObject *self, PyObject *args)
 {
-    long _handle;
-    if (!PyArg_ParseTuple(args, "l:transaction_drop", &_handle)) return NULL;
-    wasmos_sqlite_session_own_transaction_t own = { .__handle = (int32_t) _handle };
+    PyObject *_handle_obj;
+    int32_t _handle;
+    if (!PyArg_ParseTuple(args, "O:transaction_drop", &_handle_obj)) return NULL;
+    if (_cap_extract_handle(_handle_obj, &_CapResource_transaction_Type, &_handle, "transaction", 1) < 0) return NULL;
+    wasmos_sqlite_session_own_transaction_t own = { .__handle = _handle };
     wasmos_sqlite_session_transaction_drop_own(own);
     Py_RETURN_NONE;
 }
+
+static PyObject *_CapResource_database_wrap(int32_t handle, int owned) {
+    _CapResource_database *inst = PyObject_New(_CapResource_database, &_CapResource_database_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_database_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "database instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_database_release(_CapResource_database *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_database_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_database_dealloc(PyObject *obj) {
+    _CapResource_database *self = (_CapResource_database *) obj;
+    _CapResource_database_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_database_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_database *self = (_CapResource_database *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_database_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_database_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_database_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_database_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_database_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_database *) obj)->__handle);
+}
+static PyObject *_CapResource_database_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_database *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_database_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_database *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_database_getsets[] = {
+    {"handle", _CapResource_database_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_database_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_database_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_database_methods[] = {
+    {"close",    _CapResource_database_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_database_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_database_exit,    METH_VARARGS, NULL},
+    {"connect", _CapType_database_connect, METH_VARARGS, "[method]database.connect"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_database_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.database",
+    .tp_basicsize = sizeof(_CapResource_database),
+    .tp_dealloc = (destructor) _CapResource_database_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `database`",
+    .tp_methods = _CapResource_database_methods,
+    .tp_getset = _CapResource_database_getsets,
+    .tp_new = _CapResource_database_tp_new,
+};
+
+static PyObject *_CapResource_connection_wrap(int32_t handle, int owned) {
+    _CapResource_connection *inst = PyObject_New(_CapResource_connection, &_CapResource_connection_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_connection_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "connection instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_connection_release(_CapResource_connection *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_connection_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_connection_dealloc(PyObject *obj) {
+    _CapResource_connection *self = (_CapResource_connection *) obj;
+    _CapResource_connection_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_connection_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_connection *self = (_CapResource_connection *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_connection_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_connection_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_connection_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_connection_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_connection_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_connection *) obj)->__handle);
+}
+static PyObject *_CapResource_connection_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_connection *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_connection_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_connection *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_connection_getsets[] = {
+    {"handle", _CapResource_connection_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_connection_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_connection_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_connection_methods[] = {
+    {"close",    _CapResource_connection_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_connection_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_connection_exit,    METH_VARARGS, NULL},
+    {"execute", _CapType_connection_execute, METH_VARARGS, "[method]connection.execute"},
+    {"query", _CapType_connection_query, METH_VARARGS, "[method]connection.query"},
+    {"prepare", _CapType_connection_prepare, METH_VARARGS, "[method]connection.prepare"},
+    {"begin", _CapType_connection_begin, METH_VARARGS, "[method]connection.begin"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_connection_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.connection",
+    .tp_basicsize = sizeof(_CapResource_connection),
+    .tp_dealloc = (destructor) _CapResource_connection_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `connection`",
+    .tp_methods = _CapResource_connection_methods,
+    .tp_getset = _CapResource_connection_getsets,
+    .tp_new = _CapResource_connection_tp_new,
+};
+
+static PyObject *_CapResource_statement_wrap(int32_t handle, int owned) {
+    _CapResource_statement *inst = PyObject_New(_CapResource_statement, &_CapResource_statement_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_statement_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "statement instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_statement_release(_CapResource_statement *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_statement_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_statement_dealloc(PyObject *obj) {
+    _CapResource_statement *self = (_CapResource_statement *) obj;
+    _CapResource_statement_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_statement_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_statement *self = (_CapResource_statement *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_statement_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_statement_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_statement_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_statement_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_statement_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_statement *) obj)->__handle);
+}
+static PyObject *_CapResource_statement_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_statement *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_statement_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_statement *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_statement_getsets[] = {
+    {"handle", _CapResource_statement_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_statement_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_statement_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_statement_methods[] = {
+    {"close",    _CapResource_statement_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_statement_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_statement_exit,    METH_VARARGS, NULL},
+    {"parameter_count", _CapType_statement_parameter_count, METH_VARARGS, "[method]statement.parameter-count"},
+    {"schema", _CapType_statement_schema, METH_VARARGS, "[method]statement.schema"},
+    {"execute", _CapType_statement_execute, METH_VARARGS, "[method]statement.execute"},
+    {"query", _CapType_statement_query, METH_VARARGS, "[method]statement.query"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_statement_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.statement",
+    .tp_basicsize = sizeof(_CapResource_statement),
+    .tp_dealloc = (destructor) _CapResource_statement_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `statement`",
+    .tp_methods = _CapResource_statement_methods,
+    .tp_getset = _CapResource_statement_getsets,
+    .tp_new = _CapResource_statement_tp_new,
+};
+
+static PyObject *_CapResource_transaction_wrap(int32_t handle, int owned) {
+    _CapResource_transaction *inst = PyObject_New(_CapResource_transaction, &_CapResource_transaction_Type);
+    if (!inst) return NULL;
+    inst->__handle = handle;
+    inst->_closed = 0;
+    inst->_owned = owned ? 1 : 0;
+    return (PyObject *) inst;
+}
+
+static PyObject *_CapResource_transaction_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void) type; (void) args; (void) kwargs;
+    PyErr_SetString(PyExc_TypeError, "transaction instances are created by cap functions, not directly");
+    return NULL;
+}
+
+static void _CapResource_transaction_release(_CapResource_transaction *self) {
+    if (self->_closed || !self->_owned) return;
+    self->_closed = 1;
+    PyObject *_a = Py_BuildValue("(l)", (long) self->__handle);
+    if (!_a) { PyErr_Clear(); return; }
+    PyObject *_r = cap_transaction_drop(NULL, _a);
+    Py_DECREF(_a);
+    if (!_r) { PyErr_Clear(); return; }
+    Py_DECREF(_r);
+}
+
+static void _CapResource_transaction_dealloc(PyObject *obj) {
+    _CapResource_transaction *self = (_CapResource_transaction *) obj;
+    _CapResource_transaction_release(self);
+    Py_TYPE(obj)->tp_free(obj);
+}
+
+static PyObject *_CapResource_transaction_close(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    _CapResource_transaction *self = (_CapResource_transaction *) obj;
+    if (self->_closed) Py_RETURN_NONE;
+    if (self->_owned) {
+        self->_closed = 1;
+        PyObject *_args = Py_BuildValue("(l)", (long) self->__handle);
+        if (!_args) return NULL;
+        PyObject *_r = cap_transaction_drop(NULL, _args);
+        Py_DECREF(_args);
+        if (!_r) return NULL;
+        Py_DECREF(_r);
+    } else {
+        self->_closed = 1;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *_CapResource_transaction_enter(PyObject *obj, PyObject *_a) {
+    (void) _a; Py_INCREF(obj); return obj;
+}
+static PyObject *_CapResource_transaction_exit(PyObject *obj, PyObject *_a) {
+    (void) _a;
+    PyObject *_r = _CapResource_transaction_close(obj, NULL);
+    if (!_r) return NULL;
+    Py_DECREF(_r);
+    Py_RETURN_FALSE;
+}
+
+static PyObject *_CapResource_transaction_get_handle(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyLong_FromLong((long) ((_CapResource_transaction *) obj)->__handle);
+}
+static PyObject *_CapResource_transaction_get_owned(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_transaction *) obj)->_owned ? 1 : 0);
+}
+static PyObject *_CapResource_transaction_get_closed(PyObject *obj, void *_c) {
+    (void) _c;
+    return PyBool_FromLong(((_CapResource_transaction *) obj)->_closed ? 1 : 0);
+}
+static PyGetSetDef _CapResource_transaction_getsets[] = {
+    {"handle", _CapResource_transaction_get_handle, NULL, "underlying WIT handle (int32)", NULL},
+    {"owned",  _CapResource_transaction_get_owned,  NULL, "true when this instance owns the resource", NULL},
+    {"closed", _CapResource_transaction_get_closed, NULL, "true after close() or dealloc", NULL},
+    {NULL, NULL, NULL, NULL, NULL}
+};
+
+static PyMethodDef _CapResource_transaction_methods[] = {
+    {"close",    _CapResource_transaction_close,    METH_NOARGS,  "release owned handle (idempotent)"},
+    {"__enter__", _CapResource_transaction_enter,   METH_NOARGS,  NULL},
+    {"__exit__",  _CapResource_transaction_exit,    METH_VARARGS, NULL},
+    {"execute", _CapType_transaction_execute, METH_VARARGS, "[method]transaction.execute"},
+    {"query", _CapType_transaction_query, METH_VARARGS, "[method]transaction.query"},
+    {"prepare", _CapType_transaction_prepare, METH_VARARGS, "[method]transaction.prepare"},
+    {"commit", _CapType_transaction_commit, METH_VARARGS, "[method]transaction.commit"},
+    {"rollback", _CapType_transaction_rollback, METH_VARARGS, "[method]transaction.rollback"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject _CapResource_transaction_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cap.transaction",
+    .tp_basicsize = sizeof(_CapResource_transaction),
+    .tp_dealloc = (destructor) _CapResource_transaction_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "WasmOS cap wrapper for WIT resource `transaction`",
+    .tp_methods = _CapResource_transaction_methods,
+    .tp_getset = _CapResource_transaction_getsets,
+    .tp_new = _CapResource_transaction_tp_new,
+};
 
 static PyMethodDef CapMethods[] = {
     {"result_set_schema", cap_result_set_schema, METH_VARARGS, "WIT [method]result-set.schema"},
@@ -2544,8 +3493,43 @@ PyInit__wasmos_sqlite_cap(void)
     PyObject *m = PyModule_Create(&capmodule);
     if (!m) return NULL;
     CapError = PyErr_NewException("_wasmos_sqlite_cap.Error", NULL, NULL);
-    if (!CapError) return NULL;
+    if (!CapError) { Py_DECREF(m); return NULL; }
     Py_INCREF(CapError);
-    PyModule_AddObject(m, "Error", CapError);
+    if (PyModule_AddObject(m, "Error", CapError) < 0) { Py_DECREF(CapError); Py_DECREF(m); return NULL; }
+    if (PyType_Ready(&_CapResource_result_set_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_result_set_Type);
+    if (PyModule_AddObject(m, "ResultSet", (PyObject *) &_CapResource_result_set_Type) < 0) {
+        Py_DECREF(&_CapResource_result_set_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&_CapResource_database_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_database_Type);
+    if (PyModule_AddObject(m, "Database", (PyObject *) &_CapResource_database_Type) < 0) {
+        Py_DECREF(&_CapResource_database_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&_CapResource_connection_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_connection_Type);
+    if (PyModule_AddObject(m, "Connection", (PyObject *) &_CapResource_connection_Type) < 0) {
+        Py_DECREF(&_CapResource_connection_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&_CapResource_statement_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_statement_Type);
+    if (PyModule_AddObject(m, "Statement", (PyObject *) &_CapResource_statement_Type) < 0) {
+        Py_DECREF(&_CapResource_statement_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
+    if (PyType_Ready(&_CapResource_transaction_Type) < 0) { Py_DECREF(m); return NULL; }
+    Py_INCREF(&_CapResource_transaction_Type);
+    if (PyModule_AddObject(m, "Transaction", (PyObject *) &_CapResource_transaction_Type) < 0) {
+        Py_DECREF(&_CapResource_transaction_Type);
+        Py_DECREF(m);
+        return NULL;
+    }
     return m;
 }
