@@ -106,3 +106,12 @@ fixtures/gguf/Llama-3.2-1B-Instruct-Q4_K_M.gguf
 # VLM fixtures — SmolVLM text + mmproj GGUFs are 175 + 99 MB each.
 # See docs/vlm-lane-plan-2026-09-29.md for download instructions.
 fixtures/gguf/vlm/*.gguf
+# whisper.cpp ggml weights (74 MB tiny.en) — fetched on demand.
+# `hf download ggerganov/whisper.cpp ggml-tiny.en.bin
+# --local-dir cognition/fixtures/whisper`.
+fixtures/whisper/
+# Silero VAD ONNX (~2 MB) + Piper native voice (model.onnx + .onnx.json,
+# ~60 MB total) — fetched on demand via scripts/run-ignored-tests.sh
+# comments.
+fixtures/silero/
+fixtures/piper/

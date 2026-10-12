@@ -69,9 +69,20 @@ TESSDATA="/opt/homebrew/share/tessdata/"
 # compatible model that's useful for the ggml-adapter smoke).
 TINY_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/TinyStories-656K.Q8_0.gguf"
 # Downloaded on demand (gitignored, ~140MB).
-# `huggingface-cli download bartowski/SmolLM2-135M-Instruct-GGUF
+# `hf download bartowski/SmolLM2-135M-Instruct-GGUF
 # --include "*Q8_0*" --local-dir cognition/fixtures/gguf`.
 SMOLLM_GGUF="$(cd "$(dirname "$0")/.." && pwd)/fixtures/gguf/SmolLM2-135M-Instruct-Q8_0.gguf"
+# `hf download ggerganov/whisper.cpp ggml-tiny.en.bin
+# --local-dir cognition/fixtures/whisper`.
+WHISPER_GGML="$(cd "$(dirname "$0")/.." && pwd)/fixtures/whisper/ggml-tiny.en.bin"
+# `hf download onnx-community/silero-vad onnx/model.onnx
+# --local-dir cognition/fixtures/silero`.
+SILERO_ONNX="$(cd "$(dirname "$0")/.." && pwd)/fixtures/silero/onnx/model.onnx"
+# `hf download rhasspy/piper-voices
+# en/en_US/lessac/medium/en_US-lessac-medium.onnx*
+# --local-dir cognition/fixtures/piper` — stem matches both
+# .onnx and .onnx.json siblings the native crate expects.
+PIPER_STEM="$(cd "$(dirname "$0")/.." && pwd)/fixtures/piper/en/en_US/lessac/medium/en_US-lessac-medium"
 
 check_fixture() {
   local label="$1" path="$2"
@@ -87,6 +98,9 @@ HAVE_MOBILENET=0; check_fixture "mobilenetv2 ONNX" "$MOBILENET_ONNX" && HAVE_MOB
 HAVE_TESSDATA=0; check_fixture "tessdata prefix" "${TESSDATA}eng.traineddata" && HAVE_TESSDATA=1
 HAVE_TINY_GGUF=0; check_fixture "TinyStories GGUF" "$TINY_GGUF" && HAVE_TINY_GGUF=1
 HAVE_SMOLLM_GGUF=0; check_fixture "SmolLM2-135M GGUF (optional)" "$SMOLLM_GGUF" && HAVE_SMOLLM_GGUF=1
+HAVE_WHISPER_GGML=0; check_fixture "whisper.cpp ggml-tiny.en.bin" "$WHISPER_GGML" && HAVE_WHISPER_GGML=1
+HAVE_SILERO=0; check_fixture "silero-vad ONNX" "$SILERO_ONNX" && HAVE_SILERO=1
+HAVE_PIPER_STEM=0; check_fixture "piper native voice stem .onnx+.onnx.json" "${PIPER_STEM}.onnx" && check_fixture "piper native voice stem .onnx.json" "${PIPER_STEM}.onnx.json" && HAVE_PIPER_STEM=1
 
 filter="${1:-all}"
 
@@ -167,17 +181,39 @@ run_piper() {
   local piper_wasm="$(pwd)/dist/piper.static-table.wasm"
   local piper_voice="$HOME/git/cognition-models/piper-voice/model.onnx"
   if [[ ! -e "$piper_wasm" ]]; then
-    echo "SKIP piper — composed wasm missing at $piper_wasm (run bash scripts/compose.sh piper)"
-    return
+    echo "SKIP piper (composed) — wasm missing at $piper_wasm (run bash scripts/compose.sh piper)"
+  elif [[ ! -e "$piper_voice" ]]; then
+    echo "SKIP piper (composed) — voice fixture missing at $piper_voice (run cognition-models/piper-voice/fetch.sh)"
+  else
+    echo "── cognition-openai-server (audio_composed_piper — HTTP → composed piper wasm) ──"
+    RUN_COMPOSED_PIPER_SMOKE=1 \
+      bash scripts/native-build.sh test -p cognition-openai-server \
+      --test audio_composed_piper
   fi
-  if [[ ! -e "$piper_voice" ]]; then
-    echo "SKIP piper — voice fixture missing at $piper_voice (run cognition-models/piper-voice/fetch.sh)"
-    return
+  if [[ "$HAVE_PIPER_STEM" == "1" ]]; then
+    echo "── cognition-piper (native smoke — trivial phonemizer) ──"
+    COGNITION_PIPER_VOICE="$PIPER_STEM" \
+      bash scripts/native-build.sh test -p cognition-piper \
+      --test smoke -- --ignored
+  else
+    echo "SKIP piper (native) — stem fixtures missing (see WHISPER_GGML/PIPER_STEM comments)"
   fi
-  echo "── cognition-openai-server (audio_composed_piper — HTTP → composed piper wasm) ──"
-  RUN_COMPOSED_PIPER_SMOKE=1 \
-    bash scripts/native-build.sh test -p cognition-openai-server \
-    --test audio_composed_piper
+}
+
+run_whisper() {
+  [[ "$HAVE_WHISPER_GGML" == "1" ]] || { echo "SKIP whisper — no ggml-tiny.en.bin"; return; }
+  echo "── cognition-whisper-cpp (smoke — PCM16 silence) ──"
+  COGNITION_WHISPER_MODEL="$WHISPER_GGML" \
+    bash scripts/native-build.sh test -p cognition-whisper-cpp \
+    --features whisper-cpp --test smoke -- --ignored
+}
+
+run_silero() {
+  [[ "$HAVE_SILERO" == "1" ]] || { echo "SKIP silero — no silero_vad ONNX"; return; }
+  echo "── cognition-silero-vad (smoke — load + silence) ──"
+  COGNITION_SILERO_VAD_ONNX="$SILERO_ONNX" \
+    bash scripts/native-build.sh test -p cognition-silero-vad \
+    --test smoke -- --ignored
 }
 
 case "$filter" in
@@ -189,6 +225,8 @@ case "$filter" in
     run_ggml
     run_llama_e2e
     run_piper
+    run_whisper
+    run_silero
     ;;
   ort)       run_ort ;;
   openvino)  run_openvino ;;
@@ -197,8 +235,10 @@ case "$filter" in
   ggml)      run_ggml ;;
   llama)     run_llama_e2e ;;
   piper)     run_piper ;;
+  whisper)   run_whisper ;;
+  silero)    run_silero ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / silero)" >&2
     exit 1
     ;;
 esac
