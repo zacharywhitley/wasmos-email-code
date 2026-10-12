@@ -4,10 +4,16 @@
  * returned to the client (strings, variant string payloads) is
  * malloc-duplicated — fixture scope; the harness does not free.
  *
- * The §D6 leak check uses CPython's `tracemalloc` (which hooks
- * PyMem_Malloc / PyMem_Free globally) to observe net allocation
- * after N doomed conversions. No in-stub counters needed — the
- * extension's PyMem usage is already tracked by Python itself.
+ * The §D6 leak check uses an **explicit mock allocator** per the
+ * plan's §D6 literal: compiled with
+ *     -DPyMem_Malloc=wasmos_mock_PyMem_Malloc
+ *     -DPyMem_Free=wasmos_mock_PyMem_Free
+ * every `PyMem_Malloc(...)` call in the emitter-generated C
+ * becomes a call to the mock below, which increments a counter
+ * on each alloc and free. The Python-side probe reads
+ * `_wasmos_mock_alloc_count` and `_wasmos_mock_free_count` via
+ * ctypes.c_uint64.in_dll and asserts allocs==frees after N
+ * doomed conversions (no leaks).
  */
 
 #include <stdlib.h>
@@ -15,6 +21,32 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "gen/cpython_ext_shapes_cap_import.h"
+
+/* Mock allocator — plan §D6 literal "mock allocator". These
+ * symbols are default-visibility so ctypes can read them from the
+ * loaded .so. The command-line `-D` macros rewrite every
+ * PyMem_Malloc / PyMem_Free call site in the generated extension
+ * to call these wrappers, which forward to plain `malloc`/`free`
+ * (keeping allocations observable + tracked under this harness).
+ */
+__attribute__((visibility("default")))
+uint64_t _wasmos_mock_alloc_count = 0;
+__attribute__((visibility("default")))
+uint64_t _wasmos_mock_free_count = 0;
+
+__attribute__((visibility("default")))
+void *wasmos_mock_PyMem_Malloc(size_t n) {
+    _wasmos_mock_alloc_count++;
+    return malloc(n);
+}
+
+__attribute__((visibility("default")))
+void wasmos_mock_PyMem_Free(void *p) {
+    if (p) {
+        _wasmos_mock_free_count++;
+        free(p);
+    }
+}
 
 static void dup_string(
     const cpython_ext_shapes_cap_import_string_t *in,

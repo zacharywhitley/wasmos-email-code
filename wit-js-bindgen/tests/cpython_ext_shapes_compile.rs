@@ -89,6 +89,11 @@ fn shapes_compile_and_round_trip_under_python_3_14() {
 
     let so_path = work_path.join("_cpython_ext_shapes_cap.so");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    // Plan §D6 mock-allocator rewrite: every `PyMem_Malloc(...)`
+    // call site in the generated extension becomes a call to our
+    // tracking wrapper. The stub's extern symbols the probe reads
+    // via ctypes still have default visibility; everything else
+    // stays hidden under -fvisibility=hidden.
     let compile = Command::new(cc)
         .args([
             "-shared",
@@ -98,6 +103,8 @@ fn shapes_compile_and_round_trip_under_python_3_14() {
             "-O0",
             "-g",
             "-Wno-everything",
+            "-DPyMem_Malloc=wasmos_mock_PyMem_Malloc",
+            "-DPyMem_Free=wasmos_mock_PyMem_Free",
             "-I",
         ])
         .arg(&include_dir)

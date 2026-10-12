@@ -935,22 +935,28 @@ fn marshal_py_in(
                     let elem_c = c_type_decl_name(resolve, inner);
                     let elem_marshal = emit_list_elem_marshal_block(resolve, inner, c_fn_name)?;
                     // Plan §A5 / §D6 "Cleanup on mid-conversion failure":
-                    // Every error path inside the sub-emitter's output
-                    // contains `Py_DECREF(_fast);` immediately before
-                    // `return NULL;` (either directly or after a
-                    // `PyErr_SetString(...)`). Weave the outer-buffer
-                    // free in right after that Py_DECREF so a mid-
-                    // conversion failure doesn't leak the list ptr.
+                    // free partially-converted elements + heap buffer;
+                    // return NULL with Python error set.
                     //
-                    // The normal end-of-loop `Py_DECREF(_fast);` sits
-                    // OUTSIDE the elem_marshal string (emitted below),
-                    // so it is unaffected by the replacement.
-                    let cleanup = format!(
-                        "PyMem_Free({local}_wit.ptr); {local}_wit.ptr = NULL;"
-                    );
+                    // Scheme: zero-init the outer buffer so slot state
+                    // is unambiguous (zero = unused), then emit a
+                    // cleanup pass that walks every slot and frees its
+                    // heap. Error paths in `elem_marshal` are rewritten
+                    // to run the cleanup before returning.
+                    let per_slot_free =
+                        emit_list_elem_free_block(resolve, inner, "_j");
+                    let cleanup_body = if per_slot_free.is_empty() {
+                        format!(
+                            "PyMem_Free({local}_wit.ptr); {local}_wit.ptr = NULL;"
+                        )
+                    } else {
+                        format!(
+                            "for (size_t _j = 0; _j < (size_t) _n; _j++) {{ {elem_c} *_s = &{local}_wit.ptr[_j]; (void) _s; {per_slot_free} }} PyMem_Free({local}_wit.ptr); {local}_wit.ptr = NULL;"
+                        )
+                    };
                     let elem_marshal = elem_marshal.replace(
                         "Py_DECREF(_fast);",
-                        &format!("Py_DECREF(_fast); {cleanup}"),
+                        &format!("{cleanup_body} Py_DECREF(_fast);"),
                     );
                     call_prep.push(format!(
                         "{{\n\
@@ -959,6 +965,7 @@ fn marshal_py_in(
                          \x20       Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast);\n\
                          \x20       {local}_wit.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL;\n\
                          \x20       if (_n > 0 && !{local}_wit.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }}\n\
+                         \x20       if (_n > 0) memset({local}_wit.ptr, 0, sizeof({elem_c}) * (size_t)_n);\n\
                          \x20       {local}_wit.len = (size_t)_n;\n\
                          \x20       for (Py_ssize_t _i = 0; _i < _n; _i++) {{\n\
                          \x20           PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i);\n\
@@ -2354,6 +2361,92 @@ fn emit_record_field_marshal(
         other => Err(anyhow!(
             "cpython-ext: record field Type {other:?} not supported (v0.2 scope)"
         )),
+    }
+}
+
+/// Emit a C block that frees the heap-owned bits of a single
+/// list element at `_s` (expected to be `elem_c *_s`). Used by the
+/// mid-conversion cleanup pass (plan §A5 / §D6). Zero-init slots
+/// (ptr fields NULL, variant tag 0) are safe to pass; the emitter
+/// zero-inits the outer buffer so unused slots are no-ops.
+///
+/// Returns an empty string if the element type has no heap data —
+/// cleanup becomes a no-op and the caller can skip the per-slot
+/// loop entirely.
+fn emit_list_elem_free_block(resolve: &Resolve, ty: &Type, _j: &str) -> String {
+    let _ = _j;
+    match ty {
+        Type::String => {
+            "if (_s->ptr) { PyMem_Free(_s->ptr); _s->ptr = NULL; }".into()
+        }
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => {
+                    emit_list_elem_free_block(resolve, inner, _j)
+                }
+                TypeDefKind::Record(rec) => {
+                    let mut out = String::new();
+                    for field in &rec.fields {
+                        let fname_c = field.name.replace('-', "_");
+                        if let Some(f) = emit_free_field(resolve, &field.ty, &format!("_s->{fname_c}")) {
+                            out.push_str(&f);
+                            out.push(' ');
+                        }
+                    }
+                    out
+                }
+                TypeDefKind::Variant(v) => {
+                    let mut arms = String::new();
+                    for (i, case) in v.cases.iter().enumerate() {
+                        if let Some(ty) = &case.ty {
+                            let case_c = case.name.replace('-', "_");
+                            let slot = format!("_s->val.{case_c}");
+                            if let Some(f) = emit_free_field(resolve, ty, &slot) {
+                                arms.push_str(&format!("case {i}: {f} break; "));
+                            }
+                        }
+                    }
+                    if arms.is_empty() {
+                        String::new()
+                    } else {
+                        format!("switch (_s->tag) {{ {arms} default: break; }}")
+                    }
+                }
+                _ => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Helper for `emit_list_elem_free_block`: emits a C expression
+/// that frees the heap data owned by `expr` of WIT type `ty`.
+/// Returns None when the type has no heap (primitive, enum, flags).
+fn emit_free_field(resolve: &Resolve, ty: &Type, expr: &str) -> Option<String> {
+    match ty {
+        Type::String => Some(format!(
+            "if ({expr}.ptr) {{ PyMem_Free({expr}.ptr); {expr}.ptr = NULL; }}"
+        )),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => emit_free_field(resolve, inner, expr),
+                TypeDefKind::Record(rec) => {
+                    let mut out = String::new();
+                    for field in &rec.fields {
+                        let fname_c = field.name.replace('-', "_");
+                        if let Some(f) = emit_free_field(resolve, &field.ty, &format!("{expr}.{fname_c}")) {
+                            out.push_str(&f);
+                            out.push(' ');
+                        }
+                    }
+                    if out.is_empty() { None } else { Some(out) }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

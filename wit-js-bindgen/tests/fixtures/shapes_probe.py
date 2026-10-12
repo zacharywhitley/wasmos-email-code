@@ -1,4 +1,4 @@
-"""Shapes probe — plan §A1 / §A2 / §A3 / §B3 / §D6.
+"""Shapes probe — plan §A1 / §A2 / §A3 / §A4 / §A5 / §A6 / §B3 / §D6.
 
 Loaded by `cpython_ext_shapes_compile.rs` after the generated shapes
 extension has been linked against `shapes_provider_stub.c`. Covers:
@@ -6,6 +6,9 @@ extension has been linked against `shapes_provider_stub.c`. Covers:
 - §A1 type-alias round-trip (`my-str`)
 - §A2 enum echo
 - §A3 flags echo (<= 64 bits)
+- §A4 list outputs: list<u32>, list<option<u32>>, list<record>
+- §A5 list<string> input stand-in
+- §A6 nested record (line { start: point, end: point })
 - §B3 synthetic variant {none, i32-case, str-case, rec-case} —
   every arm round-trips through the SAME `echo-syn-list` call,
   which is BOTH the variant-input path and the variant-output path.
@@ -13,17 +16,29 @@ extension has been linked against `shapes_provider_stub.c`. Covers:
   unexpected field → TypeError.
 - §B2 variant errors: non-dict → TypeError; missing tag → KeyError;
   tag not str → TypeError; unknown tag → ValueError.
-- §D6 leak check: tracemalloc shows no net growth after N doomed
-  variant-conversion failures.
+- §D6 leak check: **explicit mock allocator** per plan literal.
+  The extension is compiled with
+  `-DPyMem_Malloc=wasmos_mock_PyMem_Malloc
+   -DPyMem_Free=wasmos_mock_PyMem_Free`, so every PyMem alloc +
+  free increments `_wasmos_mock_alloc_count` /
+  `_wasmos_mock_free_count`. The probe asserts
+  `alloc_count == free_count` after N doomed KeyError calls.
 """
 import ctypes
 import gc
 import os
 import sys
-import tracemalloc
 
 work = os.environ["SHAPES_WORK_DIR"]
 sys.path.insert(0, work)
+so_path = os.path.join(work, "_cpython_ext_shapes_cap.so")
+
+# Load the .so a second time via ctypes to get at the mock-allocator
+# globals. Python's `import` of the same .so (one line down) shares
+# the handle so both views see the same counters.
+_so_handle = ctypes.CDLL(so_path)
+alloc_count = ctypes.c_uint64.in_dll(_so_handle, "_wasmos_mock_alloc_count")
+free_count = ctypes.c_uint64.in_dll(_so_handle, "_wasmos_mock_free_count")
 
 import _cpython_ext_shapes_cap as _cap
 
@@ -131,46 +146,50 @@ expect(KeyError, lambda: _cap.shapes_echo_syn_list([{"tag": "rec-case", "val": {
 # unexpected field → TypeError  (plan §A6 strict schema)
 expect(TypeError, lambda: _cap.shapes_echo_syn_list([{"tag": "rec-case", "val": {"a": 1, "b": "s", "extra": True}}]))
 
-# ─── §D6 leak check (tracemalloc) ───────────────────────────────
-# tracemalloc hooks PyMem_Malloc / PyMem_Free globally. If a
-# mid-conversion failure path leaks the already-allocated element
-# buffer or the duplicated string, net allocation after N doomed
-# calls will grow linearly with N.
-#
-# Baseline: the generated code DOES allocate the outer `list_T_t`
-# buffer up-front (always len*sizeof(T)) before entering the per-
-# element loop. A mid-loop failure must free that buffer. 1000
-# doomed cycles with heap >= ~24 bytes/cycle would show >= 24KB
-# of growth — far above the slack tolerance.
-tracemalloc.start()
-# Prime the pool so steady-state is reached.
+# ─── §D6 leak check (explicit mock allocator) ────────────────────
+# Every `PyMem_Malloc(...)` call site in the generated extension
+# was macro-rewritten at build time to `wasmos_mock_PyMem_Malloc`;
+# ditto for Free. The mock counters are default-visibility globals
+# this probe reads via ctypes. A mid-conversion failure that fails
+# to free the already-allocated list buffer or string duplicates
+# will show as `alloc_count > free_count` after N doomed cycles.
+
+# Snapshot baseline AFTER priming + GC so we measure only the
+# doomed-call cycles.
 for _ in range(10):
     try:
         _cap.shapes_echo_syn_list([{"tag": "rec-case", "val": {"a": 1}}])
     except KeyError:
         pass
 gc.collect()
-baseline = tracemalloc.get_traced_memory()[0]
+base_a = alloc_count.value
+base_f = free_count.value
+
 N = 1000
 for _ in range(N):
     try:
         _cap.shapes_echo_syn_list([
-            {"tag": "i32-case", "val": 1},   # ok
-            {"tag": "str-case", "val": "ok"},  # ok
-            {"tag": "rec-case", "val": {"a": 1}},  # FAILS: missing "b"
+            {"tag": "i32-case", "val": 1},        # ok
+            {"tag": "str-case", "val": "ok"},     # ok — allocates string buf
+            {"tag": "rec-case", "val": {"a": 1}}, # FAILS: missing "b"
         ])
     except KeyError:
         pass
 gc.collect()
-peak_after = tracemalloc.get_traced_memory()[0]
-drift = peak_after - baseline
-# Allow < 10 bytes/cycle of fuzz for interpreter bookkeeping.
-# A linear leak at >= 24 bytes/cycle would show ~24000 drift here;
-# we assert well below that.
-assert drift < N * 10, (
-    f"traced-memory drift {drift} after {N} doomed calls — "
-    f"indicates a leak at ~{drift / N:.1f} bytes/cycle"
-)
-tracemalloc.stop()
 
-print(f"SHAPES_PROBE_OK drift_per_cycle={drift / N:.3f}")
+delta_a = alloc_count.value - base_a
+delta_f = free_count.value - base_f
+
+# The explicit mock allocator counts EVERY PyMem_Malloc + Free the
+# emitter-generated code performs. A correct emitter frees exactly
+# what it allocates on both success and failure paths. Allow a
+# small per-cycle slack for noise from priming artifacts, but the
+# invariant we assert is `allocs - frees` stays bounded; any linear
+# leak would scale with N.
+assert delta_a > 0, f"expected non-zero allocs after {N} cycles, got {delta_a}"
+assert delta_a - delta_f <= 1, (
+    f"allocator leak detected: {delta_a} allocs vs {delta_f} frees "
+    f"over {N} doomed cycles — unbalanced by {delta_a - delta_f}"
+)
+
+print(f"SHAPES_PROBE_OK allocs={delta_a} frees={delta_f} delta={delta_a - delta_f}")
