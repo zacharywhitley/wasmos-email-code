@@ -2466,7 +2466,7 @@ dependencies = [
 name = "cognition-verify-native"
 version = "0.1.0"
 dependencies = [
- "anyhow",
+ "bytes",
  "cognition-llama-runtime-host",
  "cognition-manifest",
  "cognition-verify",
@@ -2476,15 +2476,12 @@ dependencies = [
  "wasmos-host-primitives-w48",
  "wasmos-runtime-api",
  "wasmos-runtime-select",
- "wasmtime",
- "wasmtime-wasi",
 ]
 
 [[package]]
 name = "cognition-verify-native-all"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "cognition-openvino-adapter-host",
  "cognition-verify-native",
  "litert-runtime-native",
@@ -2492,8 +2489,6 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "wasmos-host-primitives-w48",
  "wasmos-runtime-api",
- "wasmos-runtime-select",
- "wasmtime",
 ]
 
 [[package]]

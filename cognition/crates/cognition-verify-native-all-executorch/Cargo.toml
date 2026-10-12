@@ -16,23 +16,11 @@ cognition-verify-native = { path = "../cognition-verify-native" }
 # slice-8f closure with the ExecuTorch registration.
 cognition-verify-native-all = { path = "../cognition-verify-native-all" }
 
-# Wasmtime — same 48.0.1 pin. Linker types are produced by
-# `cognition-verify-native::ExtraLinker` consumers; the executorch
-# install goes through `wasmos-runtime-select::sync_bridge_resource`
-# which bridges onto that linker.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "cranelift",
-    "component-model",
-    "runtime",
-    "std",
-] }
-
-# ADR-0029 bridge wiring — the executorch handler is a
-# `wasmos_runtime_api::SyncHostCall`; the select crate's
-# `sync_bridge_resource::install_host_call` installs it on the
-# consumer-owned wasmtime Linker.
+# ADR-0029 abstraction surface — HostImports is the carrier the
+# executorch handler's `install_on` wire takes + returns. The
+# raw-wasmtime dep retired 2026-10-11 (Session 4(d) of the
+# cognition ADR-0029 arc).
 wasmos-runtime-api = { path = "../../../runtime/api" }
-wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
 # ExecuTorch satisfier + its ctx dependencies. Both need
 # `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` at build time — that's

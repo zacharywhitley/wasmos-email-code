@@ -1,5 +1,5 @@
-//! Slice 8f — five-engine fat linker for `cognition-verify-
-//! native`'s runners.
+//! Slice 8f — five-engine fat host-imports wiring for
+//! `cognition-verify-native`'s runners.
 //!
 //! # What lands
 //!
@@ -18,41 +18,37 @@
 //!     host:openvino-runtime@0.1.0   (Intel CPU + NPU / GPU)
 //! ```
 //!
-//! Five engine lanes total. Every engine's session resource
-//! coexists in the shared [`NativeHostState::llama_table`], so
-//! a composed CAS artifact stitching several engines through
-//! one pipeline (a TFLite feature extractor + a TVM-VITS
-//! synthesizer, say) instantiates cleanly under one linker.
+//! Migrated 2026-10-11 (Session 4(d) of the cognition ADR-0029
+//! arc) from the pre-ADR-0029 `ExtraLinker` signature
+//! `(&Engine, &Component, &mut Linker<NativeHostState>)` onto the
+//! new `HostImports` chained-wire shape. Each handler installs via
+//! its abstraction-side `install_on` wire rather than through
+//! `sync_bridge_resource::install_host_call`.
 //!
 //! # Deferred: ExecuTorch
 //!
-//! `executorch-runtime-native` needs its own runtime state
-//! (`ExecutorchRuntimeCtx { table, tvm_host, cache }`) rather
-//! than a bare `&mut ResourceTable`, plus a stricter build-env
-//! (`EXECUTORCH_RS_EXECUTORCH_LIB_DIR`). Slice 8f2 will ship an
-//! executorch-optional variant behind a feature flag; slice 8f
-//! stays lean so the four buildable engines land immediately.
+//! `executorch-runtime-native` has a stricter build-env
+//! (`EXECUTORCH_RS_EXECUTORCH_LIB_DIR`). Slice 8f2 ships an
+//! executorch-optional variant as its own crate
+//! (`cognition-verify-native-all-executorch`); slice 8f stays
+//! lean so the three buildable engines land immediately.
 //!
 //! # Usage
 //!
 //! ```no_run
-//! use std::sync::Arc;
 //! use cognition_verify_native::NativeEmbedRunner;
 //! use cognition_verify_native_all::wire_extra_engines;
-//! use wasmtime::Engine;
 //!
-//! let engine = Engine::default();
-//! let runner = NativeEmbedRunner::new(engine)
+//! let runner = NativeEmbedRunner::new()
 //!     .with_extra_linker(wire_extra_engines());
 //! ```
 
 use std::sync::Arc;
 
-use cognition_verify_native::{ExtraLinker, NativeHostState};
+use cognition_verify_native::ExtraLinker;
 
 /// Return an [`ExtraLinker`] closure that registers LiteRT +
-/// TVM + OpenVINO on a linker parameterized by
-/// [`NativeHostState`]. Chain onto a
+/// TVM + OpenVINO on a `HostImports` carrier. Chain onto a
 /// `cognition_verify_native::Native*Runner` via
 /// `.with_extra_linker(wire_extra_engines())`.
 ///
@@ -62,53 +58,18 @@ use cognition_verify_native::{ExtraLinker, NativeHostState};
 /// a `Fn` closure. A caller building a suite with several
 /// runners can share one Arc across all of them.
 pub fn wire_extra_engines() -> ExtraLinker {
-    Arc::new(|engine, component, linker| {
-        // Session-2 LiteRT slice: `litert-runtime-native` migrated to
-        // `#[host_iface(sync)]`. Install `LitertRuntimeHost` via the
-        // sync-bridge-resource escape hatch — same pattern as the TVM
-        // and OpenVINO bridges below.
-        let litert_handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
-            Arc::new(litert_runtime_native::LitertRuntimeHost::new());
-        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
-            engine,
-            linker,
-            component,
-            litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME,
-            litert_handler,
-        )
-        .map(|_| ())
-        .map_err(|e| format!("install host:litert-runtime bridge: {e:#}"))?;
-        // Session-1 TVM slice: w48::tvm migrated to `#[host_iface(sync)]`.
-        // Install `TvmRuntimeHost` via the sync-bridge-resource escape
-        // hatch — same pattern as the openvino bridge below.
-        let tvm_handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
-            Arc::new(wasmos_host_primitives_w48::tvm::TvmRuntimeHost::new());
-        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
-            engine,
-            linker,
-            component,
-            wasmos_host_primitives_w48::tvm::INTERFACE_NAME,
-            tvm_handler,
-        )
-        .map(|_| ())
-        .map_err(|e| format!("install host:tvm-runtime bridge: {e:#}"))?;
+    Arc::new(|imports| {
+        // Session-2 LiteRT slice: `litert-runtime-native` ships
+        // its abstraction-side `install_on` wire.
+        let imports = litert_runtime_native::LitertRuntimeHost::new().install_on(imports);
+        // Session-1 TVM slice: w48::tvm's abstraction-side wire.
+        let imports =
+            wasmos_host_primitives_w48::tvm::TvmRuntimeHost::new().install_on(imports);
         // ADR-0029 Slice 2B — `cognition_openvino_adapter_host`
-        // migrated off bindgen. Install `OpenVinoRuntimeHost` on
-        // the raw wasmtime Linker via the sync-bridge-resource
-        // escape hatch. Replaces the retired
-        // `add_openvino_runtime_to_linker(linker, getter)` call.
-        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
-            Arc::new(cognition_openvino_adapter_host::OpenVinoRuntimeHost::new());
-        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
-            engine,
-            linker,
-            component,
-            cognition_openvino_adapter_host::INTERFACE_NAME,
-            handler,
-        )
-        .map(|_| ())
-        .map_err(|e| format!("install host:openvino-runtime bridge: {e:#}"))?;
-        Ok(())
+        // migrated off bindgen.
+        let imports =
+            cognition_openvino_adapter_host::OpenVinoRuntimeHost::new().install_on(imports);
+        Ok(imports)
     })
 }
 
@@ -130,9 +91,7 @@ mod tests {
     fn wire_returns_an_arc_closure() {
         let extra = wire_extra_engines();
         // Just prove the closure type-checks against
-        // ExtraLinker's Fn signature. Actually invoking it
-        // requires a real Linker + a mut ref — those are
-        // exercised by the base crate's runner tests.
+        // ExtraLinker's Fn signature.
         assert_eq!(Arc::strong_count(&extra), 1);
     }
 
@@ -158,5 +117,17 @@ mod tests {
         drop(c1);
         drop(c2);
         assert_eq!(Arc::strong_count(&extra), 1);
+    }
+
+    #[test]
+    fn wire_executes_against_fresh_host_imports() {
+        // Materialize the closure once + run it to confirm
+        // every handler's install_on works end-to-end.
+        let extra = wire_extra_engines();
+        let imports = wasmos_runtime_api::HostImports::new();
+        let imports = extra(imports).unwrap();
+        assert!(imports.get(litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME).is_some());
+        assert!(imports.get(wasmos_host_primitives_w48::tvm::INTERFACE_NAME).is_some());
+        assert!(imports.get(cognition_openvino_adapter_host::INTERFACE_NAME).is_some());
     }
 }

@@ -11,45 +11,29 @@ name = "cognition_verify_native_all"
 path = "src/lib.rs"
 
 [dependencies]
-# Base crate — carries NativeHostState + the four runners +
-# ComponentCache + the ExtraLinker seam this crate plugs into.
+# Base crate — carries the four runners + ComponentCache + the
+# ExtraLinker seam this crate plugs into.
 cognition-verify-native = { path = "../cognition-verify-native" }
 
-# Wasmtime — same 48.0.1 pin as the rest of the workspace.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "cranelift",
-    "component-model",
-    "runtime",
-    "std",
-] }
+# ADR-0029 abstraction surface — HostImports is the carrier each
+# handler's `install_on` wire takes + returns. The raw-wasmtime
+# dep retired 2026-10-11 (Session 4(d) of the cognition ADR-0029
+# arc) when the base crate migrated off wasmtime::Linker.
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
-# The five engine satisfiers. Each contributes `add_*_to_linker`
-# taking a `|s| &mut s.llama_table` getter against the shared
-# `NativeHostState::llama_table`.
-#
-# `wasmos-host-primitives-w48` supplies host:onnx-runtime +
-# host:tvm-runtime; `litert-runtime-native` + `executorch-runtime-native`
-# + `cognition-openvino-adapter-host` cover the rest.
-#
-# host:onnx-runtime + host:llama-runtime are already wired by the
-# base cognition-verify-native crate; this crate only adds the
-# four additional engines on top.
+# The three engine satisfiers this crate adds on top of base
+# (which already wires host:onnx-runtime + host:llama-runtime).
+# `wasmos-host-primitives-w48` supplies host:tvm-runtime;
+# `litert-runtime-native` + `cognition-openvino-adapter-host`
+# cover the rest. Each handler installs via its abstraction-side
+# `install_on(HostImports) -> HostImports` wire.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 litert-runtime-native = { path = "../litert-runtime-native" }
 cognition-openvino-adapter-host = { path = "../cognition-openvino-adapter-host" }
-
-# ADR-0029 abstraction surface — needed for the Slice-2B bridge
-# that installs `cognition_openvino_adapter_host::OpenVino
-# RuntimeHost` on the raw wasmtime Linker via
-# `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
-wasmos-runtime-api = { path = "../../../runtime/api" }
-wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 # ExecuTorch NOT pulled here — its build-env need
 # (EXECUTORCH_RS_EXECUTORCH_LIB_DIR) is stricter than the other
-# four engines'. Slice 8f2 queues an executorch-optional
-# variant that gates that dep behind a feature flag.
-
-anyhow = "1"
+# three engines'. Slice 8f2 ships an executorch-optional variant
+# as `cognition-verify-native-all-executorch`.
 
 [dev-dependencies]
 tempfile = "3"

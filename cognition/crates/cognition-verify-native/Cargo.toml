@@ -17,41 +17,30 @@ path = "src/lib.rs"
 cognition-verify = { path = "../cognition-verify" }
 cognition-manifest = { path = "../../../../xet-wasm/crates/cognition-manifest" }
 
-# Wasmtime — same 48.0.1 pin as the rest of the workspace.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "cranelift",
-    "component-model",
-    "runtime",
-    "std",
-] }
-wasmtime-wasi = "48.0.1"
-
-# ADR-0029 abstraction surface — needed for the Slice-2A bridge
-# that installs `cognition_llama_runtime_host::LlamaRuntimeHost`
-# onto this crate's raw wasmtime Linker via
-# `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
-# This crate stays on raw wasmtime because it depends on w48's
-# direct-adapter `add_onnx_runtime_to_linker` which is sanctioned
-# to remain bindgen-based per §9 cut #4 (keep w48 permanently
-# direct-adapter).
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value +
+# CompiledComponent + ComponentSource. The raw-wasmtime deps
+# retired 2026-10-11 (Session 4(d) of the cognition ADR-0029 arc)
+# when this crate migrated off `wasmtime::{Engine, Component,
+# Linker, InstancePre, Store, Val}` + `wasmtime-wasi` onto the
+# abstraction's `SelectedSyncRuntime` + `call_export(Value)` path.
 wasmos-runtime-api = { path = "../../../runtime/api" }
 wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+bytes = "1"
 
 # Native `host:llama-runtime` satisfier — the pieces slice 5d shipped.
 cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host" }
 
 # Slice 8e — ORT-lane runners. Pull only `wasmos-host-primitives-
-# w48`'s ORT satisfier + wasi:* so a composed CAS artifact for
-# piper (ORT lane), whisper-ort, or nomic-embed instantiates
-# cleanly without dragging the whole `wasi-nn-native-host` stack
-# (which additionally pulls ExecuTorch + TVM + LiteRT + OpenVINO
-# native libs — each with its own build-env requirement).
-# Callers that need those other lanes wire them themselves via
-# the exposed `NativeCapabilityConfig`; a future slice 8f can
-# ship a fatter sibling crate that registers all five engines.
+# w48`'s ORT satisfier so a composed CAS artifact for piper (ORT
+# lane), whisper-ort, or nomic-embed instantiates cleanly without
+# dragging the whole `wasi-nn-native-host` stack (which
+# additionally pulls ExecuTorch + TVM + LiteRT + OpenVINO native
+# libs — each with its own build-env requirement). Callers that
+# need those other lanes wire them via the sibling
+# `cognition-verify-native-all` crate's `ExtraLinker` seam.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
-anyhow = "1"
 sha2 = "0.10"
 
 [dev-dependencies]
