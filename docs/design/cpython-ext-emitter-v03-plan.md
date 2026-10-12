@@ -247,23 +247,16 @@ interface iface {
 **Acceptance.** `None`, `42`, `{"x":1,"y":2}` round-trip. Invalid
 inner → `TypeError`.
 
-#### A4. Multi-value returns
+#### A4. Multi-value returns — RESOLVED: not a current WIT feature
 
-WIT functions can return multiple named values. wit-bindgen-c emits
-these as out-param pointers. The emitter must synthesize a Python
-tuple from the out-params.
+Modern WIT (wit-parser 0.230+) only supports a single return type.
+The historical named multi-value syntax `-> (first: ..., second: ...)`
+was removed from the grammar. The modern equivalent is `-> tuple<T, U>`,
+which §A2 already covers.
 
-**Fixture.** `cpython_ext_v03_multi_ret.wit`:
-```wit
-interface iface {
-    swap: func(a: u32, b: string) -> (first: string, second: u32);
-}
-```
-
-**Acceptance.** `swap(1, "x")` returns `("x", 1)`.
-
-**Risk.** Multi-return + `result` composition: `-> result<(a: u32, b: u32), string>`.
-Check whether WIT even permits this; if not, document and skip.
+**Decision.** No emitter work. §A4 subsumed by §A2. Attempting to
+author the named-return WIT at wit-parser 0.244 produces `expected a
+type, found '('`.
 
 ### Checkpoint B — Resource surface expansion
 
