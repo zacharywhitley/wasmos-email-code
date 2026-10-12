@@ -52,26 +52,27 @@ use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 
 mod bindings_palm {
+    // Session-2 LiteRT slice (2026-10-11): `litert-runtime-native`
+    // migrated off `wasmtime::component::bindgen!`; the imported
+    // `host:litert-runtime/runtime@0.1.0` is now served through the
+    // sync-bridge escape hatch from `add_all_wasi_nn_primitives`.
+    // Bindgen regenerates its own typed interface locally — the
+    // generated types go unused but the macro still needs to emit
+    // trait skeletons for the composed world shape.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "palm-detect-composed",
-        with: {
-            "host:litert-runtime/runtime@0.1.0":
-                litert_runtime_native::runtime,
-        },
         imports: { default: trappable },
         exports: { default: async },
     });
 }
 
 mod bindings_landmarks {
+    // See `bindings_palm` above for the Session-2 note on dropping
+    // the `with:` substitution.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "landmarks-model-composed",
-        with: {
-            "host:litert-runtime/runtime@0.1.0":
-                litert_runtime_native::runtime,
-        },
         imports: { default: trappable },
         exports: { default: async },
     });

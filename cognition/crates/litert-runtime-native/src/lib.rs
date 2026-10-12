@@ -45,6 +45,18 @@
 //! `#[cfg(not(target_family = "wasm"))]`; a `cargo build --target
 //! wasm32-wasip1 --workspace` from the wasi-nn component justfile
 //! still succeeds.
+//!
+//! ## ADR-0029 migration note
+//!
+//! Session 2 of the cognition ADR-0029 arc (2026-10-11) migrated
+//! this crate off `wasmtime::component::bindgen!` onto
+//! `wasmos-runtime-api`'s `#[host_iface(sync)]` seam. The FFI
+//! module and every TFLite-specific routine stays intact; only the
+//! WIT wire-type carriers and the dispatch surface changed. See
+//! `docs/design/runtime-abstraction/cognition-adr-0029-remaining-work.md`
+//! for the arc frame; the ONNX/TVM Session-1 siblings
+//! (`wasmos-host-primitives(-w48)/src/{onnx,tvm}.rs`) carry the
+//! same shape.
 
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 
@@ -71,39 +83,130 @@ pub mod ffi {
 #[cfg(not(target_family = "wasm"))]
 pub mod native {
 
-    use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
 
-    // ── bindgen! ─────────────────────────────────────────────────────
-    //
-    // Point at the WIT package directory. This repo's `wit/` root has
-    // no top-level `.wit` with a `package` header — only `deps/` — so
-    // we address the LiteRT primitive's package directory directly.
-    // Same convention as the executorch peer.
-    //
-    // `imports: { default: trappable }` — wasmtime 47's replacement for
-    // wasmtime 34's `trappable_imports: true` short-hand. Interface
-    // functions return `wasmtime::Result<_>` so a host impl can trap
-    // (we return trap-free `Ok(Err(runtime_error))` for the
-    // domain-error paths).
-    //
-    // `with:` substitutes the imported `session` resource with our
-    // own [`LitertSession`] carrier so the generated trait methods
-    // take/return `Resource<LitertSession>` directly.
-    // Point at the cognition wit-packages tree so the interface bytes
-    // stay canonical (the crate-local wit/deps symlink into
-    // wit-packages is the same file). Same discipline as
-    // `executorch-runtime-native` (which points at
-    // `wit/deps/host-executorch-runtime` under cognition's repo root).
-    wasmtime::component::bindgen!({
-        path: "../../wit/deps/host-litert-runtime",
-        interfaces: "import host:litert-runtime/runtime@0.1.0;",
-        with: {
-            "host:litert-runtime/runtime.session": crate::native::LitertSession,
-        },
-        imports: { default: trappable },
-    });
+    use wasmos_runtime_api::{
+        host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeResult,
+        WitEnum, WitRecord, WitVariant,
+    };
+    // `RuntimeError` is only used on the live (`litert_linked`) path
+    // to surface unknown-rep traps; silence the dead-import warning
+    // on the stub build.
+    #[cfg(litert_linked)]
+    use wasmos_runtime_api::RuntimeError;
 
-    pub use host::litert_runtime::runtime;
+    /// Canonical interface name the guest imports and this handler
+    /// registers under. Mirrors the ADR-0004 Layer-1 primitives'
+    /// versioned-interface discipline (see `cognition-adr-0029-
+    /// remaining-work.md` §2).
+    pub const INTERFACE_NAME: &str = "host:litert-runtime/runtime@0.1.0";
+
+    // ── WIT mirror types ─────────────────────────────────────────────
+    //
+    // Byte-identical layout to the sibling `host:onnx-runtime` /
+    // `host:tvm-runtime` / `host:executorch-runtime` primitives.
+    // Each type carries `#[derive(WitRecord)]` / `WitVariant` /
+    // `WitEnum` so the `#[host_iface(sync)]` dispatch can lift/lower
+    // them from the abstraction-level `Value` wire.
+
+    /// Mirror of the WIT `tensor-data` variant. Six element-type
+    /// arms matching the wire exactly.
+    #[derive(Debug, Clone, PartialEq, WitVariant)]
+    pub enum TensorData {
+        Float32(Vec<f32>),
+        /// WIT: `float16(list<u16>)` — bit-repr; no native f16.
+        Float16(Vec<u16>),
+        Int32(Vec<i32>),
+        Int64(Vec<i64>),
+        Uint8(Vec<u8>),
+        Int8(Vec<i8>),
+    }
+
+    /// Mirror of the WIT `tensor` record. `shape` is batch-major
+    /// little-endian; scalar tensors have `shape: []` and a
+    /// one-element `data` list.
+    #[derive(Debug, Clone, PartialEq, WitRecord)]
+    pub struct Tensor {
+        pub shape: Vec<u32>,
+        pub data: TensorData,
+    }
+
+    /// Mirror of the WIT `named-tensor` record.
+    #[derive(Debug, Clone, PartialEq, WitRecord)]
+    pub struct NamedTensor {
+        pub name: String,
+        pub value: Tensor,
+    }
+
+    /// Mirror of the WIT `dim` variant.
+    #[derive(Debug, Clone, PartialEq, WitVariant)]
+    pub enum Dim {
+        Fixed(u32),
+        Symbolic,
+    }
+
+    /// Mirror of the WIT `element-type` enum.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+    pub enum ElementType {
+        Float32,
+        Float16,
+        Int32,
+        Int64,
+        Uint8,
+        Int8,
+    }
+
+    /// Mirror of the WIT `tensor-schema` record.
+    #[derive(Debug, Clone, PartialEq, WitRecord)]
+    pub struct TensorSchema {
+        pub name: String,
+        pub dtype: ElementType,
+        pub shape: Vec<Dim>,
+    }
+
+    /// Mirror of the WIT `delegate` enum.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+    pub enum Delegate {
+        Xnnpack,
+        GpuAuto,
+        MlDrift,
+        Webgpu,
+        Cpu,
+    }
+
+    /// Mirror of the WIT `runtime-error` variant. Same five arms as
+    /// the ORT / TVM / ExecuTorch sibling primitives (joint contract
+    /// — grow all four or none).
+    #[derive(Debug, Clone, PartialEq, WitVariant)]
+    pub enum LitertRuntimeError {
+        InvalidModel(String),
+        InvalidInput(String),
+        ExecutionFailed(String),
+        Unsupported(String),
+        InternalError(String),
+    }
+
+    /// Legacy module alias so pre-migration call-sites referring to
+    /// `litert_runtime_native::runtime::*` still find the types.
+    /// The bindgen `with:` consumer path is retired — downstream
+    /// bindgen calls drop the `with:` substitution and let the
+    /// macro regenerate a typed interface that goes unused. See
+    /// Session-1 TVM/ONNX for the same shape.
+    pub mod runtime {
+        pub use super::{
+            Delegate, Dim, ElementType, LitertRuntimeError as RuntimeError, NamedTensor,
+            Tensor, TensorData, TensorSchema,
+        };
+    }
+
+    /// `HostResourceType` marker for the WIT `session` resource. The
+    /// real session state (FFI pointers, Drop impl) lives in the
+    /// handler's side table keyed by rep — matches the ONNX / TVM
+    /// Session-1 pattern.
+    #[derive(Debug, HostResourceType)]
+    #[wit_resource(interface = "host:litert-runtime/runtime", name = "session")]
+    pub struct LitertSessionResource;
 
     // ── session carrier ──────────────────────────────────────────────
 
@@ -114,14 +217,14 @@ pub mod native {
     /// exactly as long as the session because the interpreter borrows
     /// from every one of them.
     ///
-    /// Dropping the guest handle removes this entry from the resource
-    /// table, which drops the fields in field-declaration order —
+    /// Dropping removes the entry from the handler's side table,
+    /// which drops the fields in field-declaration order —
     /// `interpreter` first (releases per-op state), then `delegate`
     /// (releases delegate state), then `options`, then `model`, then
     /// `_model_bytes`. That order matches the TFLite C API's
     /// documented teardown order.
     #[cfg(litert_linked)]
-    pub struct LitertSession {
+    pub struct LitertSessionInner {
         // Interpreter owns per-op state; must be dropped first.
         interpreter: *mut crate::ffi::TfLiteInterpreter,
         // Delegate outlives the interpreter but is dropped before the
@@ -139,23 +242,23 @@ pub mod native {
         _model_bytes: Vec<u8>,
         // For diagnostics only.
         #[allow(dead_code)]
-        requested_delegate: Option<runtime::Delegate>,
+        requested_delegate: Option<Delegate>,
     }
 
     #[cfg(not(litert_linked))]
-    pub struct LitertSession {
+    pub struct LitertSessionInner {
         // Stub carrier — the linked crate never reaches here.
         _phantom: std::marker::PhantomData<()>,
     }
 
-    // SAFETY: LitertSession is Send + Sync in practice because
-    // wasmtime accesses it under &mut through the ResourceTable, and
+    // SAFETY: LitertSessionInner is Send + Sync in practice because
+    // the handler's `Mutex` serializes access to its side-table, and
     // TFLite's C API does not internally register thread-local state
     // for the interpreter (each interpreter is single-threaded from
     // the caller's perspective). Marking Send+Sync explicitly because
     // the raw pointers make the compiler pessimistic by default.
-    unsafe impl Send for LitertSession {}
-    unsafe impl Sync for LitertSession {}
+    unsafe impl Send for LitertSessionInner {}
+    unsafe impl Sync for LitertSessionInner {}
 
     #[cfg(litert_linked)]
     #[derive(Debug)]
@@ -176,7 +279,7 @@ pub mod native {
     }
 
     #[cfg(litert_linked)]
-    impl Drop for LitertSession {
+    impl Drop for LitertSessionInner {
         fn drop(&mut self) {
             // SAFETY: We own each of these pointers. TFLite C API
             // documents that Delete may be called with nullptr as a
@@ -221,38 +324,38 @@ pub mod native {
     /// invocation failures (matches the ExecuTorch peer's mapping
     /// discipline).
     #[cfg(litert_linked)]
-    fn map_status(status: crate::ffi::TfLiteStatus, ctx: &str) -> runtime::RuntimeError {
+    fn map_status(status: crate::ffi::TfLiteStatus, ctx: &str) -> LitertRuntimeError {
         use crate::ffi::TfLiteStatus as S;
         match status {
-            S::kTfLiteOk => runtime::RuntimeError::InternalError(format!(
+            S::kTfLiteOk => LitertRuntimeError::InternalError(format!(
                 "{ctx}: mapped kTfLiteOk as error (bug in caller)"
             )),
             S::kTfLiteError => {
                 if ctx.starts_with("execute ") || ctx.starts_with("invoke") {
-                    runtime::RuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteError"))
+                    LitertRuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteError"))
                 } else {
-                    runtime::RuntimeError::InternalError(format!("{ctx}: kTfLiteError"))
+                    LitertRuntimeError::InternalError(format!("{ctx}: kTfLiteError"))
                 }
             }
             S::kTfLiteDelegateError => {
-                runtime::RuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteDelegateError"))
+                LitertRuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteDelegateError"))
             }
             S::kTfLiteApplicationError => {
-                runtime::RuntimeError::InvalidInput(format!("{ctx}: kTfLiteApplicationError"))
+                LitertRuntimeError::InvalidInput(format!("{ctx}: kTfLiteApplicationError"))
             }
             S::kTfLiteDelegateDataNotFound
             | S::kTfLiteDelegateDataWriteError
             | S::kTfLiteDelegateDataReadError => {
-                runtime::RuntimeError::InternalError(format!("{ctx}: {status:?}"))
+                LitertRuntimeError::InternalError(format!("{ctx}: {status:?}"))
             }
             S::kTfLiteUnresolvedOps => {
-                runtime::RuntimeError::Unsupported(format!("{ctx}: kTfLiteUnresolvedOps"))
+                LitertRuntimeError::Unsupported(format!("{ctx}: kTfLiteUnresolvedOps"))
             }
             S::kTfLiteCancelled => {
-                runtime::RuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteCancelled"))
+                LitertRuntimeError::ExecutionFailed(format!("{ctx}: kTfLiteCancelled"))
             }
             S::kTfLiteOutputShapeNotKnown => {
-                runtime::RuntimeError::InvalidModel(format!("{ctx}: kTfLiteOutputShapeNotKnown"))
+                LitertRuntimeError::InvalidModel(format!("{ctx}: kTfLiteOutputShapeNotKnown"))
             }
         }
     }
@@ -265,15 +368,15 @@ pub mod native {
     #[cfg(litert_linked)]
     fn attach_delegate(
         options: *mut crate::ffi::TfLiteInterpreterOptions,
-        delegate: Option<runtime::Delegate>,
-    ) -> Result<Option<DelegateHandle>, runtime::RuntimeError> {
+        delegate: Option<Delegate>,
+    ) -> Result<Option<DelegateHandle>, LitertRuntimeError> {
         let Some(d) = delegate else {
             // No delegate requested — CPU interpreter is the default.
             return Ok(None);
         };
         match d {
-            runtime::Delegate::Cpu => Ok(None),
-            runtime::Delegate::Xnnpack => {
+            Delegate::Cpu => Ok(None),
+            Delegate::Xnnpack => {
                 // SAFETY: `options` is a valid pointer allocated by
                 // `TfLiteInterpreterOptionsCreate`. TFLite's XNNPACK
                 // API takes a nullable options struct — passing null
@@ -284,7 +387,7 @@ pub mod native {
                     let xnn_opts = crate::ffi::TfLiteXNNPackDelegateOptionsDefault();
                     let handle = crate::ffi::TfLiteXNNPackDelegateCreate(&xnn_opts);
                     if handle.is_null() {
-                        return Err(runtime::RuntimeError::InternalError(
+                        return Err(LitertRuntimeError::InternalError(
                             "TfLiteXNNPackDelegateCreate returned null".into(),
                         ));
                     }
@@ -292,13 +395,13 @@ pub mod native {
                     Ok(Some(DelegateHandle::Xnnpack(handle)))
                 }
             }
-            runtime::Delegate::GpuAuto => Err(runtime::RuntimeError::Unsupported(
+            Delegate::GpuAuto => Err(LitertRuntimeError::Unsupported(
                 "delegate::gpu-auto is Phase 5 (native GPU wiring)".into(),
             )),
-            runtime::Delegate::MlDrift => Err(runtime::RuntimeError::Unsupported(
+            Delegate::MlDrift => Err(LitertRuntimeError::Unsupported(
                 "delegate::ml-drift is Phase 5 (WebGPU wiring)".into(),
             )),
-            runtime::Delegate::Webgpu => {
+            Delegate::Webgpu => {
                 // Cognition's own WebGPU delegate (Path E). The
                 // creator + destructor come from the sibling
                 // `litert-webgpu-delegate` crate's C++ static
@@ -313,15 +416,15 @@ pub mod native {
                         // arm). The delegate pointer must outlive
                         // the interpreter — the returned
                         // `DelegateHandle::WebGpu` value pins it
-                        // into `LitertSession::delegate`, and the
-                        // Drop impl releases it in the correct
+                        // into `LitertSessionInner::delegate`, and
+                        // the Drop impl releases it in the correct
                         // teardown order.
                         unsafe {
                             crate::ffi::TfLiteInterpreterOptionsAddDelegate(options, handle);
                         }
                         Ok(Some(DelegateHandle::WebGpu(handle)))
                     }
-                    Err(msg) => Err(runtime::RuntimeError::Unsupported(msg)),
+                    Err(msg) => Err(LitertRuntimeError::Unsupported(msg)),
                 }
             }
         }
@@ -380,7 +483,7 @@ pub mod native {
 
         #[cfg(litert_webgpu_linked)]
         pub(super) fn delete(handle: *mut crate::ffi::TfLiteDelegate) {
-            // SAFETY: Called from LitertSession::drop with a
+            // SAFETY: Called from LitertSessionInner::drop with a
             // pointer previously returned by `create()`; the
             // C wrapper accepts null as a no-op.
             unsafe { TfLiteGpuWebGpuDelegateDelete(handle) }
@@ -403,23 +506,22 @@ pub mod native {
 
     // ── tensor-data → TfLiteTensor mapping ───────────────────────────
 
-    /// Byte length of a `runtime::TensorData` payload — the raw
-    /// buffer size the guest handed us, independent of any shape
-    /// vector the guest may have paired with it.  Used by the
-    /// resize pass to decide whether a genuine reshape is needed
-    /// (payload bytes ≠ tensor bytes) vs. a labelling artifact
-    /// (payload bytes = tensor bytes, model's shape wins).
+    /// Byte length of a `TensorData` payload — the raw buffer size
+    /// the guest handed us, independent of any shape vector the
+    /// guest may have paired with it.  Used by the resize pass to
+    /// decide whether a genuine reshape is needed (payload bytes ≠
+    /// tensor bytes) vs. a labelling artifact (payload bytes =
+    /// tensor bytes, model's shape wins).
     #[cfg(litert_linked)]
-    pub(super) fn tensor_data_byte_len(data: &runtime::TensorData) -> usize {
-        use runtime::TensorData as D;
+    pub(super) fn tensor_data_byte_len(data: &TensorData) -> usize {
         use std::mem::size_of;
         match data {
-            D::Float32(v) => v.len() * size_of::<f32>(),
-            D::Float16(v) => v.len() * 2,
-            D::Int32(v) => v.len() * size_of::<i32>(),
-            D::Int64(v) => v.len() * size_of::<i64>(),
-            D::Uint8(v) => v.len(),
-            D::Int8(v) => v.len(),
+            TensorData::Float32(v) => v.len() * size_of::<f32>(),
+            TensorData::Float16(v) => v.len() * 2,
+            TensorData::Int32(v) => v.len() * size_of::<i32>(),
+            TensorData::Int64(v) => v.len() * size_of::<i64>(),
+            TensorData::Uint8(v) => v.len(),
+            TensorData::Int8(v) => v.len(),
         }
     }
 
@@ -429,18 +531,18 @@ pub mod native {
     #[cfg(litert_linked)]
     fn copy_into_tensor(
         dst: *mut crate::ffi::TfLiteTensor,
-        data: &runtime::TensorData,
+        data: &TensorData,
         input_name: &str,
-    ) -> Result<(), runtime::RuntimeError> {
+    ) -> Result<(), LitertRuntimeError> {
         use crate::ffi::TfLiteType as T;
         // Byte view over the payload.
         let (bytes, expected_ty): (&[u8], T) = match data {
-            runtime::TensorData::Float32(v) => (bytes_of(v.as_slice()), T::kTfLiteFloat32),
-            runtime::TensorData::Float16(v) => (bytes_of(v.as_slice()), T::kTfLiteFloat16),
-            runtime::TensorData::Int32(v) => (bytes_of(v.as_slice()), T::kTfLiteInt32),
-            runtime::TensorData::Int64(v) => (bytes_of(v.as_slice()), T::kTfLiteInt64),
-            runtime::TensorData::Uint8(v) => (bytes_of(v.as_slice()), T::kTfLiteUInt8),
-            runtime::TensorData::Int8(v) => (bytes_of(v.as_slice()), T::kTfLiteInt8),
+            TensorData::Float32(v) => (bytes_of(v.as_slice()), T::kTfLiteFloat32),
+            TensorData::Float16(v) => (bytes_of(v.as_slice()), T::kTfLiteFloat16),
+            TensorData::Int32(v) => (bytes_of(v.as_slice()), T::kTfLiteInt32),
+            TensorData::Int64(v) => (bytes_of(v.as_slice()), T::kTfLiteInt64),
+            TensorData::Uint8(v) => (bytes_of(v.as_slice()), T::kTfLiteUInt8),
+            TensorData::Int8(v) => (bytes_of(v.as_slice()), T::kTfLiteInt8),
         };
 
         // SAFETY: `dst` is non-null (checked by caller). TFLite's
@@ -448,14 +550,14 @@ pub mod native {
         // `TfLiteTensorCopyFromBuffer`.
         let actual_ty = unsafe { crate::ffi::TfLiteTensorType(dst) };
         if actual_ty != expected_ty {
-            return Err(runtime::RuntimeError::InvalidInput(format!(
+            return Err(LitertRuntimeError::InvalidInput(format!(
                 "input '{input_name}': dtype mismatch — WIT payload is {expected_ty:?}, \
                  TfLite tensor is {actual_ty:?}"
             )));
         }
         let expected_bytes = unsafe { crate::ffi::TfLiteTensorByteSize(dst) };
         if bytes.len() != expected_bytes {
-            return Err(runtime::RuntimeError::InvalidInput(format!(
+            return Err(LitertRuntimeError::InvalidInput(format!(
                 "input '{input_name}': byte-size mismatch — WIT payload is {} bytes, \
                  TfLite tensor expects {} bytes",
                 bytes.len(),
@@ -476,22 +578,22 @@ pub mod native {
         Ok(())
     }
 
-    /// Snapshot a `TfLiteTensor` output into the WIT `named-tensor`
-    /// shape. Reads the tensor's dtype + shape, copies its buffer.
+    /// Snapshot a `TfLiteTensor` output into a mirror `Tensor`. Reads
+    /// the tensor's dtype + shape, copies its buffer.
     #[cfg(litert_linked)]
     fn snapshot_tensor(
         src: *const crate::ffi::TfLiteTensor,
         output_name: &str,
-    ) -> Result<runtime::Tensor, runtime::RuntimeError> {
+    ) -> Result<Tensor, LitertRuntimeError> {
         use crate::ffi::TfLiteType as T;
 
         // SAFETY: `src` is non-null and points at a tensor owned by
         // the interpreter (which is still alive because the caller
-        // holds &mut on the session).
+        // holds the side-table lock through the whole run).
         let ty = unsafe { crate::ffi::TfLiteTensorType(src as *mut _) };
         let n_dims = unsafe { crate::ffi::TfLiteTensorNumDims(src as *mut _) };
         if n_dims < 0 {
-            return Err(runtime::RuntimeError::InternalError(format!(
+            return Err(LitertRuntimeError::InternalError(format!(
                 "output '{output_name}': TfLiteTensorNumDims returned {n_dims} (dynamic \
                  shape not yet supported by v0.1)"
             )));
@@ -505,7 +607,7 @@ pub mod native {
             ($elem_ty:ty, $arm:ident) => {{
                 let elem_size = std::mem::size_of::<$elem_ty>();
                 if byte_size % elem_size != 0 {
-                    return Err(runtime::RuntimeError::InternalError(format!(
+                    return Err(LitertRuntimeError::InternalError(format!(
                         "output '{output_name}': byte-size {byte_size} not a multiple of \
                          element size {elem_size}"
                     )));
@@ -522,7 +624,7 @@ pub mod native {
                 if status != crate::ffi::TfLiteStatus::kTfLiteOk {
                     return Err(map_status(status, "TfLiteTensorCopyToBuffer"));
                 }
-                runtime::TensorData::$arm(buf)
+                TensorData::$arm(buf)
             }};
         }
 
@@ -534,14 +636,14 @@ pub mod native {
             T::kTfLiteUInt8 => extract!(u8, Uint8),
             T::kTfLiteInt8 => extract!(i8, Int8),
             other => {
-                return Err(runtime::RuntimeError::Unsupported(format!(
+                return Err(LitertRuntimeError::Unsupported(format!(
                     "output '{output_name}': tensor dtype {other:?} not in the six-arm \
                      joint tensor-data contract"
                 )));
             }
         };
 
-        Ok(runtime::Tensor { shape, data })
+        Ok(Tensor { shape, data })
     }
 
     /// Reinterpret a `&[T]` as `&[u8]`. Sound for POD-like element
@@ -558,20 +660,122 @@ pub mod native {
         }
     }
 
-    // ── Host trait impls ─────────────────────────────────────────────
+    /// TfLite tensor names are optional (a plain flatbuffer may or
+    /// may not carry them). Falls back to `input_N` / `output_N` when
+    /// the underlying `TfLiteTensorName` returns null or empty —
+    /// matches the ExecuTorch peer's naming discipline so cross-target
+    /// callers see the same convention.
+    #[cfg(litert_linked)]
+    fn tensor_name_or_synth(
+        tensor: *const crate::ffi::TfLiteTensor,
+        kind: &str,
+        idx: usize,
+    ) -> String {
+        if tensor.is_null() {
+            return format!("{kind}_{idx}");
+        }
+        // SAFETY: valid pointer; TfLiteTensorName returns a
+        // NUL-terminated C string owned by the interpreter (lifetime
+        // >= tensor lifetime).
+        let cstr = unsafe { crate::ffi::TfLiteTensorName(tensor) };
+        if cstr.is_null() {
+            return format!("{kind}_{idx}");
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(cstr) };
+        let owned = s.to_string_lossy().into_owned();
+        if owned.is_empty() {
+            format!("{kind}_{idx}")
+        } else {
+            owned
+        }
+    }
 
-    impl runtime::Host for ResourceTable {}
+    // ── Handler struct + side-table ──────────────────────────────────
 
-    impl runtime::HostSession for ResourceTable {
-        fn load(
-            &mut self,
+    struct HostInner {
+        /// Monotonic rep allocator — starts at 1 so rep 0 can be
+        /// treated as a sentinel if anything ever needs one. Only
+        /// mutated on the live (`litert_linked`) path from
+        /// `push_session`; dead on the stub build.
+        #[cfg_attr(not(litert_linked), allow(dead_code))]
+        next_rep: u32,
+        #[cfg_attr(not(litert_linked), allow(dead_code))]
+        sessions: HashMap<u32, LitertSessionInner>,
+    }
+
+    /// Abstraction-side satisfier for [`INTERFACE_NAME`]. Owns the
+    /// per-instance side table of loaded sessions. `Send + Sync`
+    /// because `SyncHostCall` requires it; the `Mutex` scopes lock
+    /// coverage so unrelated sessions don't contend.
+    ///
+    /// Construct with [`Self::new`] (or `Default::default()`), then
+    /// register via [`Self::install_on`] in the standard chained-
+    /// imports style; raw-wasmtime consumers bridge via
+    /// `wasmos_runtime_select::sync_bridge_resource::install_host_call`
+    /// — same shape as the ONNX / TVM Session-1 handlers.
+    pub struct LitertRuntimeHost {
+        inner: Mutex<HostInner>,
+    }
+
+    impl LitertRuntimeHost {
+        /// Canonical interface name mirror of the module-level
+        /// [`INTERFACE_NAME`] constant.  Associated-const form for
+        /// callers that already have a `LitertRuntimeHost` type path
+        /// in scope.
+        pub const INTERFACE_NAME: &'static str = INTERFACE_NAME;
+
+        /// Fresh handler with an empty session side-table.
+        pub fn new() -> Self {
+            Self {
+                inner: Mutex::new(HostInner {
+                    next_rep: 1,
+                    sessions: HashMap::new(),
+                }),
+            }
+        }
+
+        /// Register `self` on `imports` under [`INTERFACE_NAME`].
+        /// Mirrors the ONNX / TVM `install_on` shape.
+        pub fn install_on(self, imports: HostImports) -> HostImports {
+            imports.register_sync(INTERFACE_NAME, self)
+        }
+    }
+
+    impl Default for LitertRuntimeHost {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl LitertRuntimeHost {
+        #[cfg(litert_linked)]
+        fn push_session(&self, inner: LitertSessionInner) -> Resource<LitertSessionResource> {
+            let mut g = self.inner.lock().unwrap();
+            let rep = g.next_rep;
+            g.next_rep = g.next_rep.wrapping_add(1);
+            g.sessions.insert(rep, inner);
+            Resource::<LitertSessionResource>::from_raw(rep, true)
+        }
+    }
+
+    // ── Host dispatch surface ────────────────────────────────────────
+
+    #[host_iface(sync)]
+    impl LitertRuntimeHost {
+        /// `[static]session.load(program-bytes, delegate)
+        ///   -> result<session, runtime-error>`.
+        #[method("[static]session.load")]
+        fn session_load(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
             program_bytes: Vec<u8>,
-            delegate: Option<runtime::Delegate>,
-        ) -> wasmtime::Result<Result<Resource<LitertSession>, runtime::RuntimeError>> {
+            delegate: Option<Delegate>,
+        ) -> RuntimeResult<Result<Resource<LitertSessionResource>, LitertRuntimeError>>
+        {
             #[cfg(not(litert_linked))]
             {
                 let _ = (program_bytes, delegate);
-                return Ok(Err(runtime::RuntimeError::InternalError(
+                return Ok(Err(LitertRuntimeError::InternalError(
                     "litert-runtime-native built as stub (LITERT_LIB_DIR unset at build time). \
                      See docs/PHASE_2_FINDINGS.md."
                         .into(),
@@ -580,7 +784,7 @@ pub mod native {
             #[cfg(litert_linked)]
             {
                 if program_bytes.is_empty() {
-                    return Ok(Err(runtime::RuntimeError::InvalidModel(
+                    return Ok(Err(LitertRuntimeError::InvalidModel(
                         "program-bytes is empty".into(),
                     )));
                 }
@@ -588,7 +792,7 @@ pub mod native {
                 // SAFETY: `program_bytes.as_ptr()` is valid for
                 // `program_bytes.len()` bytes; TfLiteModelCreate does
                 // NOT copy — the buffer must outlive the model.
-                // LitertSession keeps the Vec alive.
+                // LitertSessionInner keeps the Vec alive.
                 let model = unsafe {
                     crate::ffi::TfLiteModelCreate(
                         program_bytes.as_ptr() as *const std::ffi::c_void,
@@ -596,7 +800,7 @@ pub mod native {
                     )
                 };
                 if model.is_null() {
-                    return Ok(Err(runtime::RuntimeError::InvalidModel(
+                    return Ok(Err(LitertRuntimeError::InvalidModel(
                         "TfLiteModelCreate returned null — bytes not a valid .tflite \
                          flatbuffer"
                             .into(),
@@ -607,7 +811,7 @@ pub mod native {
                 let options = unsafe { crate::ffi::TfLiteInterpreterOptionsCreate() };
                 if options.is_null() {
                     unsafe { crate::ffi::TfLiteModelDelete(model) };
-                    return Ok(Err(runtime::RuntimeError::InternalError(
+                    return Ok(Err(LitertRuntimeError::InternalError(
                         "TfLiteInterpreterOptionsCreate returned null".into(),
                     )));
                 }
@@ -627,7 +831,7 @@ pub mod native {
                     unsafe { crate::ffi::TfLiteInterpreterCreate(model, options) };
                 if interpreter.is_null() {
                     // Delegate destroy happens in Drop path below.
-                    // Manually free here since LitertSession never
+                    // Manually free here since LitertSessionInner never
                     // took ownership.
                     unsafe {
                         match delegate_handle {
@@ -642,7 +846,7 @@ pub mod native {
                         crate::ffi::TfLiteInterpreterOptionsDelete(options);
                         crate::ffi::TfLiteModelDelete(model);
                     }
-                    return Ok(Err(runtime::RuntimeError::InvalidModel(
+                    return Ok(Err(LitertRuntimeError::InvalidModel(
                         "TfLiteInterpreterCreate returned null — model built but interpreter \
                          setup failed (likely a delegate-init failure)"
                             .into(),
@@ -670,7 +874,7 @@ pub mod native {
                     return Ok(Err(err));
                 }
 
-                let session = LitertSession {
+                let session = LitertSessionInner {
                     interpreter,
                     delegate: delegate_handle,
                     options,
@@ -678,15 +882,17 @@ pub mod native {
                     _model_bytes: program_bytes,
                     requested_delegate: delegate,
                 };
-                let res = self.push(session)?;
-                Ok(Ok(res))
+                Ok(Ok(self.push_session(session)))
             }
         }
 
-        fn signature_names(
-            &mut self,
-            self_: Resource<LitertSession>,
-        ) -> wasmtime::Result<Vec<String>> {
+        /// `[method]session.signature-names() -> list<string>`.
+        #[method("[method]session.signature-names")]
+        fn session_signature_names(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            self_: Resource<LitertSessionResource>,
+        ) -> RuntimeResult<Vec<String>> {
             #[cfg(not(litert_linked))]
             {
                 let _ = self_;
@@ -694,9 +900,13 @@ pub mod native {
             }
             #[cfg(litert_linked)]
             {
-                // Ensure the session exists — we don't need the fields
-                // for signature-names beyond that.
-                let _entry = self.get(&self_)?;
+                let rep = self_.handle();
+                let g = self.inner.lock().unwrap();
+                if !g.sessions.contains_key(&rep) {
+                    return Err(RuntimeError::msg(format!(
+                        "litert-runtime: signature-names on unknown session rep {rep}"
+                    )));
+                }
                 // v0.1 exposes only the unnamed default signature.
                 // Multi-signature enumeration requires reaching into
                 // the C++ side (`Interpreter::signature_keys()`),
@@ -706,27 +916,40 @@ pub mod native {
             }
         }
 
-        fn input_names(
-            &mut self,
-            self_: Resource<LitertSession>,
+        /// `[method]session.input-names(signature)
+        ///   -> result<list<string>, runtime-error>`.
+        #[method("[method]session.input-names")]
+        fn session_input_names(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            self_: Resource<LitertSessionResource>,
             signature: String,
-        ) -> wasmtime::Result<Result<Vec<String>, runtime::RuntimeError>> {
+        ) -> RuntimeResult<Result<Vec<String>, LitertRuntimeError>> {
             #[cfg(not(litert_linked))]
             {
                 let _ = (self_, signature);
-                Ok(Err(runtime::RuntimeError::InternalError(
+                Ok(Err(LitertRuntimeError::InternalError(
                     "litert-runtime-native built as stub".into(),
                 )))
             }
             #[cfg(litert_linked)]
             {
                 if !signature.is_empty() {
-                    return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                    return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                         "signature '{signature}' unknown (v0.1 only exposes the default \
                          unnamed signature)"
                     ))));
                 }
-                let entry = self.get(&self_)?;
+                let rep = self_.handle();
+                let g = self.inner.lock().unwrap();
+                let entry = match g.sessions.get(&rep) {
+                    Some(e) => e,
+                    None => {
+                        return Err(RuntimeError::msg(format!(
+                            "litert-runtime: input-names on unknown session rep {rep}"
+                        )));
+                    }
+                };
                 let interp = entry.interpreter;
                 let count =
                     unsafe { crate::ffi::TfLiteInterpreterGetInputTensorCount(interp) };
@@ -736,7 +959,7 @@ pub mod native {
                         crate::ffi::TfLiteInterpreterGetInputTensor(interp, i)
                     };
                     if tensor.is_null() {
-                        return Ok(Err(runtime::RuntimeError::InternalError(format!(
+                        return Ok(Err(LitertRuntimeError::InternalError(format!(
                             "TfLiteInterpreterGetInputTensor({i}) returned null"
                         ))));
                     }
@@ -746,27 +969,40 @@ pub mod native {
             }
         }
 
-        fn output_names(
-            &mut self,
-            self_: Resource<LitertSession>,
+        /// `[method]session.output-names(signature)
+        ///   -> result<list<string>, runtime-error>`.
+        #[method("[method]session.output-names")]
+        fn session_output_names(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            self_: Resource<LitertSessionResource>,
             signature: String,
-        ) -> wasmtime::Result<Result<Vec<String>, runtime::RuntimeError>> {
+        ) -> RuntimeResult<Result<Vec<String>, LitertRuntimeError>> {
             #[cfg(not(litert_linked))]
             {
                 let _ = (self_, signature);
-                Ok(Err(runtime::RuntimeError::InternalError(
+                Ok(Err(LitertRuntimeError::InternalError(
                     "litert-runtime-native built as stub".into(),
                 )))
             }
             #[cfg(litert_linked)]
             {
                 if !signature.is_empty() {
-                    return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                    return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                         "signature '{signature}' unknown (v0.1 only exposes the default \
                          unnamed signature)"
                     ))));
                 }
-                let entry = self.get(&self_)?;
+                let rep = self_.handle();
+                let g = self.inner.lock().unwrap();
+                let entry = match g.sessions.get(&rep) {
+                    Some(e) => e,
+                    None => {
+                        return Err(RuntimeError::msg(format!(
+                            "litert-runtime: output-names on unknown session rep {rep}"
+                        )));
+                    }
+                };
                 let interp = entry.interpreter;
                 let count =
                     unsafe { crate::ffi::TfLiteInterpreterGetOutputTensorCount(interp) };
@@ -776,7 +1012,7 @@ pub mod native {
                         crate::ffi::TfLiteInterpreterGetOutputTensor(interp, i)
                     };
                     if tensor.is_null() {
-                        return Ok(Err(runtime::RuntimeError::InternalError(format!(
+                        return Ok(Err(LitertRuntimeError::InternalError(format!(
                             "TfLiteInterpreterGetOutputTensor({i}) returned null"
                         ))));
                     }
@@ -790,22 +1026,22 @@ pub mod native {
             }
         }
 
-        /// `[method]session.input-schemas(signature) -> result<list<tensor-schema>, ...>`
-        /// — slice-1a stub matching the ORT / OpenVINO landings.
-        /// Returns `Ok([])` today; guests treat empty as "no schema
-        /// info from host — assume any shape".  Slice-1b wires the
-        /// real extraction via `TfLiteInterpreterGetInputTensor`
-        /// (already used by `input_names`) + `TfLiteTensorType` +
-        /// `TfLiteTensorDim`; decoupled from this landing so the WIT
-        /// surface is available to guest bindgen without waiting on
-        /// the FFI walkthrough.
-        fn input_schemas(
-            &mut self,
-            _self_: Resource<LitertSession>,
+        /// `[method]session.input-schemas(signature)
+        ///   -> result<list<tensor-schema>, runtime-error>` — slice-1a
+        /// stub matching the ORT / OpenVINO landings. Returns
+        /// `Ok([])` today; guests treat empty as "no schema info from
+        /// host — assume any shape". Slice-1b wires the real
+        /// extraction via `TfLiteInterpreterGetInputTensor` +
+        /// `TfLiteTensorType` + `TfLiteTensorDim`.
+        #[method("[method]session.input-schemas")]
+        fn session_input_schemas(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _self_: Resource<LitertSessionResource>,
             signature: String,
-        ) -> wasmtime::Result<Result<Vec<runtime::TensorSchema>, runtime::RuntimeError>> {
+        ) -> RuntimeResult<Result<Vec<TensorSchema>, LitertRuntimeError>> {
             if !signature.is_empty() {
-                return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                     "signature '{signature}' unknown (v0.1 only exposes the default \
                      unnamed signature)"
                 ))));
@@ -813,15 +1049,18 @@ pub mod native {
             Ok(Ok(Vec::new()))
         }
 
-        /// `[method]session.output-schemas(signature) -> result<list<tensor-schema>, ...>`
-        /// — stub sibling of `input-schemas`.
-        fn output_schemas(
-            &mut self,
-            _self_: Resource<LitertSession>,
+        /// `[method]session.output-schemas(signature)
+        ///   -> result<list<tensor-schema>, runtime-error>` — stub
+        /// sibling of `input-schemas`.
+        #[method("[method]session.output-schemas")]
+        fn session_output_schemas(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _self_: Resource<LitertSessionResource>,
             signature: String,
-        ) -> wasmtime::Result<Result<Vec<runtime::TensorSchema>, runtime::RuntimeError>> {
+        ) -> RuntimeResult<Result<Vec<TensorSchema>, LitertRuntimeError>> {
             if !signature.is_empty() {
-                return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                     "signature '{signature}' unknown (v0.1 only exposes the default \
                      unnamed signature)"
                 ))));
@@ -829,29 +1068,47 @@ pub mod native {
             Ok(Ok(Vec::new()))
         }
 
-        fn run(
-            &mut self,
-            self_: Resource<LitertSession>,
+        /// `[method]session.run(signature, inputs)
+        ///   -> result<list<named-tensor>, runtime-error>`.
+        #[method("[method]session.run")]
+        fn session_run(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            self_: Resource<LitertSessionResource>,
             signature: String,
-            inputs: Vec<runtime::NamedTensor>,
-        ) -> wasmtime::Result<Result<Vec<runtime::NamedTensor>, runtime::RuntimeError>>
-        {
+            inputs: Vec<NamedTensor>,
+        ) -> RuntimeResult<Result<Vec<NamedTensor>, LitertRuntimeError>> {
             #[cfg(not(litert_linked))]
             {
                 let _ = (self_, signature, inputs);
-                Ok(Err(runtime::RuntimeError::InternalError(
+                Ok(Err(LitertRuntimeError::InternalError(
                     "litert-runtime-native built as stub".into(),
                 )))
             }
             #[cfg(litert_linked)]
             {
                 if !signature.is_empty() {
-                    return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                    return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                         "signature '{signature}' unknown (v0.1 only exposes the default \
                          unnamed signature)"
                     ))));
                 }
-                let entry = self.get(&self_)?;
+                let rep = self_.handle();
+                // Hold the side-table lock for the duration of the
+                // call. The underlying TFLite interpreter is single-
+                // threaded from the caller's perspective; serializing
+                // sessions under the handler's `Mutex` matches the
+                // ORT / TVM pattern and keeps the FFI pointers alive
+                // for the duration of the invocation.
+                let mut g = self.inner.lock().unwrap();
+                let entry = match g.sessions.get_mut(&rep) {
+                    Some(e) => e,
+                    None => {
+                        return Err(RuntimeError::msg(format!(
+                            "litert-runtime: run on unknown session rep {rep}"
+                        )));
+                    }
+                };
                 let interp = entry.interpreter;
                 let count =
                     unsafe { crate::ffi::TfLiteInterpreterGetInputTensorCount(interp) };
@@ -860,8 +1117,8 @@ pub mod native {
                 // Resolve caller-supplied names to indices via the
                 // interpreter's declared input names. Missing / extra
                 // inputs are invalid-input.
-                let mut name_to_index: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::with_capacity(count_usize);
+                let mut name_to_index: HashMap<String, usize> =
+                    HashMap::with_capacity(count_usize);
                 for i in 0..count {
                     let tensor = unsafe {
                         crate::ffi::TfLiteInterpreterGetInputTensor(interp, i)
@@ -934,14 +1191,14 @@ pub mod native {
                 let mut filled = vec![false; count_usize];
                 for nt in &inputs {
                     let Some(&idx) = name_to_index.get(&nt.name) else {
-                        return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                        return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                             "unknown input name '{}' (expected one of {:?})",
                             nt.name,
                             name_to_index.keys().collect::<Vec<_>>()
                         ))));
                     };
                     if filled[idx] {
-                        return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                        return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                             "input '{}' supplied twice",
                             nt.name
                         ))));
@@ -950,7 +1207,7 @@ pub mod native {
                         crate::ffi::TfLiteInterpreterGetInputTensor(interp, idx as i32)
                     };
                     if dst.is_null() {
-                        return Ok(Err(runtime::RuntimeError::InternalError(format!(
+                        return Ok(Err(LitertRuntimeError::InternalError(format!(
                             "TfLiteInterpreterGetInputTensor({idx}) returned null"
                         ))));
                     }
@@ -961,7 +1218,7 @@ pub mod native {
                 }
                 for (i, ok) in filled.iter().enumerate() {
                     if !*ok {
-                        return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
+                        return Ok(Err(LitertRuntimeError::InvalidInput(format!(
                             "missing input at index {i}"
                         ))));
                     }
@@ -976,14 +1233,13 @@ pub mod native {
                 // Collect outputs.
                 let out_count =
                     unsafe { crate::ffi::TfLiteInterpreterGetOutputTensorCount(interp) };
-                let mut out: Vec<runtime::NamedTensor> =
-                    Vec::with_capacity(out_count as usize);
+                let mut out: Vec<NamedTensor> = Vec::with_capacity(out_count as usize);
                 for i in 0..out_count {
                     let tensor = unsafe {
                         crate::ffi::TfLiteInterpreterGetOutputTensor(interp, i)
                     };
                     if tensor.is_null() {
-                        return Ok(Err(runtime::RuntimeError::InternalError(format!(
+                        return Ok(Err(LitertRuntimeError::InternalError(format!(
                             "TfLiteInterpreterGetOutputTensor({i}) returned null"
                         ))));
                     }
@@ -992,70 +1248,26 @@ pub mod native {
                         Ok(v) => v,
                         Err(e) => return Ok(Err(e)),
                     };
-                    out.push(runtime::NamedTensor { name, value });
+                    out.push(NamedTensor { name, value });
                 }
                 Ok(Ok(out))
             }
         }
 
-        fn drop(&mut self, rep: Resource<LitertSession>) -> wasmtime::Result<()> {
-            ResourceTable::delete(self, rep)?;
+        /// `[resource-drop]session(rep)` — release the side-table
+        /// entry. The stashed `LitertSessionInner` drops here, which
+        /// releases the TFLite interpreter + delegate + options +
+        /// model + bytes in the documented teardown order.
+        #[method("[resource-drop]session")]
+        fn session_drop(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            rep: Resource<LitertSessionResource>,
+        ) -> RuntimeResult<()> {
+            let mut g = self.inner.lock().unwrap();
+            g.sessions.remove(&rep.handle());
             Ok(())
         }
-    }
-
-    /// TfLite tensor names are optional (a plain flatbuffer may or
-    /// may not carry them). Falls back to `input_N` / `output_N` when
-    /// the underlying `TfLiteTensorName` returns null or empty —
-    /// matches the ExecuTorch peer's naming discipline so cross-target
-    /// callers see the same convention.
-    #[cfg(litert_linked)]
-    fn tensor_name_or_synth(
-        tensor: *const crate::ffi::TfLiteTensor,
-        kind: &str,
-        idx: usize,
-    ) -> String {
-        if tensor.is_null() {
-            return format!("{kind}_{idx}");
-        }
-        // SAFETY: valid pointer; TfLiteTensorName returns a
-        // NUL-terminated C string owned by the interpreter (lifetime
-        // >= tensor lifetime).
-        let cstr = unsafe { crate::ffi::TfLiteTensorName(tensor) };
-        if cstr.is_null() {
-            return format!("{kind}_{idx}");
-        }
-        let s = unsafe { std::ffi::CStr::from_ptr(cstr) };
-        let owned = s.to_string_lossy().into_owned();
-        if owned.is_empty() {
-            format!("{kind}_{idx}")
-        } else {
-            owned
-        }
-    }
-
-    // ── public linker helper ─────────────────────────────────────────
-
-    /// Private marker used to plumb `&mut ResourceTable` through
-    /// `bindgen!`'s [`HasData`] layer. Not exposed to consumers — they
-    /// call [`add_litert_runtime_to_linker`] which hides the marker.
-    pub struct LitertRuntimeData;
-
-    impl HasData for LitertRuntimeData {
-        type Data<'a> = &'a mut ResourceTable;
-    }
-
-    /// Register `host:litert-runtime/runtime@0.1.0` on `linker`.
-    /// `getter` returns the [`ResourceTable`] session handles are
-    /// stored in; consumers usually hand back a `&mut s.litert_table`
-    /// field (or a shared `&mut s.table`, since the resource table is
-    /// type-generic). Mirrors `add_onnx_runtime_to_linker` /
-    /// `add_tvm_runtime_to_linker` / `add_executorch_runtime_to_linker`.
-    pub fn add_litert_runtime_to_linker<T: 'static>(
-        linker: &mut Linker<T>,
-        getter: fn(&mut T) -> &mut ResourceTable,
-    ) -> wasmtime::Result<()> {
-        runtime::add_to_linker::<T, LitertRuntimeData>(linker, getter)
     }
 
     // ── convenience API for the bench crate ──────────────────────────
@@ -1494,8 +1706,8 @@ pub mod native {
 
 #[cfg(not(target_family = "wasm"))]
 pub use native::{
-    add_litert_runtime_to_linker, bench_load_and_run_once, runtime, BenchDelegate,
-    BenchOutput, BenchSession, LitertSession,
+    bench_load_and_run_once, runtime, BenchDelegate, BenchOutput, BenchSession,
+    LitertRuntimeHost, LitertSessionResource, INTERFACE_NAME as LITERT_RUNTIME_IFACE,
 };
 
 // ── wasm target: empty crate ─────────────────────────────────────────
@@ -1511,7 +1723,7 @@ mod tests {
 
     #[test]
     fn runtime_error_arms_match_wit_contract() {
-        // Smoke — just that the bindgen!-generated types compile and
+        // Smoke — just that the derive-generated types compile and
         // the five arms are what we expect.
         let _ = runtime::RuntimeError::InvalidModel("x".into());
         let _ = runtime::RuntimeError::InvalidInput("x".into());
@@ -1556,6 +1768,17 @@ mod tests {
         assert_eq!(
             tensor_data_byte_len(&runtime::TensorData::Float32(vec![0.0f32; 1 * 3 * 224 * 224])),
             602_112
+        );
+    }
+
+    #[test]
+    fn host_registers_under_interface_name() {
+        use wasmos_runtime_api::HostImports;
+        let imports = super::native::LitertRuntimeHost::new().install_on(HostImports::new());
+        assert!(
+            imports.get(super::native::INTERFACE_NAME).is_some(),
+            "LitertRuntimeHost should register under {}",
+            super::native::INTERFACE_NAME,
         );
     }
 }

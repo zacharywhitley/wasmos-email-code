@@ -525,12 +525,23 @@ pub fn add_all_wasi_nn_primitives(
         .map_err(anyhow::Error::from)
         .context("install host:tvm-runtime via bridge (Session-1 TVM slice)")?;
     }
-    litert_runtime_native::add_litert_runtime_to_linker::<HostState>(
-        linker,
-        |s: &mut HostState| &mut s.table,
-    )
-    .map_err(anyhow::Error::from)
-    .context("litert_runtime_native::add_litert_runtime_to_linker")?;
+    {
+        // Session-2 LiteRT slice: litert-runtime-native migrated to
+        // `#[host_iface(sync)]`; install `LitertRuntimeHost` via the
+        // Slice-2A/2B bridge pattern (same shape as the ONNX / TVM
+        // Session-1 call-sites above).
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(litert_runtime_native::LitertRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context("install host:litert-runtime via bridge (Session-2 LiteRT slice)")?;
+    }
     // tegmentum:cognition-model-store@0.1.0 stub — composed embed
     // lanes (wasi-nn-embed-smoke, cognition-{vit,t5}-*) grew this
     // import when their smoke was rebuilt with model:// resolver

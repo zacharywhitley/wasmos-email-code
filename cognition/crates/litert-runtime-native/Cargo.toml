@@ -60,16 +60,15 @@ path = "src/lib.rs"
 
 # ── Native target: real deps ─────────────────────────────────────────
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-# wasmtime pinned to 48.0.1 — matches the version wasmos-runtime uses
-# and the pin cognition's `wasmos-host-primitives` tracks (and
-# the executorch peer). Mismatch would give two distinct
-# `wasmtime::component::Linker` types that don't interoperate.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-] }
+# ADR-0029 Session 2 (2026-10-11): the host dispatch surface moved
+# off `wasmtime::component::bindgen!` onto `wasmos-runtime-api`'s
+# `#[host_iface(sync)]` seam. The crate no longer depends on raw
+# wasmtime directly; the wire-type derives + `HostImports` +
+# `Resource<T>` live in `wasmos-runtime-api`, and the sync-bridge
+# escape hatch (used by raw-wasmtime consumers) lives in
+# `wasmos-runtime-select` behind the `sync-facade` feature.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
 anyhow = "1"
 # Tempfile: `TfLiteModelCreateFromBuffer` needs the caller to keep

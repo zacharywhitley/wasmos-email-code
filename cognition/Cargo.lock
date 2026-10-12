@@ -6154,7 +6154,8 @@ dependencies = [
  "bindgen 0.71.1",
  "litert-webgpu-delegate",
  "tempfile",
- "wasmtime",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
 ]
 
 [[package]]

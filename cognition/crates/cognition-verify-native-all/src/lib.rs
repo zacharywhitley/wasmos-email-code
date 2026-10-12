@@ -49,7 +49,6 @@
 use std::sync::Arc;
 
 use cognition_verify_native::{ExtraLinker, NativeHostState};
-use litert_runtime_native::add_litert_runtime_to_linker;
 
 /// Return an [`ExtraLinker`] closure that registers LiteRT +
 /// TVM + OpenVINO on a linker parameterized by
@@ -64,11 +63,21 @@ use litert_runtime_native::add_litert_runtime_to_linker;
 /// runners can share one Arc across all of them.
 pub fn wire_extra_engines() -> ExtraLinker {
     Arc::new(|engine, component, linker| {
-        add_litert_runtime_to_linker::<NativeHostState>(
+        // Session-2 LiteRT slice: `litert-runtime-native` migrated to
+        // `#[host_iface(sync)]`. Install `LitertRuntimeHost` via the
+        // sync-bridge-resource escape hatch — same pattern as the TVM
+        // and OpenVINO bridges below.
+        let litert_handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(litert_runtime_native::LitertRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+            engine,
             linker,
-            |s: &mut NativeHostState| &mut s.llama_table,
+            component,
+            litert_runtime_native::LitertRuntimeHost::INTERFACE_NAME,
+            litert_handler,
         )
-        .map_err(|e| format!("add_litert_runtime_to_linker: {e:#}"))?;
+        .map(|_| ())
+        .map_err(|e| format!("install host:litert-runtime bridge: {e:#}"))?;
         // Session-1 TVM slice: w48::tvm migrated to `#[host_iface(sync)]`.
         // Install `TvmRuntimeHost` via the sync-bridge-resource escape
         // hatch — same pattern as the openvino bridge below.

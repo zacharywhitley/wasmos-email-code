@@ -50,7 +50,7 @@ mod native {
     use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
     use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-    use litert_runtime_native::add_litert_runtime_to_linker;
+    use litert_runtime_native::LitertRuntimeHost;
 
     #[derive(Parser, Debug)]
     #[command(
@@ -187,9 +187,22 @@ mod native {
         add_to_linker_sync(&mut linker)
             .map_err(anyhow::Error::from)
             .context("wasmtime-wasi p2 add_to_linker_sync")?;
-        add_litert_runtime_to_linker::<HostState>(&mut linker, |s| &mut s.table)
+        {
+            // Session-2 LiteRT slice: litert-runtime-native migrated to
+            // `#[host_iface(sync)]`; install `LitertRuntimeHost` via
+            // the sync-bridge-resource escape hatch.
+            let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+                Arc::new(LitertRuntimeHost::new());
+            wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+                &engine,
+                &mut linker,
+                &component,
+                LitertRuntimeHost::INTERFACE_NAME,
+                handler,
+            )
             .map_err(anyhow::Error::from)
-            .context("add_litert_runtime_to_linker")?;
+            .context("install host:litert-runtime via bridge (Session-2 LiteRT slice)")?;
+        }
 
         // ADR-0029 abstraction-side satisfier for
         // `host:artifact-service/service@0.2.1`. Installed AFTER
