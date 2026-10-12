@@ -2,7 +2,7 @@
 name = "cognition-llama-runtime-host"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime satisfier for host:llama-runtime@0.1.0 — slice 5d of the semantic-model framework's text-generation lane. Wraps cognition-ggml-adapter::LlamaCppBackend and registers `runtime.session` on a wasmtime::component::Linker. Mirrors cognition-openvino-adapter-host's shape."
+description = "ADR-0029 abstraction-side satisfier for host:llama-runtime@0.1.0 — slice 5d of the semantic-model framework's text-generation lane. Wraps cognition-ggml-adapter::LlamaCppBackend as a wasmos_runtime_api::SyncHostCall; raw-wasmtime consumers bridge it via wasmos_runtime_select::sync_bridge_resource::install_host_call. Migrated off direct wasmtime (Slice 2A of cognition ADR-0029 arc, 2026-10-11)."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -10,15 +10,11 @@ name = "cognition_llama_runtime_host"
 path = "src/lib.rs"
 
 [dependencies]
-# Same wasmtime 48.0.1 pin the rest of the workspace uses so the
-# generated Linker types line up with other host satisfiers.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
+# ADR-0029 abstraction surface — `#[host_iface]` + wire-type derives
+# + `HostImports` + `HostCallContext` + `Resource<T>` live here. The
+# bindgen-era `wasmtime = "48.0.1"` dep retired in Slice 2A of the
+# cognition ADR-0029 migration arc.
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 # The Rust adapter — provides LlamaCppBackend behind the shared
 # Backend trait. `llama-cpp` feature is required; this satisfier
@@ -26,13 +22,21 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 cognition-ggml-adapter = { path = "../cognition-ggml-adapter", features = ["llama-cpp"] }
 cognition-llm = { path = "../cognition-llm" }
 
-anyhow = "1"
-
 [dev-dependencies]
 tempfile = "3"
-# The end-to-end integration test needs wasi:filesystem +
-# wasi:cli imports satisfied on the guest side so the built
-# text-generation-component-llama.wasm can read its model from
-# a preopened dir + spew its own tracing to stderr. Same
-# 48.0.1 pin the rest of the workspace uses.
+# The end-to-end integration test drives the composed llama text-
+# generation .wasm under wasmtime 48 and wires the ADR-0029
+# `LlamaRuntimeHost` handler onto a raw wasmtime Linker via the
+# bridge in `wasmos_runtime_select::sync_bridge_resource`. The
+# bridge dep + raw wasmtime live in dev-dependencies only — the
+# main crate stays wasmtime-free per the Slice 2A exit criteria.
+wasmos-runtime-select = { path = "../../../runtime/selector" }
+wasmtime = { version = "48.0.1", default-features = false, features = [
+    "component-model",
+    "component-model-bytes",
+    "runtime",
+    "std",
+    "cranelift",
+] }
 wasmtime-wasi = "48.0.1"
+anyhow = "1"

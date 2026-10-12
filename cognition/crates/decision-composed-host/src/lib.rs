@@ -426,7 +426,7 @@ fn make_pre(
     component: &Component,
 ) -> Result<host::DecisionComposedLlamaPre<host::HostState>> {
     let mut linker = wasmtime::component::Linker::<host::HostState>::new(engine);
-    host::add_to_linker_composed(&mut linker)?;
+    host::add_to_linker_composed(engine, component, &mut linker)?;
     host::DecisionComposedLlamaPre::new(
         linker
             .instantiate_pre(component)

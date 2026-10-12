@@ -337,11 +337,38 @@ change landed; the §6.5 whitelist entry at the nested-workspace
 boundary continues to carry the ADR-0029 compliance until Slice
 1 lands.
 
-**2026-10-11 (later same day)** — **Slice 1 LANDED.** Path
-chosen for Q1: added `lookup(name, hint) -> result<artifact-
-source, artifact-source-error>` to the WIT with a new
-`not-found` variant arm; migrated `cognition-artifact-source-
-host` end-to-end:
+**2026-10-11 (Slice 2A LANDED).** Migrated `cognition-llama-
+runtime-host` end-to-end + updated two consumer wiring sites
+(`text-generation-runner`, `decision-composed-host`) to the
+bridge pattern. Host crate's `[dependencies]` is now wasmtime-
+free; wire types (`SamplingOptions`, `StopReason`, `Event`,
+`LlamaRuntimeError`) carry `WitVariant`/`WitRecord` derives;
+`LlamaRuntimeSession` is a `HostResourceType` marker; sessions
+live in the handler's `Mutex<HashMap<u32, SessionData>>` side-
+table. `#[host_iface(sync)]` carries `[static]session.load` +
+three `[method]session.*` + `[resource-drop]session`. Consumer
+wiring flipped from `add_llama_runtime_to_linker(&mut linker,
+getter)` to `wasmos_runtime_select::sync_bridge_resource::
+install_host_call(&engine, &mut linker, &component,
+INTERFACE_NAME, Arc::new(LlamaRuntimeHost::new()))`. Both
+consumers also carry the bridge in their own path (text-
+generation-runner already had `wasmos-runtime-select` as a dep;
+decision-composed-host gained it + `wasmos-runtime-api` as
+new deps). The crate's `tests/end_to_end.rs` (gated behind
+`COGNITION_GGML_TEST_MODEL`) now exercises the bridge end-to-
+end against the composed guest; dev-deps (`wasmtime`,
+`wasmtime-wasi`, `wasmos-runtime-select`, `anyhow`) kept there
+only — §6.5 enforcement test stays green. `cargo check` + `cargo
+check --tests` + §6.5 test all green; `cargo test --lib` link
+fails on this workstation due to a pre-existing `clang_rt.osx`
+macOS-linker-config issue in the llama-cpp-sys-2 build path
+(not a migration regression). Precedent now carries through
+host-crates-with-live-consumers for Slice 2's remaining three.
+
+**2026-10-11 (Slice 1 LANDED).** Path chosen for Q1: added
+`lookup(name, hint) -> result<artifact-source, artifact-source-
+error>` to the WIT with a new `not-found` variant arm;
+migrated `cognition-artifact-source-host` end-to-end:
 
 - `cognition/wit/spec/artifact-source.wit` + two dep copies
   (`cognition/wit/deps/…`, `cognition/crates/wasi-nn-litert-

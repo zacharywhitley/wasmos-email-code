@@ -1,14 +1,17 @@
 //! Slice-5d integration test — the full guest → host session
-//! path against a real GGUF.
+//! path against a real GGUF, bridged through the ADR-0029
+//! abstraction handler.
 //!
 //! Composes the three pieces slice 5d ships:
 //!
 //!   1. `dist/text-generation.llama.wasm` — the guest wasi-p2
 //!      component built via
 //!      `scripts/build-text-generation-component-llama.sh`.
-//!   2. `cognition_llama_runtime_host::add_llama_runtime_to_linker`
-//!      — the native satisfier for
-//!      `host:llama-runtime/runtime@0.1.0`.
+//!   2. `cognition_llama_runtime_host::LlamaRuntimeHost` — the
+//!      ADR-0029 handler for `host:llama-runtime/runtime@0.1.0`,
+//!      wired onto a raw-wasmtime `Linker` via
+//!      `wasmos_runtime_select::sync_bridge_resource::install_host_call`
+//!      (Slice 2A migration path).
 //!   3. `wasmtime_wasi` — satisfies the guest's wasi:filesystem
 //!      preopen for reading the GGUF at `/models/llm/model.gguf`.
 //!
@@ -43,12 +46,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use wasmtime::component::{Component, Linker, ResourceTable, Val};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-use cognition_llama_runtime_host::add_llama_runtime_to_linker;
+use cognition_llama_runtime_host::{LlamaRuntimeHost, INTERFACE_NAME};
+use wasmos_runtime_api::SyncHostCall;
+use wasmos_runtime_select::sync_bridge_resource;
 
 /// Skip-reason marker so the test body reads linearly.
 enum Fixtures {
@@ -122,19 +128,22 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Store state carries both the wasi ctx (for the guest's
-/// wasi:cli + wasi:filesystem imports) and a resource table
-/// (for host:llama-runtime's session resource).
+/// Store state carries the wasi ctx (for the guest's wasi:cli +
+/// wasi:filesystem imports) and a wasmtime `ResourceTable` the
+/// wasi plumbing hangs off of. `host:llama-runtime` session
+/// resources are OWNED by the `LlamaRuntimeHost` handler in its
+/// own side-table — not on `HostState` — now that the crate is on
+/// the ADR-0029 abstraction.
 struct HostState {
     wasi: WasiCtx,
-    llama_table: ResourceTable,
+    wasi_table: ResourceTable,
 }
 
 impl WasiView for HostState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
             ctx: &mut self.wasi,
-            table: &mut self.llama_table,
+            table: &mut self.wasi_table,
         }
     }
 }
@@ -162,10 +171,24 @@ fn text_generation_llama_end_to_end() -> wasmtime::Result<()> {
 
     // 3. Linker wiring. wasmtime-wasi covers wasi:cli +
     //    wasi:filesystem + wasi:clocks + wasi:io. Then we plug
-    //    host:llama-runtime via the shipped helper.
+    //    host:llama-runtime via the ADR-0029 bridge: wrap the
+    //    `LlamaRuntimeHost` abstraction handler in an
+    //    `Arc<dyn SyncHostCall>` and install it onto this raw
+    //    wasmtime Linker. The bridge reads the component's imports
+    //    to discover the method / resource shapes and registers
+    //    the right wasmtime closures. See `wasmos-artifact-service-
+    //    host`'s module doc for the pattern.
     let mut linker = Linker::<HostState>::new(&engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
-    add_llama_runtime_to_linker(&mut linker, |s: &mut HostState| &mut s.llama_table)?;
+    let handler: Arc<dyn SyncHostCall> = Arc::new(LlamaRuntimeHost::new());
+    sync_bridge_resource::install_host_call::<HostState>(
+        &engine,
+        &mut linker,
+        &component,
+        INTERFACE_NAME,
+        handler,
+    )
+    .expect("sync_bridge_resource::install_host_call for host:llama-runtime");
 
     // 4. Wasi ctx — mount the model directory at /models/llm so
     //    the guest's default MODEL_PATH resolves. The guest's
@@ -183,7 +206,7 @@ fn text_generation_llama_end_to_end() -> wasmtime::Result<()> {
 
     let state = HostState {
         wasi,
-        llama_table: ResourceTable::new(),
+        wasi_table: ResourceTable::new(),
     };
     let mut store = Store::new(&engine, state);
 

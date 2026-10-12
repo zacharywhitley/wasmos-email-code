@@ -188,7 +188,11 @@ impl wasmtime_wasi_http::WasiHttpView for HostState {
 /// registrations are free) and keeps the setup uniform with
 /// the piper/detect/embed/inflect siblings for the day the
 /// composed guest grows a `host:*` import.
-pub fn add_to_linker_composed(linker: &mut Linker<HostState>) -> Result<()> {
+pub fn add_to_linker_composed(
+    engine: &Engine,
+    component: &Component,
+    linker: &mut Linker<HostState>,
+) -> Result<()> {
     wasmos_runtime::add_all_to_linker(linker, |s: &mut HostState| &mut s.wasmos)?;
     wasmtime_wasi::p2::add_to_linker_async::<HostState>(linker)?;
     // wasi:http — needed by the openai-remote satisfier (which
@@ -198,11 +202,26 @@ pub fn add_to_linker_composed(linker: &mut Linker<HostState>) -> Result<()> {
     // wasi:http.  Registration cost is negligible; unused
     // linker entries don't affect instantiation.
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
+    // host:llama-runtime via the ADR-0029 bridge: install the
+    // `LlamaRuntimeHost` abstraction handler onto this raw-
+    // wasmtime Linker via `wasmos_runtime_select::sync_bridge_
+    // resource::install_host_call`. Migrated 2026-10-11 as Slice
+    // 2A of the cognition ADR-0029 arc; the previous
+    // `add_llama_runtime_to_linker(linker, getter)` call retired
+    // along with the host crate's raw wasmtime dep.
     #[cfg(feature = "llama-runtime")]
-    cognition_llama_runtime_host::add_llama_runtime_to_linker(
-        linker,
-        |s: &mut HostState| &mut s.extra_table,
-    )?;
+    {
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(cognition_llama_runtime_host::LlamaRuntimeHost::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            cognition_llama_runtime_host::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(|e| anyhow::anyhow!("install host:llama-runtime: {e}"))?;
+    }
     // ggml-webgpu-consumer's backend/register import — a
     // sibling satisfier that needs the imported
     // `cognition:ggml-webgpu-consumer/backend@0.1.0#register:
@@ -330,7 +349,7 @@ impl ComposedGuestHost {
             .map_err(|e| anyhow::anyhow!("Component::from_binary: {e}"))?;
 
         let mut linker: Linker<HostState> = Linker::new(&engine);
-        add_to_linker_composed(&mut linker)?;
+        add_to_linker_composed(&engine, &component, &mut linker)?;
 
         Ok(Self {
             inner: Arc::new(ComposedGuestHostInner {

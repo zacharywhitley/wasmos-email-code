@@ -71,16 +71,33 @@ impl WasiView for HostState {
 }
 
 /// Wire wasmos's full linker surface + wasi:preview2 async +
-/// `host:llama-runtime` into `linker`.  Same one-primitive
-/// shape the trocr / whisper composed hosts use for ORT.
+/// `host:llama-runtime` into `linker`.
+///
+/// `host:llama-runtime` is now wired through the ADR-0029 bridge:
+/// `cognition_llama_runtime_host::LlamaRuntimeHost` is the
+/// abstraction handler, installed on this raw-wasmtime Linker via
+/// `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
+/// The handler owns its own session side-table — `HostState::
+/// llama_table` is kept as a wasi-plumbing resource table only.
+/// Migrated 2026-10-11 as Slice 2A of the cognition ADR-0029 arc.
 pub fn add_to_linker_composed(
+    engine: &wasmtime::Engine,
+    component: &wasmtime::component::Component,
     linker: &mut Linker<HostState>,
 ) -> anyhow::Result<()> {
     wasmos_runtime::add_all_to_linker(linker, |s: &mut HostState| &mut s.wasmos)
         .map_err(anyhow::Error::from)?;
     wasmtime_wasi::p2::add_to_linker_async::<HostState>(linker)
         .map_err(anyhow::Error::from)?;
-    cognition_llama_runtime_host::add_llama_runtime_to_linker(linker, |s| &mut s.llama_table)
-        .map_err(anyhow::Error::from)?;
+    let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+        std::sync::Arc::new(cognition_llama_runtime_host::LlamaRuntimeHost::new());
+    wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+        engine,
+        linker,
+        component,
+        cognition_llama_runtime_host::INTERFACE_NAME,
+        handler,
+    )
+    .map_err(|e| anyhow::anyhow!("install host:llama-runtime: {e}"))?;
     Ok(())
 }
