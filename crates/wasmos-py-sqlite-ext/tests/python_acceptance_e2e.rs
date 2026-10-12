@@ -138,7 +138,13 @@ async fn run_pylon(
             if s.contains("wasi exit: 0") || s.contains("exit: 0)") {
                 Vec::new()
             } else {
-                return Err(anyhow::anyhow!("wasi:cli/run#run failed: {s}"));
+                // Non-zero exit — surface stdout/stderr in the error
+                // so the panic message carries the Python traceback.
+                let stdout = String::from_utf8_lossy(&stdout_cap.lock().unwrap()).to_string();
+                let stderr = String::from_utf8_lossy(&stderr_cap.lock().unwrap()).to_string();
+                return Err(anyhow::anyhow!(
+                    "wasi:cli/run#run failed: {s}\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}"
+                ));
             }
         }
     };

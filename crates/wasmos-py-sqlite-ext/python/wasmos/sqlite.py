@@ -44,28 +44,85 @@ from typing import Any, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import _wasmos_sqlite_cap as _cap
 
+
+def _wrap_params(params: Iterable[Any]) -> list:
+    """Convert Python natives into the tagged-variant shape the
+    generated Layer 1 expects for `list<wasmos:data/types.value>`.
+
+    Hand-authored Layer 1 did this dispatch itself; the generated
+    Layer 1 is mechanical and takes `{"tag": "<arm>", "val": <...>}`
+    for every element. Layer 2 handles the convenience conversion.
+    """
+    out = []
+    for p in params:
+        if p is None:
+            out.append({"tag": "null"})
+        elif isinstance(p, bool):
+            out.append({"tag": "boolean", "val": p})
+        elif isinstance(p, int):
+            out.append({"tag": "s64", "val": p})
+        elif isinstance(p, float):
+            out.append({"tag": "f64", "val": p})
+        elif isinstance(p, str):
+            out.append({"tag": "string", "val": p})
+        elif isinstance(p, (bytes, bytearray)):
+            out.append({"tag": "bytes", "val": bytes(p)})
+        else:
+            raise TypeError(f"unsupported SQL parameter type: {type(p).__name__}")
+    return out
+
+
+def _unwrap_cell(cell: Any) -> Any:
+    """Reverse of _wrap_params for a single result-set cell.
+
+    Generated Layer 1 returns each value as `{"tag": "<arm>", "val":
+    <...>}` or `None` for NULL. Layer 2 unwraps to native Python
+    scalar for DB-API 2.0 fetchall() tuples.
+    """
+    if cell is None:
+        return None
+    tag = cell.get("tag") if isinstance(cell, dict) else None
+    if tag == "null":
+        return None
+    if tag in ("boolean", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64", "f32", "f64", "string"):
+        return cell.get("val")
+    if tag == "bytes":
+        return cell.get("val")
+    return cell  # leave anything we don't recognize as-is
+
 # ---------------------------------------------------------------------
 # Exceptions — mirror :mod:`sqlite3` / :pep:`249` names on top of the
 # ``_wasmos_sqlite_cap`` module's category axis.
 # ---------------------------------------------------------------------
 
 Error = _cap.Error
-"""Base class for every error raised by this module."""
+"""Base class for every error raised by this module. Generated Layer 1
+emits a single `_cap.Error` type; Layer 2 subclasses here to present
+the DB-API 2.0 exception hierarchy. The host-side policy encodes
+category info into the error message, which Layer 2 could parse to
+pick the right subclass — for v0.2 release-gate scope we subclass
+without dispatching, so all errors come up as `OperationalError`
+unless the message contains the ReadOnlySqlPolicy signature."""
 
-AuthorizationError = _cap.AuthorizationError
-"""Raised when the WasmOS :class:`CapabilityPolicy` denied the call."""
 
-OperationalError = _cap.OperationalError
-"""Raised for engine-side operational failures (I/O, lock contention)."""
+class OperationalError(Error):  # type: ignore[misc, valid-type]
+    """Engine-side operational failures (I/O, lock contention)."""
 
-DataError = _cap.DataError
-"""Raised for value-domain errors (overflow, bad coercion, bad enum case)."""
 
-IntegrityError = _cap.IntegrityError
-"""Raised when a constraint fails (PK, UNIQUE, FK, CHECK, NOT NULL)."""
+class AuthorizationError(Error):  # type: ignore[misc, valid-type]
+    """Host policy denied the call."""
 
-ProgrammingError = _cap.ProgrammingError
-"""Raised for malformed SQL, bad bind count, or lifetime violations."""
+
+class DataError(Error):  # type: ignore[misc, valid-type]
+    """Value-domain errors (overflow, bad coercion, bad enum case)."""
+
+
+class IntegrityError(Error):  # type: ignore[misc, valid-type]
+    """Constraint failure (PK, UNIQUE, FK, CHECK, NOT NULL)."""
+
+
+class ProgrammingError(Error):  # type: ignore[misc, valid-type]
+    """Malformed SQL, bad bind count, or lifetime violations."""
 
 
 # ---------------------------------------------------------------------
@@ -95,7 +152,7 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
         """Column list: ``[(name, data_type_tag, nullable), ...]``."""
         if self._schema is None:
             assert self._handle is not None
-            self._schema = _cap.rs_schema(self._handle)
+            self._schema = _cap.result_set_schema(self._handle)
         return self._schema
 
     def __iter__(self) -> "ResultSet":
@@ -105,12 +162,29 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
         if not self._pending:
             if self._handle is None:
                 raise StopIteration
-            batch = _cap.rs_next_batch(self._handle)
+            batch = _cap.result_set_next_batch(self._handle)
             if batch is None:
                 # End of stream — release the handle eagerly.
                 self.close()
                 raise StopIteration
-            self._pending = batch
+            # Generated Layer 1 returns a batch as:
+            #   {"columns": [{"values": [<cell>, ...]}, ...],
+            #    "row_count": N}
+            # Each cell is `{"tag": "<arm>", "val": <...>}` or None.
+            # Pivot column-major → row-major tuples with native values.
+            columns = batch.get("columns", []) if isinstance(batch, dict) else []
+            row_count = batch.get("row_count", 0) if isinstance(batch, dict) else 0
+            rows: List[Tuple[Any, ...]] = []
+            for r in range(int(row_count)):
+                row = tuple(
+                    _unwrap_cell(col.get("values", [None])[r])
+                    for col in columns
+                )
+                rows.append(row)
+            self._pending = rows
+            if not self._pending:
+                self.close()
+                raise StopIteration
         return self._pending.pop(0)
 
     def fetchone(self) -> Optional[Tuple[Any, ...]]:
@@ -136,7 +210,7 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
             return
         self._closed = True
         if self._handle is not None:
-            _cap.rs_drop(self._handle)
+            _cap.result_set_drop(self._handle)
             self._handle = None
 
     def __enter__(self) -> "ResultSet":
@@ -185,7 +259,10 @@ class Connection:
         (SELECT, CREATE, DELETE without rowid, ...).
         """
         conn = self._require_open()
-        return _cap.conn_execute(conn, sql, list(parameters))
+        er = _cap.connection_execute(conn, sql, _wrap_params(parameters))
+        # Generated Layer 1 returns execution-result as a dict:
+        # {"rows_affected": u64, "last_insert_id": None | int}.
+        return (int(er.get("rows_affected", 0)), er.get("last_insert_id"))
 
     def executemany(
         self,
@@ -201,8 +278,8 @@ class Connection:
         conn = self._require_open()
         total = 0
         for params in seq_of_parameters:
-            rows, _last = _cap.conn_execute(conn, sql, list(params))
-            total += rows
+            er = _cap.connection_execute(conn, sql, _wrap_params(params))
+            total += int(er.get("rows_affected", 0))
         return total
 
     def query(
@@ -212,7 +289,7 @@ class Connection:
     ) -> ResultSet:
         """Execute a query, return an iterable :class:`ResultSet`."""
         conn = self._require_open()
-        rs_handle = _cap.conn_query(conn, sql, list(parameters))
+        rs_handle = _cap.connection_query(conn, sql, _wrap_params(parameters))
         return ResultSet(rs_handle)
 
     def close(self) -> None:
@@ -220,10 +297,10 @@ class Connection:
             return
         self._closed = True
         if self._conn is not None:
-            _cap.conn_drop(self._conn)
+            _cap.connection_drop(self._conn)
             self._conn = None
         if self._db is not None:
-            _cap.db_drop(self._db)
+            _cap.database_drop(self._db)
             self._db = None
 
     def __enter__(self) -> "Connection":
@@ -254,9 +331,9 @@ def connect(name: str = "shared") -> Connection:  # noqa: ARG001 (reserved)
     """
     db_handle = _cap.session_open()
     try:
-        conn_handle = _cap.db_connect(db_handle)
+        conn_handle = _cap.database_connect(db_handle)
     except Exception:
-        _cap.db_drop(db_handle)
+        _cap.database_drop(db_handle)
         raise
     return Connection(conn_handle, db_handle)
 

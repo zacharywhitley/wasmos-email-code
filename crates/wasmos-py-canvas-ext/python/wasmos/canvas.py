@@ -66,15 +66,15 @@ class _Path:
         self._handle = handle
 
     def move_to(self, x: float, y: float) -> "_Path":
-        _cap.move_to(self._handle, float(x), float(y))
+        _cap.context_move_to(self._handle, float(x), float(y))
         return self
 
     def line_to(self, x: float, y: float) -> "_Path":
-        _cap.line_to(self._handle, float(x), float(y))
+        _cap.context_line_to(self._handle, float(x), float(y))
         return self
 
     def stroke(self) -> None:
-        _cap.stroke(self._handle)
+        _cap.context_stroke(self._handle)
 
 
 class Context:
@@ -98,7 +98,7 @@ class Context:
 
     @fill_style.setter
     def fill_style(self, value: str) -> None:
-        _cap.set_fill_style(self._require_handle(), str(value))
+        _cap.context_set_fill_style(self._require_handle(), str(value))
 
     @property
     def stroke_style(self) -> None:
@@ -106,7 +106,7 @@ class Context:
 
     @stroke_style.setter
     def stroke_style(self, value: str) -> None:
-        _cap.set_stroke_style(self._require_handle(), str(value))
+        _cap.context_set_stroke_style(self._require_handle(), str(value))
 
     @property
     def line_width(self) -> None:
@@ -114,18 +114,18 @@ class Context:
 
     @line_width.setter
     def line_width(self, value: float) -> None:
-        _cap.set_line_width(self._require_handle(), float(value))
+        _cap.context_set_line_width(self._require_handle(), float(value))
 
     # -- rect ops with positional-or-keyword width/height ------------
 
     def clear_rect(self, x: float, y: float, w: float = 0.0, h: float = 0.0) -> None:
-        _cap.clear_rect(self._require_handle(), float(x), float(y), float(w), float(h))
+        _cap.context_clear_rect(self._require_handle(), float(x), float(y), float(w), float(h))
 
     def fill_rect(self, x: float, y: float, w: float = 0.0, h: float = 0.0) -> None:
-        _cap.fill_rect(self._require_handle(), float(x), float(y), float(w), float(h))
+        _cap.context_fill_rect(self._require_handle(), float(x), float(y), float(w), float(h))
 
     def stroke_rect(self, x: float, y: float, w: float = 0.0, h: float = 0.0) -> None:
-        _cap.stroke_rect(self._require_handle(), float(x), float(y), float(w), float(h))
+        _cap.context_stroke_rect(self._require_handle(), float(x), float(y), float(w), float(h))
 
     # -- path context manager ----------------------------------------
 
@@ -137,7 +137,7 @@ class Context:
         issues the move/line ops; the caller invokes ``stroke`` (or a
         future ``fill``) inside the block.
         """
-        _cap.begin_path(self._require_handle())
+        _cap.context_begin_path(self._require_handle())
         yield _Path(self._require_handle())
 
     # -- lifecycle ---------------------------------------------------
@@ -170,7 +170,7 @@ class Context:
 
 def open() -> Context:  # noqa: A001 — mirrors the WIT verb
     """Open a new Canvas 2D context (host-provided)."""
-    return Context(_cap.context_open())
+    return Context(_cap.context_open())  # static ctor stays `<res>_<name>`
 
 
 __all__ = ["Context", "Error", "open"]

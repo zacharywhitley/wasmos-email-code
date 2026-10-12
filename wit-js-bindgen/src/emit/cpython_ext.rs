@@ -37,6 +37,12 @@ pub fn generate(resolve: &Resolve, world_id: WorldId) -> Result<(String, String)
     let world: &World = &resolve.worlds[world_id];
     let module_name = cap_module_name(&world.name);
 
+    // Thread the world's canonical `<world>_string_t` type name
+    // through the emitter for string marshalling. wit-bindgen-c
+    // emits this typedef at the world prefix.
+    let world_snake = world.name.replace('-', "_");
+    set_world_string_type(format!("{world_snake}_string_t"));
+
     let mut c = String::new();
     let mut toml = String::new();
 
@@ -316,29 +322,43 @@ fn emit_function(
         _ => format!("{iface_c_prefix}_{}", bare_name.replace('-', "_")),
     };
 
-    // Python wrapper function name.
-    let py_fn_name = format!("cap_{}", bare_name.to_snake_case());
+    // Python wrapper function name — must be unique across the
+    // emitted module. Methods with the same bare name on different
+    // resources (e.g. connection.execute vs statement.execute vs
+    // transaction.execute) must get distinct C symbols. Freestanding
+    // functions are prefixed with the interface name to disambiguate
+    // across multiple interfaces in the same world.
+    let iface_short = iface
+        .name
+        .clone()
+        .unwrap_or_default()
+        .to_snake_case();
+    let py_fn_name = match &resource_name {
+        Some(r) if !is_ctor => format!(
+            "cap_{}_{}",
+            r.to_snake_case(),
+            bare_name.to_snake_case()
+        ),
+        Some(r) if is_ctor => format!("cap_{}_new", r.to_snake_case()),
+        None => format!("cap_{}_{}", iface_short, bare_name.to_snake_case()),
+        _ => format!("cap_{}", bare_name.to_snake_case()),
+    };
     let py_display_name = if resource_name.is_some() {
         if is_ctor {
             format!(
                 "{}_new",
                 resource_name.as_ref().unwrap().to_snake_case()
             )
-        } else if is_static {
-            // Statics are mounted directly at module level with their
-            // bare name — matches Sapera convention for static ctors
-            // like `_wasmos_canvas_cap.context_open`.
+        } else {
             format!(
                 "{}_{}",
                 resource_name.as_ref().unwrap().to_snake_case(),
                 bare_name.to_snake_case()
             )
-        } else {
-            // Methods: just bare name. `fill_rect` etc.
-            bare_name.to_snake_case()
         }
     } else {
-        bare_name.to_snake_case()
+        // Freestanding: `<iface>_<name>`.
+        format!("{iface_short}_{}", bare_name.to_snake_case())
     };
 
     emit_py_wrapper(
@@ -616,27 +636,25 @@ fn iface_prefix_from_fn(c_fn_name: &str) -> String {
     c_fn_name.to_string()
 }
 
-/// Derive the `<prefix>_cap_import_string_t` type from the C
-/// function name. wit-bindgen-c names its common `_string_t` under
-/// the WORLD prefix, not the iface prefix — but the iface prefix is
-/// what we have here. We use the generic `uint8_t *` + len fields,
-/// relying on structural compatibility; the generated header's
-/// `<world>_string_t` is a two-field struct that any `_string_t`
-/// typedef aliasing `(uint8_t *, size_t)` matches.
-fn cap_import_string_type_from_fn(c_fn_name: &str) -> String {
-    // Walk back the iface prefix to find the world prefix. The
-    // wit-bindgen-c layout emits `<world-with-under>_string_t`.
-    // For a Canvas world `wasmos-canvas-cap-import` the world
-    // prefix is `wasmos_canvas_cap_import`. The iface prefix is
-    // `browser_canvas_min_canvas`. These don't share a stem — we
-    // can't derive one from the other mechanically.
-    //
-    // Pragmatic fix: emit the known-stable name
-    // `wasmos_canvas_cap_import_string_t` for Canvas-pilot scope.
-    // A proper fix (plumb the world name into marshal_py_in) is
-    // a follow-on along with records / lists / variants.
-    let _ = c_fn_name;
-    "wasmos_canvas_cap_import_string_t".to_string()
+/// Derive the `<world-prefix>_string_t` type name.
+///
+/// wit-bindgen-c emits a common `_string_t` typedef under the WORLD
+/// prefix (snake_case of world name). We thread the world name
+/// through at emission time to produce the right one.
+fn cap_import_string_type_from_fn(_c_fn_name: &str) -> String {
+    // Legacy: assumes a thread-local or module-level world name.
+    // Replaced by the thread-local shim below. Kept for Stage 1
+    // backward compat but never called in Stage 2+ paths.
+    CURRENT_WORLD_STRING_T.with(|cell| cell.borrow().clone())
+}
+
+thread_local! {
+    static CURRENT_WORLD_STRING_T: std::cell::RefCell<String> =
+        std::cell::RefCell::new("wasmos_canvas_cap_import_string_t".to_string());
+}
+
+fn set_world_string_type(name: String) {
+    CURRENT_WORLD_STRING_T.with(|cell| *cell.borrow_mut() = name);
 }
 
 fn marshal_wit_call_and_return(
@@ -762,13 +780,31 @@ fn c_type_decl(resolve: &Resolve, ty: &Type, var: &str) -> String {
                 | TypeDefKind::Variant(_)
                 | TypeDefKind::Enum(_)
                 | TypeDefKind::Flags(_)
-                | TypeDefKind::Option(_)
-                | TypeDefKind::List(_)
                 | TypeDefKind::Type(_) => {
-                    // Use wit-bindgen-c's named typedef if the type has a name.
                     let name = td.name.clone().unwrap_or_default().replace('-', "_");
                     let prefix = iface_prefix_for_type(resolve, *tid);
                     format!("{prefix}_{name}_t {var};")
+                }
+                TypeDefKind::Option(inner) => {
+                    // Anonymous Option<T>: <prefix>_option_<elem>_t.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    if name.is_empty() {
+                        let elem = c_type_tag_for_inner(resolve, inner);
+                        format!("{prefix}_option_{elem}_t {var};")
+                    } else {
+                        format!("{prefix}_{name}_t {var};")
+                    }
+                }
+                TypeDefKind::List(inner) => {
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    if name.is_empty() {
+                        let elem = c_type_tag_for_inner(resolve, inner);
+                        format!("{prefix}_list_{elem}_t {var};")
+                    } else {
+                        format!("{prefix}_{name}_t {var};")
+                    }
                 }
                 other => format!("/* unsupported {other:?} */ int {var};"),
             }
@@ -785,17 +821,52 @@ fn handle_prefix_resource(resolve: &Resolve, res_tid: TypeId) -> (String, String
 }
 
 /// Given a type id, produce the wit-bindgen-c prefix (`<ns>_<pkg>_<iface>`).
+/// For anonymous aggregate types (Option<T>, List<T>, Result<T, E>)
+/// whose owner may be World or unset, walk into the inner element to
+/// find the interface that defined it — wit-bindgen-c inherits the
+/// typedef's prefix from where the type was first materialized, which
+/// in practice means the interface that USES the aggregate (via a
+/// method return / parameter).
 fn iface_prefix_for_type(resolve: &Resolve, tid: TypeId) -> String {
     let td = &resolve.types[tid];
     if let wit_parser::TypeOwner::Interface(iid) = &td.owner {
-        let iface = &resolve.interfaces[*iid];
-        if let Some(pkg_id) = iface.package {
-            let pkg = &resolve.packages[pkg_id];
-            let ns = pkg.name.namespace.replace('-', "_");
-            let pname = pkg.name.name.replace('-', "_");
-            let iname = iface.name.clone().unwrap_or_default().replace('-', "_");
-            return format!("{ns}_{pname}_{iname}");
+        return iface_prefix_from_iface(resolve, *iid);
+    }
+    // Fallback: for anonymous aggregates, derive the prefix from an
+    // inner element with a known owner.
+    match &td.kind {
+        TypeDefKind::Option(inner) | TypeDefKind::List(inner) => {
+            iface_prefix_for_inner(resolve, inner)
         }
+        TypeDefKind::Result(res) => {
+            if let Some(ok) = &res.ok {
+                let p = iface_prefix_for_inner(resolve, ok);
+                if p != "unknown_prefix" { return p; }
+            }
+            if let Some(err) = &res.err {
+                return iface_prefix_for_inner(resolve, err);
+            }
+            "unknown_prefix".to_string()
+        }
+        _ => "unknown_prefix".to_string(),
+    }
+}
+
+fn iface_prefix_from_iface(resolve: &Resolve, iid: InterfaceId) -> String {
+    let iface = &resolve.interfaces[iid];
+    if let Some(pkg_id) = iface.package {
+        let pkg = &resolve.packages[pkg_id];
+        let ns = pkg.name.namespace.replace('-', "_");
+        let pname = pkg.name.name.replace('-', "_");
+        let iname = iface.name.clone().unwrap_or_default().replace('-', "_");
+        return format!("{ns}_{pname}_{iname}");
+    }
+    "unknown_prefix".to_string()
+}
+
+fn iface_prefix_for_inner(resolve: &Resolve, ty: &Type) -> String {
+    if let Type::Id(inner_tid) = ty {
+        return iface_prefix_for_type(resolve, *inner_tid);
     }
     "unknown_prefix".to_string()
 }
@@ -901,8 +972,25 @@ fn emit_call_and_convert_ret(
                     c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
                     emit_convert_c_to_py(resolve, ty, var, c)?;
                 }
+                TypeDefKind::Option(inner) => {
+                    // Top-level `-> option<T>` uses the wit-bindgen-c
+                    // pattern `bool fn(args, T *ret)` — the bool is
+                    // the is_some discriminant. (Contrast with nested
+                    // Options which use `_option_T_t { is_some, val }`.)
+                    let decl = c_type_decl(resolve, inner, var);
+                    c.push_str(&format!("    {decl}\n"));
+                    let call_args = if args_joined.is_empty() {
+                        format!("&{var}")
+                    } else {
+                        format!("{args_joined}, &{var}")
+                    };
+                    c.push_str(&format!(
+                        "    if (!{c_fn_name}({call_args})) {{ Py_RETURN_NONE; }}\n"
+                    ));
+                    emit_convert_c_to_py(resolve, inner, var, c)?;
+                }
                 _ => {
-                    // Aggregate (record/option/list/variant/enum/flags)
+                    // Aggregate (record/list/variant/enum/flags)
                     // returns use the wit-bindgen-c out-param
                     // convention: fn(args, &ret).
                     let decl = c_type_decl(resolve, ty, var);

@@ -24,124 +24,125 @@ static void raise_cap_error(const char *msg) {
 /* --- interface browser:canvas-min/canvas@0.1.0 --- */
 
 static PyObject *
-cap_open(PyObject *self, PyObject *args)
+cap_context_open(PyObject *self, PyObject *args)
 {
     (void)args;
-    __typeof__(browser_canvas_min_canvas_static_context_open()) _ret = browser_canvas_min_canvas_static_context_open();
+    browser_canvas_min_canvas_own_context_t _ret;
+    _ret = browser_canvas_min_canvas_static_context_open();
     return PyLong_FromLong(_ret.__handle);
 }
 
 static PyObject *
-cap_set_fill_style(PyObject *self, PyObject *args)
+cap_context_set_fill_style(PyObject *self, PyObject *args)
 {
     long _arg_self;
     const char *_arg_value_s;
     Py_ssize_t _arg_value_slen;
     wasmos_canvas_cap_import_string_t _arg_value_wit;
-    if (!PyArg_ParseTuple(args, "ls#:set_fill_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "ls#:context_set_fill_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
     { size_t _l = (size_t)_arg_value_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_value_s, _l); _arg_value_wit.ptr = _p; _arg_value_wit.len = _l; }
     browser_canvas_min_canvas_method_context_set_fill_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, &_arg_value_wit);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_set_stroke_style(PyObject *self, PyObject *args)
+cap_context_set_stroke_style(PyObject *self, PyObject *args)
 {
     long _arg_self;
     const char *_arg_value_s;
     Py_ssize_t _arg_value_slen;
     wasmos_canvas_cap_import_string_t _arg_value_wit;
-    if (!PyArg_ParseTuple(args, "ls#:set_stroke_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
+    if (!PyArg_ParseTuple(args, "ls#:context_set_stroke_style", &_arg_self, &_arg_value_s, &_arg_value_slen)) return NULL;
     { size_t _l = (size_t)_arg_value_slen; uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); if (!_p) { PyErr_NoMemory(); return NULL; } if (_l > 0) memcpy(_p, _arg_value_s, _l); _arg_value_wit.ptr = _p; _arg_value_wit.len = _l; }
     browser_canvas_min_canvas_method_context_set_stroke_style((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, &_arg_value_wit);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_set_line_width(PyObject *self, PyObject *args)
+cap_context_set_line_width(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_value;
-    if (!PyArg_ParseTuple(args, "ld:set_line_width", &_arg_self, &_arg_value)) return NULL;
+    if (!PyArg_ParseTuple(args, "ld:context_set_line_width", &_arg_self, &_arg_value)) return NULL;
     browser_canvas_min_canvas_method_context_set_line_width((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_value);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_clear_rect(PyObject *self, PyObject *args)
+cap_context_clear_rect(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:clear_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (!PyArg_ParseTuple(args, "ldddd:context_clear_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
     browser_canvas_min_canvas_method_context_clear_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_fill_rect(PyObject *self, PyObject *args)
+cap_context_fill_rect(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:fill_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (!PyArg_ParseTuple(args, "ldddd:context_fill_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
     browser_canvas_min_canvas_method_context_fill_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_stroke_rect(PyObject *self, PyObject *args)
+cap_context_stroke_rect(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_x;
     double _arg_y;
     double _arg_w;
     double _arg_h;
-    if (!PyArg_ParseTuple(args, "ldddd:stroke_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
+    if (!PyArg_ParseTuple(args, "ldddd:context_stroke_rect", &_arg_self, &_arg_x, &_arg_y, &_arg_w, &_arg_h)) return NULL;
     browser_canvas_min_canvas_method_context_stroke_rect((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y, _arg_w, _arg_h);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_begin_path(PyObject *self, PyObject *args)
+cap_context_begin_path(PyObject *self, PyObject *args)
 {
     long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:begin_path", &_arg_self)) return NULL;
+    if (!PyArg_ParseTuple(args, "l:context_begin_path", &_arg_self)) return NULL;
     browser_canvas_min_canvas_method_context_begin_path((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self });
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_move_to(PyObject *self, PyObject *args)
+cap_context_move_to(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_x;
     double _arg_y;
-    if (!PyArg_ParseTuple(args, "ldd:move_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
+    if (!PyArg_ParseTuple(args, "ldd:context_move_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
     browser_canvas_min_canvas_method_context_move_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_line_to(PyObject *self, PyObject *args)
+cap_context_line_to(PyObject *self, PyObject *args)
 {
     long _arg_self;
     double _arg_x;
     double _arg_y;
-    if (!PyArg_ParseTuple(args, "ldd:line_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
+    if (!PyArg_ParseTuple(args, "ldd:context_line_to", &_arg_self, &_arg_x, &_arg_y)) return NULL;
     browser_canvas_min_canvas_method_context_line_to((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self }, _arg_x, _arg_y);
     Py_RETURN_NONE;
 }
 
 static PyObject *
-cap_stroke(PyObject *self, PyObject *args)
+cap_context_stroke(PyObject *self, PyObject *args)
 {
     long _arg_self;
-    if (!PyArg_ParseTuple(args, "l:stroke", &_arg_self)) return NULL;
+    if (!PyArg_ParseTuple(args, "l:context_stroke", &_arg_self)) return NULL;
     browser_canvas_min_canvas_method_context_stroke((browser_canvas_min_canvas_borrow_context_t){ .__handle = (int32_t) _arg_self });
     Py_RETURN_NONE;
 }
@@ -157,17 +158,17 @@ cap_context_drop(PyObject *self, PyObject *args)
 }
 
 static PyMethodDef CapMethods[] = {
-    {"context_open", cap_open, METH_VARARGS, "WIT [static]context.open"},
-    {"set_fill_style", cap_set_fill_style, METH_VARARGS, "WIT [method]context.set-fill-style"},
-    {"set_stroke_style", cap_set_stroke_style, METH_VARARGS, "WIT [method]context.set-stroke-style"},
-    {"set_line_width", cap_set_line_width, METH_VARARGS, "WIT [method]context.set-line-width"},
-    {"clear_rect", cap_clear_rect, METH_VARARGS, "WIT [method]context.clear-rect"},
-    {"fill_rect", cap_fill_rect, METH_VARARGS, "WIT [method]context.fill-rect"},
-    {"stroke_rect", cap_stroke_rect, METH_VARARGS, "WIT [method]context.stroke-rect"},
-    {"begin_path", cap_begin_path, METH_VARARGS, "WIT [method]context.begin-path"},
-    {"move_to", cap_move_to, METH_VARARGS, "WIT [method]context.move-to"},
-    {"line_to", cap_line_to, METH_VARARGS, "WIT [method]context.line-to"},
-    {"stroke", cap_stroke, METH_VARARGS, "WIT [method]context.stroke"},
+    {"context_open", cap_context_open, METH_VARARGS, "WIT [static]context.open"},
+    {"context_set_fill_style", cap_context_set_fill_style, METH_VARARGS, "WIT [method]context.set-fill-style"},
+    {"context_set_stroke_style", cap_context_set_stroke_style, METH_VARARGS, "WIT [method]context.set-stroke-style"},
+    {"context_set_line_width", cap_context_set_line_width, METH_VARARGS, "WIT [method]context.set-line-width"},
+    {"context_clear_rect", cap_context_clear_rect, METH_VARARGS, "WIT [method]context.clear-rect"},
+    {"context_fill_rect", cap_context_fill_rect, METH_VARARGS, "WIT [method]context.fill-rect"},
+    {"context_stroke_rect", cap_context_stroke_rect, METH_VARARGS, "WIT [method]context.stroke-rect"},
+    {"context_begin_path", cap_context_begin_path, METH_VARARGS, "WIT [method]context.begin-path"},
+    {"context_move_to", cap_context_move_to, METH_VARARGS, "WIT [method]context.move-to"},
+    {"context_line_to", cap_context_line_to, METH_VARARGS, "WIT [method]context.line-to"},
+    {"context_stroke", cap_context_stroke, METH_VARARGS, "WIT [method]context.stroke"},
     {"context_drop", cap_context_drop, METH_VARARGS, "drop own<context>"},
     {NULL, NULL, 0, NULL}
 };
