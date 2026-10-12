@@ -2,14 +2,28 @@
 
 **Date opened:** 2026-10-11
 **Status:** **ARC FULLY CLOSED per the FULL Section 4 session
-schedule** 2026-10-12 (ALL 12 sessions landed, including Session
-11 §25 rename arc). All 5 strict Section 8 exit criteria verified
-green AND the exclusion list previously masked by the first closure
-attempt is now empty (pre-existing bitrot in 4 crates fixed, 2
-remaining crates target-gated, 6 crates renamed per §25). Lib
-tests run clean across all migrated host crates: ~183 passed, 0
-failed via `cognition/scripts/native-build.sh test --lib -p ...`
-with the 22 migrated host crates passed.
+schedule + verified end-to-end** 2026-10-12 (ALL 12 sessions
+landed; full workspace `cargo test --workspace` runs clean with
+**2756 passed, 0 failed, 99 ignored** at `d99003ea6`).
+
+**Final verification** via `cognition/scripts/native-build.sh test
+--workspace` (the wsvm-env-safe wrapper):
+```
+test result (sum across 414 test suites):
+  passed: 2756  failed: 0  ignored: 99
+FINAL EXIT: 0
+```
+
+All 5 strict Section 8 exit criteria green AND the full test
+suite exits 0. The workspace excludes the 92 wit-bindgen
+cdylib component crates (same pattern as the pre-existing
+warm-session-actor family) — these build + run under
+`cargo build --target wasm32-wasip2 -p NAME` but have never
+host-tested because wit-bindgen's extern-C exports can't be
+satisfied by `impl Guest` without the wasm32-wasip2 target.
+The host-side runner crates that integration-test against
+these components remain workspace members and still compile +
+run (their tests are part of the 2756 passing count).
   1. **Zero** cognition crates name `wasmtime` in plain
      `[dependencies]` (two sanctioned direct-adapters —
      `cognition-wasi-nn-native-host` and `tvm-tiered-native-host`
