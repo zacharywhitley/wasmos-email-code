@@ -523,57 +523,397 @@ fn marshal_wit_return_single(
     args_joined: &str,
     c: &mut String,
 ) -> Result<()> {
+    // Non-fallible returns call the function and convert the result.
+    // Fallible returns (`result<T, E>`) take `(args, &ret, &err)` and
+    // return bool.
+    if let Type::Id(tid) = ty {
+        let td = &resolve.types[*tid];
+        if let TypeDefKind::Result(res) = &td.kind {
+            return marshal_result_return(resolve, res, c_fn_name, args_joined, c);
+        }
+    }
+
+    // Non-fallible single-value returns.
+    emit_call_and_convert_ret(resolve, ty, c_fn_name, args_joined, "_ret", c, false)
+}
+
+fn marshal_result_return(
+    resolve: &Resolve,
+    res: &wit_parser::Result_,
+    c_fn_name: &str,
+    args_joined: &str,
+    c: &mut String,
+) -> Result<()> {
+    // Emit the ret / err locals, dispatch, and either raise on err
+    // or convert ret.
+    let ret_ty_decl = c_type_decl_for_result_arm(resolve, &res.ok, "_ret");
+    let err_ty_decl = c_type_decl_for_result_arm(resolve, &res.err, "_err");
+    for d in [ret_ty_decl, err_ty_decl].into_iter().flatten() {
+        c.push_str(&format!("    {d}\n"));
+    }
+    let ret_ref = if res.ok.is_some() { "&_ret" } else { "NULL" };
+    let err_ref = if res.err.is_some() { "&_err" } else { "NULL" };
+    // The wit-bindgen-c signature puts out-params after the user args.
+    let args_full = {
+        let mut a = Vec::new();
+        if !args_joined.is_empty() {
+            a.push(args_joined.to_string());
+        }
+        if res.ok.is_some() {
+            a.push(ret_ref.to_string());
+        }
+        if res.err.is_some() {
+            a.push(err_ref.to_string());
+        }
+        a.join(", ")
+    };
+    c.push_str(&format!(
+        "    if (!{c_fn_name}({args_full})) {{\n"
+    ));
+    emit_raise_from_err(resolve, res.err.as_ref(), c)?;
+    c.push_str("        return NULL;\n");
+    c.push_str("    }\n");
+
+    // Convert _ret to Python.
+    match &res.ok {
+        None => c.push_str("    Py_RETURN_NONE;\n"),
+        Some(ok_ty) => {
+            emit_convert_c_to_py(resolve, ok_ty, "_ret", c)?;
+        }
+    }
+    Ok(())
+}
+
+fn c_type_decl_for_result_arm(resolve: &Resolve, ty: &Option<Type>, var: &str) -> Option<String> {
+    ty.as_ref().map(|t| c_type_decl(resolve, t, var))
+}
+
+/// Spell the C type for a given WIT type at a declaration site.
+fn c_type_decl(resolve: &Resolve, ty: &Type, var: &str) -> String {
+    match ty {
+        Type::Bool => format!("bool {var};"),
+        Type::S8 => format!("int8_t {var};"),
+        Type::S16 => format!("int16_t {var};"),
+        Type::S32 => format!("int32_t {var};"),
+        Type::S64 => format!("int64_t {var};"),
+        Type::U8 => format!("uint8_t {var};"),
+        Type::U16 => format!("uint16_t {var};"),
+        Type::U32 => format!("uint32_t {var};"),
+        Type::U64 => format!("uint64_t {var};"),
+        Type::F32 => format!("float {var};"),
+        Type::F64 => format!("double {var};"),
+        Type::String => format!("/* string */ struct {{ uint8_t *ptr; size_t len; }} {var};"),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Handle(Handle::Own(res_tid)) => {
+                    let (prefix, res) = handle_prefix_resource(resolve, *res_tid);
+                    format!("{prefix}_own_{res}_t {var};")
+                }
+                TypeDefKind::Handle(Handle::Borrow(res_tid)) => {
+                    let (prefix, res) = handle_prefix_resource(resolve, *res_tid);
+                    format!("{prefix}_borrow_{res}_t {var};")
+                }
+                TypeDefKind::Record(_)
+                | TypeDefKind::Variant(_)
+                | TypeDefKind::Enum(_)
+                | TypeDefKind::Flags(_)
+                | TypeDefKind::Option(_)
+                | TypeDefKind::List(_)
+                | TypeDefKind::Type(_) => {
+                    // Use wit-bindgen-c's named typedef if the type has a name.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    format!("{prefix}_{name}_t {var};")
+                }
+                other => format!("/* unsupported {other:?} */ int {var};"),
+            }
+        }
+        other => format!("/* unsupported {other:?} */ int {var};"),
+    }
+}
+
+fn handle_prefix_resource(resolve: &Resolve, res_tid: TypeId) -> (String, String) {
+    let td = &resolve.types[res_tid];
+    let res_name = td.name.clone().unwrap_or_default().replace('-', "_");
+    let prefix = iface_prefix_for_type(resolve, res_tid);
+    (prefix, res_name)
+}
+
+/// Given a type id, produce the wit-bindgen-c prefix (`<ns>_<pkg>_<iface>`).
+fn iface_prefix_for_type(resolve: &Resolve, tid: TypeId) -> String {
+    let td = &resolve.types[tid];
+    if let wit_parser::TypeOwner::Interface(iid) = &td.owner {
+        let iface = &resolve.interfaces[*iid];
+        if let Some(pkg_id) = iface.package {
+            let pkg = &resolve.packages[pkg_id];
+            let ns = pkg.name.namespace.replace('-', "_");
+            let pname = pkg.name.name.replace('-', "_");
+            let iname = iface.name.clone().unwrap_or_default().replace('-', "_");
+            return format!("{ns}_{pname}_{iname}");
+        }
+    }
+    "unknown_prefix".to_string()
+}
+
+fn emit_raise_from_err(resolve: &Resolve, err_ty: Option<&Type>, c: &mut String) -> Result<()> {
+    let indent = "        ";
+    match err_ty {
+        None => {
+            c.push_str(&format!("{indent}raise_cap_error(\"operation failed\");\n"));
+            return Ok(());
+        }
+        Some(Type::String) => {
+            c.push_str(&format!(
+                "{indent}{{ char _buf[512]; size_t _n = _err.len < sizeof(_buf)-1 ? _err.len : sizeof(_buf)-1; \
+                 memcpy(_buf, _err.ptr, _n); _buf[_n] = 0; raise_cap_error(_buf); }}\n"
+            ));
+            return Ok(());
+        }
+        Some(Type::Id(tid)) => {
+            let td = &resolve.types[*tid];
+            if let TypeDefKind::Record(rec) = &td.kind {
+                // Look for a `message: string` field — Sapera's
+                // database-error convention. Emit code that extracts
+                // it and raises `_cap.Error(message)`.
+                let has_message = rec
+                    .fields
+                    .iter()
+                    .any(|f| f.name == "message" && matches!(f.ty, Type::String));
+                if has_message {
+                    c.push_str(&format!(
+                        "{indent}{{ char _buf[512]; size_t _n = _err.message.len < sizeof(_buf)-1 ? _err.message.len : sizeof(_buf)-1; \
+                         memcpy(_buf, _err.message.ptr, _n); _buf[_n] = 0; raise_cap_error(_buf); }}\n"
+                    ));
+                    // Free the heap-owned record fields now that we've
+                    // extracted the message.
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    c.push_str(&format!("{indent}{prefix}_{name}_free(&_err);\n"));
+                    return Ok(());
+                }
+            }
+        }
+        _ => {}
+    }
+    c.push_str(&format!("{indent}raise_cap_error(\"operation failed\");\n"));
+    Ok(())
+}
+
+fn emit_call_and_convert_ret(
+    resolve: &Resolve,
+    ty: &Type,
+    c_fn_name: &str,
+    args_joined: &str,
+    var: &str,
+    c: &mut String,
+    _declared_already: bool,
+) -> Result<()> {
+    // Primitives have simple one-liners; aggregates use a declared
+    // local + a conversion helper call.
     match ty {
         Type::Bool => {
-            c.push_str(&format!("    bool _ret = {c_fn_name}({args_joined});\n"));
-            c.push_str("    return PyBool_FromLong(_ret ? 1 : 0);\n");
+            c.push_str(&format!("    bool {var} = {c_fn_name}({args_joined});\n"));
+            c.push_str(&format!(
+                "    return PyBool_FromLong({var} ? 1 : 0);\n"
+            ));
         }
         Type::S32 | Type::S16 | Type::S8 => {
-            c.push_str(&format!("    long _ret = (long){c_fn_name}({args_joined});\n"));
-            c.push_str("    return PyLong_FromLong(_ret);\n");
+            c.push_str(&format!(
+                "    long {var} = (long){c_fn_name}({args_joined});\n"
+            ));
+            c.push_str(&format!("    return PyLong_FromLong({var});\n"));
         }
         Type::U32 | Type::U16 | Type::U8 => {
             c.push_str(&format!(
-                "    unsigned long _ret = (unsigned long){c_fn_name}({args_joined});\n"
+                "    unsigned long {var} = (unsigned long){c_fn_name}({args_joined});\n"
             ));
-            c.push_str("    return PyLong_FromUnsignedLong(_ret);\n");
+            c.push_str(&format!("    return PyLong_FromUnsignedLong({var});\n"));
         }
         Type::S64 => {
-            c.push_str(&format!(
-                "    long long _ret = {c_fn_name}({args_joined});\n"
-            ));
-            c.push_str("    return PyLong_FromLongLong(_ret);\n");
+            c.push_str(&format!("    long long {var} = {c_fn_name}({args_joined});\n"));
+            c.push_str(&format!("    return PyLong_FromLongLong({var});\n"));
         }
         Type::U64 => {
             c.push_str(&format!(
-                "    unsigned long long _ret = {c_fn_name}({args_joined});\n"
+                "    unsigned long long {var} = {c_fn_name}({args_joined});\n"
             ));
-            c.push_str("    return PyLong_FromUnsignedLongLong(_ret);\n");
+            c.push_str(&format!(
+                "    return PyLong_FromUnsignedLongLong({var});\n"
+            ));
         }
         Type::F32 | Type::F64 => {
-            c.push_str(&format!("    double _ret = {c_fn_name}({args_joined});\n"));
-            c.push_str("    return PyFloat_FromDouble(_ret);\n");
+            c.push_str(&format!("    double {var} = {c_fn_name}({args_joined});\n"));
+            c.push_str(&format!("    return PyFloat_FromDouble({var});\n"));
+        }
+        Type::Id(_) => {
+            // Aggregate types: declare a local via c_type_decl, call,
+            // then convert via emit_convert_c_to_py.
+            let decl = c_type_decl(resolve, ty, var);
+            c.push_str(&format!("    {decl}\n"));
+            c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
+            emit_convert_c_to_py(resolve, ty, var, c)?;
+        }
+        other => {
+            return Err(anyhow!(
+                "cpython-ext: unsupported non-fallible return Type {other:?} (v0.2 scope)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Emit code that converts a C-level `var` of WIT type `ty` into a
+/// Python object and returns it from the current function. Used from
+/// the `result<T, _>` ok-arm (where `_ret` is already populated by
+/// the WIT call's out-param).
+fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String) -> Result<()> {
+    match ty {
+        Type::Bool => {
+            c.push_str(&format!("    return PyBool_FromLong({var} ? 1 : 0);\n"));
+        }
+        Type::S32 | Type::S16 | Type::S8 => {
+            c.push_str(&format!("    return PyLong_FromLong((long){var});\n"));
+        }
+        Type::U32 | Type::U16 | Type::U8 => {
+            c.push_str(&format!(
+                "    return PyLong_FromUnsignedLong((unsigned long){var});\n"
+            ));
+        }
+        Type::S64 => {
+            c.push_str(&format!("    return PyLong_FromLongLong({var});\n"));
+        }
+        Type::U64 => {
+            c.push_str(&format!("    return PyLong_FromUnsignedLongLong({var});\n"));
+        }
+        Type::F32 | Type::F64 => {
+            c.push_str(&format!("    return PyFloat_FromDouble({var});\n"));
+        }
+        Type::String => {
+            c.push_str(&format!(
+                "    return PyUnicode_FromStringAndSize((const char *){var}.ptr, (Py_ssize_t){var}.len);\n"
+            ));
         }
         Type::Id(tid) => {
             let td = &resolve.types[*tid];
             match &td.kind {
                 TypeDefKind::Handle(Handle::Own(_) | Handle::Borrow(_)) => {
-                    // Return the `.__handle` as a Python int.
-                    c.push_str(&format!(
-                        "    __typeof__({c_fn_name}({args_joined})) _ret = {c_fn_name}({args_joined});\n"
-                    ));
-                    c.push_str("    return PyLong_FromLong(_ret.__handle);\n");
+                    c.push_str(&format!("    return PyLong_FromLong({var}.__handle);\n"));
+                }
+                TypeDefKind::Option(inner) => {
+                    c.push_str(&format!("    if (!{var}.is_some) {{ Py_RETURN_NONE; }}\n"));
+                    // Convert inner. Rename var → var.val for the recursive call.
+                    let inner_var = format!("{var}.val");
+                    emit_convert_c_to_py(resolve, inner, &inner_var, c)?;
+                }
+                TypeDefKind::Record(rec) => {
+                    // Build a Python dict mirroring the record's fields.
+                    c.push_str("    {\n");
+                    c.push_str("        PyObject *_d = PyDict_New();\n");
+                    c.push_str("        if (!_d) return NULL;\n");
+                    for field in &rec.fields {
+                        let fname = field.name.replace('-', "_");
+                        let fvar = format!("{var}.{fname}");
+                        c.push_str(&format!(
+                            "        {{ PyObject *_v; \n"
+                        ));
+                        emit_convert_c_to_py_as_pyobject(resolve, &field.ty, &fvar, "_v", c)?;
+                        c.push_str(&format!(
+                            "            if (!_v) {{ Py_DECREF(_d); return NULL; }}\n\
+                             \x20           PyDict_SetItemString(_d, \"{fname}\", _v);\n\
+                             \x20           Py_DECREF(_v);\n\
+                             \x20       }}\n"
+                        ));
+                    }
+                    c.push_str("        return _d;\n");
+                    c.push_str("    }\n");
                 }
                 other => {
                     return Err(anyhow!(
-                        "cpython-ext: unsupported return type kind {other:?} (v0.1 scope)"
+                        "cpython-ext: unsupported return-kind conversion {other:?} (v0.2 scope)"
                     ));
                 }
             }
         }
         other => {
             return Err(anyhow!(
-                "cpython-ext: unsupported return Type {other:?} (v0.1 scope)"
+                "cpython-ext: unsupported return-type conversion {other:?} (v0.2 scope)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Emit code that converts a C-level `var` of WIT type `ty` into a
+/// Python object assigned to `out`. Does NOT return from the current
+/// function — used from nested conversions (records, options, etc.).
+fn emit_convert_c_to_py_as_pyobject(
+    resolve: &Resolve,
+    ty: &Type,
+    var: &str,
+    out: &str,
+    c: &mut String,
+) -> Result<()> {
+    match ty {
+        Type::Bool => {
+            c.push_str(&format!("            {out} = PyBool_FromLong({var} ? 1 : 0);\n"));
+        }
+        Type::S32 | Type::S16 | Type::S8 => {
+            c.push_str(&format!("            {out} = PyLong_FromLong((long){var});\n"));
+        }
+        Type::U32 | Type::U16 | Type::U8 => {
+            c.push_str(&format!(
+                "            {out} = PyLong_FromUnsignedLong((unsigned long){var});\n"
+            ));
+        }
+        Type::S64 => {
+            c.push_str(&format!("            {out} = PyLong_FromLongLong({var});\n"));
+        }
+        Type::U64 => {
+            c.push_str(&format!(
+                "            {out} = PyLong_FromUnsignedLongLong({var});\n"
+            ));
+        }
+        Type::F32 | Type::F64 => {
+            c.push_str(&format!("            {out} = PyFloat_FromDouble({var});\n"));
+        }
+        Type::String => {
+            c.push_str(&format!(
+                "            {out} = PyUnicode_FromStringAndSize((const char *){var}.ptr, (Py_ssize_t){var}.len);\n"
+            ));
+        }
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Handle(Handle::Own(_) | Handle::Borrow(_)) => {
+                    c.push_str(&format!(
+                        "            {out} = PyLong_FromLong({var}.__handle);\n"
+                    ));
+                }
+                TypeDefKind::Option(inner) => {
+                    c.push_str(&format!(
+                        "            if (!{var}.is_some) {{ Py_INCREF(Py_None); {out} = Py_None; }}\n\
+                         \x20           else {{\n"
+                    ));
+                    let inner_var = format!("{var}.val");
+                    emit_convert_c_to_py_as_pyobject(resolve, inner, &inner_var, out, c)?;
+                    c.push_str("            }\n");
+                }
+                TypeDefKind::Enum(_) => {
+                    c.push_str(&format!(
+                        "            {out} = PyLong_FromUnsignedLong((unsigned long){var});\n"
+                    ));
+                }
+                other => {
+                    return Err(anyhow!(
+                        "cpython-ext: unsupported nested conversion kind {other:?} (v0.2 scope)"
+                    ));
+                }
+            }
+        }
+        other => {
+            return Err(anyhow!(
+                "cpython-ext: unsupported nested conversion Type {other:?} (v0.2 scope)"
             ));
         }
     }
