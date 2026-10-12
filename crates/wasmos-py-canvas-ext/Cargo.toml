@@ -1,0 +1,20 @@
+[package]
+name        = "wasmos-py-canvas-ext"
+version     = "0.1.0"
+edition     = "2021"
+license     = "MIT OR Apache-2.0"
+description = "wasmos.canvas Python Layer-2 + _wasmos_canvas_cap Layer-1 + minimal CPython wasm host harness. Pilot of the two-layer platform-interface architecture — one Rust-side CanvasRecorder provider serves BOTH a Rust guest and this Python guest through the same WIT contract."
+
+[dependencies]
+wasmos-runtime-api     = { workspace = true }
+wasmos-runtime-select  = { workspace = true }
+wasmos-canvas-recorder = { path = "../wasmos-canvas-recorder" }
+
+anyhow      = { workspace = true }
+async-trait = { workspace = true }
+bytes       = { workspace = true }
+thiserror   = { workspace = true }
+tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "process", "io-util"] }

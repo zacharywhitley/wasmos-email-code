@@ -7795,6 +7795,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-canvas-recorder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "thiserror 2.0.20",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
+]
+
+[[package]]
 name = "wasmos-capability"
 version = "0.1.0"
 
@@ -8768,6 +8781,20 @@ dependencies = [
  "serde_json",
  "wasmos-resolver",
  "wasmparser 0.253.0",
+]
+
+[[package]]
+name = "wasmos-py-canvas-ext"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "thiserror 2.0.20",
+ "tokio",
+ "wasmos-canvas-recorder",
+ "wasmos-runtime-api",
+ "wasmos-runtime-select",
 ]
 
 [[package]]

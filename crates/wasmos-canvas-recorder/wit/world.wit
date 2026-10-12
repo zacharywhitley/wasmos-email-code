@@ -1,0 +1,64 @@
+// Minimal Canvas 2D interface for the two-layer-architecture pilot.
+//
+// Hand-authored WIT matching what a `Web IDL → WIT` converter would
+// produce for the following Web IDL subset:
+//
+//     [Exposed=Window]
+//     interface CanvasRenderingContext2D {
+//       attribute DOMString fillStyle;
+//       attribute DOMString strokeStyle;
+//       attribute double lineWidth;
+//       undefined clearRect(double x, double y, double w, double h);
+//       undefined fillRect(double x, double y, double w, double h);
+//       undefined strokeRect(double x, double y, double w, double h);
+//       undefined beginPath();
+//       undefined moveTo(double x, double y);
+//       undefined lineTo(double x, double y);
+//       undefined stroke();
+//     };
+//
+// Scope: just enough ops to draw a visible pattern end-to-end from
+// both JS and Python. Web IDL attributes map to WIT get-/set- method
+// pairs on the resource. The Web IDL → WIT conversion step is a
+// follow-on; the two-layer architecture is the point of this pilot.
+
+package browser:canvas-min@0.1.0;
+
+interface canvas {
+    /// A 2D canvas context. The guest obtains one via the host-side
+    /// provider; the recorder provider captures each op into a
+    /// Vec<CanvasOp> for test assertion.
+    resource context {
+        /// Open a fresh context on the recorder (new sequence).
+        open: static func() -> context;
+
+        set-fill-style:   func(value: string);
+        set-stroke-style: func(value: string);
+        set-line-width:   func(value: f64);
+
+        clear-rect:  func(x: f64, y: f64, w: f64, h: f64);
+        fill-rect:   func(x: f64, y: f64, w: f64, h: f64);
+        stroke-rect: func(x: f64, y: f64, w: f64, h: f64);
+
+        begin-path:  func();
+        move-to:     func(x: f64, y: f64);
+        line-to:     func(x: f64, y: f64);
+        stroke:      func();
+    }
+}
+
+/// Import-only world — the cap convention. The CPython C extension
+/// in `_wasmos_canvas_cap` imports this and exposes the surface to
+/// Python; the host-side `wasmos-canvas-recorder` provides it.
+world canvas-cap-import {
+    import canvas;
+}
+
+/// Test-fixture world — a Rust-shaped guest that imports Canvas and
+/// exports `run`. Mirrors the shape of a Sapera-shaped minimal
+/// CPython wasm, so the acceptance test's host-side plumbing works
+/// identically against either guest.
+world canvas-guest-smoke {
+    import canvas;
+    export run: func() -> result<u32, string>;
+}

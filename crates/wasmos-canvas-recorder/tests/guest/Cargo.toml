@@ -1,0 +1,17 @@
+[package]
+name    = "wasmos-canvas-smoke-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+wit-bindgen = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[workspace]
+# Isolated workspace — this guest cross-builds to wasm32-wasip2 via
+# `cargo build --release --target wasm32-wasip2` from this dir.

@@ -1,0 +1,25 @@
+// Package import for the canvas-guest smoke's WIT world — same
+// context interface definition as the parent crate's
+// wit/world.wit, but WITHOUT the sibling `world` declarations
+// (those live in the guest's own wit/world.wit).
+
+package browser:canvas-min@0.1.0;
+
+interface canvas {
+    resource context {
+        open: static func() -> context;
+
+        set-fill-style:   func(value: string);
+        set-stroke-style: func(value: string);
+        set-line-width:   func(value: f64);
+
+        clear-rect:  func(x: f64, y: f64, w: f64, h: f64);
+        fill-rect:   func(x: f64, y: f64, w: f64, h: f64);
+        stroke-rect: func(x: f64, y: f64, w: f64, h: f64);
+
+        begin-path:  func();
+        move-to:     func(x: f64, y: f64);
+        line-to:     func(x: f64, y: f64);
+        stroke:      func();
+    }
+}

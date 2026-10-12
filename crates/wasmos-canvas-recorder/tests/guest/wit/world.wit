@@ -1,0 +1,8 @@
+// Minimal guest world for the Canvas 2D two-layer pilot. Imports
+// the canvas interface; exports `run` so a host test can drive it.
+package local:canvas-guest@0.1.0;
+
+world smoke {
+    import browser:canvas-min/canvas@0.1.0;
+    export run: func() -> result<u32, string>;
+}

@@ -1,0 +1,19 @@
+[package]
+name        = "wasmos-canvas-recorder"
+version     = "0.1.0"
+edition     = "2021"
+license     = "MIT OR Apache-2.0"
+description = "Rust-side Canvas 2D provider implementing browser:canvas-min — records each op into a Vec<CanvasOp> for test assertion. Serves BOTH Mohabi (JS) and Sapera (Python) runtimes through the same WIT contract; the architectural proof is that one Rust impl satisfies two language-runtime consumers via Layer 1 adapters."
+
+[dependencies]
+wasmos-runtime-api    = { workspace = true }
+wasmos-runtime-select = { workspace = true }
+
+anyhow                = { workspace = true }
+async-trait           = { workspace = true }
+thiserror             = { workspace = true }
+tokio                 = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

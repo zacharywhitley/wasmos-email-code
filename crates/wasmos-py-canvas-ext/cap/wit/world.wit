@@ -1,0 +1,8 @@
+// WIT world for _wasmos_canvas_cap. Imports-only: the CPython C
+// extension consumes the Canvas 2D surface; the Python wrapper at
+// wasmos/canvas.py presents the Pythonic Layer 2.
+package wasmos:py-canvas-cap@0.1.0;
+
+world wasmos-canvas-cap-import {
+    import browser:canvas-min/canvas@0.1.0;
+}
