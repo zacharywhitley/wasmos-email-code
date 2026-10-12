@@ -142,6 +142,19 @@ run_ggml() {
   fi
 }
 
+run_llama_e2e() {
+  [[ "$HAVE_SMOLLM_GGUF" == "1" ]] || { echo "SKIP llama-e2e — no SmolLM2 GGUF"; return; }
+  if [[ ! -e "$(pwd)/dist/text-generation.llama.wasm" ]]; then
+    echo "── building dist/text-generation.llama.wasm (one-time setup) ──"
+    bash scripts/build-text-generation-component-llama.sh >/dev/null 2>&1 \
+      || { echo "FAIL llama-e2e — build-text-generation-component-llama.sh failed; needs cargo-component + wasi-preview1-component-adapter-provider 46.0.1 artefacts"; return; }
+  fi
+  echo "── cognition-llama-runtime-host (end_to_end — SmolLM2 + composed llama wasm) ──"
+  COGNITION_GGML_TEST_MODEL="$SMOLLM_GGUF" \
+    bash scripts/native-build.sh test -p cognition-llama-runtime-host \
+    --test end_to_end
+}
+
 case "$filter" in
   all)
     run_ort
@@ -149,14 +162,16 @@ case "$filter" in
     run_cross_engine
     run_tesseract
     run_ggml
+    run_llama_e2e
     ;;
   ort)       run_ort ;;
   openvino)  run_openvino ;;
   cross)     run_cross_engine ;;
   tesseract) run_tesseract ;;
   ggml)      run_ggml ;;
+  llama)     run_llama_e2e ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama)" >&2
     exit 1
     ;;
 esac
