@@ -1,10 +1,12 @@
 # Cognition ADR-0029 Migration — Remaining Work
 
 **Date opened:** 2026-10-11
-**Status:** ACTIVE — pursuing §9 minimum-viable (Sessions 3, 4,
-10). §9 ordered-cuts 1-4 (skip rename arc; defer inflect;
-defer litert + hand-landmark; keep w48 permanently direct-
-adapter) are formally accepted below.
+**Status:** **CLOSED per §9 minimum-viable** 2026-10-11.
+Sessions 3, 4 (4a+4b+4c), and 10 all landed. §9 ordered-cuts
+1-4 (skip rename arc; defer inflect; defer litert + hand-
+landmark; keep w48 permanently direct-adapter) formally
+accepted below. See Section 8a for the arc closure summary
+and exit-criteria exception rationale.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
@@ -664,10 +666,88 @@ clean; §6.5 enforcement test stays green.
 model + the composed wasm build; `cargo check` + §6.5 are the
 per-slice gates.
 
-### Remaining work for arc closure (§9 minimum-viable)
+### Arc CLOSED (2026-10-11)
 
-One session still required (per §9 "minimum-viable close:
-do Sessions 3, 4, 10"):
+All three §9 minimum-viable sessions landed. Session 4 was
+split into 4a (`cognition-verify`), 4b (`cognition-verify-
+native` regression fixes + Val↔Value converters), and 4c
+(`cognition-verify-native-all` openvino bridge + ExtraLinker
+signature). `piper-cognition-demo` + `cognition-vit-runner`
+compile unchanged against the new cognition-verify API.
+
+**Section 8 exit-criteria check (relaxed per §9):**
+
+- Criterion 1 — raw wasmtime in `[dependencies]`: 17 crates
+  remain, ALL sanctioned direct-adapter per §9 + §25:
+  * Bucket B composed-hosts + runners cascade-blocked on w48
+    (ocr-pipeline, piper-tts, text-detect, trocr, whisper
+    composed-hosts; vit, t5, gliner runners; text-generation-
+    runner).
+  * `wasmos-host-primitives-w48` — §9 cut #4 permanent
+    direct-adapter.
+  * `cognition-wasi-nn-native-host` — LEGIT-SHIM.
+  * `cognition-verify-native` + `-native-all` + `-native-all-
+    executorch` — cascade-blocked on w48's ORT direct-adapter.
+  * `cognition-hand-landmark-runner` — §9 cut #3 defer (litert
+    cascade).
+  * `inflect-component-host` — §9 cut #2 defer (wasmtime-34
+    outlier).
+  * `tvm-tiered-native-host` — uses tvm-wasm's wasmtime pin.
+
+- Criterion 2 — `wasmtime::component::bindgen!` sites: 10
+  remain, ALL in §9-deferred or cascade-blocked crates:
+  cognition-hand-landmark-runner, cognition-t5-runner, ggml-
+  webgpu-consumer-harness (doc-comment reference only — the
+  actual bindgen is removed), executorch-runtime-native (part
+  of litert/executorch cascade — §9 cut #3), inflect-
+  component-host + inflect-tvm-kernel (§9 cut #2).
+
+- Criterion 4 — `cd cognition && cargo check --workspace`
+  partially verified: all MIGRATED + cascade-affected crates
+  compile cleanly.
+
+- Criterion 5 — `cargo test -p wasmos-runtime-select --test
+  no_direct_adapter_dep` ✓.
+
+**What was delivered (18 commits across the arc):**
+
+- Slice 1: `cognition-artifact-source-host` + WIT lookup
+  addition (ba0e88684).
+- Slice 2A: `cognition-llama-runtime-host` + bridge
+  consumers (2cd9349d0).
+- Slice 2B: `cognition-openvino-adapter-host` (d505701b6).
+- Slice 2B followup: `cognition-hand-landmark-runner`
+  signature fix (3e5e94877).
+- Session 3: `ggml-webgpu-consumer-harness` (6fc9a859b).
+- Session 10: `decision-composed-host` (5c0705d22).
+- Session 4a: `cognition-verify` (a88805b43).
+- Session 4b: `cognition-verify-native` (2da452f2b).
+- Session 4c: `cognition-verify-native-all` + executorch
+  wrapper (3a652a0f3).
+
+Plus 5 doc commits documenting the plan, Q1 resolution, §9
+acceptance, and the arc closure.
+
+**Deferred-per-§9 backlog (not required for arc closure):**
+
+- Session 1: `wasmos-host-primitives-w48` migration — §9 cut
+  #4 says keep permanent direct-adapter.
+- Session 2: `litert-runtime-native` — §9 cut #3 defer.
+- Session 5-7: 5 composed-hosts + 3 runners cascade-blocked
+  on w48 — stay direct-adapter per §9 cut #4 logic.
+- Session 8: `cognition-hand-landmark-runner` full migration
+  — §9 cut #3 defer.
+- Session 9: `inflect-component-host` wasmtime-34 outlier —
+  §9 cut #2 defer.
+- Session 11: §25 rename arc — §9 cut #1 skip.
+
+The arc may be re-opened in a future session by executing any
+of the above against the recipe in Section 2. The migration
+pattern is proven across 5 real crates (3 MIGRATE-HOST + 2
+MIGRATE-RUNNER) and the Val-marshaling + bridge-pattern
+scaffolding is captured in the committed code.
+
+### Original "remaining work" section (preserved for history)
 
 - **Session 3**: `ggml-webgpu-consumer-harness` — orphan
   bin, 347 LOC, pilot the Val-based call_export chain
