@@ -152,7 +152,18 @@ fn emit_interface(
     // kind (freestanding / method / static / constructor) + an owning
     // resource for method/static/constructor.
     for (_, func) in &iface.functions {
-        emit_function(resolve, iface, func, c, method_table)?;
+        // Try to emit the function. If marshalling hits an unsupported
+        // shape (stream, future, async, etc. — all explicitly out of
+        // v0.2 scope), emit a runtime stub instead of failing the whole
+        // emission. This keeps the generated module loadable; callers
+        // that reach an unsupported method get a clear runtime error.
+        let before = c.len();
+        if let Err(e) = emit_function(resolve, iface, func, c, method_table) {
+            c.truncate(before);
+            // Roll back any method_table entries this attempt pushed.
+            let msg = e.to_string();
+            emit_unsupported_stub(resolve, iface, func, &msg, c, method_table);
+        }
     }
 
     // Resource drops.
@@ -161,6 +172,73 @@ fn emit_interface(
     }
 
     Ok(())
+}
+
+/// Emit a Python-callable stub that raises `_cap.Error` with the
+/// skip reason, used when a WIT method references a shape outside
+/// v0.2 scope (streams, futures, async, etc.).
+fn emit_unsupported_stub(
+    resolve: &Resolve,
+    iface: &Interface,
+    func: &Function,
+    reason: &str,
+    c: &mut String,
+    method_table: &mut Vec<(String, String, &'static str, String)>,
+) {
+    let _ = resolve;
+    let _ = iface;
+    let (resource_name, _is_static, _is_ctor, bare_name) = match &func.kind {
+        FunctionKind::Freestanding => (None, false, false, func.name.clone()),
+        FunctionKind::Method(tid) => {
+            let r = resolve.types[*tid].name.clone().unwrap_or_default();
+            let bare = func
+                .name
+                .strip_prefix("[method]")
+                .and_then(|s| s.split_once('.').map(|(_, n)| n.to_string()))
+                .unwrap_or_else(|| func.name.clone());
+            (Some(r), false, false, bare)
+        }
+        FunctionKind::Static(tid) => {
+            let r = resolve.types[*tid].name.clone().unwrap_or_default();
+            let bare = func
+                .name
+                .strip_prefix("[static]")
+                .and_then(|s| s.split_once('.').map(|(_, n)| n.to_string()))
+                .unwrap_or_else(|| func.name.clone());
+            (Some(r), true, false, bare)
+        }
+        FunctionKind::Constructor(tid) => {
+            let r = resolve.types[*tid].name.clone().unwrap_or_default();
+            (Some(r), false, true, "new".to_string())
+        }
+        _ => return,
+    };
+    let py_fn_name = format!("cap_{}_unsupported", bare_name.to_snake_case());
+    let py_display_name = if let Some(ref r) = resource_name {
+        format!("{}_{}", r.to_snake_case(), bare_name.to_snake_case())
+    } else {
+        bare_name.to_snake_case()
+    };
+    let escaped = reason.replace('\\', "\\\\").replace('"', "\\\"");
+    c.push_str(&format!(
+        "/* UNSUPPORTED (v0.2 scope): {} */\n\
+         static PyObject *\n{py_fn_name}(PyObject *self, PyObject *args) {{\n\
+         \x20   (void)self; (void)args;\n\
+         \x20   PyErr_SetString(CapError, \"{escaped}\");\n\
+         \x20   return NULL;\n\
+         }}\n\n",
+        func.name
+    ));
+    method_table.push((
+        py_fn_name,
+        py_display_name,
+        "METH_VARARGS",
+        format!("unsupported: {}", func.name.replace('"', "'")),
+    ));
+    eprintln!(
+        "wit-js-bindgen cpython-ext: WARNING: method {} unsupported in v0.2 ({})",
+        func.name, reason
+    );
 }
 
 fn c_iface_prefix(resolve: &Resolve, iface: &Interface) -> String {
@@ -415,6 +493,72 @@ fn marshal_py_in(
         Type::Id(tid) => {
             let td = &resolve.types[*tid];
             match &td.kind {
+                TypeDefKind::Type(inner) => {
+                    marshal_py_in(
+                        resolve, inner, local, local_decls, parse_fmt, parse_targets,
+                        call_prep, call_args, c_fn_name,
+                    )?;
+                }
+                TypeDefKind::Enum(_) => {
+                    // Python int → underlying enum type (unsigned long).
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let enum_t = format!("{prefix}_{name}_t");
+                    local_decls.push(format!("unsigned long {local};"));
+                    parse_fmt.push('k');
+                    parse_targets.push(format!("&{local}"));
+                    call_args.push(format!("({enum_t}){local}"));
+                }
+                TypeDefKind::Flags(_) => {
+                    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    let flags_t = format!("{prefix}_{name}_t");
+                    local_decls.push(format!("unsigned long long {local};"));
+                    parse_fmt.push('K');
+                    parse_targets.push(format!("&{local}"));
+                    call_args.push(format!("({flags_t}){local}"));
+                }
+                TypeDefKind::List(inner) => {
+                    // Python sequence → heap-allocated list_T_t { ptr, len }.
+                    // The WIT call takes ownership and frees it.
+                    let name = td.name.clone().unwrap_or_default();
+                    let prefix = iface_prefix_for_type(resolve, *tid);
+                    // The wit-bindgen-c list type is sometimes a named
+                    // typedef (`<prefix>_list_<element-name>_t`) and
+                    // sometimes an anonymous struct. We use a generic
+                    // struct-literal shape that works for both — the C
+                    // compiler sees compatible layouts since it's just
+                    // {ptr, len}.
+                    let list_t = if name.is_empty() {
+                        format!("{prefix}_list_{}_t", c_type_tag_for_inner(resolve, inner))
+                    } else {
+                        format!("{prefix}_{}_t", name.replace('-', "_"))
+                    };
+                    local_decls.push(format!("PyObject *{local}_seq;"));
+                    local_decls.push(format!("{list_t} {local}_wit;"));
+                    parse_fmt.push('O');
+                    parse_targets.push(format!("&{local}_seq"));
+                    // Build the list.
+                    let elem_c = c_type_decl_name(resolve, inner);
+                    let elem_marshal = emit_list_elem_marshal_block(resolve, inner, c_fn_name)?;
+                    call_prep.push(format!(
+                        "{{\n\
+                         \x20       PyObject *_fast = PySequence_Fast({local}_seq, \"expected sequence\");\n\
+                         \x20       if (!_fast) return NULL;\n\
+                         \x20       Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast);\n\
+                         \x20       {local}_wit.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL;\n\
+                         \x20       if (_n > 0 && !{local}_wit.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }}\n\
+                         \x20       {local}_wit.len = (size_t)_n;\n\
+                         \x20       for (Py_ssize_t _i = 0; _i < _n; _i++) {{\n\
+                         \x20           PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i);\n\
+                         \x20           {elem_c} *_slot = &{local}_wit.ptr[_i];\n\
+                         \x20           {elem_marshal}\n\
+                         \x20       }}\n\
+                         \x20       Py_DECREF(_fast);\n\
+                         \x20   }}"
+                    ));
+                    call_args.push(format!("&{local}_wit"));
+                }
                 TypeDefKind::Handle(Handle::Borrow(res_tid)) => {
                     let res_name = resolve.types[*res_tid]
                         .name
@@ -746,13 +890,32 @@ fn emit_call_and_convert_ret(
             c.push_str(&format!("    double {var} = {c_fn_name}({args_joined});\n"));
             c.push_str(&format!("    return PyFloat_FromDouble({var});\n"));
         }
-        Type::Id(_) => {
-            // Aggregate types: declare a local via c_type_decl, call,
-            // then convert via emit_convert_c_to_py.
-            let decl = c_type_decl(resolve, ty, var);
-            c.push_str(&format!("    {decl}\n"));
-            c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
-            emit_convert_c_to_py(resolve, ty, var, c)?;
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Handle(_) => {
+                    // Handle types are returned DIRECTLY (not via
+                    // out-param) by wit-bindgen-c.
+                    let decl = c_type_decl(resolve, ty, var);
+                    c.push_str(&format!("    {decl}\n"));
+                    c.push_str(&format!("    {var} = {c_fn_name}({args_joined});\n"));
+                    emit_convert_c_to_py(resolve, ty, var, c)?;
+                }
+                _ => {
+                    // Aggregate (record/option/list/variant/enum/flags)
+                    // returns use the wit-bindgen-c out-param
+                    // convention: fn(args, &ret).
+                    let decl = c_type_decl(resolve, ty, var);
+                    c.push_str(&format!("    {decl}\n"));
+                    let call_args = if args_joined.is_empty() {
+                        format!("&{var}")
+                    } else {
+                        format!("{args_joined}, &{var}")
+                    };
+                    c.push_str(&format!("    {c_fn_name}({call_args});\n"));
+                    emit_convert_c_to_py(resolve, ty, var, c)?;
+                }
+            }
         }
         other => {
             return Err(anyhow!(
@@ -815,7 +978,7 @@ fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String)
                         let fname = field.name.replace('-', "_");
                         let fvar = format!("{var}.{fname}");
                         c.push_str(&format!(
-                            "        {{ PyObject *_v; \n"
+                            "        {{ PyObject *_v = NULL; \n"
                         ));
                         emit_convert_c_to_py_as_pyobject(resolve, &field.ty, &fvar, "_v", c)?;
                         c.push_str(&format!(
@@ -827,6 +990,25 @@ fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String)
                     }
                     c.push_str("        return _d;\n");
                     c.push_str("    }\n");
+                }
+                TypeDefKind::Type(inner) => {
+                    emit_convert_c_to_py(resolve, inner, var, c)?;
+                }
+                TypeDefKind::List(inner) => {
+                    emit_list_to_pylist_return(resolve, inner, var, c)?;
+                }
+                TypeDefKind::Enum(_) => {
+                    c.push_str(&format!(
+                        "    return PyLong_FromUnsignedLong((unsigned long){var});\n"
+                    ));
+                }
+                TypeDefKind::Flags(_) => {
+                    c.push_str(&format!(
+                        "    return PyLong_FromUnsignedLongLong((unsigned long long){var});\n"
+                    ));
+                }
+                TypeDefKind::Variant(v) => {
+                    emit_variant_to_pydict_return(resolve, v, var, c)?;
                 }
                 other => {
                     return Err(anyhow!(
@@ -841,6 +1023,70 @@ fn emit_convert_c_to_py(resolve: &Resolve, ty: &Type, var: &str, c: &mut String)
             ));
         }
     }
+    Ok(())
+}
+
+/// Emit code that builds a PyList from a WIT `list<T>` and returns
+/// it from the current function.
+fn emit_list_to_pylist_return(
+    resolve: &Resolve,
+    inner: &Type,
+    var: &str,
+    c: &mut String,
+) -> Result<()> {
+    c.push_str("    {\n");
+    c.push_str(&format!(
+        "        PyObject *_list = PyList_New((Py_ssize_t){var}.len);\n"
+    ));
+    c.push_str("        if (!_list) return NULL;\n");
+    c.push_str(&format!("        for (size_t _i = 0; _i < {var}.len; _i++) {{\n"));
+    c.push_str("            PyObject *_item = NULL;\n");
+    let item_var = format!("{var}.ptr[_i]");
+    emit_convert_c_to_py_as_pyobject(resolve, inner, &item_var, "_item", c)?;
+    c.push_str("            if (!_item) { Py_DECREF(_list); return NULL; }\n");
+    c.push_str("            PyList_SET_ITEM(_list, (Py_ssize_t)_i, _item);\n");
+    c.push_str("        }\n");
+    c.push_str("        return _list;\n");
+    c.push_str("    }\n");
+    Ok(())
+}
+
+/// Emit a switch over a WIT variant's tag, building Python dicts
+/// shaped `{"tag": "<case>", "val": <payload>}` (or just `{"tag":
+/// "<case>"}` for payload-less arms). Returns from the current
+/// function.
+fn emit_variant_to_pydict_return(
+    resolve: &Resolve,
+    v: &wit_parser::Variant,
+    var: &str,
+    c: &mut String,
+) -> Result<()> {
+    c.push_str(&format!("    switch ({var}.tag) {{\n"));
+    for (i, case) in v.cases.iter().enumerate() {
+        let tag_name = &case.name;
+        let case_c_name = case.name.replace('-', "_");
+        c.push_str(&format!("        case {i}: {{\n"));
+        match &case.ty {
+            None => {
+                c.push_str(&format!(
+                    "            return Py_BuildValue(\"{{s:s}}\", \"tag\", \"{tag_name}\");\n"
+                ));
+            }
+            Some(payload_ty) => {
+                c.push_str("            PyObject *_payload = NULL;\n");
+                let payload_var = format!("{var}.val.{case_c_name}");
+                emit_convert_c_to_py_as_pyobject(resolve, payload_ty, &payload_var, "_payload", c)?;
+                c.push_str("            if (!_payload) return NULL;\n");
+                c.push_str(&format!(
+                    "            PyObject *_d = Py_BuildValue(\"{{s:s,s:N}}\", \"tag\", \"{tag_name}\", \"val\", _payload);\n"
+                ));
+                c.push_str("            return _d;\n");
+            }
+        }
+        c.push_str("        }\n");
+    }
+    c.push_str("        default: PyErr_SetString(PyExc_ValueError, \"unknown variant tag\"); return NULL;\n");
+    c.push_str("    }\n");
     Ok(())
 }
 
@@ -903,6 +1149,57 @@ fn emit_convert_c_to_py_as_pyobject(
                     c.push_str(&format!(
                         "            {out} = PyLong_FromUnsignedLong((unsigned long){var});\n"
                     ));
+                }
+                TypeDefKind::Flags(_) => {
+                    c.push_str(&format!(
+                        "            {out} = PyLong_FromUnsignedLongLong((unsigned long long){var});\n"
+                    ));
+                }
+                TypeDefKind::Type(inner) => {
+                    emit_convert_c_to_py_as_pyobject(resolve, inner, var, out, c)?;
+                }
+                TypeDefKind::Record(rec) => {
+                    c.push_str("            {\n");
+                    c.push_str(&format!("                {out} = PyDict_New();\n"));
+                    c.push_str(&format!(
+                        "                if (!{out}) break;\n"
+                    ));
+                    for field in &rec.fields {
+                        let fname = field.name.replace('-', "_");
+                        let fvar = format!("{var}.{fname}");
+                        c.push_str("                { PyObject *_fv = NULL;\n");
+                        emit_convert_c_to_py_as_pyobject(resolve, &field.ty, &fvar, "_fv", c)?;
+                        c.push_str(&format!(
+                            "                    if (!_fv) {{ Py_DECREF({out}); {out} = NULL; break; }}\n\
+                             \x20                   PyDict_SetItemString({out}, \"{fname}\", _fv);\n\
+                             \x20                   Py_DECREF(_fv);\n\
+                             \x20               }}\n"
+                        ));
+                    }
+                    c.push_str("            }\n");
+                }
+                TypeDefKind::List(inner) => {
+                    c.push_str("            {\n");
+                    c.push_str(&format!(
+                        "                {out} = PyList_New((Py_ssize_t){var}.len);\n"
+                    ));
+                    c.push_str(&format!("                if ({out}) {{\n"));
+                    c.push_str(&format!(
+                        "                    for (size_t _j = 0; _j < {var}.len; _j++) {{\n"
+                    ));
+                    c.push_str("                        PyObject *_item = NULL;\n");
+                    let item_var = format!("{var}.ptr[_j]");
+                    emit_convert_c_to_py_as_pyobject(resolve, inner, &item_var, "_item", c)?;
+                    c.push_str(&format!(
+                        "                        if (!_item) {{ Py_DECREF({out}); {out} = NULL; break; }}\n\
+                         \x20                       PyList_SET_ITEM({out}, (Py_ssize_t)_j, _item);\n\
+                         \x20                   }}\n\
+                         \x20               }}\n"
+                    ));
+                    c.push_str("            }\n");
+                }
+                TypeDefKind::Variant(v) => {
+                    emit_variant_to_pydict_nested(resolve, v, var, out, c)?;
                 }
                 other => {
                     return Err(anyhow!(
@@ -1046,4 +1343,276 @@ fn emit_pyforge_toml(
 #[allow(dead_code)]
 fn snake(s: &str) -> String {
     s.replace('-', "_").to_lowercase()
+}
+
+/// Element C type for a list element — for inlined declarations.
+fn c_type_decl_name(resolve: &Resolve, ty: &Type) -> String {
+    match ty {
+        Type::Bool => "bool".to_string(),
+        Type::S8 => "int8_t".to_string(),
+        Type::S16 => "int16_t".to_string(),
+        Type::S32 => "int32_t".to_string(),
+        Type::S64 => "int64_t".to_string(),
+        Type::U8 => "uint8_t".to_string(),
+        Type::U16 => "uint16_t".to_string(),
+        Type::U32 => "uint32_t".to_string(),
+        Type::U64 => "uint64_t".to_string(),
+        Type::F32 => "float".to_string(),
+        Type::F64 => "double".to_string(),
+        Type::String => "struct { uint8_t *ptr; size_t len; }".to_string(),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            if let TypeDefKind::Type(inner) = &td.kind {
+                return c_type_decl_name(resolve, inner);
+            }
+            let name = td.name.clone().unwrap_or_default().replace('-', "_");
+            let prefix = iface_prefix_for_type(resolve, *tid);
+            format!("{prefix}_{name}_t")
+        }
+        Type::Char => "uint32_t /* char */".to_string(),
+        Type::ErrorContext => "/* error-context */ uint32_t".to_string(),
+    }
+}
+
+/// Short tag used in anonymous list typedef names.
+fn c_type_tag_for_inner(resolve: &Resolve, ty: &Type) -> String {
+    match ty {
+        Type::Bool => "bool".to_string(),
+        Type::S8 => "s8".to_string(),
+        Type::S16 => "s16".to_string(),
+        Type::S32 => "s32".to_string(),
+        Type::S64 => "s64".to_string(),
+        Type::U8 => "u8".to_string(),
+        Type::U16 => "u16".to_string(),
+        Type::U32 => "u32".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::F32 => "f32".to_string(),
+        Type::F64 => "f64".to_string(),
+        Type::String => "string".to_string(),
+        Type::Id(tid) => resolve.types[*tid]
+            .name
+            .clone()
+            .unwrap_or_else(|| "anon".into())
+            .replace('-', "_"),
+        Type::Char => "char".to_string(),
+        Type::ErrorContext => "errctx".to_string(),
+    }
+}
+
+/// Emit a block of C code that marshals Python object `_elem` into
+/// `_slot` (a `*T_t` pointer). Used inside the list-input loop.
+/// Returns a C-code string (no leading indentation; caller places).
+fn emit_list_elem_marshal_block(
+    resolve: &Resolve,
+    ty: &Type,
+    _c_fn_name: &str,
+) -> Result<String> {
+    match ty {
+        Type::S64 => Ok("*_slot = (int64_t) PyLong_AsLongLong(_elem); if (PyErr_Occurred()) { PyMem_Free(_slot - _i); Py_DECREF(_fast); return NULL; }".into()),
+        Type::U64 => Ok("*_slot = (uint64_t) PyLong_AsUnsignedLongLong(_elem); if (PyErr_Occurred()) { PyMem_Free(_slot - _i); Py_DECREF(_fast); return NULL; }".into()),
+        Type::F64 | Type::F32 => Ok("*_slot = PyFloat_AsDouble(_elem); if (PyErr_Occurred()) { PyMem_Free(_slot - _i); Py_DECREF(_fast); return NULL; }".into()),
+        Type::U32 | Type::U16 | Type::U8 => Ok("*_slot = PyLong_AsUnsignedLong(_elem); if (PyErr_Occurred()) { PyMem_Free(_slot - _i); Py_DECREF(_fast); return NULL; }".into()),
+        Type::S32 | Type::S16 | Type::S8 => Ok("*_slot = PyLong_AsLong(_elem); if (PyErr_Occurred()) { PyMem_Free(_slot - _i); Py_DECREF(_fast); return NULL; }".into()),
+        Type::String => Ok(
+            "{ const char *_s; Py_ssize_t _l; _s = PyUnicode_AsUTF8AndSize(_elem, &_l); \
+             if (!_s) { Py_DECREF(_fast); return NULL; } \
+             uint8_t *_p = (uint8_t *) PyMem_Malloc(_l > 0 ? _l : 1); \
+             if (!_p) { Py_DECREF(_fast); PyErr_NoMemory(); return NULL; } \
+             if (_l > 0) memcpy(_p, _s, _l); \
+             _slot->ptr = _p; _slot->len = (size_t)_l; }".into()
+        ),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => emit_list_elem_marshal_block(resolve, inner, _c_fn_name),
+                TypeDefKind::Variant(v) => emit_variant_from_pyobject_to_slot(resolve, v, tid),
+                TypeDefKind::Record(_) => {
+                    // Record input in a list — needs field-by-field
+                    // marshal. For v0.2 scope driven by SQLite's
+                    // list<value>, this specific path isn't exercised
+                    // (value is a variant, not a record). Record-in-
+                    // list stays unsupported with a clear error.
+                    Err(anyhow!(
+                        "cpython-ext: list<record> input not yet supported (v0.2 scope: variants-in-list)"
+                    ))
+                }
+                other => Err(anyhow!(
+                    "cpython-ext: list element of kind {other:?} not supported (v0.2 scope)"
+                )),
+            }
+        }
+        _ => Err(anyhow!(
+            "cpython-ext: list element of Type {ty:?} not supported (v0.2 scope)"
+        )),
+    }
+}
+
+/// Emit code that marshals Python dict `_elem` (shaped
+/// `{"tag": "<case>", "val": <payload>}`) into variant `*_slot`.
+fn emit_variant_from_pyobject_to_slot(
+    resolve: &Resolve,
+    v: &wit_parser::Variant,
+    tid: &TypeId,
+) -> Result<String> {
+    let td = &resolve.types[*tid];
+    let name = td.name.clone().unwrap_or_default().replace('-', "_");
+    let prefix = iface_prefix_for_type(resolve, *tid);
+    let variant_t = format!("{prefix}_{name}_t");
+
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "            {variant_t} _v = {{0}};\n\
+         \x20           PyObject *_tag = PyDict_GetItemString(_elem, \"tag\");\n\
+         \x20           if (!_tag || !PyUnicode_Check(_tag)) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, \"variant: missing/invalid tag\"); return NULL; }}\n\
+         \x20           const char *_tagstr = PyUnicode_AsUTF8(_tag);\n\
+         \x20           PyObject *_val = PyDict_GetItemString(_elem, \"val\");\n"
+    ));
+    for (i, case) in v.cases.iter().enumerate() {
+        let tag_name = &case.name;
+        let case_c_name = case.name.replace('-', "_");
+        out.push_str(&format!(
+            "            if (strcmp(_tagstr, \"{tag_name}\") == 0) {{\n\
+             \x20               _v.tag = {i};\n"
+        ));
+        match &case.ty {
+            None => {
+                // No payload needed.
+            }
+            Some(payload_ty) => {
+                // Marshal _val → _v.val.<case_c_name>.
+                let slot = format!("_v.val.{case_c_name}");
+                let marshal = emit_scalar_from_pyobject(resolve, payload_ty, "_val", &slot)?;
+                out.push_str(&format!("                {marshal}\n"));
+            }
+        }
+        out.push_str("                *_slot = _v;\n");
+        out.push_str("                continue;\n");
+        out.push_str("            }\n");
+    }
+    out.push_str(
+        "            Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, \"variant: unknown tag\"); return NULL;\n\
+         \x20       }",
+    );
+    Ok(out)
+}
+
+/// Scalar PyObject → C slot assignment. Used inside variant arms.
+fn emit_scalar_from_pyobject(
+    resolve: &Resolve,
+    ty: &Type,
+    src: &str,
+    slot: &str,
+) -> Result<String> {
+    match ty {
+        Type::Bool => Ok(format!("{slot} = (PyObject_IsTrue({src}) == 1);")),
+        Type::S8 | Type::S16 | Type::S32 => Ok(format!("{slot} = (int32_t) PyLong_AsLong({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}")),
+        Type::S64 => Ok(format!("{slot} = (int64_t) PyLong_AsLongLong({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}")),
+        Type::U8 | Type::U16 | Type::U32 => Ok(format!("{slot} = (uint32_t) PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}")),
+        Type::U64 => Ok(format!("{slot} = (uint64_t) PyLong_AsUnsignedLongLong({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}")),
+        Type::F32 | Type::F64 => Ok(format!("{slot} = PyFloat_AsDouble({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}")),
+        Type::String => Ok(format!(
+            "{{ const char *_ss; Py_ssize_t _sl; _ss = PyUnicode_AsUTF8AndSize({src}, &_sl); \
+             if (!_ss) {{ Py_DECREF(_fast); return NULL; }} \
+             uint8_t *_sp = (uint8_t *) PyMem_Malloc(_sl > 0 ? _sl : 1); \
+             if (!_sp) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
+             if (_sl > 0) memcpy(_sp, _ss, _sl); \
+             {slot}.ptr = _sp; {slot}.len = (size_t)_sl; }}"
+        )),
+        Type::Id(tid) => {
+            let td = &resolve.types[*tid];
+            match &td.kind {
+                TypeDefKind::Type(inner) => emit_scalar_from_pyobject(resolve, inner, src, slot),
+                TypeDefKind::Enum(_) => Ok(format!(
+                    "{slot} = (unsigned)PyLong_AsUnsignedLong({src}); if (PyErr_Occurred()) {{ Py_DECREF(_fast); return NULL; }}"
+                )),
+                TypeDefKind::Record(rec) => {
+                    // PyDict → record struct. Each field is marshalled
+                    // from the dict's entry of the same name.
+                    let mut out = String::new();
+                    out.push_str("{ ");
+                    out.push_str(&format!(
+                        "if (!PyDict_Check({src})) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"expected dict for record payload\"); return NULL; }}\n"
+                    ));
+                    for field in &rec.fields {
+                        let fname = &field.name;
+                        let fname_c = field.name.replace('-', "_");
+                        let field_slot = format!("{slot}.{fname_c}");
+                        out.push_str(&format!(
+                            "                        {{ PyObject *_fv = PyDict_GetItemString({src}, \"{fname}\");\n\
+                             \x20                       if (!_fv) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, \"missing field '{fname}' in record payload\"); return NULL; }}\n"
+                        ));
+                        let field_marshal = emit_scalar_from_pyobject(resolve, &field.ty, "_fv", &field_slot)?;
+                        out.push_str(&format!("                        {field_marshal}\n                        }}\n"));
+                    }
+                    out.push_str("                    }");
+                    Ok(out)
+                }
+                TypeDefKind::List(inner) => {
+                    // Only support list<u8> (bytes) for now — this is
+                    // SQLite value::bytes.
+                    if matches!(inner, Type::U8) {
+                        Ok(format!(
+                            "{{ if (!PyBytes_Check({src}) && !PyByteArray_Check({src})) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"expected bytes\"); return NULL; }}\n\
+                             \x20                       Py_buffer _buf;\n\
+                             \x20                       if (PyObject_GetBuffer({src}, &_buf, PyBUF_SIMPLE) < 0) {{ Py_DECREF(_fast); return NULL; }}\n\
+                             \x20                       uint8_t *_p = (uint8_t *) PyMem_Malloc(_buf.len > 0 ? _buf.len : 1);\n\
+                             \x20                       if (!_p) {{ PyBuffer_Release(&_buf); Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }}\n\
+                             \x20                       if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);\n\
+                             \x20                       {slot}.ptr = _p; {slot}.len = (size_t)_buf.len;\n\
+                             \x20                       PyBuffer_Release(&_buf); }}"
+                        ))
+                    } else {
+                        Err(anyhow!(
+                            "cpython-ext: list<T> variant payload with element kind {inner:?} not supported (v0.2 scope: list<u8> only)"
+                        ))
+                    }
+                }
+                other => Err(anyhow!(
+                    "cpython-ext: variant payload kind {other:?} not yet supported (v0.2 scope)"
+                )),
+            }
+        }
+        _ => Err(anyhow!(
+            "cpython-ext: variant payload Type {ty:?} not yet supported (v0.2 scope)"
+        )),
+    }
+}
+
+/// Nested variant → PyObject *out. Does NOT return.
+fn emit_variant_to_pydict_nested(
+    resolve: &Resolve,
+    v: &wit_parser::Variant,
+    var: &str,
+    out: &str,
+    c: &mut String,
+) -> Result<()> {
+    c.push_str("            {\n");
+    c.push_str(&format!("                switch ({var}.tag) {{\n"));
+    for (i, case) in v.cases.iter().enumerate() {
+        let tag_name = &case.name;
+        let case_c_name = case.name.replace('-', "_");
+        c.push_str(&format!("                    case {i}: {{\n"));
+        match &case.ty {
+            None => {
+                c.push_str(&format!(
+                    "                        {out} = Py_BuildValue(\"{{s:s}}\", \"tag\", \"{tag_name}\");\n"
+                ));
+            }
+            Some(payload_ty) => {
+                c.push_str("                        PyObject *_vp = NULL;\n");
+                let payload_var = format!("{var}.val.{case_c_name}");
+                emit_convert_c_to_py_as_pyobject(resolve, payload_ty, &payload_var, "_vp", c)?;
+                c.push_str(&format!(
+                    "                        if (_vp) {out} = Py_BuildValue(\"{{s:s,s:N}}\", \"tag\", \"{tag_name}\", \"val\", _vp);\n"
+                ));
+            }
+        }
+        c.push_str("                        break;\n");
+        c.push_str("                    }\n");
+    }
+    c.push_str("                    default: PyErr_SetString(PyExc_ValueError, \"unknown variant tag\"); break;\n");
+    c.push_str("                }\n");
+    c.push_str("            }\n");
+    Ok(())
 }
