@@ -1,0 +1,22 @@
+// Plan v0.3 §B1 — resource-returning methods.
+//
+// Covers: static-ctor-like `new`, instance-method `with-flag` returning
+// SAME resource type, instance-method `build` returning a DIFFERENT
+// resource type. Validates typed-wrapper plumbing for method returns.
+
+package test:v03b1@0.1.0;
+
+interface iface {
+    resource builder {
+        new: static func() -> builder;
+        with-flag: func(f: bool) -> builder;
+        build: func() -> outcome;
+    }
+    resource outcome {
+        value: func() -> u32;
+    }
+}
+
+world cpython-ext-v03-resource-returning-cap-import {
+    import iface;
+}
