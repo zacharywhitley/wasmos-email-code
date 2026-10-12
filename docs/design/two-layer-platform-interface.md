@@ -142,11 +142,20 @@ given a WIT world importing an interface `pkg:ns/iface@ver`:
   `_<name>_cap.Error`.
 - No ergonomic sugar.
 
-The emitter itself is scheduled as a follow-on arc; the Canvas 2D
-pilot (`wasmos-py-canvas-ext`) ships hand-authored files SHAPED as
-if the emitter had produced them, tagged `// GENERATED-SHAPE` in
-each file's header. The architectural contract is the shape, not
-whether a particular code generator exists today.
+The emitter LANDED 2026-10-12 as `wit-js-bindgen --role cpython-ext`:
+`crates/wit-js-bindgen/src/emit/cpython_ext.rs`. Running it against
+the Canvas WIT reproduces the pilot's Layer 1 and the cross-language
+acceptance test still passes. Scope coverage:
+
+- **v0.1 (shipped):** primitives (bool, s8-s64, u8-u64, f32-f64,
+  string), resource `own<T>` / `borrow<T>` as integer handles,
+  static constructors, resource methods, resource drops, void
+  return, primitive returns, `own<T>` return.
+- **v0.2 (scoped follow-on):** records, lists, variants, `option<T>`,
+  `result<T, E>` with Python exception translation,
+  `enum`, `flags`. Validation target: regenerate
+  `_wasmos_sqlite_capmodule.c` + run the existing 9/9 Sapera tests
+  against the generated version.
 
 ## Reference instances
 

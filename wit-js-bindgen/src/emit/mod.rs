@@ -13,6 +13,7 @@ use wit_parser::{
 
 pub mod async_imports;
 pub mod asyncify;
+pub mod cpython_ext;
 pub mod js;
 pub mod runtime_guest;
 pub mod transpile;
@@ -281,6 +282,11 @@ pub enum Role {
     Consumer,
     Implementer,
     RuntimeGuest,
+    /// CPython extension emitter — produces `_<name>_capmodule.c` +
+    /// `pyforge-pkg.toml` matching the Sapera cpython-ext convention.
+    /// Layer 1 of the two-layer platform-interface architecture
+    /// (docs/design/two-layer-platform-interface.md).
+    CPythonExt,
 }
 
 impl Role {
@@ -289,8 +295,9 @@ impl Role {
             "consumer" => Ok(Role::Consumer),
             "implementer" => Ok(Role::Implementer),
             "runtime-guest" => Ok(Role::RuntimeGuest),
+            "cpython-ext" => Ok(Role::CPythonExt),
             other => Err(anyhow!(
-                "unknown role `{other}` (expected `consumer`, `implementer`, or `runtime-guest`)"
+                "unknown role `{other}` (expected `consumer`, `implementer`, `runtime-guest`, or `cpython-ext`)"
             )),
         }
     }
@@ -299,6 +306,7 @@ impl Role {
             Role::Consumer => "",
             Role::Implementer => ".impl",
             Role::RuntimeGuest => ".runtime-guest",
+            Role::CPythonExt => ".cap",
         }
     }
 }

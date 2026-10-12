@@ -457,12 +457,40 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
     for role in roles {
         let generated = generate_with_options(&resolve, world, role, options.clone())?;
         let stem = format!("{}{}", generated.world_name, role.file_stem_suffix());
-        let js_path = out.join(format!("{stem}.mjs"));
-        let ts_path = out.join(format!("{stem}.d.ts"));
-        fs::write(&js_path, &generated.js)?;
-        fs::write(&ts_path, &generated.ts)?;
-        eprintln!("wrote {}", js_path.display());
-        eprintln!("wrote {}", ts_path.display());
+        match role {
+            Role::CPythonExt => {
+                // The emitter reuses Generated.js / Generated.ts
+                // slots: C source goes in `.js`, pyforge TOML in `.ts`.
+                // Output file names follow the Sapera cpython-ext
+                // convention: `_<name>_capmodule.c` + `pyforge-pkg.toml`.
+                let module_name = {
+                    // world_name → `_<snake>_cap` matches the emitter's
+                    // internal `cap_module_name`. Mirror the trimming
+                    // here so the path matches Sapera's convention.
+                    let s = generated
+                        .world_name
+                        .trim_end_matches("-import")
+                        .replace('-', "_")
+                        .to_lowercase();
+                    if s.starts_with('_') { s } else { format!("_{s}") }
+                };
+                let c_path = out.join(format!("{module_name}module.c"));
+                let toml_path = out.join("pyforge-pkg.toml");
+                fs::write(&c_path, &generated.js)?;
+                fs::write(&toml_path, &generated.ts)?;
+                eprintln!("wrote {}", c_path.display());
+                eprintln!("wrote {}", toml_path.display());
+                let _ = stem;
+            }
+            _ => {
+                let js_path = out.join(format!("{stem}.mjs"));
+                let ts_path = out.join(format!("{stem}.d.ts"));
+                fs::write(&js_path, &generated.js)?;
+                fs::write(&ts_path, &generated.ts)?;
+                eprintln!("wrote {}", js_path.display());
+                eprintln!("wrote {}", ts_path.display());
+            }
+        }
     }
 
     if args.typed_client {
@@ -540,6 +568,7 @@ fn role_slug(r: Role) -> &'static str {
         Role::Consumer => "consumer",
         Role::Implementer => "implementer",
         Role::RuntimeGuest => "runtime-guest",
+        Role::CPythonExt => "cpython-ext",
     }
 }
 

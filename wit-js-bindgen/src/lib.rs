@@ -176,6 +176,7 @@ pub fn generate_with_options(
             (js, ts)
         }
         Role::RuntimeGuest => emit::runtime_guest::generate(resolve, world)?,
+        Role::CPythonExt => emit::cpython_ext::generate(resolve, world)?,
     };
     Ok(Generated {
         world_name,

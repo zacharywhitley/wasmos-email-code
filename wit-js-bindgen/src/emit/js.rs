@@ -145,6 +145,11 @@ pub fn emit_with_options(
                 "emit::js::emit_with_options: Role::RuntimeGuest is emitted by emit::runtime_guest, not emit::js"
             ));
         }
+        Role::CPythonExt => {
+            return Err(anyhow::anyhow!(
+                "emit::js::emit_with_options: Role::CPythonExt is emitted by emit::cpython_ext, not emit::js"
+            ));
+        }
     }
     Ok(out)
 }
@@ -219,6 +224,7 @@ pub(crate) fn emit_asyncify_prep_banner(ctx: &Ctx<'_>, role: Role, out: &mut Str
         Role::Consumer => "consumer",
         Role::Implementer => "implementer",
         Role::RuntimeGuest => return Ok(()),
+        Role::CPythonExt => return Ok(()),
     };
     let entries = ctx.options.async_imports.banner_entries();
     // `banner_entries()` is only empty when `is_empty()` is true —

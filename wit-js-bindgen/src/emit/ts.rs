@@ -58,6 +58,11 @@ pub fn emit_with_options(
                 "emit::ts::emit_with: Role::RuntimeGuest is emitted by emit::runtime_guest, not emit::ts"
             ));
         }
+        Role::CPythonExt => {
+            return Err(anyhow::anyhow!(
+                "emit::ts::emit_with: Role::CPythonExt is emitted by emit::cpython_ext, not emit::ts"
+            ));
+        }
     }
     Ok(out)
 }
