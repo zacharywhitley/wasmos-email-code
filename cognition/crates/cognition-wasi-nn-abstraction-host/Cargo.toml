@@ -1,0 +1,27 @@
+[package]
+name = "cognition-wasi-nn-abstraction-host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "ADR-0029 abstraction-side satisfier for `wasi:nn@0.2.0-rc-2024-10-28`. Implements the four interfaces (tensor, graph, inference, errors) as `#[host_iface(sync)]` handlers backed directly by the `ort` crate. Resolves Path A in docs/design/runtime-abstraction/wasi-nn-abstraction-satisfier-plan.md. ONNX encoding only in this slice; other encodings surface `invalid-encoding` to the guest. The sibling `cognition-wasi-nn-native-host-w48` keeps serving raw-wasmtime consumers that need the full backend set."
+
+[lib]
+name = "cognition_wasi_nn_abstraction_host"
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { path = "../../../runtime/api" }
+
+# ORT backend for ONNX graphs. Same version + features as the
+# sibling `wasmos-host-primitives` ORT handler so a single
+# process can wire both wasi:nn + host:onnx-runtime without
+# ORT dylib conflicts.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+] }
+
+anyhow = "1"

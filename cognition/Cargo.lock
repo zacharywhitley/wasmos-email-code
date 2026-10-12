@@ -2581,6 +2581,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognition-wasi-nn-abstraction-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ort",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "cognition-wasi-nn-native-host-w48"
 version = "0.1.0"
 dependencies = [

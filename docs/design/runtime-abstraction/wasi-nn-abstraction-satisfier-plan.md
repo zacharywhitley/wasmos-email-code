@@ -2,16 +2,18 @@
 
 **Date opened:** 2026-10-12 (post-ADR-0029 cognition-arc close)
 
-**Status:** **RESOLVED via Path B** 2026-10-12. The sibling
-raw-wasmtime runner `cognition-vit-runner-wasi-nn-w48` landed
-to restore end-to-end Rust-side driving of
-`cognition-vit-component-wasi-nn`. Path A was attempted in
-the same session and ripped out — the attempt surfaced that
-`Resource<T>` isn't a `WitBridge` type (see §4 "Resource-in-
-record limitation"), so the wasi:nn `named-tensor =
-tuple<string, tensor>` WIT shape can't ride the `#[derive(
-WitRecord)]` path without an abstraction-level change to the
-resource contract. Path A stays open as a formal future-arc.
+**Status:** **BOTH PATH A AND PATH B RESOLVED** 2026-10-12.
+Path B (sibling raw-wasmtime runner `cognition-vit-runner-wasi-nn-w48`)
+landed first to restore end-to-end driving of
+`cognition-vit-component-wasi-nn`. Path A (full abstraction-side
+satisfier `cognition-wasi-nn-abstraction-host`) then also
+landed in the same session, resolving the resource-in-record
+blocker by using plain Rust `(String, Resource<TensorResource>)`
+tuples (which have a blanket `WitBridgeCtx` impl in
+`wasmos-runtime-api`) instead of a `#[derive(WitRecord)]`
+struct. The two paths coexist: Path A for consumers running on
+the ADR-0029 abstraction surface, Path B for consumers who
+need raw wasmtime for other reasons.
 
 ## 1. Why this exists
 
@@ -40,23 +42,32 @@ Rust-side has no in-tree host that drives it.
 
 ## 2. The three possible paths
 
-**Path A — Full abstraction-side wasi:nn satisfier.**
-Write `WasiNnHost` as a `#[host_iface(sync)]` struct that
-implements the wasi:nn WIT (graph / graph-execution-context /
-tensor / errors / inference interfaces) against the same
-`wasmtime-wasi-nn` backends (OpenVINO / ONNX / PyTorch).
-Install via `imports.register_sync("wasi:nn/graph@0.2.0-rc-...", ...)`.
+**Path A — Full abstraction-side wasi:nn satisfier** — **LANDED 2026-10-12**.
+`cognition-wasi-nn-abstraction-host::WasiNnHost` implements the
+wasi:nn WIT as four `#[host_iface(sync)]` wrappers (TensorIface,
+GraphIface, InferenceIface, ErrorsIface) sharing one side table.
+ONNX encoding only in this slice (backed by the `ort` crate
+directly, matching `wasmos-host-primitives::onnx`); other
+encodings surface `error-code::invalid-encoding`. 5 unit tests
+pass.
 
-- **Pros:** Clean fit for the abstraction. Multiple consumers
-  can wire wasi:nn uniformly. No raw-wasmtime leakage.
-- **Cons:** wasi:nn has 4 resources + ~15 methods. Each needs a
-  WIT mirror type + method decorator. Estimated 400-600 LOC of
-  mirror types + 300-500 LOC of handler + 100-200 LOC of tests.
-  ~1-2 session-days of focused work.
-- **Risk:** The wasi:nn WIT is still at `0.2.0-rc-2024-10-28`;
-  resource lifecycle semantics (particularly for
-  `graph-execution-context` after a run) may shift before the
-  final 1.0 cut. Any effort here could need a rev.
+Key insight the implementation surfaced: `named-tensor =
+tuple<string, tensor>` lands as a plain Rust `(String,
+Resource<TensorResource>)` thanks to the blanket
+`impl<T: WitBridgeCtx> WitBridgeCtx for (T, ...)` tuple impl
+in `runtime/api/src/wit_enum.rs`. The initial attempt that used
+`#[derive(WitRecord)]` on a named-field NamedTensor struct
+failed because `Resource<T>` isn't `WitBridge` — bypassing the
+derive with plain tuples routes through `WitBridgeCtx` where
+`Resource<T>` is correctly implemented.
+
+- **Covered:** tensor::{constructor, dimensions, ty, data,
+  drop}, graph::{load, load-by-name, init-execution-context,
+  drop}, inference::{compute, drop}, errors::{code, data, drop}.
+- **Scope limits (future-arc):** OpenVINO/PyTorch/TF/TFLite/GGML
+  backends not wired (invalid-encoding); non-FP32/I64 tensor
+  dtypes not wired (unsupported-operation); `load-by-name`
+  always returns NotFound (no registry).
 
 **Path B — Raw-wasmtime sibling crate** (`cognition-vit-runner-
 wasi-nn-w48`) — **LANDED 2026-10-12**.
