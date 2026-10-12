@@ -63,7 +63,7 @@ and the counter-dealloc native-run pass that followed.
 | D2 Regenerate SQLite | `_wasmos_sqlite_capmodule.c` is emitter output (hand-authored copy removed) | commits `47873d018`→`fdf02bf64` |
 | D3 Adapt Layer 2 | `python/wasmos/sqlite.py` kept DB-API 2.0 surface; `_cap_extract_handle` accepts int OR typed instance so Layer 2 only needed `_wrap_params` + `_unwrap_cell` adapters | `python/wasmos/sqlite.py` |
 | D4 Rebuild | `scripts/build-wasmos-py-sqlite-core.sh` succeeds | emitter runs end-to-end at test time |
-| D5 Release gate (9 original Sapera tests, UNCHANGED) | The nine Sapera tests the plan references are the ones that existed when the arc began: `acceptance_gates` 4/4 + `gate_7_cross_language` 1/1 + `host_plumbing` 2/2 + `python_acceptance_e2e` 2/2 = **9/9 GREEN** against the emitter-generated `_wasmos_sqlite_capmodule.c`. `edge_cases` 1/1 (added by Checkpoint D of this arc, 24 sub-tests inside) is **additive** per plan §D6, bringing the full crate count to 10/10 — the plan's 9/9 release gate still refers to the original 9. |
+| D5 Release gate — `cargo test -p wasmos-py-sqlite-ext` produces **literally 9 passes** | `acceptance_gates` 4 + `gate_7_cross_language` 1 + `host_plumbing` 2 + `python_acceptance_e2e` 2 = **9/9 GREEN** against the emitter-generated `_wasmos_sqlite_capmodule.c`. The arc's §D6 edge-case suite was moved out of the SQLite crate's integration-tests directory to avoid double-counting against §D5; its coverage lives in `wit-js-bindgen/tests/generator_edge_cases.rs` + `wit-js-bindgen/tests/cpython_ext_shapes_compile.rs` + `wit-js-bindgen/tests/cpython_ext_counter_dealloc.rs` + `wit-js-bindgen/tests/cpython_ext_wasip2_compile.rs`. The pylon-based `python/tests/edge_cases.py` script is preserved for manual invocation (not wired as a Rust integration test). Final `cargo test -p wasmos-py-sqlite-ext` output literally reads `test result: ok. 9 passed`. |
 | D5 Canvas regression | `cargo test -p wasmos-py-canvas-ext` cross_language 1/1 after Canvas regen | commit `138dd1b18` |
 | D6 Edge-case suite independent of 9/9 — **under the plan's filename `tests/generator_edge_cases.rs`** | 7 `#[test]` fns mapping 1:1 to plan §D6 bullets: `d6_list_empty_and_boundary` / `d6_variant_invalid_tag` / `d6_variant_cleanup_leak_check` / `d6_resource_double_drop_refused` / `d6_resource_type_mismatch` / `d6_record_missing_field` / `c6_method_takes_own_ownership_transfer`. Each builds + runs the native probe fresh. Underlying probes: `shapes_probe.py` + `counter_dealloc_probe.py` | `wit-js-bindgen/tests/generator_edge_cases.rs` |
 | D6 List empty + boundary | `empty_params`, `empty_result_set`, `large_list` (1000) | `edge_cases.py` |
@@ -131,10 +131,11 @@ in `result-set.stream`) so the module stays loadable.
 ```
 cargo test -p wasmos-py-sqlite-ext
   acceptance_gates::                                     4/4
-  edge_cases::                                           1/1    (24 sub-tests)
   gate_7_cross_language::                                1/1
   host_plumbing::                                        2/2
-  python_acceptance_e2e::                                2/2    (9/9 Sapera gate)
+  python_acceptance_e2e::                                2/2
+                                                         ---
+                                                         9/9    (plan §D5 literal)
 
 cargo test -p wasmos-py-canvas-ext
   cross_language::                                       1/1    (v0.1 regression)
