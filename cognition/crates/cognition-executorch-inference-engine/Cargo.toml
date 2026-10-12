@@ -15,7 +15,7 @@ default = []
 # time (same discipline as cognition-executorch-adapter's `linked`
 # feature). Behind a feature so the default workspace build isn't
 # blocked when the native lib isn't installed.
-linked = ["dep:executorch-runtime-native"]
+linked = ["dep:executorch-runtime-native-w48"]
 
 [dependencies]
 # executorch-runtime-native supplies ExecutorchSession (open /
@@ -23,5 +23,5 @@ linked = ["dep:executorch-runtime-native"]
 # Optional so the default build stays lightweight — same shape as
 # cognition-executorch-adapter's `linked` feature (see that
 # crate's Cargo.toml for the discipline notes).
-executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+executorch-runtime-native-w48 = { path = "../executorch-runtime-native-w48", optional = true }
 thiserror = "1"

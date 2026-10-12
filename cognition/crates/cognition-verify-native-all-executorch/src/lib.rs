@@ -45,7 +45,7 @@
 use std::sync::{Arc, OnceLock};
 
 use cognition_verify_native::ExtraLinker;
-use executorch_runtime_native::{ExecutorchRuntimeHost, SessionCache};
+use executorch_runtime_native_w48::{ExecutorchRuntimeHost, SessionCache};
 use tvm_wasmtime::SharedTvmHost;
 use wasmos_runtime_api::HostImports;
 

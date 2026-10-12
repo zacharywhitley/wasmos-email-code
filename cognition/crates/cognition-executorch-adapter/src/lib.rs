@@ -106,7 +106,7 @@ impl Engine for ExecutorchEngine {
         // decides which backend runs each op.  When cognition
         // grows a per-implementation delegate hint (tag lookup),
         // wire it through here.
-        let session = executorch_runtime_native::ExecutorchSession::open(artifact, None)
+        let session = executorch_runtime_native_w48::ExecutorchSession::open(artifact, None)
             .map_err(|e| EngineError::load_failed(format!("{e}")))?;
         Ok(Box::new(ExecutorchLoadedModel {
             metadata: implementation.clone(),
@@ -130,7 +130,7 @@ impl Engine for ExecutorchEngine {
                 self.runtime, implementation.runtime
             )));
         }
-        let session = executorch_runtime_native::ExecutorchSession::open_from_path(path, None)
+        let session = executorch_runtime_native_w48::ExecutorchSession::open_from_path(path, None)
             .map_err(|e| EngineError::load_failed(format!(
                 "ExecutorchSession::open_from_path {}: {e}",
                 path.display()
@@ -153,7 +153,7 @@ struct ExecutorchLoadedModel {
     // inner executorch::Module holds a `*const cxx::void`).
     // Same pattern the ORT + LiteRT adapters use for their
     // sessions; inference is serialized per-model.
-    _session: Arc<std::sync::Mutex<executorch_runtime_native::ExecutorchSession>>,
+    _session: Arc<std::sync::Mutex<executorch_runtime_native_w48::ExecutorchSession>>,
 }
 
 #[cfg(feature = "linked")]
@@ -166,10 +166,10 @@ impl LoadedModel for ExecutorchLoadedModel {
         &self,
         inputs: &[NamedTensor],
     ) -> Result<Vec<NamedTensor>, EngineError> {
-        use executorch_runtime_native::RunTensor;
+        use executorch_runtime_native_w48::RunTensor;
 
         // Convert cognition_runtime::NamedTensor →
-        // executorch_runtime_native::RunTensor.  Preserves
+        // executorch_runtime_native_w48::RunTensor.  Preserves
         // caller order; ExecuTorch's Module::execute takes
         // positional args, so the caller's arg order must
         // match the .pte's declared input signature.
@@ -218,9 +218,9 @@ impl LoadedModel for ExecutorchLoadedModel {
 #[cfg(feature = "linked")]
 fn element_ty_to_run(
     ty: cognition_runtime::ElementType,
-) -> Result<executorch_runtime_native::RunElementType, EngineError> {
+) -> Result<executorch_runtime_native_w48::RunElementType, EngineError> {
     use cognition_runtime::ElementType as R;
-    use executorch_runtime_native::RunElementType as X;
+    use executorch_runtime_native_w48::RunElementType as X;
     match ty {
         R::F32 => Ok(X::F32),
         R::F16 => Ok(X::F16),
@@ -238,10 +238,10 @@ fn element_ty_to_run(
 /// cognition_runtime's.  Total; no error path.
 #[cfg(feature = "linked")]
 fn run_ty_to_element(
-    ty: executorch_runtime_native::RunElementType,
+    ty: executorch_runtime_native_w48::RunElementType,
 ) -> cognition_runtime::ElementType {
     use cognition_runtime::ElementType as R;
-    use executorch_runtime_native::RunElementType as X;
+    use executorch_runtime_native_w48::RunElementType as X;
     match ty {
         X::F32 => R::F32,
         X::F16 => R::F16,

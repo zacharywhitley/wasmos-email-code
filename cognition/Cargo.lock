@@ -1606,7 +1606,7 @@ version = "0.1.0"
 dependencies = [
  "cognition-id",
  "cognition-runtime",
- "executorch-runtime-native",
+ "executorch-runtime-native-w48",
  "thiserror 1.0.69",
 ]
 
@@ -1614,7 +1614,7 @@ dependencies = [
 name = "cognition-executorch-inference-engine"
 version = "0.1.0"
 dependencies = [
- "executorch-runtime-native",
+ "executorch-runtime-native-w48",
  "thiserror 1.0.69",
 ]
 
@@ -3769,7 +3769,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "executorch-runtime-native"
+name = "executorch-runtime-native-w48"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -9230,7 +9230,7 @@ dependencies = [
  "cognition-store",
  "cognition-xet",
  "cognition-xet-cas",
- "executorch-runtime-native",
+ "executorch-runtime-native-w48",
  "futures",
  "hex",
  "litert-runtime-native",

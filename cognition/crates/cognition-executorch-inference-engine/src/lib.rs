@@ -30,7 +30,7 @@
 //! `Executable` traits with ExecuTorch semantics:
 //!
 //! * `load(model_ref, request)` opens a `.pte` file via
-//!   `executorch_runtime_native::ExecutorchSession::open_from_path`
+//!   `executorch_runtime_native_w48::ExecutorchSession::open_from_path`
 //!   (delegated to the underlying runtime's mmap loader). Only
 //!   built under `--features linked`.
 //! * `Executable::inspect()` reports a dynamic-shape signature —
@@ -71,7 +71,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 #[cfg(feature = "linked")]
-use executorch_runtime_native::{
+use executorch_runtime_native_w48::{
     runtime::Delegate, ExecutorchSession, RunElementType, RunTensor,
 };
 use thiserror::Error;

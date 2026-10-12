@@ -39,7 +39,7 @@
 
 use std::path::{Path, PathBuf};
 
-use executorch_runtime_native::{ExecutorchRuntimeHost, SessionCache};
+use executorch_runtime_native_w48::{ExecutorchRuntimeHost, SessionCache};
 
 /// Fixture root under `~/git/cognition-models/mobilenet-v2-executorch/`.
 /// Mirrors `crates/executorch-bench-native/src/main.rs::fixture_dir()`.

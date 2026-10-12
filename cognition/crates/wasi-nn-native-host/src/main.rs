@@ -48,7 +48,7 @@
 //! rather than routing through wgpu / browser:webgpu).
 //!
 //! [`host:executorch-runtime@0.1.0`]: https://github.com/tegmentum/cognition/blob/main/wit/deps/host-executorch-runtime/executorch-runtime.wit
-//! [`ExecutorchSession`]: executorch_runtime_native::ExecutorchSession
+//! [`ExecutorchSession`]: executorch_runtime_native_w48::ExecutorchSession
 
 // Native-only binary. The whole implementation is gated so a
 // workspace-wide `cargo build --target wasm32-wasip1 --workspace`

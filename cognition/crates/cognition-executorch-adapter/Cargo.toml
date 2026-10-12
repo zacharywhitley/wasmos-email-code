@@ -14,10 +14,10 @@ default = []
 # Requires EXECUTORCH_RS_EXECUTORCH_LIB_DIR to be set at build
 # time. Behind a feature so the default workspace build isn't
 # blocked when the native lib isn't installed.
-linked = ["dep:executorch-runtime-native"]
+linked = ["dep:executorch-runtime-native-w48"]
 
 [dependencies]
 cognition-id = { path = "../../../../xet-wasm/crates/cognition-id" }
 cognition-runtime = { path = "../../../../xet-wasm/crates/cognition-runtime" }
-executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+executorch-runtime-native-w48 = { path = "../executorch-runtime-native-w48", optional = true }
 thiserror = "1"

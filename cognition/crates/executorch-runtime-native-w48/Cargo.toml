@@ -1,5 +1,5 @@
 [package]
-name = "executorch-runtime-native"
+name = "executorch-runtime-native-w48"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -31,7 +31,7 @@ publish.workspace = true
 # fits when the time comes; deliberately not published.
 
 [lib]
-name = "executorch_runtime_native"
+name = "executorch_runtime_native_w48"
 path = "src/lib.rs"
 
 # ── Wasm target: no dependencies, empty crate ────────────────────────

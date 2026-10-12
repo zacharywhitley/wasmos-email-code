@@ -45,7 +45,7 @@
 
 use std::path::PathBuf;
 
-use executorch_runtime_native::{runtime, ExecutorchRuntimeHost};
+use executorch_runtime_native_w48::{runtime, ExecutorchRuntimeHost};
 
 fn fixture_dir() -> PathBuf {
     let home = std::env::var("HOME").expect("$HOME must be set");

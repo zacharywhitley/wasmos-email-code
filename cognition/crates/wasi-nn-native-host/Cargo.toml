@@ -124,7 +124,7 @@ wasmtime-wasi-http = "48.0.1"
 # extern "C" fn stubs otherwise fail to link even with
 # EXECUTORCH_RS_LINK=0). Default keeps the dep on for the full
 # 21-row bench matrix.
-executorch-runtime-native = { path = "../executorch-runtime-native", optional = true }
+executorch-runtime-native-w48 = { path = "../executorch-runtime-native-w48", optional = true }
 
 # Tiered VM (tvm-wasm, NOT Apache TVM) — supplies `SharedTvmHost`, the
 # host-side memory substrate the tiered load path reads/writes bytes
@@ -238,7 +238,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # executorch install (unblocks TVM-only bench runs on
 # workstations that don't have the executorch libraries).
 default = ["executorch"]
-executorch = ["dep:executorch-runtime-native"]
+executorch = ["dep:executorch-runtime-native-w48"]
 # Route wasmos-image-host through its libvips backend instead of the
 # default pure-Rust image-crate backend. Requires libvips 8.x on the
 # host at link time (macOS: `brew install vips`).

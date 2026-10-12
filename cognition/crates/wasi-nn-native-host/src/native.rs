@@ -16,7 +16,7 @@ use wasmtime_wasi::p2::add_to_linker_sync;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 #[cfg(feature = "executorch")]
-use executorch_runtime_native::{ExecutorchRuntimeHost, GraphLoaderHost, SessionCache};
+use executorch_runtime_native_w48::{ExecutorchRuntimeHost, GraphLoaderHost, SessionCache};
 #[cfg(feature = "executorch")]
 use tvm_wasmtime::SharedTvmHost;
 
@@ -791,7 +791,7 @@ pub fn main() -> Result<()> {
     // HostState. Iter 1 populates the cache (paying the full
     // Module::load cost); iter 2..N hit the cache and skip both the
     // tempfile spool write and Module::load. See
-    // `executorch_runtime_native::SessionCache` docs.
+    // `executorch_runtime_native_w48::SessionCache` docs.
     //
     // Phase 5.1 tiered wire — one `SharedTvmHost` per host-process,
     // cloned (cheaply — Arc-wrapped internals, same pattern as

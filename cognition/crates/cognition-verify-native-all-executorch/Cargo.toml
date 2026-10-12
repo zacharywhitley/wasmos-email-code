@@ -25,5 +25,5 @@ wasmos-runtime-api = { path = "../../../runtime/api" }
 # ExecuTorch satisfier + its ctx dependencies. Both need
 # `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` at build time — that's
 # the whole reason this crate is separate.
-executorch-runtime-native = { path = "../executorch-runtime-native" }
+executorch-runtime-native-w48 = { path = "../executorch-runtime-native-w48" }
 tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
