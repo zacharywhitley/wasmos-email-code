@@ -520,12 +520,9 @@ pub fn add_all_wasi_nn_primitives(
     // live call surfaces as a loud WIT-shaped error. See
     // `model_store_stub.rs` for the promotion path when a future
     // embed lane wants real CAS-backed resolution.
-    crate::model_store_stub::add_to_linker::<HostState>(
-        linker,
-        |s: &mut HostState| &mut s.table,
-    )
-    .map_err(anyhow::Error::from)
-    .context("model_store_stub::add_to_linker")?;
+    crate::model_store_stub::add_to_linker::<HostState>(engine, linker, component)
+        .map_err(anyhow::Error::from)
+        .context("model_store_stub::add_to_linker")?;
     // host:openvino-runtime@0.1.0 — Phase 2N slice 2. Wired
     // through the ADR-0029 bridge: `OpenVinoRuntimeHost` is the
     // abstraction handler, installed on this raw-wasmtime Linker

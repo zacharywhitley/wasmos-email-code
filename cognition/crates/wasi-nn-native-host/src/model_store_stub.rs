@@ -1,4 +1,5 @@
-//! `tegmentum:cognition-model-store@0.1.0` — linker satisfier stub.
+//! `tegmentum:cognition-model-store@0.1.0` — ADR-0029 abstraction-side
+//! linker satisfier stub.
 //!
 //! Composed embed lanes (e.g. `wasi-nn-embed-smoke` composed with
 //! `wasi-nn-ort-component` under the WIT tree at
@@ -7,85 +8,74 @@
 //! was rebuilt with model:// resolver support. The native lane bench
 //! does not exercise model:// paths — the guest hands the ORT/LiteRT
 //! runtime a preopened file path directly — but the import must still
-//! resolve at linker time or `Linker::instantiate_pre` errors before
+//! resolve at linker time or the component instantiation errors before
 //! the runtime code ever gets a chance to run.
 //!
-//! This module registers a minimal error-returning satisfier so
-//! `linker.instantiate_pre(component)` succeeds. Any actual call from
-//! the guest into `resolve` / `register-manifest` / `pin` / `evict`
-//! returns [`types::Error::NotMaterialized`] — the native bench never
-//! triggers those paths, so a live call would indicate a lane
-//! configuration bug the caller should see loudly.
-//!
-//! When a future embed lane needs REAL model:// resolution, promote
-//! the free-function stubs to bridges against
-//! [`cognition_store`] + [`cognition_manifest`] (both already path-
-//! depped on this crate) — same seam design as the browser lane's
-//! `web/src/adopt/xet-model-fetch.js`.
+//! Migrated 2026-10-11 from `wasmtime::component::bindgen!` to
+//! `wasmos-runtime-api`'s `#[host_iface(sync)]` seam, installed on
+//! the raw wasmtime Linker via `wasmos_runtime_select::sync_bridge_
+//! resource::install_host_call`. Every host-call still returns
+//! `NotMaterialized` / `Internal` per the pre-migration stub shape.
 
-use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
+use std::sync::Arc;
 
-wasmtime::component::bindgen!({
-    path: "../../wit",
-    interfaces: "
-        import tegmentum:cognition-model-store/types@0.1.0;
-        import tegmentum:cognition-model-store/store@0.1.0;
-    ",
-    with: {
-        "tegmentum:cognition-model-store/store.artifact": crate::model_store_stub::ArtifactStub,
-    },
-    imports: { default: trappable },
-});
+use wasmos_runtime_api::{
+    host_iface, HostCallContext, HostImports, HostResourceType, Resource,
+    RuntimeResult, WitRecord, WitVariant,
+};
+use wasmtime::component::Component;
+use wasmtime::component::Linker;
+use wasmtime::Engine;
 
-pub use tegmentum::cognition_model_store::{store, types};
+const STORE_IFACE: &str = "tegmentum:cognition-model-store/store@0.1.0";
 
-/// Backing carrier for a resolved `artifact` resource. The stub never
-/// hands one of these out (every `resolve` call fails) so the struct
-/// is inhabited only to satisfy `bindgen!`'s `with:` mapping — the
-/// generated `HostArtifact` trait methods still need a concrete Rust
-/// type to name.
-pub struct ArtifactStub {
-    _private: (),
+// ── WIT mirror types ───────────────────────────────────────────
+
+/// Mirror of `tegmentum:cognition-model-store/types.model-ref`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ModelRef {
+    pub namespace: String,
+    pub name: String,
+    pub revision: Option<String>,
 }
 
-/// Private marker plumbs `&mut ResourceTable` through `bindgen!`'s
-/// [`HasData`] layer. Same shape as `cognition-openvino-adapter-host`.
-struct ModelStoreStubData;
-
-impl HasData for ModelStoreStubData {
-    type Data<'a> = &'a mut ResourceTable;
+/// Mirror of `tegmentum:cognition-model-store/types.constraints`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Constraints {
+    pub max_bytes: Option<u64>,
+    pub prefer_local: bool,
 }
 
-/// Register the model-store stub satisfier onto `linker`.  `get`
-/// returns the [`ResourceTable`] the caller's `HostState` holds
-/// (shared with wasi:* + other primitives — resource types are
-/// disjoint by `Resource<T>` witness so they coexist).
-pub fn add_to_linker<T: 'static>(
-    linker: &mut Linker<T>,
-    get: fn(&mut T) -> &mut ResourceTable,
-) -> wasmtime::Result<()> {
-    types::add_to_linker::<T, ModelStoreStubData>(linker, get)?;
-    store::add_to_linker::<T, ModelStoreStubData>(linker, get)?;
-    Ok(())
+/// Mirror of `tegmentum:cognition-model-store/types.error`.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum StoreError {
+    NotMaterialized(String),
+    Internal(String),
 }
 
-// ── generated-trait impls ────────────────────────────────────────
-//
-// The generated `types::Host` trait has no methods (the interface
-// only exports records + a variant), so an empty impl is enough.
+/// `HostResourceType` marker for the WIT `artifact` resource. The
+/// stub never hands one of these out (every `resolve` call fails)
+/// so the type is inhabited only for the HostResourceType derive.
+#[derive(Debug, HostResourceType)]
+#[wit_resource(interface = "tegmentum:cognition-model-store/store", name = "artifact")]
+pub struct ArtifactStub;
 
-impl types::Host for ResourceTable {}
+// ── Handler ────────────────────────────────────────────────────
 
-impl store::Host for ResourceTable {
+/// Stub satisfier for `tegmentum:cognition-model-store/store`. All
+/// methods return a WIT error — the native lane bench never
+/// exercises these paths.
+pub struct ModelStoreStub;
+
+#[host_iface(sync)]
+impl ModelStoreStub {
+    #[method("register-manifest")]
     fn register_manifest(
-        &mut self,
+        &self,
+        _ctx: &mut HostCallContext<'_>,
         _cbor: Vec<u8>,
-    ) -> wasmtime::Result<Result<(), types::Error>> {
-        // A live call would mean a composed lane is actually
-        // registering a manifest — the native bench never does.
-        // Prefer a loud error over a silent success: the caller learns
-        // immediately that model-store is a stub.
-        Ok(Err(types::Error::Internal(
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(Err(StoreError::Internal(
             "wasi-nn-native-host: model-store is a linker stub — \
              register_manifest is unsupported (see model_store_stub.rs)"
                 .into(),
@@ -93,16 +83,12 @@ impl store::Host for ResourceTable {
     }
 
     fn resolve(
-        &mut self,
-        model: types::ModelRef,
-        _constraints: types::Constraints,
-    ) -> wasmtime::Result<Result<Resource<ArtifactStub>, types::Error>> {
-        // NotMaterialized is the WIT-blessed way to say "the store
-        // does not have this artifact locally". Composed embed lanes
-        // that fall through to disk on this error stay on the golden
-        // path; lanes that HARD-REQUIRE model:// resolution surface
-        // the error at their own call site.
-        Ok(Err(types::Error::NotMaterialized(format!(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        model: ModelRef,
+        _constraints: Constraints,
+    ) -> RuntimeResult<Result<Resource<ArtifactStub>, StoreError>> {
+        Ok(Err(StoreError::NotMaterialized(format!(
             "wasi-nn-native-host stub: model://{}/{}{} not resolvable — \
              wire a real cognition-store bridge to satisfy this call",
             model.namespace,
@@ -116,64 +102,98 @@ impl store::Host for ResourceTable {
     }
 
     fn pin(
-        &mut self,
-        _model: types::ModelRef,
-    ) -> wasmtime::Result<Result<(), types::Error>> {
-        Ok(Err(types::Error::Internal(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _model: ModelRef,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(Err(StoreError::Internal(
             "wasi-nn-native-host: model-store stub — pin is unsupported".into(),
         )))
     }
 
     fn evict(
-        &mut self,
-        _model: types::ModelRef,
-    ) -> wasmtime::Result<Result<(), types::Error>> {
-        Ok(Err(types::Error::Internal(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _model: ModelRef,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(Err(StoreError::Internal(
             "wasi-nn-native-host: model-store stub — evict is unsupported".into(),
         )))
     }
-}
 
-impl store::HostArtifact for ResourceTable {
-    fn digest(
-        &mut self,
-        _resource: Resource<ArtifactStub>,
-    ) -> wasmtime::Result<String> {
+    #[method("[method]artifact.digest")]
+    fn artifact_digest(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _self_: Resource<ArtifactStub>,
+    ) -> RuntimeResult<String> {
         // `resolve` never returns a live handle so this branch is
-        // unreachable through the WIT. Trapping communicates "should
-        // not happen" instead of returning a fabricated digest a
-        // caller might rely on.
-        Err(wasmtime::Error::msg(
+        // unreachable through the WIT.
+        Err(wasmos_runtime_api::RuntimeError::msg(
             "wasi-nn-native-host: model-store stub — artifact.digest \
              called on a stub handle (impossible; resolve never returns Ok)",
         ))
     }
 
-    fn size(
-        &mut self,
-        _resource: Resource<ArtifactStub>,
-    ) -> wasmtime::Result<u64> {
-        Err(wasmtime::Error::msg(
+    #[method("[method]artifact.size")]
+    fn artifact_size(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _self_: Resource<ArtifactStub>,
+    ) -> RuntimeResult<u64> {
+        Err(wasmos_runtime_api::RuntimeError::msg(
             "wasi-nn-native-host: model-store stub — artifact.size on stub handle",
         ))
     }
 
-    fn read(
-        &mut self,
-        _resource: Resource<ArtifactStub>,
+    #[method("[method]artifact.read")]
+    fn artifact_read(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _self_: Resource<ArtifactStub>,
         _offset: u64,
         _length: u64,
-    ) -> wasmtime::Result<Result<Vec<u8>, types::Error>> {
-        Ok(Err(types::Error::Internal(
+    ) -> RuntimeResult<Result<Vec<u8>, StoreError>> {
+        Ok(Err(StoreError::Internal(
             "wasi-nn-native-host: model-store stub — read on stub handle".into(),
         )))
     }
 
-    fn drop(&mut self, resource: Resource<ArtifactStub>) -> wasmtime::Result<()> {
-        // Safe drop — the resource table can hold a `ArtifactStub` if
-        // a future non-stub path pushes one. Today `resolve` never
-        // pushes so this branch is inert.
-        let _ = ResourceTable::delete(self, resource)?;
+    #[method("[resource-drop]artifact")]
+    fn artifact_drop(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _resource: Resource<ArtifactStub>,
+    ) -> RuntimeResult<()> {
         Ok(())
     }
+}
+
+/// Install the ADR-0029 stub handler on a raw wasmtime `Linker<S>`
+/// via `wasmos_runtime_select::sync_bridge_resource::install_host_
+/// call`. Preserves the pre-migration call shape from the caller's
+/// perspective — `add_to_linker(linker, engine, component)` wires
+/// the one interface the stub satisfies.
+pub fn add_to_linker<T: Send + 'static>(
+    engine: &Engine,
+    linker: &mut Linker<T>,
+    component: &Component,
+) -> wasmtime::Result<()> {
+    let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+        Arc::new(ModelStoreStub);
+    wasmos_runtime_select::sync_bridge_resource::install_host_call::<T>(
+        engine,
+        linker,
+        component,
+        STORE_IFACE,
+        handler,
+    )
+    .map(|_| ())
+    .map_err(|e| wasmtime::Error::msg(format!("install model-store stub: {e}")))
+}
+
+/// Convenience helper for `#[host_iface(sync)]`-native consumers
+/// that build their own `HostImports`.
+pub fn install_on(imports: HostImports) -> HostImports {
+    imports.register_sync(STORE_IFACE, ModelStoreStub)
 }
