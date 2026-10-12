@@ -1,32 +1,44 @@
-// Path A composed-host embedder for `dist/whisper-ort.wasm`, with
-// wasmos-runtime as the driver instead of raw wasmtime.
+// Path A composed-host embedder for `dist/whisper-ort.wasm`.
 //
-// Structural sibling of `crates/piper-tts-composed-host/`; see that
-// crate's lib.rs and docs/wasmos-integration-plan.md for the design
-// rationale.  Differs from piper in three places:
+// Migrated 2026-10-11 (cognition ADR-0029 arc) from world-level
+// `wasmtime::component::bindgen!` + Engine/Store/Linker triad onto
+// `wasmos_runtime_select::SelectedSyncRuntime` — same shape as the
+// Session-10 reference (`decision-composed-host`). The two Layer-1
+// primitives the composed guest actually imports
+// (`host:onnx-runtime/runtime@0.1.0` and
+// `host:artifact-service/service@0.2.1`) install through their
+// abstraction-side `install_on` wires; `tegmentum:ai/cancel@0.1.0`
+// is now a small `#[host_iface(sync)]` handler ([`host::CancelHost`])
+// rather than a bindgen-generated `Host` trait impl on the retired
+// `HostState`.
 //
-//   1. The exported world is `tegmentum:ai/transcribe` (audio → text)
-//      rather than `tegmentum:ai/speech` (text → audio).
-//   2. Transcribe is one-shot per the WIT (see wit/transcribe.wit) —
-//      no streaming variant to mirror piper's synthesize-chunks.  The
-//      library therefore exposes a single [`run_transcribe`] entry
-//      point rather than piper's five-way streaming split.
-//   3. The wasi preopen mounts `/models/whisper` (the layout
-//      `inference-provider-ort` reads its encoder + decoder ONNX
-//      sessions from) rather than piper's `/models/piper-voice`.
-//
-// See host/mod.rs for the linker wiring; it's the same
-// wasmos-runtime + host:onnx-runtime + host:artifact-service +
-// wasi + cancel stack piper uses.
+// Public API preserved: `run_transcribe` / `invoke_transcribe` /
+// `invoke_transcribe_pre` take the same `TranscribeRequest` and
+// return the same `TranscribeResult` as pre-migration. The
+// pre-built fast-path type is now [`WhisperPre`] — a
+// `CompiledComponent` + the `SelectedSyncRuntime` that compiled it;
+// `invoke_transcribe_pre` instantiates a fresh `SyncInstance` per
+// call (matching the pre-migration fresh-Store-per-call discipline
+// so each request's cancel probe is independent).
 
 pub mod host;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result};
-use wasmtime::component::Component;
-use wasmtime::{Config, Engine, Store};
+use anyhow::{anyhow, Context, Result};
+use wasmos_runtime_api::{
+    config::OptimizationLevel, CompileOptions, CompiledComponent, ComponentSource,
+    ExecutionContext, RuntimeConfig, Value,
+};
+use wasmos_runtime_select::{SelectedSyncInstance, SelectedSyncRuntime};
+
+/// Fully qualified method path the composed whisper guest exports.
+/// `tegmentum:ai/transcribe@0.1.0` is the WIT interface,
+/// `transcribe` the function. Mirrors the version annotation
+/// `inflect-component-host` (Session 9) uses for `tegmentum:ai/
+/// speech@0.1.0#synthesize`.
+const TRANSCRIBE_EXPORT: &str = "tegmentum:ai/transcribe@0.1.0#transcribe";
 
 /// One transcribe() request.  The CLI maps --audio (a WAV file path)
 /// + --language + --translate + --temperature onto these fields.
@@ -63,8 +75,8 @@ pub struct TranscribeRequest {
 }
 
 /// Result — one transcription plus wall-clock inference time.
-/// Mirrors the composed component's `tegmentum:ai/transcribe.transcription`
-/// record.
+/// Mirrors the composed component's `tegmentum:ai/transcribe.
+/// transcription` record.
 pub struct TranscribeResult {
     /// The recognized text.  Whitespace-normalized per the provider's
     /// convention — Whisper strips leading/trailing spaces and returns
@@ -75,131 +87,166 @@ pub struct TranscribeResult {
     pub inference_seconds: f64,
 }
 
-/// End-to-end: load `dist/whisper-ort.wasm`, wire the linker,
-/// invoke `transcribe(audio, options)`, and return the transcript.
-///
-/// Single-shot path — no streaming variant because whisper's WIT
-/// interface (wit/transcribe.wit) is a one-shot call.  A streaming
-/// variant will land alongside the WIT's own streaming extension
-/// (deferred to v0.2 per the interface's own docstring).
+/// Pre-compiled whisper artifact — reuse across many
+/// [`invoke_transcribe_pre`] calls without re-reading the wasm
+/// bytes / re-compiling / re-building the runtime.
+pub struct WhisperPre {
+    runtime: SelectedSyncRuntime,
+    component: CompiledComponent,
+}
+
+/// End-to-end: compile `dist/whisper-ort.wasm`, instantiate it with
+/// the whisper host surface wired on, invoke
+/// `transcribe(audio, options)`, and return the transcript.
 pub fn run_transcribe(req: &TranscribeRequest) -> Result<TranscribeResult> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_transcribe(&engine, &component, req)
+    invoke_transcribe_pre(&make_pre(&req.component_wasm)?, req)
 }
 
-/// Inner path for invoking transcribe against an ALREADY parsed +
-/// compiled `Component`.  Separated out so a persistent-instance
-/// wrapper can reuse its preloaded engine + component across calls
-/// without redoing `Component::from_file` per invocation.
-///
-/// This variant rebuilds Linker + resolves it against the Component
-/// per call.  A future fast-path can consume a pre-built
-/// [`host::WhisperComposedPre`] and skip the resolve step (mirror
-/// piper's `invoke_synthesize_chunks_pre`).
-pub fn invoke_transcribe(
-    engine: &Engine,
-    component: &Component,
-    req: &TranscribeRequest,
-) -> Result<TranscribeResult> {
-    let mut linker = wasmtime::component::Linker::<host::HostState>::new(engine);
-    host::add_to_linker_composed(engine, &mut linker, component, req.model_dir.clone())?;
-    let pre = host::WhisperComposedPre::new(
-        linker.instantiate_pre(component).map_err(anyhow::Error::from)?,
-    )
-    .map_err(anyhow::Error::from)?;
-    invoke_transcribe_pre(engine, &pre, req)
+/// Compile + prepare the composed whisper artifact once; a caller
+/// with multiple requests to run against the same wasm can reuse
+/// the returned [`WhisperPre`] across them.
+pub fn make_pre(component_wasm: &Path) -> Result<WhisperPre> {
+    let bytes = std::fs::read(component_wasm)
+        .with_context(|| format!("reading component {}", component_wasm.display()))?;
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(OptimizationLevel::Balanced);
+    let runtime = SelectedSyncRuntime::new(config)
+        .map_err(|e| anyhow!("SelectedSyncRuntime::new: {e}"))?;
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: bytes::Bytes::from(bytes),
+                name: Some("whisper-composed".into()),
+            },
+            CompileOptions::default(),
+        )
+        .map_err(|e| anyhow!("compile_component: {e}"))?;
+    Ok(WhisperPre { runtime, component })
 }
 
-/// Fast-path variant of [`invoke_transcribe`] that consumes a
-/// pre-built [`host::WhisperComposedPre`] instead of rebuilding
-/// the Linker per call.  Store + HostState are still fresh per call
-/// so cancel probes are per-request and one call's guest state
-/// can't leak into the next.
-pub fn invoke_transcribe_pre(
-    engine: &Engine,
-    pre: &host::WhisperComposedPre<host::HostState>,
-    req: &TranscribeRequest,
-) -> Result<TranscribeResult> {
-    let mut state = host::HostState::new_composed(req.model_dir.clone());
-    if let Some(probe) = req.cancel.clone() {
-        state = state.with_cancel(probe);
+/// Thin wrapper that produces a fresh [`WhisperPre`] and invokes
+/// `transcribe` against it. Pre-migration callers that fed an
+/// already-parsed `wasmtime::component::Component` into
+/// `invoke_transcribe` get the same semantics; the engine +
+/// component live inside the returned pre now.
+pub fn invoke_transcribe(req: &TranscribeRequest) -> Result<TranscribeResult> {
+    invoke_transcribe_pre(&make_pre(&req.component_wasm)?, req)
+}
+
+/// Fast-path variant: consume an already-prepared [`WhisperPre`]
+/// instead of re-compiling per call. A fresh `SyncInstance` is
+/// built per invocation so each request's cancel probe + wasi ctx
+/// are independent.
+pub fn invoke_transcribe_pre(pre: &WhisperPre, req: &TranscribeRequest) -> Result<TranscribeResult> {
+    let cancel = req
+        .cancel
+        .clone()
+        .unwrap_or_else(host::default_cancel_probe);
+    let mut instance = instantiate(pre, &req.model_dir, cancel)?;
+
+    let audio_val = Value::Record(vec![
+        ("sample-rate".into(), Value::U32(req.sample_rate)),
+        ("channels".into(), Value::U32(req.channels)),
+        (
+            "samples".into(),
+            Value::List(req.audio_samples.iter().map(|s| Value::F32(*s)).collect()),
+        ),
+    ]);
+    let options_val = Value::Option(Some(Box::new(Value::Record(vec![
+        (
+            "model".into(),
+            Value::Option(req.model.clone().map(|s| Box::new(Value::String(s)))),
+        ),
+        (
+            "language".into(),
+            Value::Option(req.language.clone().map(|s| Box::new(Value::String(s)))),
+        ),
+        (
+            "prompt".into(),
+            Value::Option(req.prompt.clone().map(|s| Box::new(Value::String(s)))),
+        ),
+        ("translate".into(), Value::Bool(req.translate)),
+        (
+            "temperature".into(),
+            Value::Option(req.temperature.map(|f| Box::new(Value::F32(f)))),
+        ),
+    ]))));
+
+    let started = Instant::now();
+    let returned = instance
+        .call_export(TRANSCRIBE_EXPORT, &[audio_val, options_val])
+        .map_err(|e| anyhow!("call_export({TRANSCRIBE_EXPORT}): {e}"))?;
+    let elapsed = started.elapsed();
+
+    if returned.len() != 1 {
+        return Err(anyhow!(
+            "{TRANSCRIBE_EXPORT}: expected 1 return, got {}",
+            returned.len()
+        ));
     }
-    let mut store = Store::new(engine, state);
-    // Bump hostcall fuel — larger Whisper bundles (small.en decoder ~615 MB,
-    // medium ~1.3 GB) exceed wasmtime's 128 MiB default and trap
-    // "fuel allocated for hostcalls has been exhausted" at
-    // inference-provider-ort's session::load via graph::load.  Mirrors
-    // the OCR runner's bump. 1 GiB covers whisper-tiny/base/small; a
-    // larger figure would be needed for medium+.
-    store.set_hostcall_fuel(1 << 30);
-
-    let whisper = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate composed component under wasmos-runtime")?;
-
-    let transcribe = whisper.tegmentum_ai_transcribe();
-
-    let audio = host::exports::tegmentum::ai::transcribe::Audio {
-        sample_rate: req.sample_rate,
-        channels: req.channels,
-        samples: req.audio_samples.clone(),
-    };
-    let options = host::exports::tegmentum::ai::transcribe::TranscribeOptions {
-        model: req.model.clone(),
-        language: req.language.clone(),
-        prompt: req.prompt.clone(),
-        translate: req.translate,
-        temperature: req.temperature,
+    let transcription = match &returned[0] {
+        Value::Result(Ok(Some(payload))) => payload.as_ref(),
+        Value::Result(Ok(None)) => {
+            return Err(anyhow!(
+                "{TRANSCRIBE_EXPORT}: result<ok=transcription> returned ok but no payload"
+            ));
+        }
+        Value::Result(Err(Some(err))) => {
+            return Err(anyhow!(
+                "{TRANSCRIBE_EXPORT}: guest returned transcribe-error: {err:?}"
+            ));
+        }
+        Value::Result(Err(None)) => {
+            return Err(anyhow!(
+                "{TRANSCRIBE_EXPORT}: guest returned payload-less transcribe-error"
+            ));
+        }
+        other => {
+            return Err(anyhow!(
+                "{TRANSCRIBE_EXPORT}: expected Value::Result, got {other:?}"
+            ))
+        }
     };
 
-    let t = Instant::now();
-    let result = block_on(async {
-        transcribe
-            .call_transcribe(&mut store, &audio, Some(&options))
-            .await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.transcribe.call_transcribe")?;
-    let elapsed = t.elapsed();
-
-    let transcription = result.map_err(|e| {
-        anyhow::anyhow!("guest returned transcribe-error: {e:?}")
-    })?;
+    let text = extract_text(transcription)?;
 
     Ok(TranscribeResult {
-        text: transcription.text,
+        text,
         inference_seconds: elapsed.as_secs_f64(),
     })
 }
 
-/// Build a wasmtime `Engine` configured for the composed component
-/// model with cranelift + async + gc features.  Same shape as piper's
-/// `build_engine`; kept as a separate fn so a persistent-instance
-/// wrapper can share the engine across many transcribe calls.
-pub fn build_engine() -> Result<Engine> {
-    let mut cfg = Config::new();
-    cfg.wasm_component_model(true);
-    // async_support is on by default in wasmtime 48; the previous
-    // explicit setter is deprecated and a no-op.
-    cfg.wasm_gc(true);
-    Engine::new(&cfg).map_err(anyhow::Error::from)
+fn instantiate(
+    pre: &WhisperPre,
+    model_dir: &Path,
+    cancel: host::CancelProbe,
+) -> Result<SelectedSyncInstance> {
+    let imports = host::build_host_imports(model_dir.to_path_buf(), cancel);
+    let wasi = host::build_wasi(model_dir.to_path_buf());
+    let ctx = ExecutionContext::new()
+        .with_wasi(wasi)
+        .with_host_imports(imports);
+    pre.runtime
+        .instantiate(&pre.component, ctx)
+        .map_err(|e| anyhow!("instantiate: {e}"))
 }
 
-/// Bridge sync → async — every wasmos-runtime linker registers async
-/// host fns, so the whole invocation is async.  A one-shot CLI has
-/// no tokio runtime running; spin one up per call.  A persistent-
-/// server caller with its own tokio runtime should call the async
-/// entry points directly rather than through this helper.
-fn block_on<F, T>(fut: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("build tokio runtime for block_on");
-    rt.block_on(fut)
+fn extract_text(record: &Value) -> Result<String> {
+    let Value::Record(fields) = record else {
+        return Err(anyhow!(
+            "transcription: expected Value::Record, got {record:?}"
+        ));
+    };
+    for (name, v) in fields {
+        if name == "text" {
+            if let Value::String(s) = v {
+                return Ok(s.clone());
+            }
+            return Err(anyhow!(
+                "transcription.text: expected Value::String, got {v:?}"
+            ));
+        }
+    }
+    Err(anyhow!("transcription: missing `text` field"))
 }
