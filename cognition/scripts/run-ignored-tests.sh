@@ -163,6 +163,23 @@ run_llama_e2e() {
     --test end_to_end
 }
 
+run_piper() {
+  local piper_wasm="$(pwd)/dist/piper.static-table.wasm"
+  local piper_voice="$HOME/git/cognition-models/piper-voice/model.onnx"
+  if [[ ! -e "$piper_wasm" ]]; then
+    echo "SKIP piper — composed wasm missing at $piper_wasm (run bash scripts/compose.sh piper)"
+    return
+  fi
+  if [[ ! -e "$piper_voice" ]]; then
+    echo "SKIP piper — voice fixture missing at $piper_voice (run cognition-models/piper-voice/fetch.sh)"
+    return
+  fi
+  echo "── cognition-openai-server (audio_composed_piper — HTTP → composed piper wasm) ──"
+  RUN_COMPOSED_PIPER_SMOKE=1 \
+    bash scripts/native-build.sh test -p cognition-openai-server \
+    --test audio_composed_piper
+}
+
 case "$filter" in
   all)
     run_ort
@@ -171,6 +188,7 @@ case "$filter" in
     run_tesseract
     run_ggml
     run_llama_e2e
+    run_piper
     ;;
   ort)       run_ort ;;
   openvino)  run_openvino ;;
@@ -178,8 +196,9 @@ case "$filter" in
   tesseract) run_tesseract ;;
   ggml)      run_ggml ;;
   llama)     run_llama_e2e ;;
+  piper)     run_piper ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper)" >&2
     exit 1
     ;;
 esac

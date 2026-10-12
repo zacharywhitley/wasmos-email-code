@@ -16,7 +16,7 @@
 //!     the Session-1 ONNX slice).
 //!   - `host:artifact-service/service@0.2.1` via
 //!     [`wasmos_artifact_service_host::abstraction::HostArtifactServiceHost::install_on`].
-//!   - `tegmentum:ai/cancel@0.1.0` via [`CancelHost`] below — a
+//!   - `tegmentum:ai/cancel` via [`CancelHost`] below — a
 //!     `#[host_iface(sync)]` handler owning a cheap-poll
 //!     [`CancelProbe`] via a [`CancelProbeSlot`].
 //!   - `wasi:*` via `ExecutionContext::with_wasi(WasiEnvironment)`.
@@ -49,7 +49,7 @@ pub type CancelProbe = Arc<dyn Fn() -> bool + Send + Sync + 'static>;
 ///
 /// Matches the composed component's import name — same shape as the
 /// pre-migration bindgen target (`bindings::tegmentum::ai::cancel`).
-pub const CANCEL_INTERFACE: &str = "tegmentum:ai/cancel@0.1.0";
+pub const CANCEL_INTERFACE: &str = "tegmentum:ai/cancel";
 
 /// Swappable probe slot used by [`CancelHost`]. Cheap-clonable
 /// (Arc inside). Callers hold a copy to swap the backing per
@@ -154,7 +154,7 @@ pub fn default_cancel_probe() -> CancelProbe {
 ///     bytes primitive `inference-provider-ort` uses to load the
 ///     piper voice bundle. Backed by an [`FsRootBackend`] rooted at
 ///     `artifact_root`.
-///   - `tegmentum:ai/cancel@0.1.0` — the cooperative-cancel probe
+///   - `tegmentum:ai/cancel` — the cooperative-cancel probe
 ///     the sentence-chunk loop polls between sentences. `slot`
 ///     plugs the backing — pass [`CancelProbeSlot::new`] for the
 ///     always-false default.

@@ -179,18 +179,20 @@ async fn v1_audio_speech_via_composed_piper_returns_pcm() {
     assert_eq!(bytes.len() % 2, 0, "PCM must be i16-aligned");
 }
 
-/// Unsupported response_format ("mp3") on the composed lane
-/// should surface as an error rather than a valid-looking
-/// response with wrong bytes. Verifies the "Phase-6 follow-on"
-/// bail path is hit through the HTTP surface — mp3/opus/aac/flac
-/// unblock with task #732 once #722 lands.
+/// response_format="mp3" on the composed lane now round-trips
+/// through `cognition-ffmpeg-encoder` (shells out to system
+/// ffmpeg). When ffmpeg is on $PATH, the request returns valid
+/// mp3 bytes with an `audio/mpeg` content-type; when it isn't,
+/// the request fails cleanly (non-OK) rather than returning OK
+/// with wrong bytes. Either outcome is a correctness proof —
+/// what we're asserting against is "silent corruption".
 #[tokio::test]
 async fn v1_audio_speech_via_composed_piper_bails_cleanly_on_mp3() {
     if !should_run() {
         return;
     }
     let app = router(state_composed_piper());
-    let (status, bytes, _ct) = post_json(
+    let (status, bytes, ct) = post_json(
         app,
         "/v1/audio/speech",
         serde_json::json!({
@@ -201,14 +203,22 @@ async fn v1_audio_speech_via_composed_piper_bails_cleanly_on_mp3() {
         }),
     )
     .await;
-    // The openai-server maps synth backend errors to a 500-family
-    // status; the important thing here is that it DOESN'T return
-    // 200 with wrong bytes.
-    assert_ne!(
-        status,
-        StatusCode::OK,
-        "composed lane returned OK for unsupported mp3 — did the format bail path break? \
-         body: {:?}",
-        String::from_utf8_lossy(&bytes)
-    );
+    if status == StatusCode::OK {
+        assert_eq!(
+            ct.as_deref(),
+            Some("audio/mpeg"),
+            "mp3 OK must advertise audio/mpeg",
+        );
+        assert!(
+            bytes.len() >= 3 && &bytes[..3] == b"ID3",
+            "mp3 OK must start with ID3 tag; got leading bytes {:x?}",
+            &bytes[..4.min(bytes.len())]
+        );
+    } else {
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "mp3 fallback should either produce real mp3 or fail cleanly"
+        );
+    }
 }

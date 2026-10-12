@@ -39,8 +39,8 @@ use wasmos_runtime_select::{SelectedSyncInstance, SelectedSyncRuntime};
 /// `synthesize` / `synthesize-chunks` the two functions. Mirrors
 /// the version annotation `inflect-component-host` (Session 9)
 /// landed on `#synthesize`.
-const SPEECH_SYNTHESIZE: &str = "tegmentum:ai/speech@0.1.0#synthesize";
-const SPEECH_SYNTHESIZE_CHUNKS: &str = "tegmentum:ai/speech@0.1.0#synthesize-chunks";
+const SPEECH_SYNTHESIZE: &str = "tegmentum:ai/speech#synthesize";
+const SPEECH_SYNTHESIZE_CHUNKS: &str = "tegmentum:ai/speech#synthesize-chunks";
 
 /// One synthesize() request. The CLI maps --speed / --variation /
 /// --seed / --voice / --language directly onto these fields; the
