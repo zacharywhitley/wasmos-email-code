@@ -1,16 +1,21 @@
 // Path A composed-host embedder for `dist/text-detect-ort.wasm`.
 //
-// Structural sibling of `crates/trocr-composed-host/`.  Same
-// wasmos-runtime driver + linker wiring + shape; the difference
-// is what the guest returns:
+// Migrated 2026-10-11 from world-level `wasmtime::component::
+// bindgen!` + Engine/Store/Linker triad onto
+// `wasmos_runtime_select::SelectedSyncRuntime` as part of the
+// cognition ADR-0029 §9 minimum-viable close.  The ONNX + the
+// artifact-service satisfiers now install on `HostImports` via
+// their abstraction-side `install_on` wires; the cooperative-
+// cancel seam (`tegmentum:ai/cancel`) migrated to a
+// `#[host_iface(sync)]` `CancelHost` registered under the same
+// `HostImports`.
 //
-//   trocr-composed-host  — one Detection per call carrying the
-//                          recognized text on Detection.label.
-//   text-detect-composed-host — Vec<Detection> per call carrying
-//                          per-region bboxes with empty labels
-//                          and heatmap-derived confidence.
-//
-// Used for two things:
+// Structural sibling of `crates/decision-composed-host/` (same
+// `SelectedSyncRuntime` + `instantiate` + hand-marshalled
+// `call_export` pattern) and `crates/trocr-composed-host/`
+// (same `tegmentum:ai/vision#detect` seam — this one just
+// returns `Vec<Detection>` instead of pulling one).  Used for
+// two things:
 //
 //   1. Standalone text-detect diagnostic (isolates
 //      text-detect failures from downstream recognize stages).
@@ -25,17 +30,39 @@ pub mod host;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
-use wasmtime::component::Component;
-use wasmtime::{Config, Engine, Store};
+use anyhow::{anyhow, Context, Result};
+use wasmos_runtime_api::{
+    config::OptimizationLevel, CompileOptions, CompiledComponent, ComponentSource,
+    ExecutionContext, RuntimeConfig, Value,
+};
+use wasmos_runtime_select::SelectedSyncRuntime;
+
+pub use host::CancelProbe;
+
+/// Export name the composed text-detect guest exposes for the
+/// `tegmentum:ai/vision.detect` function.  Matches every other
+/// vision consumer (`detect-component-wasmos-linked` etc.) —
+/// the WIT `package tegmentum:ai;` carries no version so the
+/// interface name has no `@` suffix.
+const DETECT_EXPORT: &str = "tegmentum:ai/vision#detect";
 
 /// Encoded image format the composed component accepts.  Mirrors
-/// `tegmentum:ai/vision.image-format`.
+/// `tegmentum:ai/vision.image-format` (`jpeg` / `png` / `webp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     Jpeg,
     Png,
     Webp,
+}
+
+impl ImageFormat {
+    fn discriminant(self) -> &'static str {
+        match self {
+            ImageFormat::Jpeg => "jpeg",
+            ImageFormat::Png => "png",
+            ImageFormat::Webp => "webp",
+        }
+    }
 }
 
 /// One detect() request.  The CLI maps --image + --format
@@ -45,7 +72,7 @@ pub struct DetectRequest {
     pub model_dir: PathBuf,
     pub image_bytes: Vec<u8>,
     pub image_format: ImageFormat,
-    pub cancel: Option<host::CancelProbe>,
+    pub cancel: Option<CancelProbe>,
 }
 
 /// One detected text region.  Mirrors the guest's
@@ -67,90 +94,72 @@ pub struct DetectResult {
     pub inference_seconds: f64,
 }
 
-/// End-to-end: load `dist/text-detect-ort.wasm`, wire the linker,
-/// invoke `vision.detect(image)`, and return the per-region list.
+/// Cached pre-compiled [`CompiledComponent`] + the runtime that
+/// compiled it.  `instantiate` builds a fresh instance per call
+/// (matching the pre-migration fresh-Store-per-call discipline
+/// — cancel probes are per-request).
+pub struct TextDetectComposedPre {
+    runtime: SelectedSyncRuntime,
+    component: CompiledComponent,
+}
+
+/// End-to-end: load `dist/text-detect-ort.wasm`, build a
+/// `SelectedSyncRuntime`, invoke `vision.detect(image, None)`,
+/// and return the per-region list.
 pub fn run_detect(req: &DetectRequest) -> Result<DetectResult> {
-    let engine = build_engine()?;
-    let component = Component::from_file(&engine, &req.component_wasm)
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component {}", req.component_wasm.display()))?;
-    invoke_detect(&engine, &component, req)
+    let pre = make_pre(&req.component_wasm)?;
+    invoke_detect_pre(&pre, req)
 }
 
 /// Inner path — separated so a persistent-instance wrapper can
-/// cache the parsed Component across calls.
-pub fn invoke_detect(
-    engine: &Engine,
-    component: &Component,
-    req: &DetectRequest,
-) -> Result<DetectResult> {
-    let mut linker = wasmtime::component::Linker::<host::HostState>::new(engine);
-    host::add_to_linker_composed(engine, &mut linker, component, req.model_dir.clone())?;
-    let pre = host::TextDetectComposedPre::new(
-        linker
-            .instantiate_pre(component)
-            .map_err(anyhow::Error::from)?,
-    )
-    .map_err(anyhow::Error::from)?;
-    invoke_detect_pre(engine, &pre, req)
+/// cache the compiled component across calls.
+pub fn invoke_detect(req: &DetectRequest) -> Result<DetectResult> {
+    invoke_detect_pre(&make_pre(&req.component_wasm)?, req)
 }
 
 /// Fast-path variant that consumes a pre-built
-/// [`host::TextDetectComposedPre`].
-pub fn invoke_detect_pre(
-    engine: &Engine,
-    pre: &host::TextDetectComposedPre<host::HostState>,
-    req: &DetectRequest,
-) -> Result<DetectResult> {
-    let mut state = host::HostState::new_composed(req.model_dir.clone());
-    if let Some(probe) = req.cancel.clone() {
-        state = state.with_cancel(probe);
-    }
-    let mut store = Store::new(engine, state);
-    // Bump hostcall fuel — the CRAFT ONNX bundle is ~80 MB and
-    // wasmtime's default 128 MiB works today but leaves no room
-    // for a larger sibling in the family (DBNet variants can hit
-    // 200+ MB).  See [[wasmtime_hostcall_fuel_default]].
-    store.set_hostcall_fuel(1 << 30);
+/// [`TextDetectComposedPre`].  Builds a fresh instance per call
+/// so cancel probes are per-request.
+pub fn invoke_detect_pre(pre: &TextDetectComposedPre, req: &DetectRequest) -> Result<DetectResult> {
+    let imports = host::build_host_imports(req.model_dir.clone(), req.cancel.clone());
+    let wasi = host::build_wasi(req.model_dir.clone());
+    let ctx = ExecutionContext::new().with_wasi(wasi).with_host_imports(imports);
 
-    let text_detect = block_on(async { pre.instantiate_async(&mut store).await })
-        .map_err(anyhow::Error::from)
-        .context("instantiate composed text-detect under wasmos-runtime")?;
+    let mut instance = pre
+        .runtime
+        .instantiate(&pre.component, ctx)
+        .map_err(|e| anyhow!("instantiate: {e}"))?;
 
-    let vision = text_detect.tegmentum_ai_vision();
-
-    let image = host::exports::tegmentum::ai::vision::Image {
-        data: req.image_bytes.clone(),
-        format: match req.image_format {
-            ImageFormat::Jpeg => host::exports::tegmentum::ai::vision::ImageFormat::Jpeg,
-            ImageFormat::Png => host::exports::tegmentum::ai::vision::ImageFormat::Png,
-            ImageFormat::Webp => host::exports::tegmentum::ai::vision::ImageFormat::Webp,
-        },
-    };
+    // Hand-marshal `Image { data, format }` + `None` for the
+    // `option<detection-options>` second arg.  Text-detect
+    // uses the CRAFT_DEFAULT postprocess knobs; the standalone
+    // path never overrides them.
+    let image_val = Value::Record(vec![
+        (
+            "data".into(),
+            Value::List(req.image_bytes.iter().map(|&b| Value::U8(b)).collect()),
+        ),
+        (
+            "format".into(),
+            Value::Enum(req.image_format.discriminant().into()),
+        ),
+    ]);
+    let options_val = Value::Option(None);
 
     let t = Instant::now();
-    let result = block_on(async {
-        // detect() takes an option<detection-options>; pass None
-        // (text-detect uses CRAFT_DEFAULT postprocess knobs).
-        vision.call_detect(&mut store, &image, None).await
-    })
-    .map_err(anyhow::Error::from)
-    .context("guest.vision.call_detect")?;
+    let returned = instance
+        .call_export(DETECT_EXPORT, &[image_val, options_val])
+        .map_err(|e| anyhow!("call_export({DETECT_EXPORT}): {e}"))?;
     let elapsed = t.elapsed();
 
-    let detections = result
-        .map_err(|e| anyhow::anyhow!("guest returned vision-error: {e:?}"))?;
-    let regions = detections
-        .into_iter()
-        .map(|d| DetectedRegion {
-            label: d.label,
-            confidence: d.confidence,
-            x: d.box_.x,
-            y: d.box_.y,
-            width: d.box_.width,
-            height: d.box_.height,
-        })
-        .collect();
+    if returned.len() != 1 {
+        return Err(anyhow!(
+            "{DETECT_EXPORT}: expected 1 return, got {}",
+            returned.len()
+        ));
+    }
+    let regions = parse_detect_return(returned.into_iter().next().unwrap())
+        .context("guest.vision.detect")?;
 
     Ok(DetectResult {
         regions,
@@ -158,20 +167,112 @@ pub fn invoke_detect_pre(
     })
 }
 
-pub fn build_engine() -> Result<Engine> {
-    let mut cfg = Config::new();
-    cfg.wasm_component_model(true);
-    cfg.wasm_gc(true);
-    Engine::new(&cfg).map_err(anyhow::Error::from)
+/// Compile the composed component against a wasmtime-LTS backed
+/// [`SelectedSyncRuntime`].  Mirrors `decision-composed-host::
+/// make_pre` — `with_wasm_exceptions(true)` + balanced opt.
+pub fn make_pre(component_wasm: &PathBuf) -> Result<TextDetectComposedPre> {
+    let bytes = std::fs::read(component_wasm)
+        .with_context(|| format!("reading component {}", component_wasm.display()))?;
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_optimization(OptimizationLevel::Balanced);
+    let runtime = SelectedSyncRuntime::new(config)
+        .map_err(|e| anyhow!("SelectedSyncRuntime::new: {e}"))?;
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: bytes::Bytes::from(bytes),
+                name: Some("text-detect-composed".into()),
+            },
+            CompileOptions::default(),
+        )
+        .map_err(|e| anyhow!("compile_component: {e}"))?;
+    Ok(TextDetectComposedPre { runtime, component })
 }
 
-fn block_on<F, T>(fut: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("build tokio runtime for block_on");
-    rt.block_on(fut)
+/// Lift a `Value::Result(Ok(Some(Value::List(...))))` payload
+/// into `Vec<DetectedRegion>`.  The Err arm carries a
+/// `vision-error` variant — surfaced as an anyhow error with
+/// the variant discriminant + payload for triage.
+fn parse_detect_return(v: Value) -> Result<Vec<DetectedRegion>> {
+    match v {
+        Value::Result(Ok(Some(payload))) => parse_detection_list(*payload),
+        Value::Result(Ok(None)) => Err(anyhow!(
+            "{DETECT_EXPORT}: Ok arm returned no payload (WIT declares list<detection>)"
+        )),
+        Value::Result(Err(payload)) => {
+            let err = payload
+                .map(|v| format!("{v:?}"))
+                .unwrap_or_else(|| "<payload-less>".into());
+            Err(anyhow!("guest returned vision-error: {err}"))
+        }
+        other => Err(anyhow!(
+            "{DETECT_EXPORT}: expected Value::Result, got {other:?}"
+        )),
+    }
+}
+
+fn parse_detection_list(v: Value) -> Result<Vec<DetectedRegion>> {
+    let items = match v {
+        Value::List(items) => items,
+        other => return Err(anyhow!("expected Value::List, got {other:?}")),
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            parse_detection(item).with_context(|| format!("detections[{i}]"))
+        })
+        .collect()
+}
+
+fn parse_detection(v: Value) -> Result<DetectedRegion> {
+    let fields = match v {
+        Value::Record(fields) => fields,
+        other => return Err(anyhow!("expected detection record, got {other:?}")),
+    };
+    let mut label: Option<String> = None;
+    let mut confidence: Option<f32> = None;
+    let mut bbox: Option<(f32, f32, f32, f32)> = None;
+    for (name, val) in fields {
+        match (name.as_str(), val) {
+            ("label", Value::String(s)) => label = Some(s),
+            ("confidence", Value::F32(f)) => confidence = Some(f),
+            ("box", Value::Record(bfields)) => bbox = Some(parse_bounding_box(bfields)?),
+            _ => {}
+        }
+    }
+    let label = label.ok_or_else(|| anyhow!("missing field `label`"))?;
+    let confidence = confidence.ok_or_else(|| anyhow!("missing field `confidence`"))?;
+    let (x, y, width, height) = bbox.ok_or_else(|| anyhow!("missing field `box`"))?;
+    Ok(DetectedRegion {
+        label,
+        confidence,
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn parse_bounding_box(fields: Vec<(String, Value)>) -> Result<(f32, f32, f32, f32)> {
+    let mut x = None;
+    let mut y = None;
+    let mut width = None;
+    let mut height = None;
+    for (name, val) in fields {
+        match (name.as_str(), val) {
+            ("x", Value::F32(f)) => x = Some(f),
+            ("y", Value::F32(f)) => y = Some(f),
+            ("width", Value::F32(f)) => width = Some(f),
+            ("height", Value::F32(f)) => height = Some(f),
+            _ => {}
+        }
+    }
+    Ok((
+        x.ok_or_else(|| anyhow!("bounding-box: missing `x`"))?,
+        y.ok_or_else(|| anyhow!("bounding-box: missing `y`"))?,
+        width.ok_or_else(|| anyhow!("bounding-box: missing `width`"))?,
+        height.ok_or_else(|| anyhow!("bounding-box: missing `height`"))?,
+    ))
 }
