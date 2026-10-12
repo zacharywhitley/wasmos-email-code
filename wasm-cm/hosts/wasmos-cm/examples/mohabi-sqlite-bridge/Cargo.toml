@@ -1,0 +1,29 @@
+[package]
+name = "mohabi-sqlite-bridge"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Stdio JSON-RPC bridge exposing wasmcm-cmhost-wasmos::native_driver + wasmos-sqlite's SqliteService to a Node-side Mohabi harness. Phase 3 integration proof — unmodified generated runtime-guest JS running inside SpiderMonkey calls into this bridge over base64-encoded byte frames."
+
+[[bin]]
+name = "mohabi-sqlite-bridge"
+path = "src/main.rs"
+
+[dependencies]
+# Standalone — not a workspace member. Path-deps into the wasm-cm
+# nested workspace (NativeDriver) and the main wasmos workspace
+# (SqliteService + runtime-api).
+wasmcm-cmhost-wasmos = { path = "../.." }
+wasmcm-value-codec   = { path = "../../../../crates/wasmcm-value-codec" }
+wasmos-runtime-api   = { path = "../../../../../runtime/api" }
+wasmos-sqlite        = { path = "../../../../../crates/wasmos-sqlite" }
+anyhow     = "1"
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio      = { version = "1", features = ["rt", "macros", "io-std", "io-util"] }
+base64     = "0.22"
+
+[workspace]
+# Explicitly empty so this crate is NOT part of either enclosing
+# workspace walk — it's a demo bin that path-deps into the two
+# tracked workspaces for its library needs.

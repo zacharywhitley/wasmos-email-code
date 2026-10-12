@@ -1,0 +1,13 @@
+{
+  "name": "mohabi-sqlite-demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:plain": "node plain-node-smoke.mjs",
+    "test:mohabi": "node mohabi-smoke.mjs"
+  },
+  "dependencies": {
+    "@wasmos/mohabi": "file:../../../../../../../mohabi-wasm/browser-shim-host"
+  }
+}
