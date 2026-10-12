@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+description = "ADR-0029 abstraction-side reference driver for the Inflect component. Migrated 2026-10-11 (Session 9 of the cognition ADR-0029 arc) from the wasmtime-34 bindgen path onto wasmos_runtime_select::SelectedSyncRuntime + Value-based call_export; removes the wasmtime-34 version-drift outlier along with the raw-wasmtime [dependencies]."
 
 [[bin]]
 name = "inflect-component-host"
@@ -14,29 +15,19 @@ name = "inflect_component_host"
 path = "src/lib.rs"
 
 [dependencies]
-# Wasmtime with the component model + async loop, and its WASI shim.
-# Component-model is on by default in 34+ but named explicitly here so a
-# future bump that flips defaults doesn't quietly break the binary.
-wasmtime = { version = "34", default-features = false, features = [
-    "component-model",
-    "runtime",
-    "cranelift",
-    "std",
-    "gc",
-    "gc-drc",
-    "gc-null",
-] }
-wasmtime-wasi = "34"
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value +
+# #[host_iface(sync)]. The wasmtime-34 + wasmtime-wasi 34 deps
+# retired in Session 9 of the cognition ADR-0029 arc.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
-# Shared ORT-wrapping kernel — session cache + tensor conversion +
-# `LoadedModel`. Extracted from inference-provider-ort's `src/kernel/`
-# in the Milestone 7 follow-up so this host, the M7.5 wasmos embedder,
-# and any future host all link the same rlib. Pulls in `ort` and
-# `ndarray` transitively; no direct dependency needed at this crate.
+# Shared ORT-wrapping kernel.
 inflect-ort-kernel = { path = "../inflect-ort-kernel" }
 
 # CLI + errors.
 anyhow = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 
 # For --md5 print + integration-test assertion.
