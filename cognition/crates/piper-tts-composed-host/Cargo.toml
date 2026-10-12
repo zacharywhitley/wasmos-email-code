@@ -5,36 +5,35 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Phase 6 of the audio-wasm migration (see
-# docs/cognition-audio-wasm-migration.md). Wasmos-linked embedder for
-# the composed `dist/piper.static-table.wasm` produced by
-# `scripts/compose-piper-tts.sh` — the wac-plug composition of
-# piper-tts-component + static-table-phonemizer-component +
-# inference-provider-ort.
+# ADR-0029 abstraction-side embedder for the composed Piper TTS
+# artifact (`dist/piper.static-table.wasm` — the wac-plug composition
+# of piper-tts-component + static-table-phonemizer-component +
+# inference-provider-ort produced by scripts/compose-piper-tts.sh).
 #
-# The composed artifact imports only wasi:* + host:onnx-runtime@0.1.0.
-# This crate satisfies the ORT Layer-1 primitive via the SHARED
-# wasmos-host-primitives-w48 satisfier (NOT a per-seam bridge — same
-# ORT satisfier every ORT-backed composed artifact reuses). Every
-# wasi:* import goes through wasmos's WasiCtx; the resolver can see
-# the wasmos-provider-manifest custom section embedded in the wasm.
+# Migrated 2026-10-11 (cognition ADR-0029 arc) from world-level
+# `wasmtime::component::bindgen!` + Engine/Store/Linker triad onto
+# `wasmos_runtime_select::SelectedSyncRuntime` + `instance.
+# call_export` with hand-marshalled `Value` args/returns. Three
+# imports the composed guest declares plumb through the ADR-0029
+# abstraction surface:
 #
-# Mirrors `crates/detect-component-wasmos-linked/` verbatim aside from
-# the workload-specific bits: target world (`piper-composed` vs
-# `detect-composed`), request/result shapes, the CLI (text in + WAV
-# out vs image in + JSON detections), and the e2e correctness gate
-# (audio-sample count + framing vs IoU tolerance).
+#   - `host:onnx-runtime/runtime@0.1.0` via
+#     `wasmos_host_primitives_w48::onnx::HostOrtRuntime::install_on`.
+#   - `host:artifact-service/service@0.2.1` via
+#     `wasmos_artifact_service_host::abstraction::HostArtifactServiceHost::install_on`.
+#   - `tegmentum:ai/cancel@0.1.0` via a `#[host_iface(sync)]`
+#     [`CancelHost`] handler owning a [`CancelProbe`].
+#
+# Every wasi:* import goes through `ExecutionContext::with_wasi(
+# WasiEnvironment)`; the wasmos-provider-manifest custom section
+# remains legible to the resolver.
 
 [[bin]]
 name = "piper-tts-composed-host"
 path = "src/main.rs"
 
-# #794 slice 3: driver that answers "is persistent-Instance
-# worth flipping to default?".  Loops N synth calls through
-# ComposedPiperSynthesizer and prints per-call timing
-# breakdown (via PIPER_COMPOSED_TIMING=1 the library-side
-# probe emits).  Run twice, with and without
-# PIPER_COMPOSED_PERSISTENT_INSTANCE=1, and compare.
+# Timing-benchmark driver introduced in task #794 slice 3. Loops
+# N synth calls and prints a per-call wall-clock summary.
 [[bin]]
 name = "speak-bench"
 path = "src/bin/speak_bench.rs"
@@ -44,46 +43,30 @@ name = "piper_tts_composed_host"
 path = "src/lib.rs"
 
 [dependencies]
-# Wasmtime + WASI pinned to the wasmos-runtime version. Mismatch would
-# yield two distinct `wasmtime::component::Linker` types that don't
-# interoperate. Same feature set as the sibling wasmos-linked crates.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "cranelift",
-    "std",
-    "gc",
-    "gc-drc",
-    "gc-null",
-    "async",
-] }
-wasmtime-wasi = "48.0.1"
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value. The
+# bindgen-era wasmtime + wasmtime-wasi + wasmos-runtime deps
+# retired 2026-10-11 in the cognition ADR-0029 piper migration.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
 
-# Wasmos runtime — path dep against the sibling checkout per
-# docs/wasmos-integration-plan.md §4.
-wasmos-runtime = { path = "../../.." }
-
-# Shared native impl of `host:onnx-runtime/runtime@0.1.0`. Extracted
-# so every wasmos-linked ORT-backed embedder in the workspace uses one
-# implementation — no per-seam copies.
+# Shared abstraction-side satisfier for host:onnx-runtime/
+# runtime@0.1.0 — the w48 shim re-exports the handler landed
+# in Session 1 of the ADR-0029 cognition arc.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
-# host:artifact-service@0.2.1 satisfier (wasmos ADR-0028 / ADR-0029).
-# The pre-v0.3 wasmtime bindgen shape retired; the abstraction handler
-# +  `sync_bridge_resource` escape-hatch is the new wiring surface.
-# Registered unconditionally; guest sees no runtime cost if it doesn't
-# call lookup().
+# host:artifact-service/service@0.2.1 satisfier — abstraction-
+# side `install_on` wire landed in Step 2 of the ADR-0029 arc.
 wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service-host" }
-# Escape-hatch bridge for consumers on a raw wasmtime linker (not on
-# HostImports). Matches the wasi-nn-native-host wiring shape.
-wasmos-runtime-api = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
-# not the wasmtime-tied adapter directly.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts", "sync-facade"] }
 
-# Tokio — wasmos-runtime registers async host fns via add_all_to_linker.
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+# ProviderManifest parse helper for the CLI's diagnostic smoke —
+# previously imported transitively via `wasmos-runtime::boot`;
+# depended on directly here so the embedder doesn't drag in the
+# full umbrella + its wasmtime pin.
+wasmos-provider-manifest = { path = "../../../crates/wasmos-provider-manifest" }
+
+# `bytes::Bytes` for `ComponentSource::Bytes`.
+bytes = "1"
 
 # CLI + errors.
 anyhow = "1"
