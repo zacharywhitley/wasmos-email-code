@@ -8807,7 +8807,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tvm-tiered-native-host"
+name = "tvm-tiered-native-host-w48"
 version = "0.1.0"
 dependencies = [
  "anyhow",

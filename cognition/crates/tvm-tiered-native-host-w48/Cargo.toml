@@ -1,5 +1,5 @@
 [package]
-name = "tvm-tiered-native-host"
+name = "tvm-tiered-native-host-w48"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -33,7 +33,7 @@ publish.workspace = true
 # them.
 
 [[bin]]
-name = "tvm-tiered-native-host"
+name = "tvm-tiered-native-host-w48"
 path = "src/main.rs"
 
 [dependencies]
