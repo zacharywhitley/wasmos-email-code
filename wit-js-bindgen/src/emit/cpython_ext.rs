@@ -559,11 +559,19 @@ fn emit_unsupported_stub(
         }
         _ => return,
     };
+    // Prefix freestanding py-display with the interface short name so
+    // multi-interface worlds don't collide on bare `fn.name`. Mirror
+    // emit_function's naming convention.
+    let iface_short = iface
+        .name
+        .clone()
+        .unwrap_or_default()
+        .to_snake_case();
     let py_fn_name = format!("cap_{}_unsupported", bare_name.to_snake_case());
     let py_display_name = if let Some(ref r) = resource_name {
         format!("{}_{}", r.to_snake_case(), bare_name.to_snake_case())
     } else {
-        bare_name.to_snake_case()
+        format!("{iface_short}_{}", bare_name.to_snake_case())
     };
     let escaped = reason.replace('\\', "\\\\").replace('"', "\\\"");
     c.push_str(&format!(
@@ -1643,6 +1651,20 @@ fn emit_call_and_convert_ret(
         Type::F32 | Type::F64 => {
             c.push_str(&format!("    double {var} = {c_fn_name}({args_joined});\n"));
             c.push_str(&format!("    return PyFloat_FromDouble({var});\n"));
+        }
+        Type::String => {
+            // Plan v0.3 §C1 — `-> string` on a free (non-resource,
+            // non-fallible) function. wit-bindgen-c lowers via
+            // `fn(args, string_t *ret)`.
+            let decl = c_type_decl(resolve, ty, var);
+            c.push_str(&format!("    {decl}\n"));
+            let call_args = if args_joined.is_empty() {
+                format!("&{var}")
+            } else {
+                format!("{args_joined}, &{var}")
+            };
+            c.push_str(&format!("    {c_fn_name}({call_args});\n"));
+            emit_convert_c_to_py(resolve, ty, var, c)?;
         }
         Type::Id(tid) => {
             let td = &resolve.types[*tid];

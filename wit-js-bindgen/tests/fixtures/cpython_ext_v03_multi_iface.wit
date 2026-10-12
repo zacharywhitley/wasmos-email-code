@@ -1,0 +1,21 @@
+// Plan v0.3 §C1 — multi-interface world.
+//
+// Two interfaces exposed from one world. Each method is prefixed
+// `<iface>_<name>` at the Python module level to avoid collisions.
+// Decision at authorization time: FLAT naming (not nested
+// submodules). Rationale: matches v0.2 convention; nested modules
+// would require a different cpython-ext API surface.
+
+package test:v03c1@0.1.0;
+
+interface alpha {
+    greet: func(name: string) -> string;
+}
+interface beta {
+    length: func(s: string) -> u32;
+}
+
+world cpython-ext-v03-multi-iface-cap-import {
+    import alpha;
+    import beta;
+}
