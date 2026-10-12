@@ -197,8 +197,14 @@ fn text_generation_llama_end_to_end() -> wasmtime::Result<()> {
     //    at /models/llm and either renaming or overriding the
     //    filename via MODEL_PATH env.
     let mut wasi_builder = WasiCtxBuilder::new();
+    // Preopen ReadWrite — wasi-sdk-33/34's mmap emulation requires
+    // write access to the preopen for mmap/mprotect to succeed on
+    // the mapped region. Under ReadOnly the mmap call fails and
+    // llama.cpp's fallback path populates tensors incompletely,
+    // causing llama_decode to reject the batch with rc=-1.
+    // Pattern mirrors text-generation-runner's host state.
     wasi_builder
-        .preopened_dir(&model_dir, "/models/llm", FsPerms::ReadOnly)?
+        .preopened_dir(&model_dir, "/models/llm", FsPerms::ReadWrite)?
         .inherit_stderr()
         .inherit_stdout()
         .env("MODEL_PATH", format!("/models/llm/{model_file_name}"));
@@ -209,6 +215,11 @@ fn text_generation_llama_end_to_end() -> wasmtime::Result<()> {
         wasi_table: ResourceTable::new(),
     };
     let mut store = Store::new(&engine, state);
+    // Bump hostcall-fuel to cover the GGUF-bytes copy across
+    // wasi:filesystem — a 150 MB SmolLM2 Q8_0 model vastly
+    // exceeds wasmtime's 128 MiB default. See memory
+    // [[wasmtime_hostcall_fuel_default]].
+    let _ = store.set_hostcall_fuel(usize::MAX);
 
     // 5. Instantiate. Sync linker → sync instantiate.
     let instance = linker.instantiate(&mut store, &component)?;
@@ -228,15 +239,18 @@ fn text_generation_llama_end_to_end() -> wasmtime::Result<()> {
     // 7. Build the sampling-options record + prompt args.
     //    sampling-options fields (per the WIT) in declaration
     //    order: max-tokens, temperature, top-p, top-k, seed,
-    //    stop-sequences. Empty options → all None + empty
-    //    stop-list. Cap max-tokens at 8 to keep the test fast.
+    //    stop-sequences. Empty options → all None (including the
+    //    stop-sequences field, which is `option<list<string>>` in
+    //    the current WIT — the pre-close test had it as a bare
+    //    `list<string>` which no longer matches). Cap max-tokens
+    //    at 8 to keep the test fast.
     let options = Val::Record(vec![
         ("max-tokens".into(), Val::Option(Some(Box::new(Val::U32(8))))),
         ("temperature".into(), Val::Option(None)),
         ("top-p".into(), Val::Option(None)),
         ("top-k".into(), Val::Option(None)),
         ("seed".into(), Val::Option(None)),
-        ("stop-sequences".into(), Val::List(vec![])),
+        ("stop-sequences".into(), Val::Option(None)),
     ]);
     let args = vec![
         Val::String("The capital of France is ".into()),

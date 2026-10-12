@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
     host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeError,
-    RuntimeResult, WitRecord, WitVariant,
+    RuntimeResult, WitEnum, WitRecord, WitVariant,
 };
 
 use cognition_ggml_adapter::{
@@ -80,8 +80,15 @@ pub struct SamplingOptions {
 }
 
 /// Mirror of `host:llama-runtime/runtime.stop-reason` (an enum —
-/// no payloads on any arm).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, WitVariant)]
+/// no payloads on any arm). Must use `WitEnum`, not `WitVariant`:
+/// WIT `enum` lowers to `Val::Enum(String)` on the wire, while
+/// `WitVariant` lowers to `Val::Variant(String, Option<Box<Val>>)`.
+/// Pre-close drift (2026-10-12): the pre-arc code had `WitVariant`
+/// here which caused wasmtime's component-model type-check to fire
+/// "type mismatch: expected enum, found variant" at
+/// `event::done(stop-reason)` lowering time. Changing the derive
+/// fixes the Val encoding; no WIT change needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
 pub enum StopReason {
     StopToken,
     MaxTokens,
