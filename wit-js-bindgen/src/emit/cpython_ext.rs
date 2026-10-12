@@ -1975,10 +1975,17 @@ fn emit_variant_from_pyobject_to_slot(
 
     let mut out = String::new();
     out.push_str("{\n");
+    // Plan §B2 error-class contract:
+    //   non-dict      → TypeError
+    //   missing `tag` → KeyError
+    //   tag not str   → TypeError
+    //   unknown tag   → ValueError (emitted at the fall-through below)
     out.push_str(&format!(
         "            {variant_t} _v = {{0}};\n\
+         \x20           if (!PyDict_Check(_elem)) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"variant: expected dict\"); return NULL; }}\n\
          \x20           PyObject *_tag = PyDict_GetItemString(_elem, \"tag\");\n\
-         \x20           if (!_tag || !PyUnicode_Check(_tag)) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, \"variant: missing/invalid tag\"); return NULL; }}\n\
+         \x20           if (!_tag) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, \"variant: missing 'tag' key\"); return NULL; }}\n\
+         \x20           if (!PyUnicode_Check(_tag)) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"variant: 'tag' must be str\"); return NULL; }}\n\
          \x20           const char *_tagstr = PyUnicode_AsUTF8(_tag);\n\
          \x20           PyObject *_val = PyDict_GetItemString(_elem, \"val\");\n"
     ));

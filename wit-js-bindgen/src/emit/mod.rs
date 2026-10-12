@@ -5181,10 +5181,13 @@ mod tests {
     #[test]
     fn p3_c8_widening_lint_write_cross_scope_target_binding_single_point_of_truth() {
         let src = include_str!("transpile.rs");
-        let call_line = "write_cross_scope_target_binding(&mut out, \
+        // Rustfmt may reflow the call across lines; normalize whitespace
+        // before counting so the lint survives mechanical formatting.
+        let normalized: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+        let call_line = "write_cross_scope_target_binding( &mut out, \
                          dst_global_ci, boundary_name, \
-                         callee_is_async_lifted)?;";
-        let call_sites = src.matches(call_line).count();
+                         callee_is_async_lifted, )?;";
+        let call_sites = normalized.matches(call_line).count();
         assert_eq!(
             call_sites, 2,
             "expected exactly 2 call sites of \
@@ -5405,9 +5408,15 @@ mod tests {
 
         // js.rs enum — the new variant sits alongside `LocalDriver`
         // with a `ci_idx: u32` payload. A rename or payload removal
-        // trips this assertion.
+        // trips this assertion. Normalize whitespace so rustfmt may
+        // reflow the enum body across lines without breaking the lint.
+        let js_norm: String = js_src
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            js_src.contains("PerInstanceDriver { ci_idx: u32 }"),
+            js_norm.contains("PerInstanceDriver { ci_idx: u32 }")
+                || js_norm.contains("PerInstanceDriver { ci_idx: u32, }"),
             "expected js.rs `SuspendSite` enum to carry \
              `PerInstanceDriver {{ ci_idx: u32 }}` (batch 66 PR 4 \
              Phase B) — variant renamed, payload removed, or arm \

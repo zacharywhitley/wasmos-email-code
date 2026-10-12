@@ -1,0 +1,33 @@
+/* Minimal stub header — mimics the subset of wit-bindgen-c's
+ * `cpython_ext_counter_cap_import.h` that the emitted counter cap
+ * module actually references. Hand-written so this fixture does not
+ * need wit-bindgen-c on PATH.
+ *
+ * Scope: counter has no strings/lists/records — just a resource with
+ * three methods, so we only need the handle structs + the host-call
+ * prototypes.
+ */
+#ifndef CPYTHON_EXT_COUNTER_CAP_IMPORT_H
+#define CPYTHON_EXT_COUNTER_CAP_IMPORT_H
+
+#include <stdint.h>
+
+typedef struct { int32_t __handle; } test_counter_counter_own_counter_t;
+typedef struct { int32_t __handle; } test_counter_counter_borrow_counter_t;
+
+test_counter_counter_own_counter_t
+test_counter_counter_static_counter_new(void);
+
+void test_counter_counter_method_counter_increment(
+    test_counter_counter_borrow_counter_t self
+);
+
+uint32_t test_counter_counter_method_counter_value(
+    test_counter_counter_borrow_counter_t self
+);
+
+void test_counter_counter_counter_drop_own(
+    test_counter_counter_own_counter_t self
+);
+
+#endif

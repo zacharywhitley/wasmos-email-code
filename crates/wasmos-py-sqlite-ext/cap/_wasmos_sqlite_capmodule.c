@@ -809,8 +809,10 @@ cap_connection_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1142,8 +1144,10 @@ cap_connection_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1629,8 +1633,10 @@ cap_statement_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -1958,8 +1964,10 @@ cap_statement_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -2272,8 +2280,10 @@ cap_transaction_execute(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
@@ -2605,8 +2615,10 @@ cap_transaction_query(PyObject *self, PyObject *args)
             wasmos_data_types_value_t *_slot = &_arg_parameters_wit.ptr[_i];
             {
             wasmos_data_types_value_t _v = {0};
+            if (!PyDict_Check(_elem)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: expected dict"); return NULL; }
             PyObject *_tag = PyDict_GetItemString(_elem, "tag");
-            if (!_tag || !PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_ValueError, "variant: missing/invalid tag"); return NULL; }
+            if (!_tag) { Py_DECREF(_fast); PyErr_SetString(PyExc_KeyError, "variant: missing 'tag' key"); return NULL; }
+            if (!PyUnicode_Check(_tag)) { Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, "variant: 'tag' must be str"); return NULL; }
             const char *_tagstr = PyUnicode_AsUTF8(_tag);
             PyObject *_val = PyDict_GetItemString(_elem, "val");
             if (strcmp(_tagstr, "null") == 0) {
