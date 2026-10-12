@@ -29,7 +29,7 @@
 
 use std::path::PathBuf;
 
-use cognition_wasi_nn_native_host::{
+use cognition_wasi_nn_native_host_w48::{
     add_wasi_nn_to_linker, default_ctx, WasiNnCtx, WasiNnView,
 };
 use wasmtime::component::{Component, Linker, ResourceTable};

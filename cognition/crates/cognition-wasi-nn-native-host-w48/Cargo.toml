@@ -1,12 +1,12 @@
 [package]
-name = "cognition-wasi-nn-native-host"
+name = "cognition-wasi-nn-native-host-w48"
 version = "0.1.0"
 edition = "2021"
 description = "Native wasmtime satisfier for wasi:nn@0.2.0-rc-2024-10-28 — thin wrapper around wasmtime-wasi-nn that pre-selects the OpenVINO + ONNX Runtime + PyTorch backends for cognition hosts.  Additive to the existing per-engine primitives (host:openvino-runtime, host:onnx-runtime, ...) — a wasm guest that speaks standard wasi:nn now gets dispatched to any of these engines natively."
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "cognition_wasi_nn_native_host"
+name = "cognition_wasi_nn_native_host_w48"
 path = "src/lib.rs"
 
 [features]

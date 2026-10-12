@@ -2571,7 +2571,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cognition-wasi-nn-native-host"
+name = "cognition-wasi-nn-native-host-w48"
 version = "0.1.0"
 dependencies = [
  "anyhow",
