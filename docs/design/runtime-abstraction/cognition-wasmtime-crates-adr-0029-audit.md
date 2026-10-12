@@ -77,33 +77,70 @@ Classification key:
   immutability. The naming marks it as a direct consumer by
   design. No migration.
 
-### MIGRATE-HOST (10 crates — 2 reclassified post-pilot)
+### MIGRATE-HOST — CAMPAIGN CLOSED (3 of 12 migrated; 9 reclassified)
 
-**Reclassifications from Slice 1/2A learnings:**
+**Original 12 revised down to the 3 real host-call satisfiers:**
 
-- `cognition-wasi-nn-native-host` (131 LOC) — moved to
-  **LEGIT-DIRECT-ADAPTER-SHIM**. The crate exists purely as a
-  two-fn delegate to `wasmtime-wasi-nn::wit::add_to_linker` and
-  `wasmtime-wasi-nn::preload`. Migrating would mean
-  reimplementing the ~30-method `wasi:nn/*` surface from scratch
-  OR building a wasmos-equivalent of `wasmtime-wasi-nn` — both
-  wildly out of scope relative to the crate's job (pre-select
-  cognition's backend set + expose two helpers). Keeping
-  wasmtime-wasi-nn as the sanctioned wasi:nn implementation is
-  the right design; §25 crate-name-immutability would prefer a
-  `-w48` suffix rename but defer that to the rename slice.
+- `cognition-artifact-source-host` — Slice 1 LANDED (`ba0e88684`).
+- `cognition-llama-runtime-host` — Slice 2A LANDED (`2cd9349d0`).
+- `cognition-openvino-adapter-host` — Slice 2B LANDED (`d505701b6`).
 
-- `decision-composed-host` (885 LOC across 3 files) — moved to
-  **MIGRATE-RUNNER**. The crate OWNS a `wasmtime::Config` +
-  `Engine` + `Store` + `Linker` and dispatches a composed
-  component; its `host::add_to_linker_composed` is a thin
-  linker-registration helper. The right migration pattern is
-  the Slice-4 Engine-triad swap, not the Slice-2 host-call
-  satisfier swap. Updated under Slice 2A as a BRIDGE CONSUMER
-  for `cognition-llama-runtime-host`; its own Engine-ownership
-  migration awaits Slice 4.
+**Reclassifications from Slice 1/2 learnings:**
 
-### MIGRATE-HOST (closed) — 12 crates
+- `cognition-wasi-nn-native-host` (131 LOC) → **LEGIT-DIRECT-
+  ADAPTER-SHIM**. Two-fn delegate to
+  `wasmtime-wasi-nn::wit::add_to_linker` + `preload`. Migrating
+  means reimplementing wasi:nn's ~30-method surface or building
+  a wasmos equivalent of `wasmtime-wasi-nn` — both out of scope.
+  §25 would prefer a `-w48` rename but defer to the rename slice.
+
+- `decision-composed-host` (885 LOC, 3 files) → **MIGRATE-RUNNER**.
+  Owns `wasmtime::Config` + `Engine` + `Store` + `Linker`,
+  dispatches a composed component. Updated under Slice 2A as a
+  BRIDGE CONSUMER for llama-runtime-host; its own Engine-triad
+  migration awaits Slice 3/4.
+
+- 5 composed-hosts (`ocr-pipeline-composed-host`, `piper-tts-
+  composed-host`, `text-detect-composed-host`, `trocr-composed-
+  host`, `whisper-composed-host`) → **MIGRATE-RUNNER**. Each
+  owns Engine/Store/Linker and uses WORLD-level `bindgen!` to
+  generate typed guest-export bindings (not an interface-side
+  host-call satisfier). Depends transitively on
+  `wasmos_host_primitives_w48::onnx::runtime` bindgen types, so
+  migration is chained to w48's own migration. Composed-hosts
+  are structurally identical to the runners in Slice 4 — treat
+  them as one bucket.
+
+- `vela2-composed-host` → **LEGIT-DEV-DEP**. Already reclassified
+  pre-Slice-1; wasmtime is only in `[dev-dependencies]` for
+  integration tests. Same as other LEGIT-DEV-DEP cases.
+
+- `inflect-component-host` (693 LOC across 5 files, wasmtime-34
+  pinned) → **MIGRATE-RUNNER with wasmtime-34 outlier**. Owns
+  Engine/Store/Linker; the host/mod.rs is 339 LOC alone. The
+  wasmtime 34 → 48 API drift is 14 majors wide; its own slice.
+
+**Net remaining backlog classification:**
+
+- **MIGRATE-HOST (pure satisfier):** 0 — campaign CLOSED.
+- **MIGRATE-RUNNER:** 20 (6 composed-hosts incl. decision +
+  11 runners + inflect-component-host + wasmos-host-primitives
+  pair + a handful of edge cases). The runner-triad swap
+  (Engine/Store/Linker → `SelectedSyncRuntime`) is the next
+  pattern to prove.
+- **LEGIT-DIRECT-ADAPTER / dev-dep / shim:** 10 (3 vela2 dev-
+  dep + 4 target-gated native hosts + wasmos-host-primitives-
+  w48 + wasi-nn-native-host shim + reserved).
+
+Full runner-side migration is bigger than host-side (world-
+level bindgen replacement, SelectedSyncRuntime instantiation
+boilerplate, test-shape changes, engine-toolchain build-verify).
+Open Slice 3 Q1-equivalent: validate `SelectedSyncRuntime`'s
+component-instantiation + typed-call-export + host-imports-
+registration shape against a pilot runner before committing to
+the 20-crate campaign.
+
+### MIGRATE-HOST — historical bucket (12 crates — resolved above)
 
 
 
@@ -364,6 +401,26 @@ notes + three resolution paths + a recommendation. No code
 change landed; the §6.5 whitelist entry at the nested-workspace
 boundary continues to carry the ADR-0029 compliance until Slice
 1 lands.
+
+**2026-10-11 (Slice 2 CAMPAIGN CLOSED).** All 3 real
+MIGRATE-HOST crates migrated (artifact-source, llama-runtime,
+openvino-adapter); the 9 remaining crates originally bucketed
+MIGRATE-HOST were reclassified (5 composed-hosts to
+MIGRATE-RUNNER, 1 wasmtime-34 outlier `inflect-component-host`
+to MIGRATE-RUNNER, 1 shim `cognition-wasi-nn-native-host` to
+LEGIT-DIRECT-ADAPTER-SHIM, 1 dev-dep `vela2-composed-host` to
+LEGIT-DEV-DEP, 1 already reclassified: `decision-composed-
+host`). Backlog now has 20 MIGRATE-RUNNER crates + 10 LEGIT
+cases. The MIGRATE-RUNNER pattern is a different (bigger) code
+refactor than MIGRATE-HOST — Engine/Store/Linker triad swap +
+WORLD-level bindgen replacement + typed-call-export dispatch.
+Open Slice 3 Q1-equivalent before kicking off: validate that
+`SelectedSyncRuntime`'s component-instantiation + typed-call +
+host-imports-registration shape matches the composed-host
+needs. Picking a pilot without a build-dependency-chain
+blocker is a prerequisite — the runners that need
+`wasmos_host_primitives_w48::onnx::runtime` bindgen types
+cascade onto w48's own migration.
 
 **2026-10-11 (Slice 2B LANDED).** Migrated `cognition-openvino-
 adapter-host` end-to-end + updated the single live consumer
