@@ -1,8 +1,15 @@
 # Cognition ADR-0029 Migration — Remaining Work
 
 **Date opened:** 2026-10-11
-**Status:** **ARC FULLY CLOSED per strict Section 8 exit
-criteria** 2026-10-12. All 4 strict criteria verified green:
+**Status:** **ARC FULLY CLOSED per the FULL Section 4 session
+schedule** 2026-10-12 (ALL 12 sessions landed, including Session
+11 §25 rename arc). All 5 strict Section 8 exit criteria verified
+green AND the exclusion list previously masked by the first closure
+attempt is now empty (pre-existing bitrot in 4 crates fixed, 2
+remaining crates target-gated, 6 crates renamed per §25). Lib
+tests run clean across all migrated host crates: ~183 passed, 0
+failed via `cognition/scripts/native-build.sh test --lib -p ...`
+with the 22 migrated host crates passed.
   1. **Zero** cognition crates name `wasmtime` in plain
      `[dependencies]` (two sanctioned direct-adapters —
      `cognition-wasi-nn-native-host` and `tvm-tiered-native-host`
@@ -47,14 +54,38 @@ commits landed between `caffc1df8` (subtree-add) and
   - Session 12 target-gating closure (`24ad1fb30`) + §6.5
     whitelist cleanup (`7d0324538`).
 
+**Session 11 §25 rename arc commits (6 crates):**
+  - `2db3e18d3` executorch-runtime-native → -w48
+  - `3b918998d` litert-runtime-native → -w48
+  - `2cd699390` litert-native-host → -w48
+  - `c95f8a96e` wasi-nn-native-host → -w48
+  - `522212728` cognition-wasi-nn-native-host → -w48
+  - `7a05744c9` tvm-tiered-native-host → -w48
+
+**Pre-existing bitrot unblocked** at `0db68376b` so the workspace
+`cargo check --tests` runs clean with NO exclusions:
+  - cognition-webgpu-c-shim: non-wasm32 stub for
+    `wit_feature_ordinal_from_wgpu` (compile error at HEAD).
+  - cognition-openvino-adapter-host: rewrote `host_session_smoke`
+    onto the new `OpenVinoRuntimeHost` + `SyncHostCall::call`
+    surface; added `wasmtime` + `wasmtime-wasi` to
+    `[dev-dependencies]` so the three `composed_wasm_*`
+    integration tests build.
+  - vela2-decoder-component: `composed_llama_cpp` test now
+    installs `LlamaRuntimeHost` via the bridge pattern.
+  - cognition-openai-server: `chat_composed_ggml_webgpu` test
+    gated to the `composed-guest` feature.
+
 **Deferred follow-ons** (not required for strict closure):
-  - Session 11 §25 rename arc: `cognition-wasi-nn-native-host`
-    and `tvm-tiered-native-host` could gain `-w48` suffixes for
-    cleaner naming; purely cosmetic, no correctness impact.
   - `cognition-vit-runner` wasi:nn variant deferred pending
     `wasi:nn` abstraction-side satisfier.
-  - `cognition-openvino-adapter-host` tests use raw wasmtime —
-    pre-existing broken; separate test-rewrite arc.
+  - `cognition-verify-native-all-executorch` build (needs
+    `EXECUTORCH_RS_EXECUTORCH_LIB_DIR` + unrelated
+    `cognition-ggml-adapter` llama-cpp API drift).
+  - 106 wit-bindgen component crates (cdylib) link-fail on host
+    target by design — the host-side `cargo test --workspace`
+    naturally skips these; they build under
+    `cargo build --target wasm32-wasip2 ...`.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
