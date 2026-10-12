@@ -1,0 +1,21 @@
+// Plan v0.3 §C2 — use imports across interfaces.
+//
+// `types` defines `point` and `color`; `drawer` imports both via
+// `use`. The emitter resolves them to the ORIGINAL interface's
+// typedef names in the generated C (no duplicate emission).
+
+package test:v03c2@0.1.0;
+
+interface types {
+    record point { x: u32, y: u32 }
+    enum color { red, green, blue }
+}
+
+interface drawer {
+    use types.{point, color};
+    draw: func(p: point, c: color) -> u32;
+}
+
+world cpython-ext-v03-use-imports-cap-import {
+    import drawer;
+}
