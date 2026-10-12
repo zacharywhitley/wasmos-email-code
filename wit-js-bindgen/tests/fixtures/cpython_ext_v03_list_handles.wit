@@ -1,0 +1,19 @@
+// Plan v0.3 §B3 — list<own<T>> / list<borrow<T>>.
+//
+// collect reads token IDs without consuming (borrow — drop count stays 0).
+// harvest consumes all tokens (own — drop count = N).
+
+package test:v03b3@0.1.0;
+
+interface iface {
+    resource token {
+        new: static func() -> token;
+        id: func() -> u32;
+    }
+    collect: func(ts: list<borrow<token>>) -> list<u32>;
+    harvest: func(ts: list<own<token>>) -> u32;
+}
+
+world cpython-ext-v03-list-handles-cap-import {
+    import iface;
+}

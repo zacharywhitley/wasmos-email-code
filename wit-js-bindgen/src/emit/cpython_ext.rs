@@ -2246,6 +2246,20 @@ fn c_type_decl_name(resolve: &Resolve, ty: &Type) -> String {
             if let TypeDefKind::Type(inner) = &td.kind {
                 return c_type_decl_name(resolve, inner);
             }
+            if let TypeDefKind::Handle(h) = &td.kind {
+                // Plan v0.3 §B3 — list<own<T>> / list<borrow<T>>.
+                let (res_tid, verb) = match h {
+                    Handle::Own(t) => (*t, "own"),
+                    Handle::Borrow(t) => (*t, "borrow"),
+                };
+                let res_name = resolve.types[res_tid]
+                    .name
+                    .clone()
+                    .unwrap_or_default()
+                    .replace('-', "_");
+                let prefix = iface_prefix_for_type(resolve, res_tid);
+                return format!("{prefix}_{verb}_{res_name}_t");
+            }
             let name = td.name.clone().unwrap_or_default().replace('-', "_");
             let prefix = iface_prefix_for_type(resolve, *tid);
             format!("{prefix}_{name}_t")
@@ -2281,6 +2295,18 @@ fn c_type_tag_for_inner(resolve: &Resolve, ty: &Type) -> String {
                     .map(|t| c_type_tag_for_inner(resolve, t))
                     .collect();
                 return format!("tuple{n}_{}", parts.join("_"));
+            }
+            if let TypeDefKind::Handle(h) = &td.kind {
+                let (res_tid, verb) = match h {
+                    Handle::Own(t) => (*t, "own"),
+                    Handle::Borrow(t) => (*t, "borrow"),
+                };
+                let res_name = resolve.types[res_tid]
+                    .name
+                    .clone()
+                    .unwrap_or_default()
+                    .replace('-', "_");
+                return format!("{verb}_{res_name}");
             }
             td.name
                 .clone()
@@ -2369,6 +2395,28 @@ fn emit_list_elem_marshal_block(
                     out.push_str(&format!("              {inner_marshal}\n            }}\n"));
                     out.push_str("        }");
                     Ok(out)
+                }
+                TypeDefKind::Handle(h) => {
+                    // Plan v0.3 §B3 — list<own<T>> / list<borrow<T>>.
+                    //
+                    // Each element is a typed resource wrapper from
+                    // Python. `_cap_extract_handle` pulls the int32
+                    // handle (type-checked). On own<T>, consume_own=1
+                    // marks the wrapper closed after extraction.
+                    let (res_tid, consume_own) = match h {
+                        Handle::Own(t) => (*t, 1),
+                        Handle::Borrow(t) => (*t, 0),
+                    };
+                    let res_name = resolve.types[res_tid]
+                        .name
+                        .clone()
+                        .unwrap_or_default()
+                        .replace('-', "_");
+                    Ok(format!(
+                        "{{ int32_t _h; \
+                         if (_cap_extract_handle(_elem, &_CapResource_{res_name}_Type, &_h, \"{res_name}\", {consume_own}) < 0) {{ Py_DECREF(_fast); return NULL; }} \
+                         (*_slot).__handle = _h; }}"
+                    ))
                 }
                 other => Err(anyhow!(
                     "cpython-ext: list element of kind {other:?} not supported (v0.2 scope)"
