@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#
+# Fixture-configured runner for cognition's #[ignore]-gated
+# integration tests. Written 2026-10-12 as the ADR-0029
+# cognition-arc close-out "finish ignored tests" sub-arc.
+#
+# ## What it does
+#
+# Enumerates the ignored test suites whose fixture requirements
+# can be satisfied by data that commonly lives on a cognition
+# developer's workstation (cognition-models/, onnxruntime-wasm's
+# vendored fixtures, brew's tesseract tessdata), and invokes each
+# with the right env + feature flags.
+#
+# Each invocation prints its own `test result:` line so a human
+# scanning the output can tally pass/fail.
+#
+# ## Prerequisites (checked below)
+#
+#   - OpenVINO installed (`brew install openvino`), reachable via
+#     the ort/openvino dylib on dyld path.
+#   - Tesseract installed (`brew install tesseract`); the brew
+#     recipe places `eng.traineddata` at
+#     `/opt/homebrew/share/tessdata/eng.traineddata` which this
+#     script points `TESSDATA_PREFIX` at.
+#   - A fixture ONNX accessible at
+#     `~/git/cognition-models/e5-small-v2/model.onnx` (the generic
+#     "a real ONNX we can load" fixture most tests fall back to).
+#   - A MobileNetV2 ONNX at
+#     `~/git/onnxruntime-wasm/tests/fixtures/mobilenetv2.onnx`
+#     (the default path for the cross-engine argmax parity test).
+#
+# ## What's NOT covered
+#
+#   - Tests needing GGUF weight files (SmolLM2, Whistle, etc.) —
+#     need the operator to download.
+#   - Tests needing composed wasm artifacts built by
+#     `crates/openvino-runtime-wasm-component/{build,compose}.sh`
+#     — need a wasi-sdk + emcc toolchain the script doesn't
+#     bootstrap.
+#   - Tests needing a Mask2Former-Panoptic bundle under
+#     `$PANOPTIC_BUNDLE_DIR` — operator-staged.
+#   - Tests gated on OPENVINO_HW_CPU=1 etc. — these are
+#     `unimplemented!("wire against conformance fixture")`
+#     placeholders in `cognition-openvino-adapter::hardware_matrix`.
+#
+# ## Usage
+#
+#     bash scripts/run-ignored-tests.sh         # run everything configurable
+#     bash scripts/run-ignored-tests.sh ort     # run only the ORT-adapter tests
+#     bash scripts/run-ignored-tests.sh openvino # only openvino-adapter
+#     bash scripts/run-ignored-tests.sh tesseract # only tesseract
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+if ! command -v bash >/dev/null; then
+  echo "bash required" >&2
+  exit 1
+fi
+
+# ── Fixture paths ───────────────────────────────────────────────
+
+E5_ONNX="$HOME/git/cognition-models/e5-small-v2/model.onnx"
+MOBILENET_ONNX="$HOME/git/onnxruntime-wasm/tests/fixtures/mobilenetv2.onnx"
+TESSDATA="/opt/homebrew/share/tessdata/"
+
+check_fixture() {
+  local label="$1" path="$2"
+  if [[ ! -e "$path" ]]; then
+    echo "WARN: $label missing at $path — related tests will skip" >&2
+    return 1
+  fi
+  return 0
+}
+
+HAVE_E5=0; check_fixture "e5-small-v2 ONNX" "$E5_ONNX" && HAVE_E5=1
+HAVE_MOBILENET=0; check_fixture "mobilenetv2 ONNX" "$MOBILENET_ONNX" && HAVE_MOBILENET=1
+HAVE_TESSDATA=0; check_fixture "tessdata prefix" "${TESSDATA}eng.traineddata" && HAVE_TESSDATA=1
+
+filter="${1:-all}"
+
+run_ort() {
+  [[ "$HAVE_E5" == "1" ]] || { echo "SKIP ort — no e5 ONNX fixture"; return; }
+  echo "── cognition-ort-adapter ──"
+  COGNITION_ORT_ADAPTER_TEST_ONNX="$E5_ONNX" \
+    bash scripts/native-build.sh test -p cognition-ort-adapter -- --ignored
+}
+
+run_openvino() {
+  [[ "$HAVE_E5" == "1" ]] || { echo "SKIP openvino — no e5 ONNX fixture"; return; }
+  echo "── cognition-openvino-adapter (integration_smoke) ──"
+  COGNITION_OPENVINO_ADAPTER_TEST_ONNX="$E5_ONNX" \
+    bash scripts/native-build.sh test -p cognition-openvino-adapter \
+    --test integration_smoke --features real-runtime -- --ignored
+  echo "── cognition-openvino-adapter (conformance) ──"
+  COGNITION_OPENVINO_ADAPTER_TEST_ONNX="$E5_ONNX" \
+    bash scripts/native-build.sh test -p cognition-openvino-adapter \
+    --test conformance --features real-runtime -- --ignored
+  echo "── cognition-openvino-adapter-host (host_session_smoke, abstraction path) ──"
+  COGNITION_OPENVINO_HOST_TEST_ONNX="$E5_ONNX" \
+    bash scripts/native-build.sh test -p cognition-openvino-adapter-host \
+    --test host_session_smoke -- --ignored
+}
+
+run_cross_engine() {
+  [[ "$HAVE_MOBILENET" == "1" ]] || { echo "SKIP cross-engine — no MobileNet fixture"; return; }
+  echo "── cognition-cross-engine-tests (mobilenet_argmax) ──"
+  bash scripts/native-build.sh test -p cognition-cross-engine-tests \
+    --features ort-vs-openvino --test ort_vs_openvino_mobilenet_argmax -- --ignored
+}
+
+run_tesseract() {
+  [[ "$HAVE_TESSDATA" == "1" ]] || { echo "SKIP tesseract — no eng.traineddata"; return; }
+  echo "── cognition-ocr-tesseract ──"
+  TESSDATA_PREFIX="$TESSDATA" \
+    bash scripts/native-build.sh test -p cognition-ocr-tesseract \
+    --features linked -- --ignored
+}
+
+case "$filter" in
+  all)
+    run_ort
+    run_openvino
+    run_cross_engine
+    run_tesseract
+    ;;
+  ort)       run_ort ;;
+  openvino)  run_openvino ;;
+  cross)     run_cross_engine ;;
+  tesseract) run_tesseract ;;
+  *)
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract)" >&2
+    exit 1
+    ;;
+esac
