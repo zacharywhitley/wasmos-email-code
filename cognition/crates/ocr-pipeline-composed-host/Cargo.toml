@@ -51,7 +51,7 @@ wasmos-runtime-api = { path = "../../../runtime/api" }
 # facade re-exports `sync_bridge_resource` as of the same-day
 # wasmos change; the previous `wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`
 # call site becomes `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts", "sync-facade"] }
 
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 

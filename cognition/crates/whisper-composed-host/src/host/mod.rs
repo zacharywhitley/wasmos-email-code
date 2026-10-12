@@ -52,13 +52,11 @@ pub type CancelProbe = Arc<dyn Fn() -> bool + Send + Sync + 'static>;
 // (`WhisperComposed::instantiate_async`) and the `transcribe` export
 // are still generated.
 mod bindings {
+    // Session-1 ONNX slice (2026-10-11): `with:` for onnx dropped;
+    // import satisfied via the bridge pattern in `add_to_linker_composed`.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "whisper-composed",
-        with: {
-            "host:onnx-runtime/runtime":
-                wasmos_host_primitives_w48::onnx::runtime,
-        },
         imports: { default: trappable },
         exports: { default: async },
     });
@@ -71,7 +69,6 @@ pub use bindings::WhisperComposed;
 /// resolution across transcribe calls.
 pub use bindings::WhisperComposedPre;
 pub use bindings::exports;
-pub use wasmos_host_primitives_w48::OrtSession;
 
 /// Store-attached state.  See the module docstring for the field
 /// split between wasmos and this crate.
@@ -221,8 +218,20 @@ pub fn add_to_linker_composed(
         .map_err(anyhow::Error::from)?;
     wasmtime_wasi::p2::add_to_linker_async::<HostState>(linker)
         .map_err(anyhow::Error::from)?;
-    wasmos_host_primitives_w48::add_onnx_runtime_to_linker(linker, |s| &mut s.ort_table)
+    {
+        // Session-1 ONNX slice: install `HostOrtRuntime` via the
+        // Slice-2A/2B bridge pattern.
+        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+            handler,
+        )
         .map_err(anyhow::Error::from)?;
+    }
     install_artifact_service_abstraction(engine, linker, component, artifact_root)?;
     // tegmentum:ai/cancel — bindgen-generated single-fn linker
     // helper.  Points at the same HostState the Host impl is on;

@@ -31,13 +31,15 @@ pub type CancelProbe = Arc<dyn Fn() -> bool + Send + Sync + 'static>;
 // (`TrocrComposed::instantiate_async`) and both `ocr` / `read`
 // exports are still generated.
 mod bindings {
+    // Session-1 ONNX slice (2026-10-11): the `with:` for `host:onnx-
+    // runtime/runtime` is dropped — bindgen regenerates its own
+    // typed interface stubs for the import but the composed-host
+    // never calls the regenerated `add_to_linker`. The ONNX import
+    // is instead satisfied via `wasmos_runtime_select::sync_bridge_
+    // resource::install_host_call` in `add_to_linker_composed`.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "trocr-composed",
-        with: {
-            "host:onnx-runtime/runtime":
-                wasmos_host_primitives_w48::onnx::runtime,
-        },
         imports: { default: trappable },
         exports: { default: async },
     });
@@ -164,8 +166,22 @@ pub fn add_to_linker_composed(
         .map_err(anyhow::Error::from)?;
     wasmtime_wasi::p2::add_to_linker_async::<HostState>(linker)
         .map_err(anyhow::Error::from)?;
-    wasmos_host_primitives_w48::add_onnx_runtime_to_linker(linker, |s| &mut s.ort_table)
+    {
+        // Session-1 ONNX slice: install `HostOrtRuntime` via the
+        // Slice-2A/2B bridge pattern (w48::onnx is now a thin
+        // re-export of the sibling `wasmos_host_primitives::onnx`
+        // abstraction — no bindgen output in-crate).
+        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+            handler,
+        )
         .map_err(anyhow::Error::from)?;
+    }
     install_artifact_service_abstraction(engine, linker, component, artifact_root)?;
     bindings::tegmentum::ai::cancel::add_to_linker::<HostState, CancelData>(
         linker,

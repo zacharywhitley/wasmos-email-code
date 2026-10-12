@@ -31,18 +31,19 @@ use wasmtime::component::{Component, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmos_host_primitives_w48::onnx as ort_sat;
+use std::sync::Arc;
 
 const COMPOSED_PATH: &str = "../../dist/vela2-decider.composed.wasm";
 const MODEL_ENV: &str = "VELA2_MODEL_DIR";
 const DEFAULT_MODEL: &str = "~/git/cognition-models/vela-2.0-0.3b";
 
 mod bindings {
+    // Session-1 ONNX slice (2026-10-11): `with:` for onnx dropped;
+    // onnx import satisfied via bridge pattern below.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "vela2-decider-composed",
         with: {
-            "host:onnx-runtime/runtime":
-                wasmos_host_primitives_w48::onnx::runtime,
             "tegmentum:tokenizer/tokenizer-source@0.1.0.tokenizer-handle":
                 super::TokenizerHandle,
         },
@@ -229,9 +230,19 @@ fn instantiate() -> Option<(Store<HostState>, Vela2DeciderComposed)> {
     store.set_hostcall_fuel(2 * 1024 * 1024 * 1024);
     let mut linker = Linker::<HostState>::new(&engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("wasi");
-    ort_sat::add_onnx_runtime_to_linker::<HostState>(
-        &mut linker, |s: &mut HostState| &mut s.ort_table)
-        .expect("ort satisfier");
+    {
+        // Session-1 ONNX slice: install `HostOrtRuntime` via bridge.
+        let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            Arc::new(ort_sat::HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            &engine,
+            &mut linker,
+            &component,
+            ort_sat::INTERFACE_NAME,
+            handler,
+        )
+        .expect("ort satisfier via bridge");
+    }
     bindings::tegmentum::tokenizer::tokenizer_source::add_to_linker::<_, LinkerDataT>(
         &mut linker, |s| s).expect("tokenizer");
     let b = Vela2DeciderComposed::instantiate(&mut store, &component, &linker)

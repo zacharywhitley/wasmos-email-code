@@ -211,11 +211,20 @@ impl Runner {
         let mut linker = Linker::<HostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| anyhow!("wasmtime_wasi p2 add_to_linker: {e:#}"))?;
-        wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker::<HostState>(
-            &mut linker,
-            |s: &mut HostState| &mut s.table,
-        )
-        .map_err(|e| anyhow!("add_onnx_runtime_to_linker: {e:#}"))?;
+        {
+            // Session-1 ONNX slice: w48::onnx migrated to `#[host_iface(sync)]`;
+            // install `HostOrtRuntime` via the Slice-2A/2B bridge pattern.
+            let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+                std::sync::Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
+            wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+                &self.engine,
+                &mut linker,
+                &self.component,
+                wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+                handler,
+            )
+            .map_err(|e| anyhow!("install host:onnx-runtime via bridge: {e:#}"))?;
+        }
 
         let instance = linker
             .instantiate(&mut store, &self.component)

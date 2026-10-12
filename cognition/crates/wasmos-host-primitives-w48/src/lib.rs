@@ -1,65 +1,50 @@
-//! Shared native implementations of the ADR-0004 Layer-1 primitives
-//! `host:onnx-runtime/runtime@0.1.0` and `host:tvm-runtime/runtime@0.1.0`,
-//! for the wasmtime 47.0.2 (`-wasmos-linked`) family of embedders.
+//! ADR-0029 abstraction-side satisfiers for the ADR-0004 Layer-1
+//! primitives `host:onnx-runtime/runtime@0.1.0` and
+//! `host:tvm-runtime/runtime@0.1.0`.
 //!
-//! ## Design
+//! Migrated 2026-10-11 (Session 1 of the cognition ADR-0029 arc).
+//! Both halves (TVM + ONNX) are now `#[host_iface(sync)]`-based —
+//! the TVM half is implemented in-crate; the ONNX half is a thin
+//! re-export of the sibling [`wasmos_host_primitives::onnx`]
+//! abstraction (which has no wasmtime dependency of its own). This
+//! crate's `-w48` suffix is retained per ADR-0029 §25 crate-name-
+//! immutability but no longer carries any `wasmtime::component::
+//! bindgen!` output.
 //!
-//! Consumer crates (three today: `inflect-component-wasmos-linked`,
-//! `detect-component-wasmos-linked`, `embed-component-wasmos-linked`)
-//! target different WIT worlds (`inflect-composed`, `detect-composed`,
-//! `embedder-composed`, plus the TVM sibling `inflect-composed-tvm`),
-//! but each of those worlds carries the same
-//! `import host:onnx-runtime/runtime@0.1.0` (and, for the TVM sibling,
-//! `host:tvm-runtime/runtime@0.1.0`). Every consumer used to hand-roll
-//! ~250 LOC of the same `bindgen! + Host + HostSession + tensor
-//! conversion + add_to_linker` slab; this crate is that slab, once.
+//! ## Wiring (post-migration)
 //!
-//! ## Wiring
-//!
-//! Two bindgen! invocations live inside the crate — one per Layer-1
-//! primitive — each in `interfaces:` mode so we get just the interface
-//! traits + `add_to_linker` fn without a world-type wrapper. Trait impls
-//! target [`wasmtime::component::ResourceTable`] directly, so any
-//! consumer that owns a `ResourceTable` can satisfy the primitive by
-//! handing us a `&mut ResourceTable` getter — no wrapper struct
-//! required.
-//!
-//! Consumer crates keep their own bindgen! for their world, using
-//! `with:` to substitute this crate's interface module in place of a
-//! freshly-generated copy. Concretely:
+//! Abstraction-side consumers register handlers on a `HostImports`:
 //!
 //! ```ignore
-//! wasmtime::component::bindgen!({
-//!     path: "../../wit",
-//!     world: "inflect-composed",
-//!     with: {
-//!         "host:onnx-runtime/runtime":
-//!             wasmos_host_primitives::onnx::runtime,
-//!     },
-//!     imports: { default: trappable },
-//!     exports: { default: async },
-//! });
+//! use wasmos_host_primitives_w48::{tvm::TvmRuntimeHost, onnx::HostOrtRuntime};
+//! use wasmos_runtime_api::HostImports;
+//!
+//! let imports = HostImports::new();
+//! let imports = TvmRuntimeHost::new().install_on(imports);
+//! let imports = HostOrtRuntime::new().install_on(imports);
 //! ```
 //!
-//! With that substitution, the world type still exists (bindgen still
-//! produces `InflectComposed::instantiate`) and its exports are still
-//! generated — but the imported `host:onnx-runtime` interface is our
-//! copy, so calling this crate's [`add_onnx_runtime_to_linker`]
-//! satisfies the world's only non-wasi import.
+//! Raw-wasmtime consumers bridge the same handlers onto their
+//! linker via the escape-hatch:
 //!
-//! ## Version-pin history
+//! ```ignore
+//! use std::sync::Arc;
+//! use wasmos_runtime_select::sync_bridge_resource::install_host_call;
 //!
-//! A sibling crate `wasmos-host-primitives-w34` used to carry the same
-//! shape against wasmtime 34 for `inflect-component-wasmos-host` (on
-//! the M5 wasmtime pin). Both were retired in the Q3 dep-discipline
-//! revisit; this crate now stands alone on the wasmtime bindgen path.
-//! The version-pin split was forced by wasmtime major incompatibility
-//! (distinct `Linker<T>` types across majors, cargo can't resolve two
-//! majors in a single build) — a constraint that no longer bites now
-//! that only the wasmtime 48 side remains.
+//! install_host_call::<HostState>(
+//!     engine, linker, component,
+//!     wasmos_host_primitives_w48::tvm::INTERFACE_NAME,
+//!     Arc::new(TvmRuntimeHost::new()),
+//! )?;
+//! install_host_call::<HostState>(
+//!     engine, linker, component,
+//!     wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+//!     Arc::new(HostOrtRuntime::new()),
+//! )?;
+//! ```
 
 pub mod onnx;
 pub mod tvm;
 
-pub use onnx::{add_onnx_runtime_to_linker, OrtSession};
+pub use onnx::{HostOrtRuntime, OrtSession, OrtSessionResource, INTERFACE_NAME as ONNX_RUNTIME_IFACE};
 pub use tvm::{TvmHostSession, TvmRuntimeHost, INTERFACE_NAME as TVM_RUNTIME_IFACE};

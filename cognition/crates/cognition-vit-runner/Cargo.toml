@@ -26,6 +26,12 @@ wasmtime-wasi = "48.0.1"
 # native-host uses. Backed by the ort crate.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
+# ADR-0029 abstraction surface + v48 bridge for installing the
+# `#[host_iface(sync)]`-based HostOrtRuntime onto a raw wasmtime
+# Linker via `sync_bridge_resource::install_host_call`.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+
 # The wasi:nn satisfier for the guest-inference variant
 # (cognition-vit-component-wasi-nn). Wraps wasmtime-wasi-nn's
 # built-in backends (ORT + OpenVINO by default; both share

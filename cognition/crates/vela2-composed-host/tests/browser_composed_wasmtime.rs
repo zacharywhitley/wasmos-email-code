@@ -51,11 +51,11 @@ mod bindings {
                 export tegmentum:ai/vela2-decide;
             }
         ",
+        // Session-1 ONNX slice (2026-10-11): `with:` for onnx dropped;
+        // import satisfied via bridge pattern below.
         with: {
             "wasmos:browser/opfs@0.1.0.file-handle":  super::OpenFile,
             "wasmos:browser/fetch@0.1.0.response-handle": super::FetchHandle,
-            "host:onnx-runtime/runtime":
-                wasmos_host_primitives_w48::onnx::runtime,
             "tegmentum:tokenizer/tokenizer-source@0.1.0.tokenizer-handle":
                 super::TokenizerHandle,
         },
@@ -422,9 +422,19 @@ fn instantiate() -> Option<(Store<HostState>, W)> {
     bindings::wasmos::browser::fetch::add_to_linker::<_, LinkerDataT>(&mut linker, |s| s).expect("fetch");
     bindings::wasmos::browser::opfs::add_to_linker::<_, LinkerDataT>(&mut linker, |s| s).expect("opfs");
 
-    wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker::<HostState>(
-        &mut linker, |s: &mut HostState| &mut s.ort_table)
-        .expect("ort satisfier");
+    {
+        // Session-1 ONNX slice: install `HostOrtRuntime` via bridge.
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            &engine,
+            &mut linker,
+            &component,
+            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+            handler,
+        )
+        .expect("ort satisfier via bridge");
+    }
     bindings::tegmentum::tokenizer::tokenizer_source::add_to_linker::<_, LinkerDataT>(
         &mut linker, |s| s).expect("tokenizer");
 

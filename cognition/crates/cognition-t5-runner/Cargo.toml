@@ -35,6 +35,12 @@ sha2 = "0.10"
 # uses, backed by the ort crate.
 wasmos-host-primitives-w48 = { path = "../wasmos-host-primitives-w48" }
 
+# ADR-0029 abstraction surface + v48 bridge for installing the
+# `#[host_iface(sync)]`-based HostOrtRuntime onto a raw wasmtime
+# Linker via `sync_bridge_resource::install_host_call`.
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+
 # Backs the native tegmentum:tokenizer satisfier. Same 0.20 pin
 # cognition-whisper-ort + cognition-tokenizer-huggingface use so
 # the whole workspace loads one shared tokenizers dep.

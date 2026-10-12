@@ -99,7 +99,7 @@ use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use std::sync::Arc as StdArc;
-use wasmos_host_primitives_w48::add_onnx_runtime_to_linker;
+use wasmos_host_primitives_w48::onnx::HostOrtRuntime;
 
 /// Install the ADR-0029 Slice-2A `cognition_llama_runtime_host::
 /// LlamaRuntimeHost` abstraction handler on a raw wasmtime
@@ -936,10 +936,20 @@ fn build_fat_instance_pre(
     let mut linker = Linker::<NativeHostState>::new(&cfg.engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
         .map_err(|e| format!("wasi add_to_linker: {e:#}"))?;
-    add_onnx_runtime_to_linker::<NativeHostState>(&mut linker, |s: &mut NativeHostState| {
-        &mut s.llama_table
-    })
-    .map_err(|e| format!("add_onnx_runtime_to_linker: {e:#}"))?;
+    {
+        // Session-1 ONNX slice: install `HostOrtRuntime` via the
+        // Slice-2A/2B bridge pattern.
+        let handler: StdArc<dyn wasmos_runtime_api::SyncHostCall> =
+            StdArc::new(HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<NativeHostState>(
+            &cfg.engine,
+            &mut linker,
+            &component,
+            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(|e| format!("install host:onnx-runtime via bridge: {e:#}"))?;
+    }
     install_llama_runtime_bridge(&cfg.engine, &mut linker, &component)?;
     if let Some(extra) = &cfg.extra_linker {
         extra(&cfg.engine, &component, &mut linker)?;

@@ -80,7 +80,7 @@ wasmos-artifact-service-host = { path = "../../../crates/wasmos-artifact-service
 wasmos-runtime-api = { path = "../../../runtime/api" }
 # ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
 # not the wasmtime-tied adapter directly.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts", "sync-facade"] }
 
 # Tokio — wasmos-runtime registers async host fns via add_all_to_linker.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }

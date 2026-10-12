@@ -494,12 +494,22 @@ pub fn add_all_wasi_nn_primitives(
     wasmos_image_host::add_to_linker(linker, |s: &mut HostState| &mut s.image)
         .map_err(anyhow::Error::from)
         .context("wasmos_image_host::add_to_linker")?;
-    wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker::<HostState>(
-        linker,
-        |s: &mut HostState| &mut s.table,
-    )
-    .map_err(anyhow::Error::from)
-    .context("wasmos_host_primitives_w48::onnx::add_onnx_runtime_to_linker")?;
+    {
+        // Session-1 ONNX slice: w48::onnx migrated to `#[host_iface(sync)]`
+        // (via re-export of the sibling `wasmos_host_primitives::onnx`);
+        // install `HostOrtRuntime` via the Slice-2A/2B bridge pattern.
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(wasmos_host_primitives_w48::onnx::HostOrtRuntime::new());
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            wasmos_host_primitives_w48::onnx::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context("install host:onnx-runtime via bridge (Session-1 ONNX slice)")?;
+    }
     {
         // Session-1 TVM slice: w48::tvm migrated to `#[host_iface(sync)]`;
         // install `TvmRuntimeHost` via the Slice-2A/2B bridge pattern.
