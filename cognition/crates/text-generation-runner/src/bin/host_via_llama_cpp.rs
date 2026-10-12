@@ -24,10 +24,11 @@
 //!         --model-dir /path/to/gguf-bundle \
 //!         --prompt "Write a haiku about Rust."
 //!
-//! The composed binary imports `host:llama-runtime` — the linker
-//! addition is `add_llama_runtime_to_linker` gated behind the
-//! `llama-runtime` feature on this crate (default: off, since it
-//! turns on the C++ compile in `cognition-ggml-adapter`).
+//! The composed binary imports `host:llama-runtime` — the
+//! satisfier is `LlamaRuntimeHost::install_on(HostImports)`
+//! (ADR-0029 abstraction path) gated behind the `llama-runtime`
+//! feature on this crate (default: off, since it turns on the C++
+//! compile in `cognition-ggml-adapter`).
 
 use std::fs;
 use std::path::PathBuf;

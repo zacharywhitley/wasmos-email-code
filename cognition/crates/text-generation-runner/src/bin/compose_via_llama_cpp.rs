@@ -22,8 +22,8 @@
 //! The composed binary imports `host:llama-runtime` on top
 //! of `wasi:cli/io/filesystem` — a host that satisfies
 //! `host:llama-runtime` via
-//! `cognition_llama_runtime_host::add_llama_runtime_to_linker`
-//! can host it and drive
+//! `cognition_llama_runtime_host::LlamaRuntimeHost::new().install_on(HostImports::new())`
+//! (ADR-0029 abstraction path) can host it and drive
 //! `tegmentum:ai/text-generation.generate` against a real
 //! local GGUF model.  Host-side wiring in
 //! `text-generation-runner::host::add_to_linker_composed`

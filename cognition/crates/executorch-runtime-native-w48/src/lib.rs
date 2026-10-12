@@ -9,10 +9,15 @@
 //! `inflect-tvm-kernel::HostSession`). Same shape:
 //!
 //!   - Single `resource session` per loaded program.
-//!   - Sessions live in the consumer's `wasmtime::component::
-//!     ResourceTable`.
-//!   - Public entrypoint is [`add_executorch_runtime_to_linker`],
-//!     mirroring `add_onnx_runtime_to_linker` / `add_tvm_runtime_to_linker`.
+//!   - Sessions live in the handler's internal side table
+//!     (`Mutex<HashMap<u32, SessionInner>>`) rather than a
+//!     consumer-owned `ResourceTable` — matches the ADR-0029
+//!     `#[host_iface(sync)]` shape that landed in Session 3.
+//!   - Public entrypoint is [`ExecutorchRuntimeHost`], installed
+//!     via `.install_on(HostImports::new())` on the abstraction
+//!     path, or `sync_bridge_resource::install_host_call` on
+//!     raw-wasmtime linkers. Same shape as the ADR-0029-migrated
+//!     ORT and TVM siblings in `wasmos-host-primitives`.
 //!
 //! ## What's different from the ORT / TVM siblings
 //!

@@ -7,8 +7,12 @@
 //! generation through `host:llama-runtime`.
 //!
 //! This test satisfies `host:llama-runtime` at the wasmtime
-//! layer via `cognition_llama_runtime_host::add_llama_runtime_to_linker`
-//! — same wiring the `decision-composed-host` crate uses.
+//! layer by installing the ADR-0029 abstraction
+//! `cognition_llama_runtime_host::LlamaRuntimeHost` onto a raw
+//! wasmtime `Linker` via the escape-hatch bridge
+//! `wasmos_runtime_select::sync_bridge_resource::install_host_call`
+//! — same shape the `decision-composed-host` and
+//! `text-generation-runner` crates use.
 //!
 //! End-to-end call stack:
 //!
