@@ -213,18 +213,38 @@ def t_typed_resource_context_manager():
 
 
 def t_typed_resource_cross_type_rejection():
-    """Passing a Database where a Connection is expected raises _cap.Error."""
+    """Passing a Database where a Connection is expected raises TypeError."""
     import _wasmos_sqlite_cap as _cap
     db = _cap.session_open()
     try:
         # cap_connection_execute expects borrow<connection>; a Database
-        # instance is the wrong type.
+        # instance is the wrong type. Checkpoint C5: TypeError.
         _cap.connection_execute(db, "SELECT 1", [])
-    except _cap.Error:
+    except TypeError:
         db.close()
         return
     db.close()
-    raise AssertionError("expected _cap.Error for cross-type arg")
+    raise AssertionError("expected TypeError for cross-type arg")
+
+
+def t_typed_resource_ownership_transfer():
+    """Passing an own<T> typed instance marks it closed after transfer.
+
+    `cap_database_drop(db)` consumes own<database>; the caller's
+    typed instance should be marked `_closed=1` so a subsequent
+    method call raises instead of double-dropping.
+    """
+    import _wasmos_sqlite_cap as _cap
+    db = _cap.session_open()
+    assert db.closed is False and db.owned is True
+    _cap.database_drop(db)
+    assert db.closed is True, "own<T> transfer should set _closed=1"
+    # Subsequent method call on the consumed instance must raise.
+    try:
+        db.connect()
+    except _cap.Error:
+        return
+    raise AssertionError("expected _cap.Error after ownership transfer")
 
 
 def t_typed_resource_int_handle_backcompat():
@@ -281,6 +301,7 @@ def main() -> int:
     _run("typed_resource_use_after_close", t_typed_resource_use_after_close)
     _run("typed_resource_context_manager", t_typed_resource_context_manager)
     _run("typed_resource_cross_type_rejection", t_typed_resource_cross_type_rejection)
+    _run("typed_resource_ownership_transfer", t_typed_resource_ownership_transfer)
     _run("typed_resource_int_handle_backcompat", t_typed_resource_int_handle_backcompat)
     return 0
 

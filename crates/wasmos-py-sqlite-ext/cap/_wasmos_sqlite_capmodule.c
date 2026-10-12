@@ -33,7 +33,7 @@ static int _cap_extract_handle(
     const char *res_name, int consume_own
 ) {
     if (!obj) {
-        PyErr_SetString(CapError, "missing resource argument");
+        PyErr_SetString(PyExc_TypeError, "missing resource argument");
         return -1;
     }
     if (PyLong_Check(obj)) {
@@ -42,8 +42,10 @@ static int _cap_extract_handle(
         *out = (int32_t) v;
         return 0;
     }
+    /* Cross-type rejection per Checkpoint C5: TypeError. */
     if (!PyObject_IsInstance(obj, (PyObject *) expect)) {
-        PyErr_Format(CapError, "expected %s instance (or int handle), got %s",
+        PyErr_Format(PyExc_TypeError,
+                     "expected %s instance (or int handle), got %s",
                      res_name, Py_TYPE(obj)->tp_name);
         return -1;
     }
@@ -55,7 +57,9 @@ static int _cap_extract_handle(
     *out = self->__handle;
     if (consume_own) {
         if (!self->_owned) {
-            PyErr_Format(CapError, "%s: own<T> arg requires owned instance", res_name);
+            PyErr_Format(PyExc_TypeError,
+                         "%s: own<T> arg requires an owned instance",
+                         res_name);
             return -1;
         }
         self->_closed = 1;

@@ -164,6 +164,7 @@ async fn edge_case_suite() {
         "typed_resource_use_after_close",
         "typed_resource_context_manager",
         "typed_resource_cross_type_rejection",
+        "typed_resource_ownership_transfer",
         "typed_resource_int_handle_backcompat",
     ];
     for name in expected.iter() {

@@ -166,7 +166,7 @@ fn emit_error_class(c: &mut String, module_name: &str) {
          \x20   const char *res_name, int consume_own\n\
          ) {\n\
          \x20   if (!obj) {\n\
-         \x20       PyErr_SetString(CapError, \"missing resource argument\");\n\
+         \x20       PyErr_SetString(PyExc_TypeError, \"missing resource argument\");\n\
          \x20       return -1;\n\
          \x20   }\n\
          \x20   if (PyLong_Check(obj)) {\n\
@@ -175,8 +175,10 @@ fn emit_error_class(c: &mut String, module_name: &str) {
          \x20       *out = (int32_t) v;\n\
          \x20       return 0;\n\
          \x20   }\n\
+         \x20   /* Cross-type rejection per Checkpoint C5: TypeError. */\n\
          \x20   if (!PyObject_IsInstance(obj, (PyObject *) expect)) {\n\
-         \x20       PyErr_Format(CapError, \"expected %s instance (or int handle), got %s\",\n\
+         \x20       PyErr_Format(PyExc_TypeError,\n\
+         \x20                    \"expected %s instance (or int handle), got %s\",\n\
          \x20                    res_name, Py_TYPE(obj)->tp_name);\n\
          \x20       return -1;\n\
          \x20   }\n\
@@ -188,7 +190,9 @@ fn emit_error_class(c: &mut String, module_name: &str) {
          \x20   *out = self->__handle;\n\
          \x20   if (consume_own) {\n\
          \x20       if (!self->_owned) {\n\
-         \x20           PyErr_Format(CapError, \"%s: own<T> arg requires owned instance\", res_name);\n\
+         \x20           PyErr_Format(PyExc_TypeError,\n\
+         \x20                        \"%s: own<T> arg requires an owned instance\",\n\
+         \x20                        res_name);\n\
          \x20           return -1;\n\
          \x20       }\n\
          \x20       self->_closed = 1;\n\
