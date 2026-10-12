@@ -491,17 +491,13 @@ impl NativeDriver {
                     guest_handle: handle_u32,
                 },
             )?;
-            // Interface must always match. Resource name is checked
-            // only when the stored handle carried a known resource
-            // name ("?" is Phase 2's placeholder for returned-from-
-            // service handles where Value::Resource doesn't carry
-            // the WIT resource name).
-            if record.iface != iface {
-                return Err(DriverError::InvalidResourceDrop(format!(
-                    "handle belongs to iface {}, drop targeted iface {}",
-                    record.iface, iface
-                )));
-            }
+            // Interface mismatch at drop is NOT enforced: WIT `use`
+            // legitimately crosses a resource across interfaces
+            // (e.g., sqlite returns a result-set, caller drops via
+            // wasmos:data/result-set#[resource-drop]result-set).
+            // Resource-name check stays loose for the Phase 2
+            // placeholder "?" — stricter name tracking lands when
+            // the bridge gets WIT type info.
             if record.resource_name != "?" && record.resource_name != resource_name {
                 return Err(DriverError::InvalidResourceDrop(format!(
                     "handle resource name {}, drop targeted {}",
@@ -601,12 +597,15 @@ fn bridge_cvalue_to_value(
                     guest_handle: h,
                 },
             )?;
-            if record.iface != iface {
-                return Err(DriverError::ResourceInterfaceMismatch {
-                    expected: iface.to_string(),
-                    got: record.iface.clone(),
-                });
-            }
+            // WIT `use` legitimately shares a resource across
+            // interfaces (e.g., `wasmos:data/result-set.result-set`
+            // reached via `wasmos:sqlite/session.query` → caller
+            // then invokes result-set methods on `wasmos:data/
+            // result-set`). We do NOT enforce iface identity at
+            // this bridge; the backend's u32 rep is authoritative,
+            // and cross-instance isolation (the stronger safety
+            // property) is preserved by the per-instance
+            // guest_resources map above.
             Value::Resource {
                 store_id: STORE_ID_SENTINEL,
                 handle_id: record.backend_rep as u64,
@@ -619,17 +618,7 @@ fn bridge_cvalue_to_value(
                     guest_handle: h,
                 },
             )?;
-            if record.iface != iface {
-                return Err(DriverError::ResourceInterfaceMismatch {
-                    expected: iface.to_string(),
-                    got: record.iface.clone(),
-                });
-            }
-            // WIT borrow — we still emit Value::Resource but the
-            // service dispatch convention treats this as a borrow.
-            // (The service's internal handle table lookup is the
-            // same for both; own/borrow discrimination surfaces at
-            // drop time, which this driver handles separately.)
+            // Same `use`-cross-interface rationale as Own above.
             Value::Resource {
                 store_id: STORE_ID_SENTINEL,
                 handle_id: record.backend_rep as u64,
@@ -691,7 +680,12 @@ fn bridge_value_to_cvalue(
         }
         Value::Variant { discriminant, payload } => ComponentValue::Variant {
             case: discriminant,
-            case_index: 0, // service-agnostic path doesn't carry the index; receivers that need it must consult the WIT type separately
+            // Sentinel u32::MAX because the bridge is
+            // service-agnostic and does NOT consult WIT types for
+            // case ordering. The receiving decoder's convention is
+            // `_cases_T[caseIndex] ?? v.case` — the sentinel lets
+            // the lookup fall through to NAME-based dispatch.
+            case_index: u32::MAX,
             payload: match payload {
                 Some(p) => Some(Box::new(bridge_value_to_cvalue(*p, instance, iface)?)),
                 None => None,
@@ -699,7 +693,7 @@ fn bridge_value_to_cvalue(
         },
         Value::Enum(name) => ComponentValue::Enum {
             case: name,
-            case_index: 0,
+            case_index: u32::MAX,
         },
         Value::Flags(labels) => ComponentValue::Flags(labels),
         Value::Option(inner) => match inner {
