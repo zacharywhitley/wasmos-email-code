@@ -79,16 +79,19 @@ const WHITELIST: &[&str] = &[
     "tvm-wasm/Cargo.toml",
     "tvm-wasm/crates/tvm-wasmtime/Cargo.toml",
     // cognition — nested-workspace root (2026-10-11 consolidation).
-    // `cognition/Cargo.toml`'s `[workspace.dependencies]` lists BOTH
-    // `wasmos-runtime-select` (consumed by ~19 member crates via
-    // `.workspace = true`) and `wasmos-runtime-wasmtime-v48` (consumed
-    // by ~7 member crates that still take the direct-adapter dep).
-    // The dual listing is aggregation, not consumption — the per-crate
-    // §6.5 check still fires for any member that names both. Full
-    // migration of cognition's direct-adapter consumers onto the
-    // selector is a follow-on arc tracked separately (see
-    // project_cognition_consolidation memory). Same shape as tvm-wasm
-    // above.
+    // `cognition/Cargo.toml`'s `[patch."https://github.com/
+    // tegmentum/wasmos.git"]` block redirects BOTH `wasmos-runtime-
+    // select` AND `wasmos-runtime-wasmtime-v48` from a transitive
+    // git dep to the local in-tree checkout — same shape as the
+    // tvm-wasm patch block above. (Cognition's own member crates
+    // reach v48 only transitively through `wasmos-runtime-select`'s
+    // own dep; no member Cargo.toml declares v48 in `[dependencies]`
+    // in the strict dep-line sense that this test checks. The one
+    // explicit v48 mention in a member is `wasmos-host-primitives-
+    // w48`'s `[dev-dependencies]` entry wiring the ADR-0029 escape-
+    // hatch bridge in an integration test — a legitimate dev-dep
+    // use that doesn't trip the dual-dep rule.) The `[patch]` entry
+    // retires when the git-dep tag bumps.
     "cognition/Cargo.toml",
 ];
 
