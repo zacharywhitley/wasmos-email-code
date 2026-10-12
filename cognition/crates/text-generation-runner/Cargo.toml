@@ -37,31 +37,25 @@ path = "src/lib.rs"
 wasmos-compose = { path = "../../../crates/wasmos-compose" }
 sha2 = "0.10"
 anyhow = "1"
+bytes = "1"
 
-# Host runtime side (step 3).  Same 48.0.1 pin every other
-# cognition wasmtime consumer uses so linker types line up
-# across the workspace.  wasmos-runtime is the framework's
-# driver — we go through its add_all_to_linker + HostState;
-# wasmtime is a wasmos backend detail.
-wasmtime = { version = "48.0.1", default-features = false, features = [
-    "component-model",
-    "component-model-bytes",
-    "runtime",
-    "std",
-    "cranelift",
-] }
-wasmtime-wasi = "48.0.1"
-# The composed guest in via-openai-remote imports
-# `wasi:http/{types, outgoing-handler}`.  Wired into the linker
-# by `add_to_linker_composed` alongside wasmtime-wasi's p2 surface;
-# no-op for the mock/scripted/llama-cpp composed guests that don't
-# import wasi:http.
-wasmtime-wasi-http = "48.0.1"
-wasmos-runtime = { path = "../../.." }
+# ADR-0029 abstraction surface — SelectedSyncRuntime +
+# ExecutionContext + WasiEnvironment + HostImports + Value.
+# The bindgen-era wasmtime + wasmtime-wasi + wasmtime-wasi-http +
+# wasmos-runtime deps retired 2026-10-11 in the text-generation-
+# runner slice of the cognition ADR-0029 arc. wasi:http is
+# auto-wired by WasiEnvironment (enable_http default = true), so
+# the openai-remote composed-guest variant works out of the box;
+# the `host:llama-runtime` satisfier installs on HostImports via
+# its abstraction-side `install_on` wire (same seam
+# decision-composed-host uses).
 wasmos-runtime-api = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 migration 2026-09-26: use the sanctioned facade,
-# not the wasmtime-tied adapter directly.
-wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2", features = ["wasmtime-lts"] }
+wasmos-runtime-select = { path = "../../../runtime/selector", features = ["wasmtime-lts", "sync-facade"] }
+# `tokio` kept because the host bins + openai-server use
+# `tokio::runtime::Builder` to drive the async `generate*`
+# surface. The `ComposedGuestHost` methods are themselves async,
+# dispatching the sync `SelectedSyncInstance::call_export` through
+# the sync facade's `safe_block_on` helper.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # Streaming counterpart of generate_chat — `ComposedGuestHost::
 # generate_chat_stream` returns a `futures_util::Stream` so the
@@ -69,13 +63,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # tokens arrive.
 futures-util = "0.3"
 
-# Optional — the wasmtime satisfier for
+# Optional — the ADR-0029 abstraction-side satisfier for
 # `host:llama-runtime@0.1.0`.  Enabling this feature drags in
 # the `llama-cpp` compile via cognition-ggml-adapter, so it's
-# off by default.  When on, `HostState::add_to_linker_composed`
-# registers the linker addition + a `HostState::new_with_llama_model_dir`
-# helper preopens the model directory at
-# `/models/llm/` for guests reading `MODEL_PATH`-defaulted paths.
+# off by default.  When on, `build_host_imports` installs the
+# `LlamaRuntimeHost` handler on `HostImports` via its
+# `install_on` wire; `ComposedGuestHost::new_with_model_dir`
+# preopens the GGUF model directory at `/models/llm`.
 cognition-llama-runtime-host = { path = "../cognition-llama-runtime-host", optional = true }
 
 [features]
