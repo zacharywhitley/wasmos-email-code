@@ -1,12 +1,32 @@
 # Cognition ADR-0029 Migration — Remaining Work
 
 **Date opened:** 2026-10-11
-**Status:** **CLOSED per §9 minimum-viable** 2026-10-11.
-Sessions 3, 4 (4a+4b+4c), and 10 all landed. §9 ordered-cuts
-1-4 (skip rename arc; defer inflect; defer litert + hand-
-landmark; keep w48 permanently direct-adapter) formally
-accepted below. See Section 8a for the arc closure summary
-and exit-criteria exception rationale.
+**Status:** **ARC RE-OPENED 2026-10-11 PM** per Stop-hook
+rejection of §9 ordered-cuts. Target: full implementation of
+Sections 1-12 against strict Section 8 exit criteria (no raw
+`wasmtime` in `[dependencies]`, no `wasmtime::component::
+bindgen!` in src/). Previous §9-closure CLOSED STATUS
+superseded; sections 8a / 9 preserved for history.
+
+**Progress log (2026-10-11 PM):**
+- Session 1 TVM half: `0fffde0da` LANDED.
+- §6.5 whitelist for w48 dev-deps: `075af4a7f` LANDED.
+- Session 1 ONNX half + 7-consumer cascade (satisfier swap):
+  `a4230211c` LANDED (both halves of Session 1 closed).
+- t5-runner tokenizer slices (both bindgen! sites):
+  `c25144591` LANDED.
+- Session 2 (litert-runtime-native): subagent in flight.
+- Executorch-runtime-native: subagent in flight.
+- trocr-composed-host MIGRATE-RUNNER: subagent in flight.
+- whisper-composed-host MIGRATE-RUNNER: subagent in flight.
+
+**Formerly CLOSED per §9 minimum-viable** 2026-10-11 AM.
+Sessions 3, 4 (4a+4b+4c), and 10 all landed previously.
+§9 ordered-cuts 1-4 (skip rename arc; defer inflect; defer
+litert + hand-landmark; keep w48 permanently direct-adapter)
+formally accepted below BUT ROLLED BACK per the Stop-hook
+rejection. See Section 8a for the historical §9 closure
+summary.
 **Parent docs:**
 - `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
   crate plan the arc started from; carries the session log)
