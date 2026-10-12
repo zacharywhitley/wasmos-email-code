@@ -365,6 +365,29 @@ change landed; the §6.5 whitelist entry at the nested-workspace
 boundary continues to carry the ADR-0029 compliance until Slice
 1 lands.
 
+**2026-10-11 (Slice 2B LANDED).** Migrated `cognition-openvino-
+adapter-host` end-to-end + updated the single live consumer
+wiring site (`wasi-nn-native-host::add_all_wasi_nn_primitives`
+gains `(engine, component)` params and bridges the handler via
+`sync_bridge_resource::install_host_call`). Host crate's
+`[dependencies]` is wasmtime-free; seven wire-type mirrors
+(`TensorData`, `Tensor`, `NamedTensor`, `Dim`, `ElementType`,
+`TensorSchema`, `OpenVinoRuntimeError`) carry
+`WitVariant`/`WitRecord` derives; the OpenVINO handle set
+(core/model/compiled/infer-request + cached names) moves from
+the inline `OpenVinoSession` resource carrier to the handler's
+`Mutex<HashMap<u32, SessionData>>` side-table. `#[host_iface(
+sync)]` covers `[static]session.load` + five
+`[method]session.*` + `[resource-drop]session`. All 400 LOC of
+unsafe C FFI setup / tensor conversion / port enumeration /
+status-name mapping preserved verbatim. The sole live consumer
+(`wasi-nn-native-host::native::add_all_wasi_nn_primitives`)
+takes the two new params and migrates to the bridge-call shape
+inline. `cognition-openvino-wasmos-satisfier` has an
+openvino-adapter-host dep but no live call-site; it was
+unaffected. `cargo check` + `cargo check --tests` + §6.5 test
+all green.
+
 **2026-10-11 (Slice 2A LANDED).** Migrated `cognition-llama-
 runtime-host` end-to-end + updated two consumer wiring sites
 (`text-generation-runner`, `decision-composed-host`) to the

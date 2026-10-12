@@ -474,6 +474,8 @@ pub fn build_host_state_default(ctx: WasiCtx) -> HostState {
 /// primitives is unaffected by the other registrations (linker
 /// registration is a lookup-time, not instantiate-time, cost).
 pub fn add_all_wasi_nn_primitives(
+    engine: &Engine,
+    component: &Component,
     linker: &mut Linker<HostState>,
 ) -> Result<()> {
     #[cfg(feature = "executorch")]
@@ -524,16 +526,31 @@ pub fn add_all_wasi_nn_primitives(
     )
     .map_err(anyhow::Error::from)
     .context("model_store_stub::add_to_linker")?;
-    // host:openvino-runtime@0.1.0 — Phase 2N slice 2. Same
-    // per-instance ResourceTable pattern as the other engines;
-    // OpenVinoSession resource type coexists with the other
-    // engines' session resources in the shared table.
-    cognition_openvino_adapter_host::add_openvino_runtime_to_linker::<HostState>(
-        linker,
-        |s: &mut HostState| &mut s.table,
-    )
-    .map_err(anyhow::Error::from)
-    .context("cognition_openvino_adapter_host::add_openvino_runtime_to_linker")?;
+    // host:openvino-runtime@0.1.0 — Phase 2N slice 2. Wired
+    // through the ADR-0029 bridge: `OpenVinoRuntimeHost` is the
+    // abstraction handler, installed on this raw-wasmtime Linker
+    // via `wasmos_runtime_select::sync_bridge_resource::
+    // install_host_call`. Migrated 2026-10-11 as Slice 2B of the
+    // cognition ADR-0029 arc; the host crate's raw wasmtime dep
+    // retired along with the previous `add_openvino_runtime_to_
+    // linker(linker, getter)` call.
+    {
+        let handler: std::sync::Arc<dyn wasmos_runtime_api::SyncHostCall> =
+            std::sync::Arc::new(
+                cognition_openvino_adapter_host::OpenVinoRuntimeHost::new(),
+            );
+        wasmos_runtime_select::sync_bridge_resource::install_host_call::<HostState>(
+            engine,
+            linker,
+            component,
+            cognition_openvino_adapter_host::INTERFACE_NAME,
+            handler,
+        )
+        .map_err(anyhow::Error::from)
+        .context(
+            "install_host_call for host:openvino-runtime via sync_bridge_resource",
+        )?;
+    }
     #[cfg(feature = "executorch")]
     {
         fn graph_loader_ctx_getter(s: &mut HostState) -> GraphLoaderCtx<'_> {
@@ -708,7 +725,7 @@ pub fn main() -> Result<()> {
     wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker)
         .map_err(anyhow::Error::from)
         .context("wasmtime-wasi-http p2 add_only_http_to_linker_sync")?;
-    add_all_wasi_nn_primitives(&mut linker)
+    add_all_wasi_nn_primitives(&engine, &component, &mut linker)
         .context("add_all_wasi_nn_primitives")?;
 
     // ADR-0029 abstraction-side satisfier for host:artifact-service.

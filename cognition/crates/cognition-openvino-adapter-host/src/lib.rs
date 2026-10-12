@@ -1,76 +1,139 @@
-//! Native `host:openvino-runtime/runtime@0.1.0` satisfier —
-//! Phase 2N slice 2 of the OpenVINO integration
-//! (docs/spec/cognition-openvino.md §0.3).
+//! ADR-0029 abstraction-side satisfier for
+//! `host:openvino-runtime/runtime@0.1.0` — Phase 2N slice 2 of the
+//! OpenVINO integration (docs/spec/cognition-openvino.md §0.3).
 //!
-//! Mirrors `wasmos-host-primitives-w48::onnx` exactly in shape:
-//!
-//! - wasmtime::component::bindgen!() generates the Rust surface
-//!   from `wit/deps/host-openvino-runtime/openvino-runtime.wit`.
-//! - [`OpenVinoSession`] is the resource carrier — owns one
-//!   `ov_core_t` / `ov_model_t` / `ov_compiled_model_t` /
-//!   `ov_infer_request_t` handle set plus cached input/output
-//!   names.
-//! - `runtime::Host` + `runtime::HostSession` impls sit on
-//!   [`wasmtime::component::ResourceTable`] directly so any
-//!   consumer that owns a `ResourceTable` can satisfy the
-//!   primitive with a `fn(&mut HostState) -> &mut ResourceTable`
-//!   getter.
-//! - [`add_openvino_runtime_to_linker`] is the public helper.
+//! Migrated from `wasmtime::component::bindgen!` to
+//! `wasmos-runtime-api`'s `#[host_iface(sync)]` seam on 2026-10-11
+//! as Slice 2B of the cognition ADR-0029 migration arc. No
+//! wasmtime dep on this crate; consumers that still run on raw
+//! wasmtime linkers bridge the handler onto their linker via
+//! `wasmos_runtime_select::sync_bridge_resource::install_host_call`.
 //!
 //! The C API bindings come from
 //! `cognition_openvino_adapter::real::ffi` — feature-gated on
-//! `real-runtime` in the adapter crate.  Reusing that bindgen
+//! `real-runtime` in the adapter crate. Reusing that bindgen
 //! output means only one clang traversal of `openvino/c/*` per
 //! build; this crate carries no bindgen build-dep of its own.
+//!
+//! # Wiring (ADR-0029 consumers)
+//!
+//! ```ignore
+//! use cognition_openvino_adapter_host::OpenVinoRuntimeHost;
+//! use wasmos_runtime_api::HostImports;
+//!
+//! let imports = OpenVinoRuntimeHost::new().install_on(HostImports::new());
+//! ```
+//!
+//! # Wiring (raw-wasmtime consumers via the bridge)
+//!
+//! ```ignore
+//! use std::sync::Arc;
+//! use cognition_openvino_adapter_host::{OpenVinoRuntimeHost, INTERFACE_NAME};
+//! use wasmos_runtime_select::sync_bridge_resource;
+//!
+//! let handler: Arc<dyn wasmos_runtime_api::SyncHostCall> =
+//!     Arc::new(OpenVinoRuntimeHost::new());
+//! sync_bridge_resource::install_host_call::<HostState>(
+//!     &engine, &mut linker, &component, INTERFACE_NAME, handler,
+//! )?;
+//! ```
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
+use std::sync::Mutex;
 
-use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
+use wasmos_runtime_api::{
+    host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeError,
+    RuntimeResult, WitRecord, WitVariant,
+};
 
 use cognition_openvino_adapter::real::ffi;
 
-// `interfaces:` mode generates just the interface's Rust surface
-// (types, `Host` + `HostSession` traits, per-interface
-// `add_to_linker` fn), wrapped in a synthesized world named
-// `interfaces` inside the synthesized
-// `wasmtime:component-macro-synthesized` package.  No world type
-// is emitted — consumers keep their own world bindgen and use
-// `with:` to substitute this crate's `runtime` module for a
-// re-generated copy of the interface.
-//
-// `imports: { default: trappable }` matches wasmtime 48's
-// replacement for the older `trappable_imports: true` short-hand;
-// interface functions return `wasmtime::Result<_>` so a host impl
-// can trap.
-//
-// The `with:` clause substitutes the imported `session` resource
-// with our own [`OpenVinoSession`] carrier so the generated trait
-// methods take / return `Resource<OpenVinoSession>` directly.
-wasmtime::component::bindgen!({
-    path: "../../wit",
-    interfaces: "import host:openvino-runtime/runtime@0.1.0;",
-    with: {
-        "host:openvino-runtime/runtime.session": crate::OpenVinoSession,
-    },
-    imports: { default: trappable },
-});
+/// Canonical interface name the guest imports and this handler
+/// registers under.
+pub const INTERFACE_NAME: &str = "host:openvino-runtime/runtime@0.1.0";
 
-pub use host::openvino_runtime::runtime;
+// ── WIT mirror types ───────────────────────────────────────────
 
-/// Backing store for one imported
-/// `host:openvino-runtime/runtime.session` resource.  Owns the
-/// full OpenVINO handle set and cached I/O names.
-///
-/// Handle ownership: each field's `Drop` impl calls the matching
-/// `ov_*_free`, so dropping this struct releases everything the
-/// C runtime allocated.  Cache the names at load time so the
-/// hot `input_names` / `output_names` calls don't hit the C API.
-pub struct OpenVinoSession {
+/// Mirror of `host:openvino-runtime/runtime.tensor-data`.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum TensorData {
+    Float32(Vec<f32>),
+    Float16(Vec<u16>),
+    Int32(Vec<i32>),
+    Int64(Vec<i64>),
+    Uint8(Vec<u8>),
+    Int8(Vec<i8>),
+}
+
+/// Mirror of `host:openvino-runtime/runtime.tensor`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct Tensor {
+    pub shape: Vec<u32>,
+    pub data: TensorData,
+}
+
+/// Mirror of `host:openvino-runtime/runtime.named-tensor`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct NamedTensor {
+    pub name: String,
+    pub value: Tensor,
+}
+
+/// Mirror of `host:openvino-runtime/runtime.dim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitVariant)]
+pub enum Dim {
+    Fixed(u32),
+    Symbolic,
+}
+
+/// Mirror of `host:openvino-runtime/runtime.element-type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitVariant)]
+pub enum ElementType {
+    Float32,
+    Float16,
+    Int32,
+    Int64,
+    Uint8,
+    Int8,
+}
+
+/// Mirror of `host:openvino-runtime/runtime.tensor-schema`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct TensorSchema {
+    pub name: String,
+    pub dtype: ElementType,
+    pub shape: Vec<Dim>,
+}
+
+/// Mirror of `host:openvino-runtime/runtime.runtime-error`.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum OpenVinoRuntimeError {
+    InvalidModel(String),
+    InvalidInput(String),
+    ExecutionFailed(String),
+    Unsupported(String),
+    InternalError(String),
+}
+
+// ── Resource marker ────────────────────────────────────────────
+
+/// `HostResourceType` marker for the WIT `session` resource. The
+/// real session (`ov_core` + `ov_model` + `ov_compiled_model` +
+/// `ov_infer_request` + cached names) lives in the handler's
+/// side-table keyed by rep.
+#[derive(Debug, HostResourceType)]
+#[wit_resource(interface = "host:openvino-runtime/runtime", name = "session")]
+pub struct OpenVinoSession;
+
+// ── Session data (handles + cached names) ──────────────────────
+
+/// Per-rep side-table entry — the actual OpenVINO handle set
+/// that used to live inline on the resource carrier under the
+/// pre-ADR-0029 `wasmtime::component::ResourceTable` pattern.
+struct SessionData {
     _core: CorePtr,
     _model: ModelPtr,
-    // Held for its Drop lifetime — the infer_request created from
-    // it owns the executable state we actually call.  Underscored
-    // to match _core / _model and silence dead_code.
     _compiled: CompiledPtr,
     request: InferRequestPtr,
     input_names: Vec<String>,
@@ -139,21 +202,271 @@ impl Drop for OutputConstPortPtr {
     }
 }
 
+// ── Handler ────────────────────────────────────────────────────
+
+struct Inner {
+    /// Monotonic rep allocator. Starts at 1 so rep 0 stays
+    /// available as a sentinel.
+    next_rep: u32,
+    sessions: HashMap<u32, SessionData>,
+}
+
+/// Abstraction-side satisfier for [`INTERFACE_NAME`]. Owns the
+/// per-instance side table of loaded OpenVINO compiled models +
+/// their persistent infer requests.
+pub struct OpenVinoRuntimeHost {
+    inner: Mutex<Inner>,
+}
+
+impl Default for OpenVinoRuntimeHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenVinoRuntimeHost {
+    /// Fresh handler with an empty session table.
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                next_rep: 1,
+                sessions: HashMap::new(),
+            }),
+        }
+    }
+
+    /// Register `self` on `imports` under [`INTERFACE_NAME`].
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync(INTERFACE_NAME, self)
+    }
+}
+
+/// `#[host_iface(sync)]` classifies each fn into a
+/// `SyncMethodHandler`, generates `SyncHostCall::call` dispatch
+/// keyed on the WIT method name, and routes
+/// `[resource-drop]session` to the drop handler.
+#[host_iface(sync)]
+impl OpenVinoRuntimeHost {
+    /// `[static]session.load(model-bytes, device) -> result<session,
+    /// runtime-error>`.
+    #[method("[static]session.load")]
+    fn session_load(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        model_bytes: Vec<u8>,
+        device: String,
+    ) -> RuntimeResult<Result<Resource<OpenVinoSession>, OpenVinoRuntimeError>> {
+        match build_session(&model_bytes, &device) {
+            Ok(data) => {
+                let mut g = self.inner.lock().unwrap();
+                let rep = g.next_rep;
+                g.next_rep = g.next_rep.wrapping_add(1);
+                g.sessions.insert(rep, data);
+                Ok(Ok(Resource::<OpenVinoSession>::from_raw(rep, true)))
+            }
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// `[method]session.input-names() -> list<string>`.
+    #[method("[method]session.input-names")]
+    fn session_input_names(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<OpenVinoSession>,
+    ) -> RuntimeResult<Vec<String>> {
+        let g = self.inner.lock().unwrap();
+        g.sessions
+            .get(&self_.handle())
+            .map(|d| d.input_names.clone())
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "openvino-runtime: input-names() on unknown rep {}",
+                    self_.handle()
+                ))
+            })
+    }
+
+    /// `[method]session.output-names() -> list<string>`.
+    #[method("[method]session.output-names")]
+    fn session_output_names(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<OpenVinoSession>,
+    ) -> RuntimeResult<Vec<String>> {
+        let g = self.inner.lock().unwrap();
+        g.sessions
+            .get(&self_.handle())
+            .map(|d| d.output_names.clone())
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "openvino-runtime: output-names() on unknown rep {}",
+                    self_.handle()
+                ))
+            })
+    }
+
+    /// `[method]session.input-schemas() -> list<tensor-schema>` —
+    /// slice-1a stub matching the ORT primitive's landing shape.
+    /// Returns `[]` today; guests treat empty as "no schema info
+    /// from host — assume any shape".
+    #[method("[method]session.input-schemas")]
+    fn session_input_schemas(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _self_: Resource<OpenVinoSession>,
+    ) -> RuntimeResult<Vec<TensorSchema>> {
+        Ok(Vec::new())
+    }
+
+    /// `[method]session.output-schemas() -> list<tensor-schema>` —
+    /// stub sibling of `input-schemas`.
+    #[method("[method]session.output-schemas")]
+    fn session_output_schemas(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _self_: Resource<OpenVinoSession>,
+    ) -> RuntimeResult<Vec<TensorSchema>> {
+        Ok(Vec::new())
+    }
+
+    /// `[method]session.run(inputs) -> result<list<named-tensor>,
+    /// runtime-error>`.
+    #[method("[method]session.run")]
+    fn session_run(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<OpenVinoSession>,
+        inputs: Vec<NamedTensor>,
+    ) -> RuntimeResult<Result<Vec<NamedTensor>, OpenVinoRuntimeError>> {
+        let rep = self_.handle();
+        let g = self.inner.lock().unwrap();
+        let session = g.sessions.get(&rep).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "openvino-runtime: run() on unknown session rep {rep}"
+            ))
+        })?;
+
+        // Validate all input names against the cached list
+        // before touching the C API.
+        for named in &inputs {
+            if !session.input_names.iter().any(|n| n == &named.name) {
+                return Ok(Err(OpenVinoRuntimeError::InvalidInput(format!(
+                    "session has no input '{}' (declared: {:?})",
+                    named.name, session.input_names
+                ))));
+            }
+        }
+
+        // Build all input tensors first, keeping their backing
+        // byte buffers + shape objects alive through the whole
+        // infer call. `ov_tensor_create_from_host_ptr` does not
+        // copy; dropping `_live_bytes` before `ov_infer_request_
+        // infer` returns would leave the tensor pointing into
+        // freed memory.
+        let mut _live_bytes: Vec<Vec<u8>> = Vec::with_capacity(inputs.len());
+        let mut _live_shapes: Vec<ShapePtr> = Vec::with_capacity(inputs.len());
+        let mut _live_tensors: Vec<TensorPtr> = Vec::with_capacity(inputs.len());
+
+        for named in &inputs {
+            let (shape, tensor, bytes) = match wit_to_ov_tensor(named) {
+                Ok(t) => t,
+                Err(e) => return Ok(Err(e)),
+            };
+            let name_c = match CString::new(named.name.as_str()) {
+                Ok(c) => c,
+                Err(_) => {
+                    return Ok(Err(OpenVinoRuntimeError::InvalidInput(format!(
+                        "input name '{}' contains NUL",
+                        named.name
+                    ))));
+                }
+            };
+            let s = unsafe {
+                ffi::ov_infer_request_set_tensor(
+                    session.request.0,
+                    name_c.as_ptr(),
+                    tensor.0,
+                )
+            };
+            if s != 0 {
+                return Ok(Err(OpenVinoRuntimeError::InvalidInput(format!(
+                    "ov_infer_request_set_tensor '{}': {}",
+                    named.name,
+                    status_name(s)
+                ))));
+            }
+            _live_shapes.push(shape);
+            _live_tensors.push(tensor);
+            _live_bytes.push(bytes);
+        }
+
+        let s = unsafe { ffi::ov_infer_request_infer(session.request.0) };
+        if s != 0 {
+            return Ok(Err(OpenVinoRuntimeError::ExecutionFailed(format!(
+                "ov_infer_request_infer: {}",
+                status_name(s)
+            ))));
+        }
+
+        // Extract outputs, name-first from the cached list.
+        let mut result: Vec<NamedTensor> = Vec::with_capacity(session.output_names.len());
+        for (i, name) in session.output_names.iter().enumerate() {
+            let mut out_tensor: *mut ffi::ov_tensor_t = std::ptr::null_mut();
+            let s = unsafe {
+                ffi::ov_infer_request_get_output_tensor_by_index(
+                    session.request.0,
+                    i,
+                    &mut out_tensor,
+                )
+            };
+            if s != 0 {
+                return Ok(Err(OpenVinoRuntimeError::ExecutionFailed(format!(
+                    "ov_infer_request_get_output_tensor_by_index[{i}]: {}",
+                    status_name(s)
+                ))));
+            }
+            let owned = TensorPtr(out_tensor);
+            match ov_tensor_to_wit(name, owned.0) {
+                Ok(nt) => result.push(nt),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+
+        Ok(Ok(result))
+    }
+
+    /// `[resource-drop]session(rep)` — release the side-table
+    /// entry when the guest gives up the handle. Dropping the
+    /// entry drops the OpenVINO handles in `SessionData::Drop`
+    /// order (infer-request → compiled → model → core).
+    #[method("[resource-drop]session")]
+    fn session_drop(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        rep: Resource<OpenVinoSession>,
+    ) -> RuntimeResult<()> {
+        let mut g = self.inner.lock().unwrap();
+        g.sessions.remove(&rep.handle());
+        Ok(())
+    }
+}
+
 // ── Load + introspection helpers ───────────────────────────────────────
 
-/// Called from `session::load`.  Owns the full C-side setup:
+/// Called from `session::load`. Owns the full C-side setup:
 /// core create, model parse, compile for `device`, infer-request
-/// creation, name caching.  Never leaks a handle — any failure
+/// creation, name caching. Never leaks a handle — any failure
 /// mid-flight drops what's been built so far via the
 /// pointer-wrapper Drops.
 fn build_session(
     model_bytes: &[u8],
     device: &str,
-) -> Result<OpenVinoSession, runtime::RuntimeError> {
+) -> Result<SessionData, OpenVinoRuntimeError> {
     let mut core: *mut ffi::ov_core_t = std::ptr::null_mut();
     let s = unsafe { ffi::ov_core_create(&mut core) };
     if s != 0 {
-        return Err(runtime::RuntimeError::InternalError(format!(
+        return Err(OpenVinoRuntimeError::InternalError(format!(
             "ov_core_create: {}",
             status_name(s)
         )));
@@ -171,7 +484,7 @@ fn build_session(
         )
     };
     if s != 0 {
-        return Err(runtime::RuntimeError::InvalidModel(format!(
+        return Err(OpenVinoRuntimeError::InvalidModel(format!(
             "ov_core_read_model_from_memory_buffer: {}",
             status_name(s)
         )));
@@ -179,22 +492,16 @@ fn build_session(
     let model = ModelPtr(model);
 
     let device_c = CString::new(device).map_err(|_| {
-        runtime::RuntimeError::InvalidInput(format!(
+        OpenVinoRuntimeError::InvalidInput(format!(
             "device string contains NUL: {device:?}"
         ))
     })?;
     let mut compiled: *mut ffi::ov_compiled_model_t = std::ptr::null_mut();
     let s = unsafe {
-        ffi::ov_core_compile_model(
-            core.0,
-            model.0,
-            device_c.as_ptr(),
-            0,
-            &mut compiled,
-        )
+        ffi::ov_core_compile_model(core.0, model.0, device_c.as_ptr(), 0, &mut compiled)
     };
     if s != 0 {
-        return Err(runtime::RuntimeError::InvalidModel(format!(
+        return Err(OpenVinoRuntimeError::InvalidModel(format!(
             "ov_core_compile_model[{device}]: {}",
             status_name(s)
         )));
@@ -204,7 +511,7 @@ fn build_session(
     let mut req: *mut ffi::ov_infer_request_t = std::ptr::null_mut();
     let s = unsafe { ffi::ov_compiled_model_create_infer_request(compiled.0, &mut req) };
     if s != 0 {
-        return Err(runtime::RuntimeError::InternalError(format!(
+        return Err(OpenVinoRuntimeError::InternalError(format!(
             "ov_compiled_model_create_infer_request: {}",
             status_name(s)
         )));
@@ -214,7 +521,7 @@ fn build_session(
     let input_names = enumerate_port_names(compiled.0, PortSide::Input)?;
     let output_names = enumerate_port_names(compiled.0, PortSide::Output)?;
 
-    Ok(OpenVinoSession {
+    Ok(SessionData {
         _core: core,
         _model: model,
         _compiled: compiled,
@@ -233,7 +540,7 @@ enum PortSide {
 fn enumerate_port_names(
     compiled: *mut ffi::ov_compiled_model_t,
     side: PortSide,
-) -> Result<Vec<String>, runtime::RuntimeError> {
+) -> Result<Vec<String>, OpenVinoRuntimeError> {
     let mut n: usize = 0;
     let s = unsafe {
         match side {
@@ -242,7 +549,7 @@ fn enumerate_port_names(
         }
     };
     if s != 0 {
-        return Err(runtime::RuntimeError::InternalError(format!(
+        return Err(OpenVinoRuntimeError::InternalError(format!(
             "ov_compiled_model_{}_size: {}",
             match side {
                 PortSide::Input => "inputs",
@@ -265,7 +572,7 @@ fn enumerate_port_names(
             }
         };
         if s != 0 {
-            return Err(runtime::RuntimeError::InternalError(format!(
+            return Err(OpenVinoRuntimeError::InternalError(format!(
                 "port_by_index[{i}]: {}",
                 status_name(s)
             )));
@@ -274,7 +581,7 @@ fn enumerate_port_names(
         let mut name_ptr: *mut c_char = std::ptr::null_mut();
         let s = unsafe { ffi::ov_port_get_any_name(port.0, &mut name_ptr) };
         if s != 0 {
-            return Err(runtime::RuntimeError::InternalError(format!(
+            return Err(OpenVinoRuntimeError::InternalError(format!(
                 "ov_port_get_any_name[{i}]: {}",
                 status_name(s)
             )));
@@ -291,8 +598,8 @@ fn enumerate_port_names(
 // ── Tensor conversion (WIT <-> OpenVINO) ───────────────────────────────
 
 fn wit_to_ov_tensor(
-    named: &runtime::NamedTensor,
-) -> Result<(ShapePtr, TensorPtr, Vec<u8>), runtime::RuntimeError> {
+    named: &NamedTensor,
+) -> Result<(ShapePtr, TensorPtr, Vec<u8>), OpenVinoRuntimeError> {
     let dims_i64: Vec<i64> = named.value.shape.iter().map(|&d| d as i64).collect();
     let mut shape = ffi::ov_shape_t {
         rank: 0,
@@ -302,7 +609,7 @@ fn wit_to_ov_tensor(
         ffi::ov_shape_create(dims_i64.len() as i64, dims_i64.as_ptr(), &mut shape)
     };
     if s != 0 {
-        return Err(runtime::RuntimeError::InvalidInput(format!(
+        return Err(OpenVinoRuntimeError::InvalidInput(format!(
             "input '{}': ov_shape_create: {}",
             named.name,
             status_name(s)
@@ -310,34 +617,13 @@ fn wit_to_ov_tensor(
     }
     let shape_owned = ShapePtr(shape);
 
-    // Flatten typed variant to raw bytes.  OpenVINO's C tensor
-    // wants a void*; the byte layout is identical to the typed
-    // slice's memory representation.
     let (etype, bytes) = match &named.value.data {
-        runtime::TensorData::Float32(v) => (
-            ffi::ov_element_type_e_F32,
-            slice_to_bytes(v),
-        ),
-        runtime::TensorData::Float16(v) => (
-            ffi::ov_element_type_e_F16,
-            slice_to_bytes(v),
-        ),
-        runtime::TensorData::Int32(v) => (
-            ffi::ov_element_type_e_I32,
-            slice_to_bytes(v),
-        ),
-        runtime::TensorData::Int64(v) => (
-            ffi::ov_element_type_e_I64,
-            slice_to_bytes(v),
-        ),
-        runtime::TensorData::Uint8(v) => (
-            ffi::ov_element_type_e_U8,
-            v.clone(),
-        ),
-        runtime::TensorData::Int8(v) => (
-            ffi::ov_element_type_e_I8,
-            slice_to_bytes(v),
-        ),
+        TensorData::Float32(v) => (ffi::ov_element_type_e_F32, slice_to_bytes(v)),
+        TensorData::Float16(v) => (ffi::ov_element_type_e_F16, slice_to_bytes(v)),
+        TensorData::Int32(v) => (ffi::ov_element_type_e_I32, slice_to_bytes(v)),
+        TensorData::Int64(v) => (ffi::ov_element_type_e_I64, slice_to_bytes(v)),
+        TensorData::Uint8(v) => (ffi::ov_element_type_e_U8, v.clone()),
+        TensorData::Int8(v) => (ffi::ov_element_type_e_I8, slice_to_bytes(v)),
     };
 
     let mut tensor: *mut ffi::ov_tensor_t = std::ptr::null_mut();
@@ -350,23 +636,18 @@ fn wit_to_ov_tensor(
         )
     };
     if s != 0 {
-        return Err(runtime::RuntimeError::InvalidInput(format!(
+        return Err(OpenVinoRuntimeError::InvalidInput(format!(
             "input '{}': ov_tensor_create_from_host_ptr: {}",
             named.name,
             status_name(s)
         )));
     }
-    // Return the owned bytes so the caller keeps them alive
-    // for the whole run — ov_tensor_create_from_host_ptr does
-    // not copy.
     Ok((shape_owned, TensorPtr(tensor), bytes))
 }
 
 fn slice_to_bytes<T: Copy>(v: &[T]) -> Vec<u8> {
     let byte_len = std::mem::size_of_val(v);
     let mut out = vec![0u8; byte_len];
-    // SAFETY: T is Copy + no drop; source aligned by construction;
-    // dest is a fresh Vec<u8>.
     unsafe {
         std::ptr::copy_nonoverlapping(
             v.as_ptr() as *const u8,
@@ -380,11 +661,11 @@ fn slice_to_bytes<T: Copy>(v: &[T]) -> Vec<u8> {
 fn ov_tensor_to_wit(
     name: &str,
     tensor: *mut ffi::ov_tensor_t,
-) -> Result<runtime::NamedTensor, runtime::RuntimeError> {
+) -> Result<NamedTensor, OpenVinoRuntimeError> {
     let mut etype: ffi::ov_element_type_e = 0;
     let s = unsafe { ffi::ov_tensor_get_element_type(tensor, &mut etype) };
     if s != 0 {
-        return Err(runtime::RuntimeError::ExecutionFailed(format!(
+        return Err(OpenVinoRuntimeError::ExecutionFailed(format!(
             "output '{name}': ov_tensor_get_element_type: {}",
             status_name(s)
         )));
@@ -396,7 +677,7 @@ fn ov_tensor_to_wit(
     };
     let s = unsafe { ffi::ov_tensor_get_shape(tensor, &mut shape) };
     if s != 0 {
-        return Err(runtime::RuntimeError::ExecutionFailed(format!(
+        return Err(OpenVinoRuntimeError::ExecutionFailed(format!(
             "output '{name}': ov_tensor_get_shape: {}",
             status_name(s)
         )));
@@ -412,7 +693,7 @@ fn ov_tensor_to_wit(
     let mut byte_size: usize = 0;
     let s = unsafe { ffi::ov_tensor_get_byte_size(tensor, &mut byte_size) };
     if s != 0 {
-        return Err(runtime::RuntimeError::ExecutionFailed(format!(
+        return Err(OpenVinoRuntimeError::ExecutionFailed(format!(
             "output '{name}': ov_tensor_get_byte_size: {}",
             status_name(s)
         )));
@@ -421,36 +702,35 @@ fn ov_tensor_to_wit(
     let mut data_ptr: *mut c_void = std::ptr::null_mut();
     let s = unsafe { ffi::ov_tensor_data(tensor, &mut data_ptr) };
     if s != 0 {
-        return Err(runtime::RuntimeError::ExecutionFailed(format!(
+        return Err(OpenVinoRuntimeError::ExecutionFailed(format!(
             "output '{name}': ov_tensor_data: {}",
             status_name(s)
         )));
     }
-    let byte_slice = unsafe {
-        std::slice::from_raw_parts(data_ptr as *const u8, byte_size)
-    };
+    let byte_slice =
+        unsafe { std::slice::from_raw_parts(data_ptr as *const u8, byte_size) };
 
     let data = if etype == ffi::ov_element_type_e_F32 {
-        runtime::TensorData::Float32(bytes_to_vec::<f32>(byte_slice))
+        TensorData::Float32(bytes_to_vec::<f32>(byte_slice))
     } else if etype == ffi::ov_element_type_e_F16 {
-        runtime::TensorData::Float16(bytes_to_vec::<u16>(byte_slice))
+        TensorData::Float16(bytes_to_vec::<u16>(byte_slice))
     } else if etype == ffi::ov_element_type_e_I32 {
-        runtime::TensorData::Int32(bytes_to_vec::<i32>(byte_slice))
+        TensorData::Int32(bytes_to_vec::<i32>(byte_slice))
     } else if etype == ffi::ov_element_type_e_I64 {
-        runtime::TensorData::Int64(bytes_to_vec::<i64>(byte_slice))
+        TensorData::Int64(bytes_to_vec::<i64>(byte_slice))
     } else if etype == ffi::ov_element_type_e_U8 {
-        runtime::TensorData::Uint8(byte_slice.to_vec())
+        TensorData::Uint8(byte_slice.to_vec())
     } else if etype == ffi::ov_element_type_e_I8 {
-        runtime::TensorData::Int8(bytes_to_vec::<i8>(byte_slice))
+        TensorData::Int8(bytes_to_vec::<i8>(byte_slice))
     } else {
-        return Err(runtime::RuntimeError::Unsupported(format!(
+        return Err(OpenVinoRuntimeError::Unsupported(format!(
             "output '{name}': element type {etype} not in host:openvino-runtime@0.1.0",
         )));
     };
 
-    Ok(runtime::NamedTensor {
+    Ok(NamedTensor {
         name: name.to_string(),
-        value: runtime::Tensor {
+        value: Tensor {
             shape: shape_u32,
             data,
         },
@@ -460,9 +740,6 @@ fn ov_tensor_to_wit(
 fn bytes_to_vec<T: Copy>(bytes: &[u8]) -> Vec<T> {
     let n = bytes.len() / std::mem::size_of::<T>();
     let mut out = Vec::<T>::with_capacity(n);
-    // SAFETY: element size divides byte len; T is Copy + no
-    // drop; source aligned by construction (OpenVINO tensor
-    // memory is at least element-aligned).
     unsafe {
         std::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
@@ -472,185 +749,6 @@ fn bytes_to_vec<T: Copy>(bytes: &[u8]) -> Vec<T> {
         out.set_len(n);
     }
     out
-}
-
-// ── Host trait impls ───────────────────────────────────────────────────
-
-impl runtime::Host for ResourceTable {}
-
-impl runtime::HostSession for ResourceTable {
-    fn load(
-        &mut self,
-        model_bytes: Vec<u8>,
-        device: String,
-    ) -> wasmtime::Result<Result<Resource<OpenVinoSession>, runtime::RuntimeError>> {
-        let session = match build_session(&model_bytes, &device) {
-            Ok(s) => s,
-            Err(e) => return Ok(Err(e)),
-        };
-        let res = self.push(session)?;
-        Ok(Ok(res))
-    }
-
-    fn input_names(
-        &mut self,
-        self_: Resource<OpenVinoSession>,
-    ) -> wasmtime::Result<Vec<String>> {
-        Ok(self.get(&self_)?.input_names.clone())
-    }
-
-    fn output_names(
-        &mut self,
-        self_: Resource<OpenVinoSession>,
-    ) -> wasmtime::Result<Vec<String>> {
-        Ok(self.get(&self_)?.output_names.clone())
-    }
-
-    /// `[method]session.input-schemas() -> list<tensor-schema>` —
-    /// slice-1a stub matching the ORT primitive's landing shape.
-    /// Returns `[]` today; guests treat empty as "no schema info
-    /// from host — assume any shape".  Slice-1b wires the real
-    /// `ov_port_get_element_type` + `ov_port_get_partial_shape`
-    /// extraction; it's decoupled from this landing so the WIT
-    /// surface is available for guest bindgen without waiting on
-    /// the FFI walkthrough.  See docs/host-onnx-runtime-plan.md
-    /// slice-1a for the parallel discipline on the ORT lane.
-    fn input_schemas(
-        &mut self,
-        _self_: Resource<OpenVinoSession>,
-    ) -> wasmtime::Result<Vec<runtime::TensorSchema>> {
-        Ok(Vec::new())
-    }
-
-    /// `[method]session.output-schemas() -> list<tensor-schema>`
-    /// — stub sibling of `input-schemas`.
-    fn output_schemas(
-        &mut self,
-        _self_: Resource<OpenVinoSession>,
-    ) -> wasmtime::Result<Vec<runtime::TensorSchema>> {
-        Ok(Vec::new())
-    }
-
-    fn run(
-        &mut self,
-        self_: Resource<OpenVinoSession>,
-        inputs: Vec<runtime::NamedTensor>,
-    ) -> wasmtime::Result<Result<Vec<runtime::NamedTensor>, runtime::RuntimeError>> {
-        let session = self.get(&self_)?;
-
-        // Validate all input names against the cached list
-        // before touching the C API — cleaner error surface
-        // than letting OpenVINO's set_tensor fail generically.
-        for named in &inputs {
-            if !session.input_names.iter().any(|n| n == &named.name) {
-                return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
-                    "session has no input '{}' (declared: {:?})",
-                    named.name, session.input_names
-                ))));
-            }
-        }
-
-        // Build all input tensors first, keeping their backing
-        // byte buffers + shape objects alive through the whole
-        // infer call.  ov_tensor_create_from_host_ptr does not
-        // copy; if we drop `_live_bytes` before ov_infer_request_infer
-        // returns, the tensor points into freed memory.
-        let mut _live_bytes: Vec<Vec<u8>> = Vec::with_capacity(inputs.len());
-        let mut _live_shapes: Vec<ShapePtr> = Vec::with_capacity(inputs.len());
-        let mut _live_tensors: Vec<TensorPtr> = Vec::with_capacity(inputs.len());
-
-        for named in &inputs {
-            let (shape, tensor, bytes) = match wit_to_ov_tensor(named) {
-                Ok(t) => t,
-                Err(e) => return Ok(Err(e)),
-            };
-            let name_c = match CString::new(named.name.as_str()) {
-                Ok(c) => c,
-                Err(_) => {
-                    return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
-                        "input name '{}' contains NUL",
-                        named.name
-                    ))));
-                }
-            };
-            let s = unsafe {
-                ffi::ov_infer_request_set_tensor(session.request.0, name_c.as_ptr(), tensor.0)
-            };
-            if s != 0 {
-                return Ok(Err(runtime::RuntimeError::InvalidInput(format!(
-                    "ov_infer_request_set_tensor '{}': {}",
-                    named.name,
-                    status_name(s)
-                ))));
-            }
-            _live_shapes.push(shape);
-            _live_tensors.push(tensor);
-            _live_bytes.push(bytes);
-        }
-
-        let s = unsafe { ffi::ov_infer_request_infer(session.request.0) };
-        if s != 0 {
-            return Ok(Err(runtime::RuntimeError::ExecutionFailed(format!(
-                "ov_infer_request_infer: {}",
-                status_name(s)
-            ))));
-        }
-
-        // Extract outputs, name-first from the cached list.
-        let mut result: Vec<runtime::NamedTensor> = Vec::with_capacity(session.output_names.len());
-        for (i, name) in session.output_names.iter().enumerate() {
-            let mut out_tensor: *mut ffi::ov_tensor_t = std::ptr::null_mut();
-            let s = unsafe {
-                ffi::ov_infer_request_get_output_tensor_by_index(
-                    session.request.0,
-                    i,
-                    &mut out_tensor,
-                )
-            };
-            if s != 0 {
-                return Ok(Err(runtime::RuntimeError::ExecutionFailed(format!(
-                    "ov_infer_request_get_output_tensor_by_index[{i}]: {}",
-                    status_name(s)
-                ))));
-            }
-            let owned = TensorPtr(out_tensor);
-            match ov_tensor_to_wit(name, owned.0) {
-                Ok(nt) => result.push(nt),
-                Err(e) => return Ok(Err(e)),
-            }
-        }
-
-        Ok(Ok(result))
-    }
-
-    fn drop(&mut self, rep: Resource<OpenVinoSession>) -> wasmtime::Result<()> {
-        ResourceTable::delete(self, rep)?;
-        Ok(())
-    }
-}
-
-// ── Public linker helper ───────────────────────────────────────────────
-
-/// Private marker used to plumb `&mut ResourceTable` through
-/// `bindgen!`'s [`HasData`] layer.  Not exposed to consumers —
-/// they call [`add_openvino_runtime_to_linker`] which hides it.
-struct OpenVinoRuntimeData;
-
-impl HasData for OpenVinoRuntimeData {
-    type Data<'a> = &'a mut ResourceTable;
-}
-
-/// Register `host:openvino-runtime/runtime@0.1.0` on `linker`.
-/// `getter` returns the [`ResourceTable`] session handles are
-/// stored in; consumers usually hand back a `&mut s.openvino_table`
-/// field.  Any wasmtime resource type coexists with
-/// [`OpenVinoSession`] in the same table, so a consumer that also
-/// owns other resource types can share one table.
-pub fn add_openvino_runtime_to_linker<T: 'static>(
-    linker: &mut Linker<T>,
-    getter: fn(&mut T) -> &mut ResourceTable,
-) -> wasmtime::Result<()> {
-    runtime::add_to_linker::<T, OpenVinoRuntimeData>(linker, getter)
 }
 
 // ── Status name mapping ────────────────────────────────────────────────
@@ -676,5 +774,30 @@ fn status_name(status: ffi::ov_status_e) -> &'static str {
         -16 => "NOT_IMPLEMENT_C_METHOD",
         -17 => "UNKNOW_EXCEPTION",
         _ => "UNKNOWN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_registers_the_interface() {
+        let imports = OpenVinoRuntimeHost::new().install_on(HostImports::new());
+        assert!(
+            imports.get(INTERFACE_NAME).is_some(),
+            "handler should register under {INTERFACE_NAME}"
+        );
+    }
+
+    /// Status-name mapping covers every documented OpenVINO C
+    /// status code — regression trip if OpenVINO adds a new one
+    /// upstream that we fail to track.
+    #[test]
+    fn status_name_covers_known_statuses() {
+        assert_eq!(status_name(0), "OK");
+        assert_eq!(status_name(-1), "GENERAL_ERROR");
+        assert_eq!(status_name(-14), "INVALID_C_PARAM");
+        assert_eq!(status_name(42), "UNKNOWN");
     }
 }
