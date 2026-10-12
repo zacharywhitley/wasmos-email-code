@@ -120,3 +120,8 @@ fixtures/whisper-ort/
 # comments.
 fixtures/silero/
 fixtures/piper/
+# Panoptic adapter smoke bundle (YOLOv8n ONNX + COCO80 labels; ~12 MB).
+# `hf download cabelo/yolov8` → copy yolov8n.onnx into
+# cognition/fixtures/panoptic/yolov8n/model.onnx; labels.json is the
+# standard COCO80 list at both the bundle root and alongside model.onnx.
+fixtures/panoptic/

@@ -261,6 +261,31 @@ run_tooling() {
   bash scripts/native-build.sh test -p cognition-phonemize --lib -- --ignored
 }
 
+run_panoptic() {
+  # Needs:
+  #   - dist/detect.composed.wasm (bash scripts/compose-detect-native.sh)
+  #   - $PANOPTIC_BUNDLE_DIR with:
+  #       yolov8n/model.onnx    (ONNX detector; COCO80)
+  #       yolov8n/labels.json   (flat JSON array of 80 class names)
+  #       labels.json           (same file at bundle root for the adapter)
+  local wasm="$(pwd)/dist/detect.composed.wasm"
+  local bundle="$(pwd)/fixtures/panoptic"
+  if [[ ! -e "$wasm" ]]; then
+    echo "── building dist/detect.composed.wasm ──"
+    bash scripts/compose-detect-native.sh >/dev/null 2>&1 \
+      || { echo "FAIL panoptic — compose-detect-native.sh failed"; return; }
+  fi
+  if [[ ! -e "$bundle/yolov8n/model.onnx" ]] || [[ ! -e "$bundle/labels.json" ]]; then
+    echo "SKIP panoptic — fixture missing at $bundle (see runner comment for yolov8n + labels)"
+    return
+  fi
+  echo "── cognition-capability-adapter-detect-panoptic (panoptic_bundle_smoke) ──"
+  PANOPTIC_BUNDLE_DIR="$bundle" \
+    PANOPTIC_COMPONENT_WASM="$wasm" \
+    bash scripts/native-build.sh test -p cognition-capability-adapter-detect-panoptic \
+    --features composed-wasm --lib panoptic_bundle_smoke -- --ignored
+}
+
 run_openvino_composed() {
   local build_dir="$(pwd)/crates/openvino-runtime-wasm-component/build"
   local need=0
@@ -314,6 +339,7 @@ case "$filter" in
     run_silero
     run_wasi_nn
     run_openvino_composed
+    run_panoptic
     run_tooling
     ;;
   ort)               run_ort ;;
@@ -328,9 +354,10 @@ case "$filter" in
   silero)            run_silero ;;
   wasi-nn)           run_wasi_nn ;;
   openvino-composed) run_openvino_composed ;;
+  panoptic)          run_panoptic ;;
   tooling)           run_tooling ;;
   *)
-    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn / openvino-composed / tooling)" >&2
+    echo "unknown filter: $filter (use: all / ort / openvino / cross / tesseract / ggml / llama / piper / whisper / whisper-ort / silero / wasi-nn / openvino-composed / panoptic / tooling)" >&2
     exit 1
     ;;
 esac
