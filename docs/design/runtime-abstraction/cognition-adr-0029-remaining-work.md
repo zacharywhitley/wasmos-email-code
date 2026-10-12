@@ -1,0 +1,493 @@
+# Cognition ADR-0029 Migration — Remaining Work
+
+**Date opened:** 2026-10-11
+**Status:** PLAN (Slice 2 closed; Slice 3+ pending)
+**Parent docs:**
+- `cognition-wasmtime-crates-adr-0029-audit.md` (the audit + per-
+  crate plan the arc started from; carries the session log)
+- `fortunecookie-wasmtime-crates-adr-0029-audit.md` (the closed
+  precedent arc this one mirrors)
+
+## 1. Where we are
+
+Twelve commits since the cognition subtree-add (`caffc1df8`):
+
+- **3 MIGRATE-HOST crates migrated** (Slice 1, 2A, 2B):
+  `cognition-artifact-source-host`, `cognition-llama-runtime-host`,
+  `cognition-openvino-adapter-host`.
+- **3 consumer call-sites bridged** onto the abstraction via
+  `wasmos_runtime_select::sync_bridge_resource::install_host_call`:
+  `text-generation-runner`, `decision-composed-host`,
+  `wasi-nn-native-host`.
+- **1 regression fix landed** (`3e5e94877`) for
+  `cognition-hand-landmark-runner`, which was a second call-site
+  of `wasi_nn_native_host::add_all_wasi_nn_primitives` that got
+  missed when Slice 2B changed the signature.
+- **Open design questions resolved:** Q1 (resource pre-population
+  path — add `lookup()` to WIT), Q3 (Config feature parity —
+  `wasm_exceptions`/`memory64`/`multi_memory`/`consume_fuel`
+  all exposed), Q4 (WASI surface via `WasiEnvironment`).
+- **MIGRATE-RUNNER recipe verified** against
+  `crates/component-opt-cpsat-wasmos/src/runtime.rs:80-157` — a
+  wasmos-side crate that already runs the Val-based `call_export`
+  pattern against the OR-Tools wasm through `SelectedSyncRuntime`.
+
+Slice 2 (MIGRATE-HOST) is **CLOSED**. All further work is in the
+MIGRATE-RUNNER territory, which is a materially different (and
+bigger) pattern.
+
+## 2. Why Slice 3+ is harder than Slice 2
+
+MIGRATE-HOST was mechanical: delete `wasmtime::component::
+bindgen!`, write a `#[host_iface(sync)]` impl with the same
+method set, add wire-type derives, swap the Cargo.toml dep.
+Each crate took one to two hours. The three Slice 2 crates
+(artifact-source-host 358 LOC, llama-runtime-host 457 LOC,
+openvino-adapter-host 680 LOC) migrated with that recipe,
+end-to-end, in a single session each.
+
+MIGRATE-RUNNER is substantially different. A migration crate
+tends to carry **four distinct shape changes**, not one:
+
+1. **Engine triad swap.** `Config::new()` + `Engine::new(&cfg)` +
+   `Store::new(&engine, state)` + `Linker::<HostState>::new(
+   &engine)` → `RuntimeConfig::default().with_...` +
+   `SelectedSyncRuntime::new(cfg)` +
+   `runtime.compile_component(ComponentSource::Bytes {...},
+   CompileOptions::default())` +
+   `ExecutionContext::new().with_wasi(WasiEnvironment::...)` +
+   `runtime.instantiate(&component, ctx)`.
+
+2. **Guest-export dispatch flavor flip.** World-level
+   `wasmtime::component::bindgen!` generates typed accessors like
+   `instance.tegmentum_cognition_vision_detect().call_detect(
+   &mut store, &image)`. The abstraction's `SyncInstance` offers
+   two shapes: `call_typed_export<Args, Ret>(name, args)` (needs
+   `WitVariant`/`WitRecord` derives on every argument type) and
+   `call_export(name, &[Value])` (hand-marshaled Val
+   construction). Each has a different ergonomics / verification
+   cost; the right choice is per-call-site.
+
+3. **WASI plumbing swap.** `wasmtime_wasi::{WasiCtxBuilder,
+   FsPerms, WasiCtxView, WasiView}` + the `WasiView` trait impl on
+   `HostState` → `WasiEnvironment` + `Preopen::new_read_write` /
+   `new_read_only` + `ExecutionContext::new().with_wasi(env)`. The
+   `HostState` struct's `table: ResourceTable` field disappears —
+   the abstraction owns the resource table — and `WasiView` goes
+   away.
+
+4. **Host-call satisfier replacement.** Many composed-hosts
+   satisfy ONE small host interface for their composed guest
+   (e.g. `ggml-webgpu-consumer-harness::BackendHost::register`).
+   Those migrate the same way as Slice 2 — `#[host_iface(sync)]` +
+   `HostImports::register_sync` — but one more thing to do per
+   crate.
+
+Plus **two cascade issues** that block several of the 20
+candidates:
+
+- **`wasmos-host-primitives-w48`** uses `wasmtime::component::
+  bindgen!` for the ORT + TVM host surfaces. Five composed-hosts
+  (`ocr-pipeline-composed-host`, `piper-tts-composed-host`,
+  `text-detect-composed-host`, `trocr-composed-host`,
+  `whisper-composed-host`) and the vit / t5 runners depend on its
+  generated namespaces via `with:` substitution:
+
+  ```rust
+  wasmtime::component::bindgen!({
+      ...
+      with: { "host:onnx-runtime/runtime":
+              wasmos_host_primitives_w48::onnx::runtime },
+  });
+  ```
+
+  Any of those crates migrating off `wasmtime::bindgen!`
+  requires `wasmos_host_primitives_w48` to stop generating the
+  typed namespace — i.e. w48 itself has to migrate first.
+
+- **`litert-runtime-native`** has the same shape for the LiteRT
+  host surface. `cognition-hand-landmark-runner` substitutes
+  `litert_runtime_native::runtime` for `host:litert-runtime/
+  runtime@0.1.0`; that cascade must break before hand-landmark
+  can finish migrating.
+
+## 3. The remaining 30-crate backlog
+
+Classification totals from the audit doc:
+
+| Bucket                         | Count | Status |
+|-------------------------------|-------|---|
+| MIGRATE-HOST                  |   3   | Done (slices 1, 2A, 2B) |
+| MIGRATE-RUNNER                |  20   | Pending |
+| LEGIT-DIRECT-ADAPTER / shim   |  10   | No migration — document |
+
+### 3.1 MIGRATE-RUNNER by cascade bucket
+
+**Bucket A — No cascade blocker. Can migrate standalone.**
+
+| Crate                                 | LOC   | Consumers | Notes |
+|---------------------------------------|-------|-----------|-------|
+| `ggml-webgpu-consumer-harness`        |   347 | 0 (bin)   | Pilot candidate. GGUF+llama.cpp chain → needs llama-cpp-sys-2 to link; `cargo check` works on this workstation. |
+| `cognition-verify`                    | 1981  | 5         | Already uses `wasmtime::component::Val` + `Func::call` — the Val-based pattern that maps directly to `call_export`. BUT 5 consumers all need the new API shape. |
+| `inflect-component-host`              |   693 | 1+        | **wasmtime-34 outlier** — the only crate on the old pin. Migration eliminates the 14-major drift along with the bindgen replacement. |
+
+**Bucket B — Blocked on `wasmos-host-primitives-w48` migration.**
+
+| Crate                               | LOC   | Consumers | Notes |
+|-------------------------------------|-------|-----------|-------|
+| `ocr-pipeline-composed-host`        |   LOC?| N         | `with: host:onnx-runtime → w48::onnx::runtime` |
+| `piper-tts-composed-host`           |   LOC?| N         | ditto |
+| `text-detect-composed-host`         |   LOC?| N         | ditto |
+| `trocr-composed-host`               |   LOC?| N         | ditto |
+| `whisper-composed-host`             |   LOC?| N         | ditto |
+| `cognition-vit-runner`              |   811 | 4         | Probably w48 ORT chain |
+| `cognition-t5-runner`               |  1817 | 2         | ditto |
+| `cognition-gliner-runner`           |   663 | 0         | Orphan — verify the cascade dep |
+
+**Bucket C — Blocked on `litert-runtime-native` migration.**
+
+| Crate                               | LOC   | Consumers | Notes |
+|-------------------------------------|-------|-----------|-------|
+| `cognition-hand-landmark-runner`    |   316 | 1         | Had the Slice 2B regression fix; still needs the full migration |
+
+**Bucket D — Already a bridge consumer (post-Slice-2A).**
+
+| Crate                               | LOC   | Consumers | Notes |
+|-------------------------------------|-------|-----------|-------|
+| `decision-composed-host`            |   885 | 1         | Owns Engine/Store/Linker; bridges to `cognition-llama-runtime-host`. Engine-triad swap is this crate's own work. |
+
+**Bucket E — verify-native family (shared shape).**
+
+| Crate                                             | LOC   | Consumers | Notes |
+|---------------------------------------------------|-------|-----------|-------|
+| `cognition-verify-native`                         |  LOC? | N         | Likely a thin wrapper around `cognition-verify` |
+| `cognition-verify-native-all`                     |  LOC? | N         | ditto |
+| `cognition-verify-native-all-executorch`          |  LOC? | N         | Needs EXECUTORCH_RS_EXECUTORCH_LIB_DIR to build |
+
+These three can likely migrate as one slice because they share
+code shape.
+
+### 3.2 LEGIT-DIRECT-ADAPTER / shim / dev-dep (no migration)
+
+Already documented in the audit doc. Summary:
+
+- **3 dev-dep tests** (vela2-component, vela2-composed-host,
+  vela2-decoder-component) — wasmtime in `[dev-dependencies]`
+  only; same shape as `runtime/differential/perf` whitelist.
+- **4 target-gated native hosts** (executorch-runtime-native,
+  litert-native-host, litert-runtime-native, wasi-nn-native-host)
+  — target-gated `[target.cfg(not(target_family = "wasm"))'.
+  dependencies]`. **BUT**: `wasi-nn-native-host` + `litert-
+  runtime-native` double-duty as cascade dependencies — their
+  bindgen surfaces are what Bucket B/C depend on. They may need
+  partial migrations even if their primary classification is
+  LEGIT.
+- **2 direct-adapter / shim** (wasmos-host-primitives-w48 by `-w48`
+  naming, cognition-wasi-nn-native-host as a thin wasmtime-wasi-nn
+  delegate).
+- **1 reserved** — placeholder for anything that surfaces in
+  Bucket A reconnaissance.
+
+### 3.3 Cross-check: new regressions since Slice 2 close
+
+Slice 2B changed `wasi_nn_native_host::add_all_wasi_nn_primitives`
+signature. Call-site audit now:
+
+```
+$ grep -rln 'add_all_wasi_nn_primitives' cognition --include='*.rs'
+cognition/crates/cognition-hand-landmark-runner/src/lib.rs    ✓ fixed in 3e5e94877
+cognition/crates/wasi-nn-native-host/src/lib.rs               (doc + re-export only)
+cognition/crates/wasi-nn-native-host/src/native.rs            ✓ updated in Slice 2B
+```
+
+No further call-sites. Each future slice must do the same
+rec-grep check before closing.
+
+Other API breakage to be mindful of in future slices:
+
+- Removal of a free function like `add_llama_runtime_to_linker`
+  from a host crate's public surface breaks downstream consumers.
+  Slice 2A removed it; `text-generation-runner` +
+  `decision-composed-host` were already updated.
+- Removal of a resource carrier field (e.g. the `LlamaRuntimeSession`
+  no-longer-holds-a-triple change in Slice 2A) breaks any
+  downstream crate that reaches into the carrier's internals.
+  Neither Slice 2A nor Slice 2B had any such external reader —
+  verify per-slice.
+
+## 4. Suggested execution order
+
+Each session is ~1-2 hours of focused work. The order below
+prioritises clearing cascade blockers first, then grinding
+through the independent pile.
+
+### Session 1 — `wasmos-host-primitives-w48` migration
+
+Unblocks Bucket B (5 composed-hosts + 2 runners).
+
+This crate is a **direct-adapter crate by `-w48` naming** — §25
+crate-name-immutability says it legitimately depends on wasmtime
+48 directly. BUT: it currently publishes `pub use host::onnx::...`
+and `pub use host::tvm::...` namespaces that are
+`wasmtime::component::bindgen!` output; downstream crates use
+those typed namespaces as `with:` substitutions.
+
+**Design question for Session 1 opening:** does the migration
+need to:
+
+(a) Keep the raw-wasmtime bindgen namespaces (since w48 is a
+    direct-adapter crate) AND add parallel `#[host_iface]`
+    handlers (so abstraction consumers can use the abstraction
+    path); OR
+
+(b) Fully replace the bindgen namespaces with `#[host_iface]`
+    equivalents, forcing all consumers (and their consumers)
+    to migrate off the typed namespace at the same time.
+
+(a) is incremental — downstream crates migrate at their own
+pace. (b) is cleaner but requires a flag-day across ~7+
+consumers. **Recommended: (a)**.
+
+Expected effort: 3-5 hours. w48 is substantial (ONNX surface +
+TVM surface + host-side state). Possibly spans two sessions.
+
+### Session 2 — `litert-runtime-native` same shape
+
+Unblocks Bucket C (hand-landmark-runner).
+
+Same (a)-or-(b) design question as Session 1. Same recommendation
+of (a) for the same reason.
+
+Expected effort: 2-3 hours.
+
+### Session 3 — Pilot: `ggml-webgpu-consumer-harness`
+
+First MIGRATE-RUNNER migration end-to-end. Orphan bin, 347 LOC,
+no cascade dep. The pilot validates:
+
+- `SelectedSyncRuntime` + `RuntimeConfig::with_wasm_exceptions(
+  true)` works against a real llama.cpp-via-wasm32-wasip2
+  component.
+- The host-side `BackendHost::register` satisfier wires via
+  `#[host_iface(sync)]`.
+- Val-based `call_export` through a 3-resource chain
+  (load → engine_model → session → generation) is tractable.
+- `WasiEnvironment::with_preopen` covers the staging-dir shape.
+
+If `call_export` turns out to be too noisy for the 3-resource
+chain, pivot to `call_typed_export` + WitRecord/WitVariant
+derives on the intermediate types. Record the decision in the
+plan-doc session log.
+
+Expected effort: 2-3 hours.
+
+### Session 4 — `cognition-verify` + verify-native family
+
+cognition-verify already uses `wasmtime::component::Val` + `Func::
+call` — the Val-based pattern that `call_export` fits directly.
+Should be the shortest-boilerplate MIGRATE-RUNNER migration.
+
+Expected effort: 2 hours for cognition-verify + 1-2 hours each
+for the 3 verify-native wrappers (shared shape, high leverage).
+
+Blocker check: `cognition-verify-native-all-executorch` is in
+cognition's own workspace exclude list because it needs
+`EXECUTORCH_RS_EXECUTORCH_LIB_DIR`. Migrate it anyway if the
+code is tractable; verify with `cargo check --no-default-
+features` or by setting a dummy env.
+
+### Session 5-7 — Bucket B composed-hosts
+
+Five composed-hosts + 3 runners (vit, t5, gliner). Each follows
+the Session 3 recipe once the w48 unblock is in place. Grind:
+
+- `ocr-pipeline-composed-host`
+- `piper-tts-composed-host`
+- `text-detect-composed-host`
+- `trocr-composed-host`
+- `whisper-composed-host`
+- `cognition-vit-runner`
+- `cognition-t5-runner`
+- `cognition-gliner-runner`
+
+Expected effort: 2-3 hours per crate once the recipe is proven.
+
+### Session 8 — `cognition-hand-landmark-runner`
+
+Depends on the litert-runtime-native unblock (Session 2). Same
+recipe as the composed-hosts.
+
+Expected effort: 1-2 hours.
+
+### Session 9 — `inflect-component-host` wasmtime-34 bump
+
+Carries the 14-major wasmtime API drift alongside the migration.
+The migration itself REMOVES the raw wasmtime dep entirely, so
+the API drift doesn't need to be fixed — it just disappears.
+
+Expected effort: 2-3 hours.
+
+### Session 10 — `decision-composed-host` Engine-triad swap
+
+Already a bridge consumer (post-Slice-2A); needs its own
+Engine/Store/Linker/Linker swap now. Verify Slice 2A's bridge
+call-site still works through the abstraction.
+
+Expected effort: 2 hours.
+
+### Session 11 — Rename arc
+
+The 4 target-gated native hosts (`executorch-runtime-native`,
+`litert-native-host`, `litert-runtime-native`, `wasi-nn-native-
+host`) + `wasmos-host-primitives` + `cognition-wasi-nn-native-
+host` would ideally be renamed per §25 crate-name-immutability
+to make the wasmtime pin explicit (`-w48` suffix). This is a
+cross-cutting rename; every consumer's Cargo.toml path dep +
+every `use` statement + every `mod::` reference changes. Big
+blast radius — do as a dedicated slice.
+
+Expected effort: 2-3 hours of mechanical rename across 6 crates
+and their consumer trees.
+
+### Session 12 — Final sweep + close
+
+- Rec-grep for lingering `wasmtime::component::bindgen!` sites
+  in cognition.
+- Rec-grep for lingering `wasmtime = ` deps in cognition
+  `[dependencies]` sections.
+- Remove the §6.5 whitelist entry for `cognition/Cargo.toml`
+  from `runtime/selector/tests/no_direct_adapter_dep.rs` IF the
+  cognition root's `[patch]` block no longer carries
+  `wasmos-runtime-wasmtime-v48` (which it will once no cognition
+  member needs it through a git-dep patch).
+- Final `cargo check --workspace` on cognition.
+- Update the arc memory (`project_cognition_consolidation.md`)
+  with the closing summary.
+- Tag the final commit if the user wants an archival label
+  (`cognition-adr-0029-complete` or similar).
+
+Expected effort: 1-2 hours.
+
+## 5. Totals
+
+- **12 sessions** at 2 hours each = ~24 hours of focused work.
+- **12 commits** so far; expected ~20-25 more.
+- **No new WIT changes** required beyond Slice 1's `lookup()`
+  addition (orphan crate).
+- **No new ADR changes** required — the pattern is already
+  sanctioned in ADR-0029 §Phase 6.6 and demonstrated by the FC
+  precedent arc + the three Slice-2 commits in this arc.
+
+## 6. Open design questions
+
+**Q2 (unresolved):** `cognition-verify` uses dynamic Val
+dispatch. Confirm `wasmos_runtime_api::Instance::call_export`
++ `Value` enum covers every `wasmtime::component::Val` variant
+it uses. Spot-check:
+
+```
+$ grep -rE 'wasmtime::component::Val::' cognition/crates/cognition-verify/src
+```
+
+Most likely answer: yes, the `Value` enum in `runtime/api/src/
+value.rs` mirrors `wasmtime::component::Val` variant-for-variant
+(per its module doc). Verify before kicking off Session 4.
+
+**Q3-partial (unresolved):** `RuntimeConfig` doesn't currently
+surface a `gc` toggle. In wasmtime 48, `gc` is required for
+`wasm_exceptions`. The abstraction's wasmtime-v48 adapter may
+auto-enable `gc` when `wasm_exceptions` is on; verify by:
+
+```
+$ grep -E 'wasm_exceptions|\.gc\(|wasm_function_references' \
+    runtime/wasmtime/v48/src/runtime.rs
+```
+
+If `gc` is NOT auto-enabled, add `with_gc(enable: bool)` to
+`RuntimeConfig` before kicking off Session 3 (ggml harness needs
+wasm-exceptions).
+
+## 7. Risk register
+
+- **Dependency-chain scope creep.** If w48's migration drags
+  past 1-2 sessions, every Bucket B crate waits behind it.
+  Mitigation: option (a) in Session 1 keeps the bindgen
+  namespaces + adds parallel `#[host_iface]` paths — downstream
+  crates can migrate incrementally.
+- **Build-verification gaps.** Workstation lacks ORT /
+  LiteRT / OpenVINO / TVM / ExecuTorch / llama.cpp for a
+  full-build pass on most runners. `cargo check` works but
+  `cargo test` requires the native deps. Mitigation: trust
+  `cargo check` + the §6.5 enforcement test as the per-slice
+  gate; defer end-to-end validation to a dedicated test-rig
+  session once the engines are available.
+- **Workstation env pollution.** `cargo test --lib` on
+  `cognition-llama-runtime-host` fails to link against
+  `clang_rt.osx` on this macOS — a pre-existing env issue
+  unrelated to migrations. Likely affects every runner that
+  pulls in `llama-cpp-sys-2`. Mitigation: skip `cargo test`
+  verification on affected crates; `cargo check --tests` is
+  sufficient to confirm test code compiles.
+- **Public API breakage cascades.** Each MIGRATE-RUNNER
+  removes a `pub fn add_X_to_linker(linker, getter)` surface.
+  Downstream call-sites must be found with `grep -rn` across
+  cognition + any live sibling consumer repos. The Slice 2B
+  regression on cognition-hand-landmark-runner was a classic
+  example; audit per-slice.
+- **Guest-component recompile not required.** The migration
+  changes the HOST side only; guest wasm artifacts remain
+  byte-identical. Confirm per slice.
+
+## 8. Exit criteria for closing the full arc
+
+The arc closes when ALL of the following hold:
+
+1. `grep -rE '^\s*wasmtime(-\w+)?\s*=\s*' cognition/crates/
+   */Cargo.toml` returns zero matches in `[dependencies]`
+   sections — only `[dev-dependencies]` and `[target.cfg(not(
+   target_family = "wasm"))'.dependencies]` legitimate direct
+   uses remain.
+2. `grep -rE 'wasmtime::component::bindgen!' cognition/crates/
+   */src/` returns zero matches (modulo any explicitly
+   whitelisted direct-adapter test harnesses).
+3. The §6.5 whitelist entry for `cognition/Cargo.toml` in
+   `runtime/selector/tests/no_direct_adapter_dep.rs` can be
+   removed because `cognition/Cargo.toml`'s `[patch]` block no
+   longer carries `wasmos-runtime-wasmtime-v48` (no member crate
+   transitively pulls it any more).
+4. `cd cognition && cargo check --workspace` exits 0.
+5. `cargo test -p wasmos-runtime-select --test
+   no_direct_adapter_dep` stays green.
+6. Memory `project_cognition_consolidation.md` is updated with
+   the closing summary.
+7. The arc's commits are tagged (`cognition-adr-0029-complete`)
+   if the user wants an archival label.
+
+## 9. If scope needs to be cut
+
+In order of least-painful to most-painful cut:
+
+1. **Skip Session 11 (rename arc).** Target-gated crates with
+   old names are internally consistent; the `-w48` suffix is a
+   §25 nicety, not a correctness requirement.
+2. **Defer Session 9 (`inflect-component-host`).** The
+   wasmtime-34 outlier is isolated; a `#[cfg(ignore_in_default_
+   build)]` or workspace-exclude keeps it from breaking anyone
+   else while it waits.
+3. **Defer Session 2 + Session 8 (`litert-runtime-native` +
+   `cognition-hand-landmark-runner`).** The LiteRT lane is one
+   use-case; isolating it from the arc leaves the other 95%
+   intact.
+4. **Keep w48 (Session 1) under the direct-adapter whitelist
+   permanently.** The §25 crate-name-immutability principle
+   actually sanctions this — `-w48` naming marks it as a
+   designated direct-adapter crate, so a migration is a NICE
+   TO HAVE, not a correctness requirement. If w48 doesn't
+   migrate, the 7 Bucket-B crates stay bindgen-dependent on w48
+   via option (a) — not fully abstraction-pure, but §6.5-
+   compliant (they don't name BOTH select AND v48 at the
+   workspace-root level).
+
+Minimum-viable close: do Sessions 3, 4, 10 (3 standalone
+migrations), skip the rest, mark the arc 85% closed with a
+documented exit-criteria exception.
