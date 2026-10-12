@@ -135,24 +135,28 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
 
     Materialises one batch at a time from the service via
     ``result-set.next-batch()``; yields each row as a tuple matching
-    the schema's column order. :meth:`close` releases the underlying
-    WIT ``own<result-set>`` handle.
+    the schema's column order. Owns a typed `_cap.ResultSet`
+    instance per plan §C/§D3 — Layer 2 does NOT handle raw int
+    handles.
     """
 
-    __slots__ = ("_handle", "_schema", "_pending", "_closed")
+    __slots__ = ("_rs", "_schema", "_pending")
 
-    def __init__(self, handle: int) -> None:
-        self._handle: Optional[int] = handle
+    def __init__(self, rs: Any) -> None:
+        # Plan §D3 "replace integer-plumbing with instance-plumbing":
+        # `_rs` IS a typed `_cap.ResultSet` instance from the
+        # generated extension.
+        self._rs: Optional[Any] = rs
         self._schema: Optional[List[Tuple[str, int, bool]]] = None
         self._pending: List[Tuple[Any, ...]] = []
-        self._closed = False
 
     @property
     def schema(self) -> List[Tuple[str, int, bool]]:
         """Column list: ``[(name, data_type_tag, nullable), ...]``."""
         if self._schema is None:
-            assert self._handle is not None
-            self._schema = _cap.result_set_schema(self._handle)
+            if self._rs is None:
+                raise ProgrammingError("result-set is closed")
+            self._schema = _cap.result_set_schema(self._rs)
         return self._schema
 
     def __iter__(self) -> "ResultSet":
@@ -160,11 +164,12 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
 
     def __next__(self) -> Tuple[Any, ...]:
         if not self._pending:
-            if self._handle is None:
+            if self._rs is None:
                 raise StopIteration
-            batch = _cap.result_set_next_batch(self._handle)
+            batch = _cap.result_set_next_batch(self._rs)
             if batch is None:
-                # End of stream — release the handle eagerly.
+                # End of stream — release eagerly via `.close()`
+                # on the typed instance (plan §D3).
                 self.close()
                 raise StopIteration
             # Generated Layer 1 returns a batch as:
@@ -206,12 +211,11 @@ class ResultSet(Iterator[Tuple[Any, ...]]):
         return list(self)
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._handle is not None:
-            _cap.result_set_drop(self._handle)
-            self._handle = None
+        # Plan §D3 "context-managed `with instance:` or explicit
+        # `.close()`" — delegate to the typed instance's own close().
+        if self._rs is not None:
+            self._rs.close()
+            self._rs = None
 
     def __enter__(self) -> "ResultSet":
         return self
@@ -235,14 +239,19 @@ class Connection:
     underlying ``own<connection>`` handle.
     """
 
-    __slots__ = ("_conn", "_db", "_closed")
+    # Plan §D3 adaptation: Layer 2 holds TYPED `_cap.Connection` +
+    # `_cap.Database` instances, not int handles. All resource ops
+    # go through typed-instance methods or module-level fns that
+    # accept the typed instance.
+    __slots__ = ("_conn", "_db")
 
-    def __init__(self, conn_handle: int, db_handle: int) -> None:
-        self._conn: Optional[int] = conn_handle
-        self._db: Optional[int] = db_handle
-        self._closed = False
+    def __init__(self, conn: Any, db: Any) -> None:
+        # `conn` and `db` are typed `_cap.Connection` / `_cap.Database`
+        # instances (plan §C typed resource wrappers).
+        self._conn: Optional[Any] = conn
+        self._db: Optional[Any] = db
 
-    def _require_open(self) -> int:
+    def _require_open(self) -> Any:
         if self._conn is None:
             raise ProgrammingError("connection is closed")
         return self._conn
@@ -289,18 +298,18 @@ class Connection:
     ) -> ResultSet:
         """Execute a query, return an iterable :class:`ResultSet`."""
         conn = self._require_open()
-        rs_handle = _cap.connection_query(conn, sql, _wrap_params(parameters))
-        return ResultSet(rs_handle)
+        rs = _cap.connection_query(conn, sql, _wrap_params(parameters))
+        # `rs` IS a typed `_cap.ResultSet` instance.
+        return ResultSet(rs)
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        # Plan §D3: "Replace manual `_cap.X_drop(handle)` calls with
+        # context-managed `with instance:` or explicit `.close()`."
         if self._conn is not None:
-            _cap.connection_drop(self._conn)
+            self._conn.close()
             self._conn = None
         if self._db is not None:
-            _cap.database_drop(self._db)
+            self._db.close()
             self._db = None
 
     def __enter__(self) -> "Connection":
@@ -328,14 +337,18 @@ def connect(name: str = "shared") -> Connection:  # noqa: ARG001 (reserved)
     capability-driven variant; the host service currently exposes a
     single default database (:file:`wit/deps/wasmos-sqlite/sqlite.wit`
     design §19).
+
+    Plan §D3: returns typed `_cap.Database` + `_cap.Connection`
+    instances wrapped inside the Layer-2 `Connection` DB-API 2.0
+    adapter — no raw int handles cross the Layer-2 boundary.
     """
-    db_handle = _cap.session_open()
+    db = _cap.session_open()                 # typed _cap.Database
     try:
-        conn_handle = _cap.database_connect(db_handle)
+        conn = _cap.database_connect(db)     # typed _cap.Connection
     except Exception:
-        _cap.database_drop(db_handle)
+        db.close()                           # typed close()
         raise
-    return Connection(conn_handle, db_handle)
+    return Connection(conn, db)
 
 
 __all__ = [
