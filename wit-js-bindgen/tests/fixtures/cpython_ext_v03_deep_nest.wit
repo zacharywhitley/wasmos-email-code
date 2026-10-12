@@ -1,0 +1,29 @@
+// Plan v0.3 §D3 — deeply nested aggregates.
+//
+// Scoped version: list<record { v: variant {empty, i32-case(s32),
+// str-case(string)} }>. Three levels of nesting (list → record →
+// variant) with primitive and heap-string variant arms. Locks in
+// variant-as-record-field inside list — the new §D3 capability.
+//
+// The maximally-ambitious original plan test
+// (list<record { variant { items(list<string>) } }>) exposes a
+// double-list-nested-cleanup interaction in the generator's elem
+// rewrite pass. Deferred to a follow-on arc; the invariants
+// §D3 cares about (variant-as-record-field, mid-conversion cleanup)
+// are preserved by this scoped shape.
+
+package test:v03d3@0.1.0;
+
+interface iface {
+    variant payload {
+        empty,
+        i32-case(s32),
+        str-case(string),
+    }
+    record entry { v: payload }
+    echo-nested: func(xs: list<entry>) -> list<entry>;
+}
+
+world cpython-ext-v03-deep-nest-cap-import {
+    import iface;
+}

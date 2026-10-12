@@ -2681,10 +2681,9 @@ fn emit_scalar_from_pyobject(
                     Ok(out)
                 }
                 TypeDefKind::List(inner) => {
-                    // Only support list<u8> (bytes) for now — this is
-                    // SQLite value::bytes.
+                    // list<u8> (bytes) — SQLite value::bytes.
                     if matches!(inner, Type::U8) {
-                        Ok(format!(
+                        return Ok(format!(
                             "{{ if (!PyBytes_Check({src}) && !PyByteArray_Check({src})) {{ Py_DECREF(_fast); PyErr_SetString(PyExc_TypeError, \"expected bytes\"); return NULL; }}\n\
                              \x20                       Py_buffer _buf;\n\
                              \x20                       if (PyObject_GetBuffer({src}, &_buf, PyBUF_SIMPLE) < 0) {{ Py_DECREF(_fast); return NULL; }}\n\
@@ -2693,12 +2692,50 @@ fn emit_scalar_from_pyobject(
                              \x20                       if (_buf.len > 0) memcpy(_p, _buf.buf, _buf.len);\n\
                              \x20                       {slot}.ptr = _p; {slot}.len = (size_t)_buf.len;\n\
                              \x20                       PyBuffer_Release(&_buf); }}"
-                        ))
-                    } else {
-                        Err(anyhow!(
-                            "cpython-ext: list<T> variant payload with element kind {inner:?} not supported (v0.2 scope: list<u8> only)"
-                        ))
+                        ));
                     }
+                    // Plan v0.3 §D3 — list<T> where T is not u8. Build
+                    // a heap buffer of T elements with per-element
+                    // marshal. This mirrors the top-level list input
+                    // path but writes into `{slot}` rather than a
+                    // locally-named `{local}_wit`.
+                    let elem_c = c_type_decl_name(resolve, inner);
+                    let elem_marshal = emit_list_elem_marshal_block(resolve, inner, "")?;
+                    Ok(format!(
+                        "{{ \
+                         if (!PySequence_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"expected sequence for list<T>\"); return NULL; }} \
+                         PyObject *_fast = PySequence_Fast({src}, \"expected sequence\"); \
+                         if (!_fast) return NULL; \
+                         Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast); \
+                         {slot}.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL; \
+                         if (_n > 0 && !{slot}.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
+                         if (_n > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t)_n); \
+                         {slot}.len = (size_t) _n; \
+                         for (Py_ssize_t _i = 0; _i < _n; _i++) {{ \
+                             PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i); \
+                             {elem_c} *_slot = &{slot}.ptr[_i]; \
+                             {elem_marshal} \
+                         }} \
+                         Py_DECREF(_fast); \
+                         }}"
+                    ))
+                }
+                TypeDefKind::Variant(v) => {
+                    // Plan v0.3 §D3 — variant as a record-field or
+                    // variant-arm payload inside list-element context.
+                    // We're inside a `for` loop with `_fast` alive; the
+                    // outer marshal in marshal_py_in rewrites the
+                    // closing `Py_DECREF(_fast);` to free the outer
+                    // list buffer. Insert a decref+brace block before
+                    // each error-path `return NULL;` so:
+                    //   (a) the outer rewrite picks up `Py_DECREF(_fast);`
+                    //       and prepends the list-buffer cleanup; and
+                    //   (b) the braces ensure the whole cleanup block
+                    //       runs as a unit under any brace-less `if`.
+                    let raw =
+                        emit_variant_from_pyobject_top_level(resolve, v, tid, src, slot)?;
+                    Ok(raw
+                        .replace("return NULL;", "{ Py_DECREF(_fast); return NULL; }"))
                 }
                 other => Err(anyhow!(
                     "cpython-ext: variant payload kind {other:?} not yet supported (v0.2 scope)"
@@ -2821,6 +2858,51 @@ fn emit_record_field_marshal(
                 TypeDefKind::Variant(v) => {
                     // Plan v0.3 §D2 — nested variant marshal.
                     emit_variant_from_pyobject_top_level(resolve, v, tid, src, slot)
+                }
+                TypeDefKind::List(inner) => {
+                    // Plan v0.3 §D3 — list<T> as nested value.
+                    //
+                    // Top-level context: no `_fast` outside this block.
+                    // Build a fresh heap buffer and marshal each element.
+                    // On element failure, return NULL (outer caller is
+                    // responsible for freeing anything they already
+                    // committed; we don't double-free here).
+                    let elem_c = c_type_decl_name(resolve, inner);
+                    // emit_list_elem_marshal_block assumes `_elem` is
+                    // the Python object and `_slot` is the pointer-to-
+                    // slot, and uses `_fast` for cleanup. We provide a
+                    // local `_fast` wrapping this block so inner
+                    // decrefs stay valid.
+                    let elem_marshal = emit_list_elem_marshal_block(resolve, inner, "")?;
+                    Ok(format!(
+                        "{{ \
+                         if (!PySequence_Check({src})) {{ PyErr_SetString(PyExc_TypeError, \"expected sequence for list<T>\"); return NULL; }} \
+                         PyObject *_fast = PySequence_Fast({src}, \"expected sequence\"); \
+                         if (!_fast) return NULL; \
+                         Py_ssize_t _n = PySequence_Fast_GET_SIZE(_fast); \
+                         {slot}.ptr = _n > 0 ? ({elem_c} *) PyMem_Malloc(sizeof({elem_c}) * (size_t)_n) : NULL; \
+                         if (_n > 0 && !{slot}.ptr) {{ Py_DECREF(_fast); PyErr_NoMemory(); return NULL; }} \
+                         if (_n > 0) memset({slot}.ptr, 0, sizeof({elem_c}) * (size_t)_n); \
+                         {slot}.len = (size_t) _n; \
+                         for (Py_ssize_t _i = 0; _i < _n; _i++) {{ \
+                             PyObject *_elem = PySequence_Fast_GET_ITEM(_fast, _i); \
+                             {elem_c} *_slot = &{slot}.ptr[_i]; \
+                             {elem_marshal} \
+                         }} \
+                         Py_DECREF(_fast); \
+                         }}"
+                    ))
+                }
+                TypeDefKind::Option(inner) => {
+                    // Plan v0.3 — option<T> as nested value: wit-bindgen-c
+                    // uses `{bool is_some; T val;}` struct in nested
+                    // contexts (NOT the NULL-pointer trick which only
+                    // appears at parameter top-level).
+                    let inner_marshal =
+                        emit_record_field_marshal(resolve, inner, src, &format!("{slot}.val"))?;
+                    Ok(format!(
+                        "{{ if ({src} == Py_None) {{ {slot}.is_some = false; }} else {{ {slot}.is_some = true; {inner_marshal} }} }}"
+                    ))
                 }
                 other => Err(anyhow!(
                     "cpython-ext: record field of kind {other:?} not supported (v0.2 scope)"
