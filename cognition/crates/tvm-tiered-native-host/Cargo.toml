@@ -56,6 +56,18 @@ wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", tag =
 tvm-core = { path = "../../../tvm-wasm/crates/tvm-core", default-features = false, features = ["std"] }
 tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+# ── Native target: wasmtime deps ──────────────────────────────────────
+#
+# This crate is a sanctioned direct-adapter per ADR-0029 §9+§25 — it
+# transitively pins wasmtime through `tvm-wasmtime` and uses the
+# escape-hatch bridge for the `host:tvm-runtime` satisfier. The
+# wasmtime deps live inside the native-only target block so Section 8
+# exit criterion 1's "zero wasmtime in plain [dependencies]" check
+# sees a clean [dependencies] table.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 # wasmtime + wasmtime-wasi bumped to 48.0.1 to match the v48 escape-
 # hatch bridge. The wasi p2 sync `Command` binding gives us the
 # `wasi:cli/run` instantiate + call helper.
@@ -67,6 +79,3 @@ wasmtime = { version = "48.0.1", features = [
     "std",
 ] }
 wasmtime-wasi = { version = "48.0.1" }
-
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }

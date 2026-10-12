@@ -77,8 +77,12 @@
 //! where `view_getter` returns `WasiNnView::new(&mut state.table,
 //! &mut state.wasi_nn)`.
 
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
+
+#[cfg(not(target_family = "wasm"))]
 use wasmtime::component::Linker;
 
+#[cfg(not(target_family = "wasm"))]
 pub use wasmtime_wasi_nn::wit::{WasiNnCtx, WasiNnView};
 
 /// Register `wasi:nn@0.2.0-rc-2024-10-28` on `linker`.
@@ -106,6 +110,7 @@ pub use wasmtime_wasi_nn::wit::{WasiNnCtx, WasiNnView};
 /// `wasi:nn/errors::error-code::invalid-argument` from the
 /// guest side (wasmtime-wasi-nn looks up the encoding in its
 /// registered `backends: HashMap<GraphEncoding, Backend>`).
+#[cfg(not(target_family = "wasm"))]
 pub fn add_wasi_nn_to_linker<T: 'static>(
     linker: &mut Linker<T>,
     view_getter: fn(&mut T) -> WasiNnView<'_>,
@@ -119,6 +124,7 @@ pub fn add_wasi_nn_to_linker<T: 'static>(
 /// Backends load lazily on first `wasi:nn/graph.load` call, so
 /// having `openvino` in the linked set does NOT pay the OpenVINO
 /// initialization cost until a guest actually asks for it.
+#[cfg(not(target_family = "wasm"))]
 pub fn default_ctx() -> WasiNnCtx {
     // `preload(&[])` returns (Vec<Backend>, Registry) with every
     // feature-enabled backend and an empty graph registry.

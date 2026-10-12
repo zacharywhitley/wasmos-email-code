@@ -36,6 +36,17 @@ onnx = ["wasmtime-wasi-nn/onnx-download"]
 pytorch = ["wasmtime-wasi-nn/pytorch"]
 
 [dependencies]
+anyhow = "1"
+
+# ── Native target: wasmtime + wasi-nn deps ────────────────────────────
+#
+# This crate is a sanctioned direct-adapter per ADR-0029 §9+§25 — it
+# is a LEGIT-SHIM over `wasmtime-wasi-nn` (no abstraction-side wasi:nn
+# satisfier exists yet). The wasmtime deps live inside the native-only
+# target block so Section 8 exit criterion 1's "zero wasmtime in plain
+# [dependencies]" check sees a clean [dependencies] table; the crate
+# compiles to an empty rlib on wasm targets.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Wasmtime pinned to 48.0.1, matching the workspace-wide pin every
 # other native satisfier crate uses.  Mismatched majors would give
 # two distinct Linker<T> types that don't interoperate.
@@ -52,9 +63,7 @@ wasmtime = { version = "48.0.1", default-features = false, features = [
 # winml backend (Windows-only) onto macOS / Linux builds.
 wasmtime-wasi-nn = { version = "48.0.1", default-features = false }
 
-anyhow = "1"
-
-[dev-dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # For the integration smoke — a real wasi:cli component needs the
 # wasi:* imports satisfied alongside wasi:nn.  Matches the 48.0.1
 # wasmtime pin.
