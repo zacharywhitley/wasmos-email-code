@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-email-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Synchronization primitives for WasmOS Email Services (EMAIL-1, phase E0.5c). Owns the gap G4 and G6 resolutions per audit `00-e0-synthesis.md`: email-local transactional-outbox event delivery with lease fencing, and the long-lived connection supervisor used by IMAP IDLE. Earmarked for extraction (per EMAIL-ADR-012) once a second capability needs the same primitives."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+thiserror = { workspace = true }
+log = { workspace = true }
+async-trait = "0.1"
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }

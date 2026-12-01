@@ -1,0 +1,31 @@
+[package]
+name = "wasmos-email-store"
+version = "0.1.0"
+edition = "2021"
+description = "Durable local store for WasmOS Email Services (EMAIL-1, phase E2). SQLite metadata (bundled libsqlite3-sys, FTS5 compiled in) + content-addressed blob layer on the native filesystem with staged-finalize, blake3 streaming digests, per-account path scoping, and reference-counted GC sweep. Earmarked for extraction to a generic wasmos-store once a second capability needs identical semantics (ADR-012)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# 10k-message corpus money test; disabled by default because it
+# generates ~100 MB of fixture data on first run.
+corpus = []
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+thiserror = { workspace = true }
+blake3 = { workspace = true }
+log = { workspace = true }
+# Shared workspace SQLite path. sqlite-component-core is what
+# `wasmos-sqlite` wraps; depending on it directly keeps the single
+# `links = "sqlite3"` path in the workspace intact.
+sqlite-component-core = { git = "https://github.com/tegmentum/sqlite-wasm.git", tag = "v0.1.0" }
+uuid = { version = "1", default-features = false, features = ["v4", "fast-rng"] }
+icu_segmenter = "2.4.0"
+
+[dev-dependencies]
+tempfile = "3"
+libc = "0.2"

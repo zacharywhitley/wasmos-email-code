@@ -1,0 +1,7 @@
+From: =?UTF-8?Q?Caf=C3=A9_Bar?= <alice@example.com>
+To: bob@example.com
+Subject: =?UTF-8?Q?Caf=C3=A9_subject?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Encoded-word Q subject.

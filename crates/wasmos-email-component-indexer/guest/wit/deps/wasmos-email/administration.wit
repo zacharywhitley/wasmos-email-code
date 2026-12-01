@@ -1,0 +1,16 @@
+package wasmos:email@0.1.0;
+
+interface administration {
+    use types.{email-error, mailbox-id};
+
+    /// Rebuild the FTS5 index for `mailbox`. Idempotent.
+    rebuild-search-index: func(mailbox: mailbox-id) -> result<_, email-error>;
+
+    /// Run GC over the blob store — remove any blob with refcount 0.
+    /// Returns the number of digests reclaimed.
+    sweep-unreferenced-blobs: func() -> result<u64, email-error>;
+
+    /// Run schema check — returns OK if the DB version matches the
+    /// binary's expected version.
+    check-schema: func() -> result<_, email-error>;
+}

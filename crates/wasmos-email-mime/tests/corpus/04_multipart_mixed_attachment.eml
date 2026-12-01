@@ -1,0 +1,17 @@
+From: alice@example.com
+To: bob@example.com
+Subject: With attachment
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="MIX"
+
+--MIX
+Content-Type: text/plain; charset=utf-8
+
+See attached.
+--MIX
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="data.bin"
+Content-Transfer-Encoding: base64
+
+SGVsbG8sIHdvcmxkIQ==
+--MIX--

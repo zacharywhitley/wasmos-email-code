@@ -1,0 +1,30 @@
+[package]
+name = "wasmos-email-transport-tcp"
+version = "0.1.0"
+edition = "2021"
+description = "TCP + TLS transport provider for WasmOS Email Services (EMAIL-1, phase E0.5a / gap G1 resolution). Implements `wasmos_transport_trait::TransportProvider` for `tcp+tls://` origins (IMAP 993 / 143 STARTTLS, SMTP submission 587 STARTTLS / 465 implicit TLS). Rustls with the `ring` provider (workspace pin — see audit `00-e0-synthesis.md` §3 adaptation 7). Earmarked for extraction once a second capability needs bare TCP + TLS."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+thiserror = { workspace = true }
+log = { workspace = true }
+wasmos-transport-trait = { path = "../wasmos-transport-trait" }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "rt", "macros", "time"] }
+# D3: rustls 0.23 with the `ring` CryptoProvider. aws-lc-rs is
+# avoided workspace-wide (R0-16; breaks wasm32-wasip2 builds). Pinning
+# here until the workspace-wide flip ships; downstream crates picking
+# up this one must also disable default features.
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls-native-certs = "0.7"
+rustls-pki-types = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "net", "sync", "rt", "rt-multi-thread", "macros", "time"] }
+rcgen = "0.13"

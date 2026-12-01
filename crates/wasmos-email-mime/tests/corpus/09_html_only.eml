@@ -1,0 +1,7 @@
+From: alice@example.com
+To: bob@example.com
+Subject: HTML only
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Hello.</p></body></html>

@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-email-provider-mock-imap"
+version = "0.1.0"
+edition = "2021"
+description = "In-process IMAP simulator (EMAIL-1, phase E4). Implements `Provider` with UID + UIDVALIDITY semantics without a real IMAP server, so the contract suite can witness A-04 (two providers share the canonical engine) with a Dovecot fixture optional."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+wasmos-email-provider-contract-suite = { path = "../wasmos-email-provider-contract-suite" }

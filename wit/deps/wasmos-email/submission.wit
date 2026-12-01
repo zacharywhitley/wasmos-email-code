@@ -1,0 +1,52 @@
+package wasmos:email@0.1.0;
+
+interface submission {
+    use types.{draft-id, submission-id, email-error};
+
+    /// Outcome of one submission attempt.
+    variant outcome {
+        /// Upstream accepted and returned its own message id.
+        sent(string),
+        /// Upstream rejected with a durable code.
+        rejected(rejected-info),
+        /// Transport closed between DATA and 250; whether the
+        /// message arrived is unknown. The app decides retry policy.
+        ambiguous(u64),
+    }
+
+    record rejected-info {
+        code: u16,
+        reason: string,
+    }
+
+    /// Submission state.
+    enum state {
+        queued,
+        sending,
+        sent,
+        retrying,
+        failed,
+        cancelled,
+    }
+
+    /// Full submission record.
+    record record-info {
+        id: submission-id,
+        draft: draft-id,
+        state: state,
+        attempts: u32,
+        last-outcome: option<outcome>,
+    }
+
+    /// Enqueue a draft for submission. Finalises the draft to its
+    /// RFC 5322 bytes and durably persists them before the network
+    /// attempt (ADR-006 transactional outbox).
+    submit: func(draft: draft-id) -> result<submission-id, email-error>;
+
+    /// Read a submission row.
+    get-one: func(id: submission-id) -> result<record-info, email-error>;
+
+    /// Cancel a queued submission. Returns `conflict` if the
+    /// submission has already moved past the cancellable state.
+    cancel: func(id: submission-id) -> result<_, email-error>;
+}

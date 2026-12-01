@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-email-provider-local"
+version = "0.1.0"
+edition = "2021"
+description = "Local-only provider adapter (EMAIL-1, phase E4; satisfies F-06). No network I/O; drives the canonical engine against an in-process mailbox simulation. Used as the first `Provider` impl to witness ADR-003 provider independence."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }

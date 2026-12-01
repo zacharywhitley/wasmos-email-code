@@ -1,0 +1,244 @@
+// wasmos:email@0.1.0 — email capability family, shared types.
+//
+// Guest-facing WIT for the EMAIL-1 campaign. See:
+//
+// - Directive §7 (WIT interface design).
+// - EMAIL-ADR-003 (canonical model is provider-independent).
+// - EMAIL-ADR-004 (identity, content, membership, and state are
+//   distinct — reflected in the resource and record shapes defined
+//   across this package).
+// - EMAIL-ADR-011 (language-neutral surface — no provider-specific
+//   types escape this package's interfaces).
+//
+// Versioning follows the house convention (audit `02-wit-conventions`):
+// additive evolution stays at `@0.1.0`; a semantic break renames the
+// package or splits a new interface. The directive marks this a
+// proposed version, not a stability claim.
+//
+// Shared types live here; every interface in this package `use`s from
+// this module rather than redefining identities, pagination, or errors.
+
+package wasmos:email@0.1.0;
+
+/// Common types shared by every interface in `wasmos:email`.
+interface types {
+    // ---------- Identifiers ----------
+
+    /// Opaque local identifier for an email account registered in the
+    /// host. Account registration binds the account to one or more
+    /// authorized connections (directive §5.1) and never to raw
+    /// credentials.
+    type account-id = string;
+
+    /// Opaque local identifier for a mailbox / label / provider-folder.
+    /// Scope: per account. Not stable across different accounts.
+    type mailbox-id = string;
+
+    /// Opaque local identifier for a canonical message. Stable across
+    /// provider identity churn (directive §6.3 — the local id is not
+    /// the provider id).
+    type message-id = string;
+
+    /// Opaque local identifier for a mutable draft.
+    type draft-id = string;
+
+    /// Opaque local identifier for an outbound submission (durable
+    /// record in the outbox).
+    type submission-id = string;
+
+    /// Opaque local identifier for an attachment. Per-message-version
+    /// scoped (ADR-004).
+    type attachment-id = string;
+
+    /// Blake3 content digest (32 bytes) of a finalized blob.
+    type content-digest = list<u8>;
+
+    /// Opaque, authorization-bound, expirable pagination cursor.
+    /// Callers must treat cursors as opaque bytes — the host is free
+    /// to encode authorization context, page position, filter
+    /// fingerprint, and/or an expiration inside.
+    type cursor = string;
+
+    // ---------- Time ----------
+
+    /// Wall-clock instant. Seconds + nanoseconds since Unix epoch.
+    /// Shape matches `wasmos:chronos/types.datetime` and the
+    /// WASI-pinned `wasi:clocks/wall-clock.datetime` (house
+    /// convention — audit `02-wit-conventions` §Streams, pagination,
+    /// timestamps).
+    record timestamp {
+        seconds: s64,
+        nanoseconds: u32,
+    }
+
+    // ---------- Address ----------
+
+    /// A parsed RFC 5322 mailbox-list entry. `display-name` is the
+    /// human-friendly label (if present); `email` is the normalized
+    /// addr-spec (localpart@domain). The directive §6.5 requires
+    /// preserving the original representation elsewhere — this record
+    /// is the parsed-and-normalized view.
+    record address {
+        display-name: option<string>,
+        email: string,
+    }
+
+    // ---------- Providers ----------
+
+    /// Which upstream provider an account is backed by. `local` is
+    /// the no-remote local-only provider (directive §21 — supports
+    /// archival import, offline testing, and future mail-server app
+    /// backends). `extension` is a non-first-party conforming
+    /// provider loaded through the adapter extension mechanism
+    /// (directive §8.5).
+    enum provider-kind {
+        imap,
+        jmap,
+        gmail,
+        microsoft-graph,
+        pop3,
+        local,
+        extension,
+    }
+
+    // ---------- Errors ----------
+
+    /// Taxonomy of email-service errors. Operation-specific errors
+    /// decode into one of these codes; the human-readable `message`
+    /// in [`email-error`] carries additional, sanitized detail.
+    ///
+    /// Production error messages must be sanitized (directive §7.1 —
+    /// they shall not expose credentials, raw authorization headers,
+    /// private provider responses, or unauthorized message content).
+    enum error-code {
+        /// Caller lacks the specific permission or grant constraint
+        /// required for this operation.
+        permission-denied,
+        /// Addressed resource does not exist (or, with
+        /// authorization-aware lookup, is not visible to the caller).
+        not-found,
+        /// Caller-supplied argument is syntactically or semantically
+        /// invalid.
+        invalid-argument,
+        /// Operation is well-formed but not supported by this
+        /// deployment (e.g., JMAP on an IMAP-only account; purge
+        /// without purge authority — but see `permission-denied` for
+        /// the authority case).
+        unsupported,
+        /// Required network connectivity is unavailable; retry after
+        /// reconnect.
+        offline,
+        /// Provider credentials or token refresh is required; the
+        /// host owns the refresh flow.
+        authentication-required,
+        /// The authorized connection backing this account has been
+        /// revoked; no further remote operations will be attempted.
+        connection-revoked,
+        /// Rate-limited either by the local scheduler or by the
+        /// provider. `retry-after-ms` typically populated.
+        rate-limited,
+        /// Account, tenant, or global storage / network / recipient
+        /// quota exhausted.
+        quota-exceeded,
+        /// Optimistic concurrency conflict (e.g., stale draft version,
+        /// stale sync lease, idempotency-key / payload mismatch).
+        conflict,
+        /// Pagination cursor has expired or no longer matches its
+        /// filter fingerprint. Caller should restart from the first
+        /// page.
+        stale-cursor,
+        /// Content is not materialized locally and could not be
+        /// fetched on-demand (e.g., attachment retention policy
+        /// evicted it, provider access unavailable).
+        content-unavailable,
+        /// MIME parsing failed or violated a resource limit
+        /// (directive §13.4).
+        malformed-message,
+        /// A provider reported an error that could not be mapped to
+        /// a more specific code. `message` contains the sanitized
+        /// provider detail.
+        provider-error,
+        /// Local storage (SQLite or blob) raised an error.
+        storage-error,
+        /// Submission was transmitted but the outcome is not
+        /// confirmed — never silently converted into `failed`
+        /// (directive EMAIL-I13, §17.5, EMAIL-ADR-009).
+        outcome-unknown,
+        /// Unclassified / internal invariant violation. Hosts should
+        /// treat these as bugs.
+        internal,
+    }
+
+    /// Error carried by every fallible operation. Contains the
+    /// structured `code`, a sanitized human message, a boolean
+    /// `retryable` hint, and (when applicable) a provider- or
+    /// scheduler-advised `retry-after-ms`.
+    ///
+    /// The `retryable` + `retry-after-ms` convention is established
+    /// here for the first time in the wasmos WIT tree (audit
+    /// `02-wit-conventions` found no precedent); EMAIL-ADR-011
+    /// records that email introduces it and leaves extraction to a
+    /// future shared types package once a second consumer appears.
+    record email-error {
+        code: error-code,
+        message: string,
+        retryable: bool,
+        retry-after-ms: option<u64>,
+    }
+
+    // ---------- Content materialization state ----------
+
+    /// How much of a message / attachment is locally available.
+    /// Distinguishing these is directive invariant SYNC-I10.
+    enum content-state {
+        /// Content is not locally available and cannot be rendered
+        /// without a successful on-demand fetch.
+        unavailable,
+        /// Only metadata is local (headers, addresses, flags,
+        /// memberships).
+        metadata-only,
+        /// Some parts of the message are materialized (e.g., body
+        /// present, some attachments absent).
+        partially-materialized,
+        /// Every part of the message that the provider exposed is
+        /// locally available.
+        materialized,
+    }
+
+    // ---------- Pagination ----------
+
+    /// Request shape for paginated listings. `limit` is advisory;
+    /// the host may return fewer rows for budget reasons.
+    record page-request {
+        limit: u32,
+        after: option<cursor>,
+    }
+
+    /// Returned alongside a page of results.
+    record page-info {
+        next: option<cursor>,
+        /// `true` when the page represents all currently available
+        /// local evidence for this query; `false` when the result is
+        /// known partial (missing materialization, index lag,
+        /// cursor-truncated). See directive §14.3 for distinguishing
+        /// index lag from genuine absence.
+        complete: bool,
+    }
+
+    // ---------- Shared message summary ----------
+
+    /// Compact, authorization-scoped summary of a message. Returned
+    /// by listings and search results. Full detail (addresses,
+    /// headers, body, parts) requires opening a `message` resource
+    /// through the `messages` interface.
+    record message-summary {
+        id: message-id,
+        subject: option<string>,
+        %from: list<address>,
+        received-at: option<timestamp>,
+        unread: bool,
+        flagged: bool,
+        has-attachments: bool,
+        content-state: content-state,
+    }
+}

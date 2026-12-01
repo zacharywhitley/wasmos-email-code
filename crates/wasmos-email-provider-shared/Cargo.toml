@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-email-provider-shared"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical domain engine shared by every provider adapter (EMAIL-1, phase E4). Owns UID windowing, fetch planning, and change reconciliation so a Gmail ⟷ IMAP ⟷ JMAP swap does not reshape the on-disk model (A-04, ADR-003)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+wasmos-email-store = { path = "../wasmos-email-store" }
+thiserror = { workspace = true }
+log = { workspace = true }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+tempfile = "3"

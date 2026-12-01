@@ -1,0 +1,14 @@
+[package]
+name = "wasmos-email-guest-host"
+version = "0.1.0"
+edition = "2021"
+description = "Wasmtime-driven inspection of the wasmos-email-guest-reference WASI Preview 2 component. Loads the guest .wasm via wasmtime's component loader and enumerates its WIT imports — a real wasmtime consumer of the component's interface declarations."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmtime = { version = "40", default-features = false, features = ["runtime", "component-model", "cranelift"] }
+wasmtime-wasi = "40"
+anyhow = "1"

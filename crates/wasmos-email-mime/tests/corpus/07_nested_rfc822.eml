@@ -1,0 +1,21 @@
+From: alice@example.com
+To: bob@example.com
+Subject: Forwarded
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="OUTER"
+
+--OUTER
+Content-Type: text/plain; charset=utf-8
+
+FYI below.
+--OUTER
+Content-Type: message/rfc822
+
+From: carol@example.com
+To: alice@example.com
+Subject: Original
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Original body.
+--OUTER--

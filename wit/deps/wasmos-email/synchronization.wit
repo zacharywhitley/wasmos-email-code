@@ -1,0 +1,20 @@
+package wasmos:email@0.1.0;
+
+interface synchronization {
+    use types.{account-id, mailbox-id, email-error};
+
+    /// Request a sync of `account`. Rate-limited by the supervisor.
+    request-sync: func(account: account-id) -> result<_, email-error>;
+
+    /// Request a full mailbox resync (bypasses the local cursor).
+    request-full-resync: func(mailbox: mailbox-id) -> result<_, email-error>;
+
+    /// Summary of sync state for one account.
+    record status {
+        last-sync-ms: option<s64>,
+        last-error: option<string>,
+        pending-mutations: u32,
+    }
+
+    get-status: func(account: account-id) -> result<status, email-error>;
+}

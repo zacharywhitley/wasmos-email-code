@@ -1,0 +1,58 @@
+package wasmos:email@0.1.0;
+
+interface drafts {
+    use types.{account-id, draft-id, message-id, email-error, address};
+
+    /// Draft lifecycle state.
+    enum state {
+        editing,
+        submitting,
+        submitted,
+        failed,
+    }
+
+    /// Body alternatives.
+    record body {
+        plain: option<string>,
+        html: option<string>,
+    }
+
+    /// Full draft record.
+    record draft {
+        id: draft-id,
+        account: account-id,
+        subject: option<string>,
+        %from: list<address>,
+        %to: list<address>,
+        cc: list<address>,
+        bcc: list<address>,
+        reply-to: list<address>,
+        body: body,
+        in-reply-to: option<message-id>,
+        state: state,
+    }
+
+    /// Specification used to create or update a draft.
+    record spec {
+        subject: option<string>,
+        %from: list<address>,
+        %to: list<address>,
+        cc: list<address>,
+        bcc: list<address>,
+        reply-to: list<address>,
+        body: body,
+        in-reply-to: option<message-id>,
+    }
+
+    /// Create a new draft.
+    create: func(account: account-id, spec: spec) -> result<draft-id, email-error>;
+
+    /// Update a draft. Only allowed while `state == editing`.
+    update: func(id: draft-id, spec: spec) -> result<_, email-error>;
+
+    /// Discard a draft. Idempotent.
+    discard: func(id: draft-id) -> result<_, email-error>;
+
+    /// Read a draft.
+    get-one: func(id: draft-id) -> result<draft, email-error>;
+}

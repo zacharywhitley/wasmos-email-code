@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-email-component-indexer"
+version = "0.1.0"
+edition = "2021"
+description = "Reference guest component: subscribes to new-message events, parses MIME, emits a structured index. Witnesses I-01 (a guest consumes the email WIT) and the §29.4 E3 money test. ADR-011 language-neutral; the Rust impl here is the first of four polyglot legs."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-mime = { path = "../wasmos-email-mime" }
+wasmos-email-service = { path = "../wasmos-email-service" }
+wasmos-email-sync = { path = "../wasmos-email-sync" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+serde_json = { workspace = true }
+wasmos-email-store = { path = "../wasmos-email-store" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+wasmos-email-provider-local = { path = "../wasmos-email-provider-local" }
+wasmos-email-provider-shared = { path = "../wasmos-email-provider-shared" }

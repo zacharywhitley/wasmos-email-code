@@ -1,0 +1,8 @@
+From: alice@example.com
+To: bob@example.com, carol@example.com
+Cc: dave@example.com
+Subject: Multiple recipients
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Hi team.

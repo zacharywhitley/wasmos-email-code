@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-email-provider-jmap"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal JMAP client + Provider adapter (EMAIL-1, phase E7; resolves R0-17 — jmap-client's reqwest coupling incompatible with authorized-HTTP)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+wasmos-email-http = { path = "../wasmos-email-http" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+bytes = "1"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread", "net", "io-util", "sync"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }
+http-body-util = "0.1"

@@ -1,0 +1,20 @@
+package local:indexer-guest;
+
+interface scenario {
+    record summary {
+        mailbox-names: list<string>,
+        matched-message-id: option<string>,
+        attachment-round-trip-ok: bool,
+        reply-subject: option<string>,
+        submission-id: string,
+        submission-state: string,
+    }
+    run-scenario: func() -> summary;
+}
+
+world indexer-guest {
+    import wasmos:email/mailboxes@0.1.0;
+    import wasmos:email/events@0.1.0;
+
+    export scenario;
+}

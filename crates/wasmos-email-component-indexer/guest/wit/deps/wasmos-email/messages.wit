@@ -1,0 +1,74 @@
+package wasmos:email@0.1.0;
+
+interface messages {
+    use types.{message-id, message-summary, address, email-error};
+    use accounts.{account};
+
+    /// One header line, preserved as it appeared in the message
+    /// where available. See directive §6.5 and EMAIL-ADR-013 — the
+    /// `headers` list is an ordered representation; the parsed
+    /// typed fields live elsewhere in `message-detail`.
+    record header {
+        name: string,
+        value: string,
+    }
+
+    /// Full metadata for one message. The RFC Message-ID is
+    /// `option` because it may be absent from a malformed message
+    /// OR intentionally stripped by a provider; `in-reply-to` /
+    /// `references` enable local threading (directive §15.2).
+    record message-detail {
+        summary: message-summary,
+        %to: list<address>,
+        cc: list<address>,
+        reply-to: list<address>,
+        internet-message-id: option<string>,
+        in-reply-to: option<string>,
+        references: list<string>,
+    }
+
+    /// Which body representation to open as a stream.
+    enum body-kind {
+        /// Decoded plain-text alternative.
+        plain-text,
+        /// Decoded HTML alternative — UNTRUSTED. Callers performing
+        /// rendering MUST route through a separate sanitization /
+        /// safe-rendering path (EMAIL-ADR-013, directive §13.5).
+        html,
+        /// Original RFC 5322 byte stream. Requires
+        /// `email.message.raw`. Returns `content-unavailable` for
+        /// messages where the provider never exposed the raw bytes
+        /// AND no local preservation is present.
+        raw-message,
+    }
+
+    /// Handle to a single message, bound to the account resource
+    /// that produced it. Dropping does not modify state; reading
+    /// the body does NOT mark the message read (directive §7.3 —
+    /// state mutation requires the `mutations` interface).
+    resource message {
+        describe: func() -> result<message-detail, email-error>;
+
+        /// Full ordered header list. Preserves the appearance of
+        /// the original where available.
+        headers: func() -> result<list<header>, email-error>;
+
+        /// Read one chunk of the selected body. Streaming over
+        /// wasi:io/streams lands when the wasi:io package is in-tree
+        /// as a wit dep.
+        read-body-chunk: func(
+            kind: body-kind,
+            offset: u64,
+            max-bytes: u32,
+        ) -> result<list<u8>, email-error>;
+    }
+
+    /// Look up a message by local id against the given account.
+    /// Returns `not-found` when either the id is unknown OR the
+    /// caller is not authorized to see the message (indistinguishable
+    /// across the WIT boundary; SEC-01 witness).
+    open: func(
+        account: borrow<account>,
+        id: message-id,
+    ) -> result<message, email-error>;
+}

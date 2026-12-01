@@ -1,0 +1,24 @@
+[package]
+name = "wasmos-email-perf-check"
+version = "0.1.0"
+edition = "2021"
+description = "Perf-threshold CI check for WasmOS Email Services (EMAIL-1, phase E9-S1). Loads `conformance/perf-thresholds.toml`, runs the per-phase micro-benchmarks, fails the test if any run exceeds the configured max regression percentage."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-mime = { path = "../wasmos-email-mime" }
+wasmos-email-store = { path = "../wasmos-email-store" }
+wasmos-email-sync = { path = "../wasmos-email-sync" }
+wasmos-email-service = { path = "../wasmos-email-service" }
+wasmos-email-provider-local = { path = "../wasmos-email-provider-local" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }

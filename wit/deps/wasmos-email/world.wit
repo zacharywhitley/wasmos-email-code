@@ -1,0 +1,18 @@
+package wasmos:email@0.1.0;
+
+world email {
+    export types;
+    export accounts;
+    export messages;
+    export search;
+    export attachments;
+    export mailboxes;
+    export mutations;
+    export deletion;
+    export drafts;
+    export submission;
+    export synchronization;
+    export events;
+    export account-admin;
+    export administration;
+}

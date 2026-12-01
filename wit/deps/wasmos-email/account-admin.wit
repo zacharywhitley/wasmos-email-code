@@ -1,0 +1,19 @@
+package wasmos:email@0.1.0;
+
+interface account-admin {
+    use types.{account-id, provider-kind, email-error};
+
+    /// Register a new account. Binds it to a provider-kind + an
+    /// opaque authorized-connection handle (the connection itself
+    /// never crosses the WIT boundary, per EMAIL-I1).
+    record registration {
+        display-name: string,
+        provider-kind: provider-kind,
+    }
+
+    register: func(spec: registration) -> result<account-id, email-error>;
+
+    /// Deregister an account. Does NOT delete upstream content; a
+    /// separate purge is required.
+    deregister: func(id: account-id) -> result<_, email-error>;
+}

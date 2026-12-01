@@ -1,0 +1,10 @@
+package local:minimal-indexer;
+
+interface summary {
+    report: func(message: string) -> string;
+}
+
+world minimal-indexer {
+    import summary;
+    export list-accounts: func() -> list<string>;
+}

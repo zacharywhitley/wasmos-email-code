@@ -1,0 +1,11 @@
+package wasmos:email@0.1.0;
+
+interface mutations {
+    use types.{message-id, mailbox-id, email-error};
+
+    /// Move one message to a different mailbox.
+    move-message: func(id: message-id, to: mailbox-id) -> result<_, email-error>;
+
+    /// Replace the flag set on a message. Full set (not a delta).
+    set-flags: func(id: message-id, flag-names: list<string>) -> result<_, email-error>;
+}

@@ -1,0 +1,28 @@
+package wasmos:email@0.1.0;
+
+interface attachments {
+    use types.{attachment-id, email-error, content-digest};
+
+    /// One attachment's metadata.
+    record descriptor {
+        id: attachment-id,
+        filename: option<string>,
+        media-type: string,
+        content-id: option<string>,
+        disposition: string,
+        digest: content-digest,
+        size-bytes: u64,
+    }
+
+    /// Describe an attachment without opening its content.
+    describe: func(id: attachment-id) -> result<descriptor, email-error>;
+
+    /// Read one chunk of attachment bytes starting at `offset`.
+    /// Streaming reads over wasi:io/streams land in a follow-on
+    /// slice once the wasi:io package is in-tree.
+    read-chunk: func(
+        id: attachment-id,
+        offset: u64,
+        max-bytes: u32,
+    ) -> result<list<u8>, email-error>;
+}

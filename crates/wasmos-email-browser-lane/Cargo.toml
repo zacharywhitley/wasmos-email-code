@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-email-browser-lane"
+version = "0.1.0"
+edition = "2021"
+description = "Browser-lane transport provider for WasmOS Email Services (EMAIL-1 R0-09 resolution). Routes IMAP / SMTP connections through a WebSocket relay when the deployment target has no direct TCP (browser WASI). The service layer sees the same TransportProvider trait as the native TCP lane."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-transport-trait = { path = "../wasmos-transport-trait" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+tokio = { workspace = true, features = ["sync", "rt", "macros", "io-util", "net"] }
+tokio-tungstenite = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread", "sync", "io-util"] }

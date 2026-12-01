@@ -1,0 +1,35 @@
+[package]
+name = "wasmos-email-types"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical, provider-independent email domain types for the WasmOS Email Services (EMAIL-1) campaign. Implements EMAIL-ADR-003 (provider independence) and EMAIL-ADR-004 (identity / content / membership / state distinctions). No wasmtime dep: this crate is the pure-Rust foundation every email crate builds on."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = ["serde"]
+# serde derive support for every public type. Default-on because the
+# email store / sync / event substrate round-trips these through
+# SQLite BLOB columns and JSON event payloads.
+serde = ["dep:serde"]
+
+[dependencies]
+# Workspace-pinned error / logging facades, same convention as every
+# other wasmos crate.
+thiserror = { workspace = true }
+# Content digest primitive. blake3 is already workspace-pinned and
+# matches the existing CAS implementation in wasmos-artifact-cache
+# (audit `04-blob-storage` §Canonical API).
+blake3 = { workspace = true }
+# serde is gated on the default-on `serde` feature.
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[dev-dependencies]
+# Smoke tests use the serde feature for round-trip coverage.
+serde_json = { workspace = true }
+# Property-based identity invariant tests (directive §29 money
+# tests for the four-identity model). Direct dev-dep; not promoted
+# to workspace.dependencies because no other crate consumes it yet.
+proptest = "1"

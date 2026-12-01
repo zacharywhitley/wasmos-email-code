@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-email-service"
+version = "0.1.0"
+edition = "2021"
+description = "Host-side email service (EMAIL-1, phase E3). Combines wasmos-email-types + wasmos-email-mime + wasmos-email-store + wasmos-email-sync behind a grant-gated dispatcher. ADR-007 independent authority dimensions enforced at every WIT interface boundary; ADR-012 account aggregate stays email-owned until a second capability demands extraction."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-mime = { path = "../wasmos-email-mime" }
+wasmos-email-store = { path = "../wasmos-email-store" }
+wasmos-email-sync = { path = "../wasmos-email-sync" }
+thiserror = { workspace = true }
+log = { workspace = true }
+async-trait = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+async-trait = "0.1"
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+wasmos-email-provider-local = { path = "../wasmos-email-provider-local" }
+wasmos-email-provider-shared = { path = "../wasmos-email-provider-shared" }

@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-email-provider-gmail"
+version = "0.1.0"
+edition = "2021"
+description = "Gmail REST API provider adapter (EMAIL-1, phase E7). Wraps the users.messages.list / get / modify / send endpoints behind the shared Provider trait."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+wasmos-email-http = { path = "../wasmos-email-http" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+bytes = "1"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+base64 = "0.22"
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread", "net", "io-util", "sync"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }
+http-body-util = "0.1"
+wasmos-email-provider-contract-suite = { path = "../wasmos-email-provider-contract-suite" }

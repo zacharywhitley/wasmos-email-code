@@ -1,0 +1,7 @@
+__pycache__/
+node_modules/
+package.json
+package-lock.json
+rust-component/target/
+rust-component/Cargo.lock
+*.wasm

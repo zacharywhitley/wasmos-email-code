@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-email-provider-contract-suite"
+version = "0.1.0"
+edition = "2021"
+description = "Parametrised assertions that every Provider impl must satisfy (EMAIL-1, phase E4; I-02 witness). Runs the same ~six checks against local, IMAP, Gmail, JMAP."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+thiserror = { workspace = true }
+async-trait = "0.1"
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+wasmos-email-provider-local = { path = "../wasmos-email-provider-local" }

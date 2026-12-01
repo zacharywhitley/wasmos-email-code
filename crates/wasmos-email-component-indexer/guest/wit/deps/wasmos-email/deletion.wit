@@ -1,0 +1,8 @@
+package wasmos:email@0.1.0;
+
+interface deletion {
+    use types.{message-id, email-error};
+
+    /// Permanently delete a message. Not recoverable (no undelete).
+    purge: func(id: message-id) -> result<_, email-error>;
+}

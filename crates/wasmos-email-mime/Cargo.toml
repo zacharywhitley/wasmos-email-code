@@ -1,0 +1,43 @@
+[package]
+name = "wasmos-email-mime"
+version = "0.1.0"
+edition = "2021"
+description = "MIME framing and processing for WasmOS Email Services (EMAIL-1, phase E1). Builds on Stalwart's mail-parser + mail-builder; adds streaming framing (R0-15), resource limits (directive §13.4), parse-mode policy (strict / tolerant / preservation), and the canonical content representation that `wasmos-email-types` describes. Pure-Rust, no wasmtime."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enables the differential parser harness against Python stdlib
+# `email`. Not a build-time dep on Python; the test spawns `python3`
+# as a subprocess. Gated so CI without Python doesn't fail.
+differential = ["dep:base64"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+thiserror = { workspace = true }
+# Stalwart's pure-Rust MIME parser. Audit `07-rust-email-dep-audit`
+# selects this one with ~250 LOC framing on top (R0-15) so large
+# attachments do not become a whole-buffer `Vec<u8>` crossing the
+# component boundary. Version selection TBD during E1 (set by the
+# dependency audit output; this crate currently stubs the surface).
+mail-parser = { version = "0.11" }
+# Companion generator — used by composition / draft rendering.
+mail-builder = { version = "0.4" }
+# Character-set decoding. Already workspace-pinned in the greater
+# wasmos tree (audit 07 §encoding_rs); importing it here keeps the
+# API shape consistent across crates even though mail-parser pulls it
+# transitively.
+encoding_rs = "0.8"
+# Content digest for streamed attachment sinks. Shared workspace pin
+# per `wasmos-email-types`.
+blake3 = { workspace = true }
+log = { workspace = true }
+# Optional: differential harness uses this to b64-encode the Rust
+# side of binary parts for cross-engine comparison.
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

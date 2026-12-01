@@ -1,0 +1,39 @@
+package wasmos:email@0.1.0;
+
+interface accounts {
+    use types.{account-id, provider-kind, email-error};
+
+    /// Caller-visible summary of one registered account.
+    record account-summary {
+        id: account-id,
+        /// Human-readable label (as configured by whoever registered
+        /// the account; sanitized before display).
+        display-name: string,
+        provider: provider-kind,
+        /// `true` when the backing authorized connection is reachable
+        /// AND the current credentials can authenticate. `false` when
+        /// the account is offline, authentication is required, or
+        /// the connection has been revoked. Call `account.describe`
+        /// for the specific reason.
+        connected: bool,
+    }
+
+    /// Handle bound to one account. Operations invoked through this
+    /// resource revalidate the caller's effective authority against
+    /// the account — holding this handle does NOT confer indefinite
+    /// authority (EMAIL-ADR-007, directive §7.2).
+    resource account {
+        /// Current snapshot of the account's identity + connectivity.
+        describe: func() -> result<account-summary, email-error>;
+    }
+
+    /// Enumerate every account the caller is authorized to see.
+    /// A caller granted zero `email.account.read` scope sees `[]`.
+    list-all: func() -> result<list<account-summary>, email-error>;
+
+    /// Open a handle to a specific account by id. Fails with
+    /// `not-found` when the id does not exist OR when the caller
+    /// is not authorized to see it — the two cases are indistinguishable
+    /// across the WIT boundary (SEC-01 witness depends on this).
+    open: func(id: account-id) -> result<account, email-error>;
+}

@@ -1,0 +1,44 @@
+package wasmos:email@0.1.0;
+
+interface events {
+    use types.{account-id, draft-id, mailbox-id, message-id, submission-id, email-error};
+
+    /// One normalized event payload. Variants match
+    /// wasmos_email_sync::EventPayload one-to-one.
+    variant payload {
+        message-ingested(ingest-info),
+        message-moved(move-info),
+        flag-changed(message-id),
+        deleted(message-id),
+        draft-saved(draft-id),
+        submission-state-changed(submission-id),
+    }
+
+    record ingest-info {
+        id: message-id,
+        mailbox: mailbox-id,
+    }
+
+    record move-info {
+        id: message-id,
+        %from: mailbox-id,
+        %to: mailbox-id,
+    }
+
+    /// Envelope carrying a payload + its sequence number.
+    record event {
+        seq: u64,
+        account: account-id,
+        payload: payload,
+    }
+
+    /// Subscribe to the stream. `subscriber` is a stable id; the
+    /// cursor persists across reconnects. Returns the next
+    /// outstanding event, or `none` if the stream is temporarily
+    /// idle.
+    poll: func(account: account-id, subscriber: string) -> result<option<event>, email-error>;
+
+    /// Ack an event. Advances the subscriber cursor so a later
+    /// poll starts after this seq.
+    ack: func(subscriber: string, account: account-id, seq: u64) -> result<_, email-error>;
+}

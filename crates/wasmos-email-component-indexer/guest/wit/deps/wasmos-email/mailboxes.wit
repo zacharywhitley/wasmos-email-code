@@ -1,0 +1,26 @@
+package wasmos:email@0.1.0;
+
+interface mailboxes {
+    use types.{account-id, mailbox-id, email-error, page-request, page-info};
+
+    /// One mailbox's canonical view.
+    record mailbox {
+        id: mailbox-id,
+        name: string,
+        role: string,
+        message-count: u64,
+        unread-count: u64,
+    }
+
+    /// Paginated list of mailboxes for one account.
+    record page {
+        items: list<mailbox>,
+        page: page-info,
+    }
+
+    /// List mailboxes visible to the grant.
+    list-all: func(account: account-id, request: page-request) -> result<page, email-error>;
+
+    /// Describe one mailbox.
+    get-one: func(id: mailbox-id) -> result<mailbox, email-error>;
+}

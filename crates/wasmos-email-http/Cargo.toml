@@ -1,0 +1,33 @@
+[package]
+name = "wasmos-email-http"
+version = "0.1.0"
+edition = "2021"
+description = "Authorized HTTPS client with OAuth refresh integration for WasmOS Email Services (EMAIL-1, phase E0.5b / gap G2 resolution). Wraps a transport-level HTTP client with a bearer-token injector and 401-refresh retry. Used by the Gmail, Microsoft Graph, and JMAP provider adapters. Earmarked for extraction (per EMAIL-ADR-012) once a second capability needs authorized HTTPS."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+thiserror = { workspace = true }
+log = { workspace = true }
+wasmos-email-types = { path = "../wasmos-email-types" }
+async-trait = "0.1"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "native-tokio", "webpki-tokio", "tls12", "rustls-native-certs"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio = { workspace = true, features = ["io-util", "sync", "rt", "macros", "time"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "net", "sync", "macros", "time"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "http1", "tokio"] }

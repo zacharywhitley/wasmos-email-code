@@ -1,0 +1,54 @@
+package wasmos:email@0.1.0;
+
+interface search {
+    use types.{
+        mailbox-id,
+        message-summary,
+        timestamp,
+        page-request,
+        page-info,
+        email-error,
+    };
+    use accounts.{account};
+
+    /// Structured predicate. Fields are AND-combined when multiple
+    /// are set; `text` applies as full-text to subject + body +
+    /// attachment filenames.
+    ///
+    /// No free-text query language at this version — EMAIL-ADR-010
+    /// defers that to a future compiler layer. Queries are typed.
+    record message-query {
+        text: option<string>,
+        subject: option<string>,
+        %from: option<string>,
+        %to: option<string>,
+        mailboxes: list<mailbox-id>,
+        received-after: option<timestamp>,
+        received-before: option<timestamp>,
+        unread: option<bool>,
+        flagged: option<bool>,
+        has-attachments: option<bool>,
+    }
+
+    enum sort-order {
+        received-ascending,
+        received-descending,
+        /// Full-text relevance (requires the full-text indexer to
+        /// have been active for the targeted scope; otherwise
+        /// equivalent to `received-descending` and `page-info.complete`
+        /// signals the fallback).
+        relevance,
+    }
+
+    record search-page {
+        messages: list<message-summary>,
+        info: page-info,
+    }
+
+    query: func(
+        account: borrow<account>,
+        filter: message-query,
+        order: sort-order,
+        page: page-request,
+    ) -> result<search-page, email-error>;
+}

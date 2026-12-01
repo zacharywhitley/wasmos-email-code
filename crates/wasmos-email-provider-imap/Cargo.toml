@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-email-provider-imap"
+version = "0.1.0"
+edition = "2021"
+description = "IMAP provider adapter (EMAIL-1, phase E4-S2). Speaks RFC 3501 UID FETCH / UID STORE / IDLE over the wasmos-email-transport-tcp transport. Tests include an in-process minimal IMAP server so CI runs without external fixtures; live Dovecot interop runs when DOVECOT_PORT is set."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-email-types = { path = "../wasmos-email-types" }
+wasmos-email-provider-trait = { path = "../wasmos-email-provider-trait" }
+thiserror = { workspace = true }
+log = { workspace = true }
+async-trait = "0.1"
+tokio = { workspace = true, features = ["io-util", "net", "sync", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "net", "sync", "rt", "rt-multi-thread", "macros", "time"] }

@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-email-guest-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Reference Rust WASI Preview 2 guest component that imports wasmos:email/types@0.1.0. Witnesses I-01: a real wasm guest consumes the actual email WIT package through wit-bindgen-generated bindings."
+
+[[bin]]
+name = "wasmos-email-guest-reference"
+path = "src/main.rs"
+
+[dependencies]
+wit-bindgen = "0.47"
+
+[workspace]

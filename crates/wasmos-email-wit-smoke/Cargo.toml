@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-email-wit-smoke"
+version = "0.1.0"
+edition = "2021"
+description = "WIT validity smoke test for the wasmos:email@0.1.0 package. Parses every .wit file in `wit/deps/wasmos-email/` through `wit-parser` and asserts the shape — the WIT equivalent of a `cargo check`."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wit-parser = "0.235"
+
+[dev-dependencies]
+tempfile = "3"

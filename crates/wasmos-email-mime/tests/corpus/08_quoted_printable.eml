@@ -1,0 +1,8 @@
+From: alice@example.com
+To: bob@example.com
+Subject: QP body
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hello=20Bob=2C=0Awith=20quoted=20printable=2E
